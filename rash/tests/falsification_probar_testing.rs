@@ -341,23 +341,22 @@ fn test_falsification_subshells_cmdsub() {
         ("F077", "exec > >(logger)", "Parser"),
         ("F078", "x=$( (cmd) )", "Parser"),
         ("F079", "x=$( { cmd; } )", "Parser"),
-        ("F080", "x=`cmd`", "SC2006"),
+        // Backticks report SC2006 (ShellCheck 0.8.0 parity, #591, ebf36076c).
+        ("F080", "x=`cmd`", "Must:SC2006"),
     ];
 
-    for (id, code, forbidden) in tests {
+    for (id, code, expect) in tests {
         let result = lint_shell(code);
-        let passed = if forbidden == "Parser" {
+        let passed = if expect == "Parser" {
             !has_parse_error(&result)
+        } else if let Some(rule) = expect.strip_prefix("Must:") {
+            has_rule(&result, rule)
         } else {
-            !has_rule(&result, forbidden)
+            !has_rule(&result, expect)
         };
         gui.click(id);
         gui.visit(if passed { "pass" } else { "fail" });
-        assert!(
-            passed,
-            "{}: Must NOT trigger {} on: {}",
-            id, forbidden, code
-        );
+        assert!(passed, "{}: expectation {} failed on: {}", id, expect, code);
     }
 
     let report = gui.generate_report();
