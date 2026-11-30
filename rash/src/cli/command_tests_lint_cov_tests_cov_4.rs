@@ -349,5 +349,41 @@ fn test_cov_comply_rules_text() {
     assert!(result.is_ok());
 }
 
+/// `--strict` on an empty directory is "no verdict", not a pass (UG-11f step 1).
+#[test]
+fn test_cov_comply_check_strict_empty_dir_is_no_verdict() {
+    let dir = TempDir::new().unwrap();
+    let result =
+        super::comply_cmds::handle_comply_command(crate::cli::args::ComplyCommands::Check {
+            path: dir.path().to_path_buf(),
+            scope: None,
+            strict: true,
+            failures_only: false,
+            min_score: None,
+            format: crate::cli::args::ComplyFormat::Text,
+        });
+    let err = result.expect_err("strict check over zero artifacts must not pass");
+    assert!(
+        err.to_string().contains("no verdict: 0 artifacts found"),
+        "unexpected error: {err}"
+    );
+}
+
+/// Without `--strict`, an empty directory keeps its existing behaviour.
+#[test]
+fn test_cov_comply_check_empty_dir_non_strict_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let result =
+        super::comply_cmds::handle_comply_command(crate::cli::args::ComplyCommands::Check {
+            path: dir.path().to_path_buf(),
+            scope: None,
+            strict: false,
+            failures_only: false,
+            min_score: None,
+            format: crate::cli::args::ComplyFormat::Text,
+        });
+    assert!(result.is_ok());
+}
+
 
 include!("command_tests_lint_cov_tests_cov_3.rs");
