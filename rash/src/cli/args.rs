@@ -294,6 +294,12 @@ pub enum Commands {
         command: ComplyCommands,
     },
 
+    /// Script noun: `script comply` and `script score` (#681; old names stay as aliases)
+    Script {
+        #[command(subcommand)]
+        command: ScriptCommands,
+    },
+
     /// V2 corpus scoring and quality measurement (NEW in v7.2.0)
     Corpus {
         #[command(subcommand)]

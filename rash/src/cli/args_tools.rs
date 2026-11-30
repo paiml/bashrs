@@ -460,4 +460,44 @@ pub enum DockerfileCommands {
         format: ReportFormat,
     },
 }
+/// Script noun (#681): the same handlers as `comply` and `score`, under `script`.
+#[derive(Subcommand)]
+pub enum ScriptCommands {
+    /// Shell artifact compliance (same as `bashrs comply`)
+    Comply {
+        #[command(subcommand)]
+        command: ComplyCommands,
+    },
+
+    /// Score a bash script (same flags as `bashrs score`)
+    Score {
+        /// Input bash script file
+        #[arg(value_name = "FILE")]
+        input: PathBuf,
+
+        /// Output format
+        #[arg(long, value_enum, default_value = "human")]
+        format: super::args::ScoreOutputFormat,
+
+        /// Show detailed dimension scores
+        #[arg(long)]
+        detailed: bool,
+
+        /// Use Dockerfile-specific quality scoring
+        #[arg(long)]
+        dockerfile: bool,
+
+        /// Include runtime performance metrics in score
+        #[arg(long)]
+        runtime: bool,
+
+        /// Show letter grade (A+, A, B+, B, C+, C, D, F)
+        #[arg(long)]
+        grade: bool,
+
+        /// Apply platform-specific scoring profile (coursera)
+        #[arg(long, value_enum)]
+        profile: Option<LintProfileArg>,
+    },
+}
 include!("args_tools_devcontainer.rs");

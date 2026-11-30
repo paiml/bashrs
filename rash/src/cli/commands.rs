@@ -320,6 +320,7 @@ fn dispatch_command(
             super::installer_commands::handle_installer_command(cmd)
         }
         Commands::Comply { command: cmd } => comply_cmds::handle_comply_command(cmd),
+        Commands::Script { command: cmd } => script_command(cmd),
         Commands::Corpus { command: cmd } => corpus_core_cmds::handle_corpus_command(cmd),
 
         // Interactive, misc, and generation commands
@@ -404,3 +405,22 @@ fn dispatch_core(
 }
 
 include!("commands_dispatch.rs");
+
+/// `script comply` and `script score` (#681) run the same handlers as `comply` and `score`.
+fn script_command(command: crate::cli::args::ScriptCommands) -> Result<()> {
+    use crate::cli::args::ScriptCommands;
+    match command {
+        ScriptCommands::Comply { command: cmd } => comply_cmds::handle_comply_command(cmd),
+        ScriptCommands::Score {
+            input,
+            format,
+            detailed,
+            dockerfile,
+            runtime,
+            grade,
+            profile,
+        } => score_commands::score_command(
+            &input, format, detailed, dockerfile, runtime, grade, profile,
+        ),
+    }
+}
