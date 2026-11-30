@@ -1,0 +1,2 @@
+# shellcheck parity known diffs (RA-3, bashrs#635): file<TAB>SCcode<TAB>issue
+file	SCcode	issue

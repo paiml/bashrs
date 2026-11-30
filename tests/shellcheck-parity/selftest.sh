@@ -14,4 +14,11 @@ if [ "$rc" -ne 0 ] && grep -q 'FAIL replay' <<<"$out"; then echo "ok   planted w
 awk -F'\t' '$2!="SC2034"' "$HERE/expected.tsv" >"$T/dropped.tsv"
 out="$(SC_EXPECTED="$T/dropped.tsv" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then echo "ok   a dropped expectation FAILS the replay"; else echo "FAIL selftest: dropped expectation was not caught"; exit 1; fi
+# RA-3: the replay prints the known-diffs count before its verdict line
+printf '# comment line\nfile\tSCcode\tissue\nunquoted-var.sh\tSC2086\t1\nlocal-assign.sh\tSC2155\t2\n' >"$T/known2.tsv"
+out="$(SC_KNOWN="$T/known2.tsv" bash "$R" 2>&1)"
+if grep -qx 'known-diffs: 2' <<<"$out" && grep -qx 'PASS replay' <<<"$out"; then echo "ok   known-diffs count prints 2 before PASS"; else echo "FAIL selftest: known-diffs count of 2 not printed"; exit 1; fi
+: >"$T/known0.tsv"
+out="$(SC_KNOWN="$T/known0.tsv" bash "$R" 2>&1)"
+if grep -qx 'known-diffs: 0' <<<"$out"; then echo "ok   empty known-diffs file prints 0"; else echo "FAIL selftest: empty known-diffs file did not print 0"; exit 1; fi
 echo "PASS selftest"
