@@ -21,5 +21,10 @@ awk -F'\t' '
     exit (bad>0)
   }' "$EXPECTED" "$live"
 rc=$?
+# RA-3 step 1: known-diffs.tsv rows are file<TAB>SCcode<TAB>issue; '#' lines, the header and blanks are not rows.
+KNOWN="${SC_KNOWN:-$HERE/known-diffs.tsv}"
+known=0
+[ -f "$KNOWN" ] && known="$(awk -F'\t' '!/^#/ && NF>=3 && $1!="file" && $0!=""' "$KNOWN" | wc -l)"
+echo "known-diffs: $known"
 if [ "$rc" -eq 0 ]; then echo "PASS replay"; else echo "FAIL replay"; fi
 exit "$rc"
