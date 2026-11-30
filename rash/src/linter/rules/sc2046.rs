@@ -53,7 +53,8 @@
 //!   word-splits a `case` operand, so this one case must stay excluded: skip
 //!   a `CommandName` word whose immediately preceding word in the same
 //!   `SimpleCommand` is the reserved word `case`.
-//! - `for i in $(ls)` is unaffected - that word is `Argument` already.
+//! - `for i in $(ls)` - the word list of a `for` loop is never reported
+//!   here; shellcheck reports SC2045 (`ls`) or SC2044 (`find`) instead.
 //!
 //! References:
 //! - <https://www.shellcheck.net/wiki/SC2046>
@@ -217,6 +218,15 @@ fn is_reportable(words: &[ShellWord], idx: usize) -> bool {
     let word = &words[idx];
     REPORTABLE_ROLES.contains(&word.role)
         && !(word.role == WordRole::CommandName && is_case_operand(words, idx))
+        && !in_for_word_list(words, idx)
+}
+
+/// True when `words[idx]` sits in the word list of a `for NAME in WORDS`
+/// command: shellcheck 0.8.0 never reports SC2046 there (it reports SC2045
+/// for `$(ls)` and SC2044 for `$(find)`). The `do` body is a later command.
+fn in_for_word_list(words: &[ShellWord], idx: usize) -> bool {
+    words.first().is_some_and(|w| w.literal == "for")
+        && words.iter().take(idx).skip(1).any(|w| w.literal == "in")
 }
 
 /// Collect every reportable command-substitution offence on one physical
@@ -389,13 +399,33 @@ mod tests {
         ] {
             assert_eq!(check(src).diagnostics.len(), 0, "{src}");
         }
+        // `for i in $(sequence 1)` is silent too (see the for-word-list test).
         assert_eq!(
             check("for i in $(sequence 1); do :; done")
                 .diagnostics
                 .len(),
+            0
+        );
+    }
+
+    /// shellcheck 0.8.0 never reports SC2046 on a `for NAME in WORDS` word
+    /// list: it reports SC2045 for `$(ls)` and SC2044 for `$(find)` instead.
+    /// The `do` body is a separate command, so its substitutions still count.
+    #[test]
+    fn test_sc2046_for_word_list_shellcheck_parity() {
+        for src in [
+            "for i in $(ls); do :; done",
+            "for f in $(ls *.txt); do echo \"$f\"; done",
+            "for f in $(date); do echo \"$f\"; done",
+            "for f in a $(get_list); do :; done",
+            "for f in `ls`; do :; done",
+        ] {
+            assert_eq!(check(src).diagnostics.len(), 0, "{src}");
+        }
+        assert_eq!(
+            check("for f in a; do echo $(date); done").diagnostics.len(),
             1
         );
-        assert_eq!(check("for i in $(ls); do :; done").diagnostics.len(), 1);
     }
 
     #[test]
@@ -593,12 +623,11 @@ fi"#,
     }
 
     #[test]
-    fn test_PMAT248_review_sc2046_for_in_argument_still_reported() {
-        // Unaffected by this change: `$(ls)` here is `Argument`, not
-        // `CommandName`, already reportable before Phase 7.
+    fn test_PMAT248_review_sc2046_for_in_argument_not_reported() {
+        // Changed on purpose: the for word list is shellcheck-silent for
+        // SC2046 (shellcheck 0.8.0 reports only SC2045 for `$(ls)`).
         let result = check("for i in $(ls); do echo $i; done");
-        assert_eq!(result.diagnostics.len(), 1);
-        assert_eq!(result.diagnostics[0].code, "SC2046");
+        assert_eq!(result.diagnostics.len(), 0);
     }
 }
 

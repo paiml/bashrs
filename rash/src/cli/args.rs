@@ -300,6 +300,13 @@ pub enum Commands {
         command: ScriptCommands,
     },
 
+    /// List the CLI surface: every command and its verbs (`--format json` for machines)
+    Surface {
+        /// Output format
+        #[arg(long, value_enum, default_value = "text")]
+        format: crate::cli::surface_commands::SurfaceFormat,
+    },
+
     /// V2 corpus scoring and quality measurement (NEW in v7.2.0)
     Corpus {
         #[command(subcommand)]
