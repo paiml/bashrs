@@ -294,6 +294,12 @@ pub enum Commands {
         command: ComplyCommands,
     },
 
+    /// Script noun: `script comply` and `script score` (#681; old names stay as aliases)
+    Script {
+        #[command(subcommand)]
+        command: ScriptCommands,
+    },
+
     /// List the CLI surface: every command and its verbs (`--format json` for machines)
     Surface {
         /// Output format
