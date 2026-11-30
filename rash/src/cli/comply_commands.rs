@@ -142,6 +142,13 @@ fn comply_check_command(
     let score = runner::run_check(path, comply_scope_filter(scope), &config);
     comply_output_score(&score, format, failures_only);
 
+    // --strict: an empty input set is "no verdict", never a pass (UG-11f step 1)
+    if strict && score.total_artifacts == 0 {
+        return Err(Error::Validation(
+            "no verdict: 0 artifacts found".to_string(),
+        ));
+    }
+
     // --strict: exit non-zero on grade F
     if strict && score.grade == Grade::F {
         return Err(Error::Validation(format!(
