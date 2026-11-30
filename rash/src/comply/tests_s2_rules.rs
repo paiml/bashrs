@@ -439,3 +439,41 @@ fn test_sec007_sudo_rm_rf_quoted_is_ok() {
         "Quoted variable with sudo should not trigger SEC007"
     );
 }
+
+// UG-12a: an unquoted literal /tmp assignment is still a SEC006 violation.
+#[test]
+fn test_ug_12a_sec006_unquoted_tmp_assignment_flagged() {
+    let content = "#!/bin/sh\nTMPFILE=/tmp/myapp.tmp\n";
+    let artifact = Artifact::new(
+        PathBuf::from("test.sh"),
+        Scope::Project,
+        ArtifactKind::ShellScript,
+    );
+    let result = check_rule(RuleId::Security, content, &artifact);
+    assert!(
+        !result.passed,
+        "SEC006: unquoted /tmp/ literal assignment should be flagged"
+    );
+    assert!(result
+        .violations
+        .iter()
+        .any(|v| v.message.contains("SEC006")));
+}
+
+#[test]
+fn test_ug_12a_sec006_mktemp_tmp_assignment_not_flagged() {
+    let content = "#!/bin/sh\nTMPFILE=$(mktemp /tmp/myapp.XXXXXX)\n";
+    let artifact = Artifact::new(
+        PathBuf::from("test.sh"),
+        Scope::Project,
+        ArtifactKind::ShellScript,
+    );
+    let result = check_rule(RuleId::Security, content, &artifact);
+    assert!(
+        !result
+            .violations
+            .iter()
+            .any(|v| v.message.contains("SEC006")),
+        "mktemp-created temp path must not be flagged as SEC006"
+    );
+}
