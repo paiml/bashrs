@@ -453,3 +453,34 @@ fn test_posix_set_e_no_false_positive() {
     );
 }
 
+
+fn ug_12a_shell_artifact() -> Artifact {
+    Artifact::new(
+        PathBuf::from("test.sh"),
+        Scope::Project,
+        ArtifactKind::ShellScript,
+    )
+}
+
+#[test]
+fn test_ug_12a_unquoted_tmp_literal_flagged() {
+    let content = "#!/bin/sh\nTMPFILE=/tmp/x\n";
+    let result = check_rule(RuleId::Security, content, &ug_12a_shell_artifact());
+    assert!(!result.passed);
+    assert!(result.violations[0].message.contains("SEC006"));
+}
+
+#[test]
+fn test_ug_12a_single_quoted_tmp_literal_flagged() {
+    let content = "#!/bin/sh\nTMPFILE='/tmp/x'\n";
+    let result = check_rule(RuleId::Security, content, &ug_12a_shell_artifact());
+    assert!(!result.passed);
+    assert!(result.violations[0].message.contains("SEC006"));
+}
+
+#[test]
+fn test_ug_12a_tmpdir_expansion_not_flagged() {
+    let content = "#!/bin/sh\nTMPFILE=\"$TMPDIR/x\"\n";
+    let result = check_rule(RuleId::Security, content, &ug_12a_shell_artifact());
+    assert!(result.passed);
+}

@@ -230,8 +230,9 @@ fn has_literal_value(after: &str) -> bool {
 
 /// Detect unsafe temp file usage: assignment to /tmp/ path without mktemp
 fn is_unsafe_tmp(trimmed: &str) -> bool {
-    // Only flag assignments (VAR=/tmp/...) not usage
-    trimmed.contains("=\"/tmp/") && !trimmed.contains("mktemp")
+    // Only flag assignments (VAR=/tmp/..., VAR="/tmp/...", VAR='/tmp/...') not usage
+    (trimmed.contains("=/tmp/") || trimmed.contains("=\"/tmp/") || trimmed.contains("='/tmp/"))
+        && !trimmed.contains("mktemp")
 }
 
 /// Detect sudo with dangerous commands and unquoted variables
