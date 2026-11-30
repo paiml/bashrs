@@ -21,6 +21,7 @@ pub(crate) fn handle_comply_command(command: ComplyCommands) -> Result<()> {
         ComplyCommands::Status { path, format } => comply_status_command(&path, format),
         ComplyCommands::Track { command } => handle_comply_track_command(command),
         ComplyCommands::Rules { format } => comply_rules_command(format),
+        ComplyCommands::SelfTest => comply_self_test_command(),
         ComplyCommands::Report {
             path,
             format,
@@ -210,6 +211,64 @@ fn comply_status_command(path: &Path, format: ComplyFormat) -> Result<()> {
     let score = runner::run_check(path, None, &config);
     comply_output_score(&score, format, false);
     Ok(())
+}
+
+const SELF_TEST_CLEAN: &str = "#!/bin/sh\necho hello\n";
+const SELF_TEST_PLANTED: &str = "#!/bin/sh\necho $RANDOM\n";
+
+/// COMPLY-002 on the clean fixture and on the planted fixture: (clean passes, planted fails).
+/// Pure so the unit tests can feed it a planted fixture that is not actually bad.
+fn comply_self_test_results(planted: &str) -> (bool, bool) {
+    use crate::comply::{
+        config::Scope,
+        discovery::{Artifact, ArtifactKind},
+        rules::{check_rule, RuleId},
+    };
+    let artifact = Artifact::new(
+        std::path::PathBuf::from("self-test.sh"),
+        Scope::Project,
+        ArtifactKind::ShellScript,
+    );
+    let clean_ok = check_rule(RuleId::Determinism, SELF_TEST_CLEAN, &artifact).passed;
+    let planted_ok = !check_rule(RuleId::Determinism, planted, &artifact).passed;
+    (clean_ok, planted_ok)
+}
+
+fn comply_self_test_command() -> Result<()> {
+    let (clean_ok, planted_ok) = comply_self_test_results(SELF_TEST_PLANTED);
+    println!(
+        "self-test: {}/2",
+        usize::from(clean_ok) + usize::from(planted_ok)
+    );
+    match (clean_ok, planted_ok) {
+        (true, true) => Ok(()),
+        (false, _) => Err(Error::Validation(
+            "self-test: clean fixture was flagged by COMPLY-002".to_string(),
+        )),
+        (true, false) => Err(Error::Validation(
+            "self-test: planted $RANDOM fixture was not flagged by COMPLY-002".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod self_test_tests {
+    use super::*;
+
+    #[test]
+    fn test_COMPLY_SELFTEST_UNIT_001_default_fixtures_pass_both_checks() {
+        assert_eq!(comply_self_test_results(SELF_TEST_PLANTED), (true, true));
+    }
+
+    #[test]
+    fn test_COMPLY_SELFTEST_UNIT_002_clean_line_in_place_of_planted_is_caught() {
+        // Proves the self-test can fail: a planted fixture with no $RANDOM is not flagged.
+        assert_eq!(
+            comply_self_test_results("#!/bin/sh\necho hello\n"),
+            (true, false)
+        );
+    }
 }
 
 fn comply_rules_command(format: ComplyFormat) -> Result<()> {

@@ -71,6 +71,9 @@ pub enum ComplyCommands {
         format: ComplyFormat,
     },
 
+    /// Prove COMPLY-002 can pass and fail: a clean script must pass, a planted $RANDOM script must fail
+    SelfTest,
+
     /// Generate compliance report (Phase 2)
     Report {
         /// Project path
