@@ -320,6 +320,7 @@ fn dispatch_command(
             super::installer_commands::handle_installer_command(cmd)
         }
         Commands::Comply { command: cmd } => comply_cmds::handle_comply_command(cmd),
+        Commands::Surface { format } => super::surface_commands::handle_surface_command(format),
         Commands::Corpus { command: cmd } => corpus_core_cmds::handle_corpus_command(cmd),
 
         // Interactive, misc, and generation commands
