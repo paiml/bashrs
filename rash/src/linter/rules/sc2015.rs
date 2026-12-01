@@ -29,7 +29,7 @@ use regex::Regex;
 static AND_OR_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     // Match: command && command || command
     // Looking for pattern with both && and ||. `;` ends a chain, so a match never spans it.
-    Regex::new(r"[^|&;]+&&[^|&;]+\|\|[^|&;]+").unwrap()
+    Regex::new(r"[^|&;]+&&(?:[^|&;]|\|[^|&;])+\|\|[^|&;]+").unwrap()
 });
 
 /// True when the fallback continues as a pipeline (`C | tee`, `C |& tee`), which
@@ -873,5 +873,12 @@ my_func() {
         let r = check("msg='x\ny'\na && b || c");
         assert_eq!(r.diagnostics.len(), 1);
         assert_eq!(r.diagnostics[0].span.start_line, 3);
+    }
+
+    #[test]
+    fn test_sc2015_pipeline_in_middle() {
+        assert_eq!(check("a && b | c || d").diagnostics.len(), 1);
+        assert_eq!(check("a || b | c").diagnostics.len(), 0);
+        assert_eq!(check("a && b & c || d").diagnostics.len(), 0);
     }
 }
