@@ -188,8 +188,16 @@ fn fallback_is_exempt(masked_tail: &str, original_tail: &str) -> bool {
 /// Copy of `line` with quoted text, backtick spans, `$( )` bodies and a trailing `#` comment
 /// masked by `_` (same byte length), so `;`, `|` and `&` inside them cannot split or join a chain.
 fn mask_quoted(line: &str) -> String {
+    mask_line(&mut Mask::default(), line)
+}
+
+/// Masks one physical line with a masker that may already be inside a quote from an
+/// earlier line (#711). A comment and an escape end at the newline; quotes do not.
+fn mask_line(mask: &mut Mask, line: &str) -> String {
+    mask.comment = false;
+    mask.escaped = false;
+    mask.prev = '\0';
     let mut out = String::with_capacity(line.len());
-    let mut mask = Mask::default();
     for c in line.chars() {
         mask.step(&mut out, c);
     }
@@ -366,43 +374,63 @@ fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
+    // Quote state carries from line to line, so a quoted multi-line string is data (#711).
+    // A file with an unterminated quote falls back to per-line masking (fail-safe).
+    let carry = crate::linter::quoting::unterminated_quote(source).is_none();
+    // A heredoc body is data, quoted or not, and its apostrophes must not open a quote (#710).
+    let bodies = crate::linter::quoting::heredoc_body_lines(source);
+    let mut mask = Mask::default();
 
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Skip if line is inside a comment or string
-        // Simple heuristic: skip lines that start with if/elif/while (proper control flow)
-        if trimmed.starts_with("if ")
-            || trimmed.starts_with("elif ")
-            || trimmed.starts_with("while ")
-        {
-            continue;
-        }
-
-        // Look for && followed by ||
-        // Examine every chain on the line; one exempt chain must not hide another.
-        // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        let masked = mask_quoted(line);
-        let mut pos = 0;
-        while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
-            let (start, end) = (pos + m.start(), pos + m.end());
-            // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
-            let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
-            if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
-                result.add(diagnostic_for(line_num, start, end));
-                pos = end;
-            } else {
-                // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
-                pos = fallback;
-            }
+    for (idx, line) in source.lines().enumerate() {
+        let line_num = idx + 1;
+        let masked = masked_line(&mut mask, line, carry, bodies.contains(&line_num));
+        if let Some(masked) = masked {
+            check_line(line_num, line, &masked, &mut result);
         }
     }
 
     result
+}
+
+/// Masks one line for the chain scan; `None` for a heredoc body, which is data.
+/// The masker is reset where a body starts, and per line when quotes do not carry.
+fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<String> {
+    if body || !carry {
+        *mask = Mask::default();
+    }
+    if body {
+        return None;
+    }
+    Some(mask_line(mask, line))
+}
+
+/// Scans one masked line for `&& ... || ...` chains that are not exempt.
+fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+    let trimmed = line.trim_start();
+    // Comments, and proper control flow (if/elif/while), are never chains.
+    if trimmed.starts_with('#')
+        || trimmed.starts_with("if ")
+        || trimmed.starts_with("elif ")
+        || trimmed.starts_with("while ")
+    {
+        return;
+    }
+
+    // Examine every chain on the line; one exempt chain must not hide another.
+    // Matching runs on the masked copy so quoted or commented text cannot split a chain.
+    let mut pos = 0;
+    while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
+        let (start, end) = (pos + m.start(), pos + m.end());
+        // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
+        let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
+        if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
+            result.add(diagnostic_for(line_num, start, end));
+            pos = end;
+        } else {
+            // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
+            pos = fallback;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -837,5 +865,13 @@ my_func() {
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_multiline_string_ok() {
+        assert_eq!(check("msg='\na && b || c\n'").diagnostics.len(), 0);
+        let r = check("msg='x\ny'\na && b || c");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].span.start_line, 3);
     }
 }
