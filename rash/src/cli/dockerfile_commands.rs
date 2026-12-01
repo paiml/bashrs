@@ -336,7 +336,11 @@ pub(crate) fn dockerfile_lint_command(
     let result = lint_dockerfile(&source);
 
     let filtered_diagnostics: Vec<_> = if let Some(rule_filter) = rules {
-        let allowed_rules: std::collections::HashSet<&str> = rule_filter.split(',').collect();
+        let allowed_rules: std::collections::HashSet<&str> = rule_filter
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
         result
             .diagnostics
             .into_iter()
