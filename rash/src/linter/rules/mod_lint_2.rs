@@ -179,7 +179,6 @@ fn lint_shell_filtered(
     apply_rule!("SC2024", sc2024::check);
     apply_rule!("SC2025", sc2025::check);
     apply_rule!("SC2026", sc2026::check);
-    apply_rule!("SC2027", sc2027::check);
     apply_rule!("SC2028", sc2028::check); // Universal - echo may not expand \\n (use printf)
     apply_rule!("SC2029", sc2029::check);
     apply_rule!("SC2030", sc2030::check);
