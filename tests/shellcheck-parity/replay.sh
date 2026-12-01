@@ -26,5 +26,8 @@ KNOWN="${SC_KNOWN:-$HERE/known-diffs.tsv}"
 known=0
 [ -f "$KNOWN" ] && known="$(awk -F'\t' '!/^#/ && NF>=3 && $1!="file" && $0!=""' "$KNOWN" | wc -l)"
 echo "known-diffs: $known"
+# RA-3 step 2: every known-diffs row carries an issue column of the form #N
+bad="$([ -f "$KNOWN" ] && awk -F'\t' '!/^#/ && NF>=3 && $1!="file" && $0!="" && $3 !~ /^#[0-9]+$/ {printf "known-diffs: bad issue column: %s %s %s\n", $1, $2, $3; exit}' "$KNOWN")"
+if [ -n "$bad" ]; then echo "$bad"; echo "FAIL replay"; exit 1; fi
 if [ "$rc" -eq 0 ]; then echo "PASS replay"; else echo "FAIL replay"; fi
 exit "$rc"
