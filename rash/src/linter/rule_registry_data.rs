@@ -83,7 +83,6 @@ const RULES: &[(&str, &str, ShellCompatibility)] = &[
     ("SC2052", "Use [[ ]] instead of [ ] for glob patterns", ShellCompatibility::NotSh),
     ("SC2053", "Quote RHS of = in [ ] to prevent glob matching", ShellCompatibility::Universal),
     ("SC2054", "Comma is just literal in [[ ]]; use array or separate comparison", ShellCompatibility::Universal),
-    ("SC2055", "Deprecated -a operator in test (use &&)", ShellCompatibility::Universal),
     ("SC2056", "Deprecated -o operator in test (use ||)", ShellCompatibility::Universal),
     ("SC2057", "Unknown binary operator (===, =!, <>)", ShellCompatibility::Universal),
     ("SC2058", "Unknown unary operator in test", ShellCompatibility::Universal),
