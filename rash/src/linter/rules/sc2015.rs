@@ -26,6 +26,18 @@
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
+/// `[[ ... ]]` and `(( ... ))` spans: their `&&` and `||` are test or arithmetic
+/// operators, not command-list operators, so they are masked before the chain scan (#712).
+static TEST_OR_ARITH_SPAN: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"\[\[.*?\]\]|\(\(.*?\)\)").unwrap());
+
+/// Masks `[[ ... ]]` and `(( ... ))` spans (same byte length) in an already masked line.
+fn mask_test_and_arith(masked: &str) -> String {
+    TEST_OR_ARITH_SPAN
+        .replace_all(masked, |c: &regex::Captures| "_".repeat(c[0].len()))
+        .into_owned()
+}
+
 static AND_OR_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     // Match: command && command || command
     // Looking for pattern with both && and ||. `;` ends a chain, so a match never spans it.
@@ -386,7 +398,7 @@ pub fn check(source: &str) -> LintResult {
         // Look for && followed by ||
         // Examine every chain on the line; one exempt chain must not hide another.
         // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        let masked = mask_quoted(line);
+        let masked = mask_test_and_arith(&mask_quoted(line));
         let mut pos = 0;
         while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
             let (start, end) = (pos + m.start(), pos + m.end());
@@ -837,5 +849,12 @@ my_func() {
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_test_and_arith_operators_ok() {
+        assert_eq!(check("[[ a && b || c ]]").diagnostics.len(), 0);
+        assert_eq!(check("(( a && b || c ))").diagnostics.len(), 0);
+        assert_eq!(check("[[ -f x ]] && b || c").diagnostics.len(), 1);
     }
 }
