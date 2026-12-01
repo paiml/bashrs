@@ -49,7 +49,13 @@ pub(crate) fn dockerfile_full_validate_command(
             Ok(())
         }
         ReportFormat::Markdown => {
-            dockerfile_full_validate_markdown(input, &source, lint_profile, size_check);
+            dockerfile_full_validate_markdown(
+                input,
+                &source,
+                lint_profile,
+                platform_profile,
+                size_check,
+            );
             Ok(())
         }
     }
@@ -238,6 +244,7 @@ fn dockerfile_full_validate_markdown(
     input: &Path,
     source: &str,
     lint_profile: crate::linter::rules::LintProfile,
+    platform_profile: crate::linter::docker_profiler::PlatformProfile,
     size_check: bool,
 ) {
     use crate::linter::docker_profiler::estimate_size;
@@ -264,8 +271,10 @@ fn dockerfile_full_validate_markdown(
             .count()
     );
 
+    let mut size_ok = true;
     if size_check {
         let estimate = estimate_size(source);
+        size_ok = estimate.total_estimated < platform_profile.max_size_bytes();
         println!("## Size Analysis\n");
         println!(
             "- **Estimated size**: {:.2}GB\n",
@@ -274,7 +283,7 @@ fn dockerfile_full_validate_markdown(
     }
 
     println!("## Result\n");
-    if error_count == 0 {
+    if error_count == 0 && size_ok {
         println!("\u{2713} **PASSED**");
     } else {
         println!("\u{2717} **FAILED**");
