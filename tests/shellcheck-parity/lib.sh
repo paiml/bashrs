@@ -9,7 +9,7 @@ check_pin() {
   command -v shellcheck >/dev/null 2>&1 || { echo "UNMEASURED: shellcheck not on PATH"; exit 2; }
   got="$(shellcheck --version | sed -n 's/^version: //p')"
   echo "shellcheck version: ${got} (pinned: ${PIN})"
-  [ "$got" = "$PIN" ] || { echo "UNMEASURED: shellcheck ${got} is not the pinned ${PIN}; re-record on purpose with a new PIN"; exit 2; }
+  [ "$got" = "$PIN" ] || { echo "shellcheck changed: ${got} vs pinned ${PIN}"; echo "UNMEASURED: shellcheck ${got} is not the pinned ${PIN}; re-record on purpose with a new PIN"; exit 2; }
 }
 
 # Emit "file<TAB>SCcode<TAB>count" for every corpus file, sorted, from the live shellcheck.

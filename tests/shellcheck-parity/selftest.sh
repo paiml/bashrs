@@ -14,6 +14,10 @@ if [ "$rc" -ne 0 ] && grep -q 'FAIL replay' <<<"$out"; then echo "ok   planted w
 awk -F'\t' '$2!="SC2034"' "$HERE/expected.tsv" >"$T/dropped.tsv"
 out="$(SC_EXPECTED="$T/dropped.tsv" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ]; then echo "ok   a dropped expectation FAILS the replay"; else echo "FAIL selftest: dropped expectation was not caught"; exit 1; fi
+# RA-4 step 1: a drifted shellcheck is named as the tool's change, not a bashrs regression
+mkdir -p "$T/stub"; printf '#!/bin/sh\necho "ShellCheck - stub"\necho "version: 0.9.0"\n' >"$T/stub/shellcheck"; chmod +x "$T/stub/shellcheck"
+out="$(PATH="$T/stub:$PATH" bash "$R" 2>&1)"; rc=$?
+if [ "$rc" -eq 2 ] && grep -qF 'shellcheck changed: 0.9.0 vs pinned 0.8.0' <<<"$out"; then echo "ok   version drift prints 'shellcheck changed' and exits 2"; else echo "FAIL selftest: drift line not printed or exit not 2"; exit 1; fi
 # RA-3: the replay prints the known-diffs count before its verdict line
 printf '# comment line\nfile\tSCcode\tissue\nunquoted-var.sh\tSC2086\t1\nlocal-assign.sh\tSC2155\t2\n' >"$T/known2.tsv"
 out="$(SC_KNOWN="$T/known2.tsv" bash "$R" 2>&1)"
