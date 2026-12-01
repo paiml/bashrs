@@ -200,8 +200,7 @@ fn ends_and_then_or(s: &str) -> bool {
             rest = r;
         } else {
             match rest.chars().next() {
-                None => break,
-                Some(c) if matches!(c, ';' | '&') => break,
+                None | Some(';' | '&') => break,
                 Some(c) => rest = &rest[c.len_utf8()..],
             }
         }
@@ -390,9 +389,15 @@ fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
+    let bodies = crate::linter::quoting::heredoc_body_lines(source);
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
+        if bodies.contains(&line_num) {
+            continue;
+        }
+
         let trimmed = line.trim_start();
         if is_skipped_line(trimmed) {
             continue;
@@ -871,6 +876,18 @@ my_func() {
         assert_eq!(check("a && b || c || d").diagnostics.len(), 0);
         assert_eq!(check("a && b || c && d").diagnostics.len(), 0);
         assert_eq!(check("a && b && c || d").diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_heredoc_body_ok() {
+        assert_eq!(check("cat <<X\na && b || c\nX").diagnostics.len(), 0);
+        assert_eq!(check("cat <<-X\n\ta && b || c\n\tX").diagnostics.len(), 0);
+        assert_eq!(
+            check("cat <<X\na && b || c\nX\nd && e || f")
+                .diagnostics
+                .len(),
+            1
+        );
     }
 
     #[test]

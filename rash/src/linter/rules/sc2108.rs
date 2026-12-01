@@ -88,7 +88,7 @@ mod tests {
     fn test_sc2108_single_bracket_ok() {
         let code = "[ $x -eq 1 -a $y -eq 2 ]";
         let result = check(code);
-        // Single bracket not flagged by this rule (SC2055 handles that)
+        // Single bracket not flagged by this rule
         assert_eq!(result.diagnostics.len(), 0);
     }
 
