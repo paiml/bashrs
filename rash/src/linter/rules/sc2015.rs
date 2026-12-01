@@ -398,12 +398,7 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
         // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        scan_chains(
-            line_num,
-            line,
-            &mask_test_and_arith(&mask_quoted(line)),
-            &mut result,
-        );
+        scan_chains(line_num, line, &mask_quoted(line), &mut result);
     }
 
     result
