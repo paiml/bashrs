@@ -251,6 +251,7 @@ fn lint_shell_filtered(
     apply_rule!("SC2056", sc2056::check); // Universal - deprecated -o
     apply_rule!("SC2057", sc2057::check); // Universal - unknown binary operator
     apply_rule!("SC2058", sc2058::check); // Universal - unknown unary operator
+    apply_rule!("SC2166", sc2166::check); // Universal - [ p -a q ] (#701)
 
     // Batch 3: Command safety and security (Universal - CRITICAL)
     apply_rule!("SC2059", sc2059::check); // Universal - CRITICAL printf format injection

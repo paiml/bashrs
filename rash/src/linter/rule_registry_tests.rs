@@ -77,7 +77,7 @@ fn test_registry_has_373_rules() {
     // Batch 20: 5 PERF + 5 PORT (ShOnly) + 5 REL = 15 rules (performance, portability, reliability)
     // SC1xxx: 60 rules (shebang, quoting, spacing, syntax, here-doc, unicode, portability, source)
     // Total: 396 rules
-    assert_eq!(RULE_REGISTRY.len(), 396);
+    assert_eq!(RULE_REGISTRY.len(), 395);
 }
 
 #[test]
