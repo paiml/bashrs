@@ -448,7 +448,6 @@ pub fn lint_shell(source: &str) -> LintResult {
     apply!(sc2306);
     apply!(sc2307);
     apply!(sc2308);
-    apply!(sc2309);
     apply!(sc2310);
     apply!(sc2311);
     apply!(sc2312);
