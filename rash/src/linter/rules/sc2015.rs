@@ -363,46 +363,86 @@ fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
     )
 }
 
+/// Text of a physical line and whether it continues onto the next one: it ends
+/// in `&&`, `||` or an unquoted backslash. Comment lines never continue.
+fn continuation(line: &str) -> (&str, bool) {
+    let t = line.trim_end();
+    if t.trim_start().starts_with('#') {
+        return (t, false);
+    }
+    if t.ends_with("&&") || t.ends_with("||") {
+        return (t, true);
+    }
+    match t.strip_suffix('\\') {
+        Some(rest) if !rest.ends_with('\\') => (rest, true),
+        _ => (t, false),
+    }
+}
+
+/// Physical lines joined into logical chains, each tagged with its first
+/// physical line number, so a chain split across lines is examined whole (#709).
+fn logical_lines(source: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (idx, line) in source.lines().enumerate() {
+        let (text, continues) = continuation(line);
+        let (start, mut joined) = match open.take() {
+            Some((start, mut buf)) => {
+                buf.push(' ');
+                buf.push_str(text.trim_start());
+                (start, buf)
+            }
+            None => (idx + 1, text.to_string()),
+        };
+        if continues {
+            open = Some((start, joined));
+        } else {
+            out.push((start, std::mem::take(&mut joined)));
+        }
+    }
+    out.extend(open);
+    out
+}
+
+/// Whether a logical line is skipped: comments and proper control flow.
+fn is_skipped_chain(trimmed: &str) -> bool {
+    trimmed.starts_with('#')
+        || trimmed.starts_with("if ")
+        || trimmed.starts_with("elif ")
+        || trimmed.starts_with("while ")
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') {
+    for (line_num, line) in logical_lines(source) {
+        if is_skipped_chain(line.trim_start()) {
             continue;
         }
-
-        // Skip if line is inside a comment or string
-        // Simple heuristic: skip lines that start with if/elif/while (proper control flow)
-        if trimmed.starts_with("if ")
-            || trimmed.starts_with("elif ")
-            || trimmed.starts_with("while ")
-        {
-            continue;
-        }
-
-        // Look for && followed by ||
-        // Examine every chain on the line; one exempt chain must not hide another.
-        // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        let masked = mask_quoted(line);
-        let mut pos = 0;
-        while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
-            let (start, end) = (pos + m.start(), pos + m.end());
-            // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
-            let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
-            if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
-                result.add(diagnostic_for(line_num, start, end));
-                pos = end;
-            } else {
-                // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
-                pos = fallback;
-            }
-        }
+        check_chains(line_num, &line, &mut result);
     }
 
     result
+}
+
+fn check_chains(line_num: usize, line: &str, result: &mut LintResult) {
+    // Look for && followed by ||
+    // Examine every chain on the line; one exempt chain must not hide another.
+    // Matching runs on a masked copy so quoted or commented text cannot split a chain.
+    let masked = mask_quoted(line);
+    let mut pos = 0;
+    while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
+        let (start, end) = (pos + m.start(), pos + m.end());
+        // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
+        let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
+        if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
+            result.add(diagnostic_for(line_num, start, end));
+            pos = end;
+        } else {
+            // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
+            pos = fallback;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -837,5 +877,19 @@ my_func() {
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_continued_chain() {
+        let first = |src: &str| {
+            let r = check(src);
+            (
+                r.diagnostics.len(),
+                r.diagnostics.first().map(|d| d.span.start_line),
+            )
+        };
+        assert_eq!(first("a &&\n  b || c"), (1, Some(1)));
+        assert_eq!(first("a && b \\\n  || c"), (1, Some(1)));
+        assert_eq!(check("a && b ||\n  echo no").diagnostics.len(), 0);
     }
 }
