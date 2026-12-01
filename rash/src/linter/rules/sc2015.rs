@@ -29,7 +29,7 @@ use regex::Regex;
 static AND_OR_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     // Match: command && command || command
     // Looking for pattern with both && and ||. `;` ends a chain, so a match never spans it.
-    Regex::new(r"[^|&;]+&&[^|&;]+\|\|[^|&;]+").unwrap()
+    Regex::new(r"[^|&;]+&&(?:[^|&;]|\|[^|&;])+\|\|[^|&;]+").unwrap()
 });
 
 /// True when the fallback continues as a pipeline (`C | tee`, `C |& tee`), which
@@ -187,7 +187,7 @@ fn fallback_is_exempt(masked_tail: &str, original_tail: &str) -> bool {
 
 /// Whether the command list starting at `s` ends in `&& ... ||`: its last operator is `||`
 /// and the one before it is `&&`. That is the shape ShellCheck reports; `A && B || C || D`
-/// and `A && B || C && D` are not (#713). The list ends at `;`, or at a lone `|` or `&`.
+/// and `A && B || C && D` are not (#713). The list ends at `;` or a lone `&`; a lone `|` (pipeline) is part of it (#715).
 fn ends_and_then_or(s: &str) -> bool {
     let mut ops: Vec<char> = Vec::new();
     let mut rest = s;
@@ -201,7 +201,7 @@ fn ends_and_then_or(s: &str) -> bool {
         } else {
             match rest.chars().next() {
                 None => break,
-                Some(c) if matches!(c, ';' | '|' | '&') => break,
+                Some(c) if matches!(c, ';' | '&') => break,
                 Some(c) => rest = &rest[c.len_utf8()..],
             }
         }
@@ -871,5 +871,12 @@ my_func() {
         assert_eq!(check("a && b || c || d").diagnostics.len(), 0);
         assert_eq!(check("a && b || c && d").diagnostics.len(), 0);
         assert_eq!(check("a && b && c || d").diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_pipeline_in_middle() {
+        assert_eq!(check("a && b | c || d").diagnostics.len(), 1);
+        assert_eq!(check("a || b | c").diagnostics.len(), 0);
+        assert_eq!(check("a && b & c || d").diagnostics.len(), 0);
     }
 }
