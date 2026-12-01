@@ -371,3 +371,14 @@ fn test_COMPLY_CLI_050_check_uses_config_when_present() {
 }
 
 include!("fragments/cli_comply_tests_tests_comply_cli.rs");
+
+/// `bashrs comply` is the old name: it must say the new one on stderr, never on stdout.
+#[test]
+fn test_COMPLY_CLI_ALIAS_001_old_name_prints_new_name() {
+    bashrs_cmd()
+        .args(["comply", "rules"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("bashrs script comply"))
+        .stdout(predicate::str::contains("bashrs script comply").not());
+}

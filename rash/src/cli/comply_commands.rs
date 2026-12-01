@@ -4,6 +4,10 @@ use std::path::Path;
 use tracing::info;
 
 pub(crate) fn handle_comply_command(command: ComplyCommands) -> Result<()> {
+    // #681: `bashrs script comply` is the new name; the old one stays as an alias (stdout unchanged).
+    eprintln!(
+        "note: use 'bashrs script comply'; 'bashrs comply' stays as an alias until 2027-01-31"
+    );
     match command {
         ComplyCommands::Init {
             scope,
