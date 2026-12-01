@@ -141,12 +141,12 @@ fn dockerfile_validate_size_step(
     let passed = estimate.total_estimated < platform_profile.max_size_bytes();
     if passed {
         println!(
-            "   \u{2713} Size OK: {:.2}GB (limit: {:.0}GB)\n",
+            "   \u{2713} Size OK: {:.2}GB (limit: {:.2}GB)\n",
             size_gb, limit_gb
         );
     } else {
         println!(
-            "   \u{2717} Size exceeds limit: {:.2}GB > {:.0}GB\n",
+            "   \u{2717} Size exceeds limit: {:.2}GB > {:.2}GB\n",
             size_gb, limit_gb
         );
     }

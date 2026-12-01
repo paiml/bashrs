@@ -173,7 +173,7 @@ fn docker_profile_coursera_validation(
     let size_icon = if size_ok { "\u{2713}" } else { "\u{2717}" };
 
     println!(
-        "  {} Image size: {:.2}GB (limit: {:.0}GB)",
+        "  {} Image size: {:.2}GB (limit: {:.2}GB)",
         size_icon, estimated_gb, max_size_gb
     );
 
@@ -428,19 +428,19 @@ fn size_check_limit_check(
     println!("Size Limit Check:");
     if estimate.total_estimated > effective_limit {
         println!(
-            "  \u{2717} EXCEEDS LIMIT: {:.2}GB > {:.0}GB",
+            "  \u{2717} EXCEEDS LIMIT: {:.2}GB > {:.2}GB",
             estimated_gb, limit_gb
         );
         if strict {
             return Err(Error::Validation(format!(
-                "Image size ({:.2}GB) exceeds limit ({:.0}GB)",
+                "Image size ({:.2}GB) exceeds limit ({:.2}GB)",
                 estimated_gb, limit_gb
             )));
         }
     } else {
         let percentage = (estimate.total_estimated as f64 / effective_limit as f64) * 100.0;
         println!(
-            "  \u{2713} Within limit: {:.2}GB / {:.0}GB ({:.0}%)",
+            "  \u{2713} Within limit: {:.2}GB / {:.2}GB ({:.0}%)",
             estimated_gb, limit_gb, percentage
         );
     }
