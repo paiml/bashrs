@@ -1452,3 +1452,4 @@ golden-clean: ## Remove all golden traces
 # GATE-TRUTH-001 A: planted-fixture test of the gate aggregator (scripts/gate-truth.sh).
 gate-truth-test:
 	bash scripts/gate-truth-test.sh
+	bash scripts/gate-verdict-test.sh

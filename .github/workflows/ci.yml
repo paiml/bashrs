@@ -79,26 +79,50 @@ jobs:
     needs: [ci, gate-truth]
     if: always()
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check required jobs
+      - name: Collect the failing lane log and the PR file list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_RESULT: ${{ needs.ci.result }}
+        run: |
+          : > "$RUNNER_TEMP/gt.log"
+          : > "$RUNNER_TEMP/gt-diff.txt"
+          if [ "$CI_RESULT" = failure ]; then
+            gh run view "$RUN_ID" --log-failed > "$RUNNER_TEMP/gt.log" 2>/dev/null || : > "$RUNNER_TEMP/gt.log"
+          fi
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr diff "$PR_NUMBER" --name-only > "$RUNNER_TEMP/gt-diff.txt" 2>/dev/null || : > "$RUNNER_TEMP/gt-diff.txt"
+          fi
+
+      - name: Gate verdict (exactly one line)
         env:
           CI_RESULT: ${{ needs.ci.result }}
           GT_RESULT: ${{ needs.gate-truth.result }}
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
-          # A draft PR skips ci (RS-09); that is not a failure and cannot merge anyway.
-          if [ "$CI_RESULT" = skipped ] && [ "$IS_DRAFT" = true ]; then
-            echo "draft PR: ci skipped"; exit 0
-          fi
-          scripts/gate-truth.sh --lane "$CI_RESULT" --log /dev/null --diff /dev/null | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$GT_RESULT" != "success" ]; then echo "gate-truth failed: $GT_RESULT"; exit 1; fi
-          if [ "$CI_RESULT" != "success" ]; then
-            echo "ci failed: $CI_RESULT"
-            exit 1
-          fi
-          echo "All required jobs passed"
+          verdict="$(scripts/gate-verdict.sh --ci "$CI_RESULT" --gt "$GT_RESULT" --draft "$IS_DRAFT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt")"
+          rc=$?
+          printf '%s\n' "$verdict" > "$RUNNER_TEMP/gate-verdict.txt"
+          printf '%s\n' "$verdict" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$verdict"
+          exit "$rc"
+
+      - name: Keep the verdict for the one-time INFRA re-run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: gate-verdict
+          path: ${{ runner.temp }}/gate-verdict.txt
+          if-no-files-found: warn
 
   # GATE-TRUTH-001 A: planted-fixture test of the verdict aggregator (scripts/gate-truth.sh).
   gate-truth:

@@ -1,0 +1,39 @@
+# GATE-TRUTH-001 A: a CI run whose gate verdict is INFRA is re-run once. It runs after the
+# CI run completes (GitHub refuses to re-run a run that is still in progress), reads the
+# verdict artifact the gate job kept, and re-runs the failed jobs only on attempt 1.
+name: gate-rerun
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  rerun-infra-once:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 10
+    steps:
+      - name: Re-run the failed jobs once when the gate said INFRA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          dir="$RUNNER_TEMP/verdict"
+          mkdir -p "$dir"
+          if ! gh run download "$RUN_ID" -n gate-verdict -D "$dir" 2>/dev/null; then
+            echo "no gate verdict artifact: no re-run"; exit 0
+          fi
+          verdict="$(cat "$dir/gate-verdict.txt")"
+          case "$verdict" in
+            INFRA)
+              gh run rerun "$RUN_ID" --failed
+              echo "INFRA: failed jobs re-run once (attempt 2)" ;;
+            *)
+              echo "verdict $verdict: no re-run" ;;
+          esac
