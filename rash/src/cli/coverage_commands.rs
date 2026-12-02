@@ -26,18 +26,7 @@ pub(crate) fn coverage_command(
     let coverage = generate_coverage(&source)
         .map_err(|e| Error::Internal(format!("Failed to generate coverage: {}", e)))?;
 
-    // Check minimum coverage if specified
-    if let Some(min_percent) = min {
-        let line_coverage = coverage.line_coverage_percent();
-        if line_coverage < min_percent as f64 {
-            return Err(Error::Internal(format!(
-                "Coverage {:.1}% is below minimum {}%",
-                line_coverage, min_percent
-            )));
-        }
-    }
-
-    // Output results
+    // Output results first, so a --min failure still leaves the report (#784).
     match format {
         CoverageOutputFormat::Terminal => {
             print_terminal_coverage(&coverage, detailed, input);
@@ -50,6 +39,17 @@ pub(crate) fn coverage_command(
         }
         CoverageOutputFormat::Lcov => {
             print_lcov_coverage(&coverage, input);
+        }
+    }
+
+    // Check minimum coverage after the report is written (#784).
+    if let Some(min_percent) = min {
+        let line_coverage = coverage.line_coverage_percent();
+        if line_coverage < min_percent as f64 {
+            return Err(Error::Internal(format!(
+                "Coverage {:.1}% is below minimum {}%",
+                line_coverage, min_percent
+            )));
         }
     }
 
