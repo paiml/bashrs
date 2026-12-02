@@ -33,8 +33,8 @@ check draft-skip-passes "PASS" 0 skipped success true "$work/log-empty.txt"
 check gate-truth-red-infra "INFRA" 1 success failure false "$work/log-empty.txt"
 check cancelled-ci-infra "INFRA" 1 cancelled success false "$work/log-empty.txt"
 
-# The gate job's verdict step (ci.yml) runs scripts/gate-verdict-step.sh under errexit and
-# pipefail, the GitHub default. A red verdict exits 1 and must not stop the step before the
+# The gate job's verdict step (ci.yml) runs scripts/gate-verdict-step.sh under errexit
+# (bash -e {0} on Linux runners); the wrapper sets -eo pipefail itself. A red verdict exits 1 and must not stop the step before the
 # verdict is kept for the INFRA re-run artifact and the step summary.
 step="$here/gate-verdict-step.sh"
 run="$work/runner"; mkdir -p "$run"
