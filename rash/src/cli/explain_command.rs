@@ -80,7 +80,13 @@ fn detect_format(path: &Path) -> ClassifyFormat {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if name == "makefile" || name == "gnumakefile" || name.ends_with(".mk") {
+            // #807: GNU make variants (Makefile.wasm, Makefile.in) are makefiles too.
+            if name == "makefile"
+                || name == "gnumakefile"
+                || name.starts_with("makefile.")
+                || name.starts_with("gnumakefile.")
+                || name.ends_with(".mk")
+            {
                 ClassifyFormat::Makefile
             } else if name == "dockerfile"
                 || name.starts_with("dockerfile.")
@@ -376,12 +382,12 @@ fn explain_why(code: &str) -> String {
     match code {
         "SEC001" => "eval() executes arbitrary strings as code, enabling command injection attacks.",
         "SEC002" => "Unquoted variables expand unsafely — spaces and glob characters can alter command behavior.",
-        "SEC003" => "Executing code downloaded from the internet (curl|sh) bypasses all review and verification.",
+        "SEC003" => "Embedding {} in a find -exec sh -c string lets a filename inject shell commands.",
         "SEC004" => "Hardcoded credentials in scripts can be extracted from version control history.",
         "SEC005" => "Temporary files with predictable names enable symlink attacks and race conditions.",
         "SEC006" => "World-writable permissions (chmod 777) allow any user to modify files.",
         "SEC007" => "Running as root without checks risks destructive operations affecting the entire system.",
-        "SEC008" => "Unsanitized input in SQL or command strings enables injection attacks.",
+        "SEC008" => "Piping curl or wget into sh executes unreviewed remote code and bypasses all verification.",
         "SEC010" => "Externally-influenced paths in file operations let an attacker escape the intended directory with '..' or an absolute path.",
         "SEC016" => "Passing unvalidated positional parameters to dangerous commands enables injection.",
         "SEC019" => "Unquoted variable in command position can execute arbitrary commands.",
@@ -392,7 +398,7 @@ fn explain_why(code: &str) -> String {
         "SEC024" => "Race conditions (TOCTOU, symlink attacks) enable privilege escalation.",
         "DET001" => "$RANDOM produces different values on each run, making output unpredictable.",
         "DET002" => "A timestamp that reaches a build artifact's name or contents makes the build unreproducible.",
-        "DET003" => "$$ (process ID) changes on each invocation, breaking reproducibility.",
+        "DET003" => "Unordered wildcard expansion (glob order) can differ between filesystems, breaking reproducibility.",
         "DET004" => "System state commands (df, free, ps, etc.) return different values each time.",
         "IDEM001" => "mkdir without -p fails if the directory already exists.",
         "IDEM002" => "rm without -f fails if the file doesn't exist.",
@@ -407,12 +413,12 @@ fn explain_fix(code: &str) -> String {
     match code {
         "SEC001" => "Replace eval with direct command execution or a safer alternative like a case statement.",
         "SEC002" => "Quote all variable expansions: use \"$var\" instead of $var.",
-        "SEC003" => "Download scripts to a file first, review them, then execute.",
+        "SEC003" => "Pass {} as a positional parameter: find . -exec sh -c 'cmd \"$1\"' _ {} \\;",
         "SEC004" => "Use environment variables or a secrets manager instead of hardcoded values.",
         "SEC005" => "Use mktemp to create temporary files with unpredictable names.",
         "SEC006" => "Use specific permissions (e.g., chmod 644 for files, 755 for executables).",
         "SEC007" => "Add a root check: [ \"$(id -u)\" -eq 0 ] || exit 1",
-        "SEC008" => "Use parameterized queries or properly escape/validate all inputs.",
+        "SEC008" => "Download with curl to a file, inspect it, then run it; never pipe curl or wget into sh.",
         "SEC010" => "Reject paths containing '..' or a leading '/' before use, or canonicalize with realpath and check the result stays under the intended root.",
         "SEC016" => "Validate positional parameters before passing to commands like eval, exec, or su.",
         "SEC019" => "Quote the variable or use a case statement to restrict allowed commands.",
@@ -425,7 +431,7 @@ fn explain_fix(code: &str) -> String {
         // GH-230: the old advice, `${BUILD_TIME:-$(date +%s)}`, was itself
         // flagged by DET002. Reading SOURCE_DATE_EPOCH clears the rule.
         "DET002" => "Derive build timestamps from SOURCE_DATE_EPOCH: BUILD_DATE=$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}\" +%Y%m%d). Timestamps that only reach logs (>>, tee -a, logger) are not flagged.",
-        "DET003" => "Use a fixed identifier instead of $$: ${RUN_ID:-default}",
+        "DET003" => "Sort the wildcard expansion, e.g. with sort, so the order is fixed.",
         "DET004" => "Pass system state as parameters instead of querying at runtime.",
         "IDEM001" => "Use mkdir -p to create directories idempotently.",
         "IDEM002" => "Use rm -f to remove files without failing if absent.",
@@ -483,3 +489,7 @@ fn print_explanation(report: &ExplainReport) {
 #[cfg(test)]
 #[path = "explain_command_tests_explain_safe.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+#[path = "explain_command_tests_sec003_sec008.rs"]
+mod tests_sec003_sec008;

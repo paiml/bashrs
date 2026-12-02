@@ -120,25 +120,37 @@ pub(crate) fn playbook_json(
     run: bool,
     dry_run: bool,
 ) {
-    println!("{{");
-    println!("  \"file\": \"{}\",", input.display());
-    println!("  \"version\": \"{}\",", version);
-    println!("  \"machine_id\": \"{}\",", machine_id);
-    println!("  \"initial_state\": \"{}\",", initial_state);
-    println!(
-        "  \"mode\": \"{}\",",
-        if run { "execute" } else { "validate" }
-    );
-    println!("  \"dry_run\": {},", dry_run);
-    println!("  \"status\": \"success\"");
-    println!("}}");
+    // Built with serde_json so quotes, backslashes and control characters in the
+    // path, version, machine id or state are escaped (#791).
+    let doc = serde_json::json!({
+        "file": input.display().to_string(),
+        "version": version,
+        "machine_id": machine_id,
+        "initial_state": initial_state,
+        "mode": if run { "execute" } else { "validate" },
+        "dry_run": dry_run,
+        "status": "success",
+    });
+    match serde_json::to_string_pretty(&doc) {
+        Ok(json) => println!("{json}"),
+        Err(e) => eprintln!("playbook json: {e}"),
+    }
+}
+
+/// Escape a value for use inside a double-quoted XML attribute (#791).
+fn xml_attr_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 pub(crate) fn playbook_junit(machine_id: &str) {
     println!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     println!(
         "<testsuite name=\"{}\" tests=\"1\" failures=\"0\">",
-        machine_id
+        xml_attr_escape(machine_id)
     );
     println!("  <testcase name=\"playbook_validation\" time=\"0.001\"/>");
     println!("</testsuite>");
