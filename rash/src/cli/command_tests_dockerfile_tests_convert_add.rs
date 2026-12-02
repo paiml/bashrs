@@ -327,6 +327,24 @@ fn test_pin_base_image_version_alpine() {
 }
 
 #[test]
+fn test_pin_with_platform_flag() {
+    let result = pin_base_image_version("FROM --platform=linux/amd64 ubuntu");
+    assert_eq!(
+        result, "FROM --platform=linux/amd64 ubuntu:22.04",
+        "--platform flag must be kept and the image after it pinned"
+    );
+}
+
+#[test]
+fn test_pin_with_platform_flag_as_alias() {
+    let result = pin_base_image_version("FROM --platform=linux/arm64 alpine:latest AS build");
+    assert_eq!(
+        result, "FROM --platform=linux/arm64 alpine:3.19 AS build",
+        "flag plus AS alias must both survive the pin"
+    );
+}
+
+#[test]
 fn test_pin_base_image_version_node() {
     let line = "FROM node";
     let result = pin_base_image_version(line);
