@@ -89,11 +89,11 @@ pub(crate) fn simulate_human(
         println!("║  External commands: MOCKED                                  ║");
     }
     if verify {
-        println!("║  Verification: ENABLED (comparing two runs)                 ║");
+        println!("║  Verification: static scan only (script not executed)       ║");
     }
     println!("╠══════════════════════════════════════════════════════════════╣");
     if is_deterministic {
-        println!("║  ✓ DETERMINISTIC: Script produces identical output          ║");
+        println!("║  ✓ DETERMINISTIC: no patterns found (script not executed)   ║");
     } else {
         println!(
             "║  ✗ NON-DETERMINISTIC: {} pattern(s) found              ║",
@@ -102,29 +102,19 @@ pub(crate) fn simulate_human(
     }
     println!("╚══════════════════════════════════════════════════════════════╝");
     if trace {
-        simulate_print_trace(seed, verify, is_deterministic);
+        simulate_print_trace(seed, verify);
     }
 }
 
-pub(crate) fn simulate_print_trace(seed: u64, verify: bool, is_deterministic: bool) {
-    println!("\nExecution Trace (seed={}):", seed);
-    println!("  1. Initialize environment");
-    println!("  2. Set RANDOM seed to {}", seed);
-    println!("  3. Execute script");
-    println!(
-        "  4. Capture output hash: 0x{:08x}",
-        seed.wrapping_mul(0x5DEECE66D)
-    );
+/// Issue #792: `simulate` never runs the script. The trace lists only what the static scan
+/// did, so it makes no claim about an execution, an output hash or a comparison.
+pub(crate) fn simulate_print_trace(seed: u64, verify: bool) {
+    println!("\nStatic Scan Trace (seed={}):", seed);
+    println!("  1. Initialize scanner");
+    println!("  2. Seed recorded as {}", seed);
+    println!("  3. Scan script lines for non-deterministic patterns (script not executed)");
     if verify {
-        println!("  5. Re-execute with same seed");
-        println!(
-            "  6. Compare output hashes: {}",
-            if is_deterministic {
-                "MATCH"
-            } else {
-                "MISMATCH"
-            }
-        );
+        println!("  4. --verify: no second run is performed by simulate");
     }
 }
 
