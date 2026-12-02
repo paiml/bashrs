@@ -239,7 +239,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
         if !skip_user && !has_user && !is_scratch && Some(i) == cmd_pos {
             purified.push(String::new());
             purified.push("# Security: Run as non-root user".to_string());
-            purified.push("RUN groupadd -r appuser && useradd -r -g appuser appuser".to_string());
+            purified.push(user_creation_run(&lines).to_string());
             purified.push("USER appuser".to_string());
             purified.push(String::new());
         }
@@ -488,3 +488,18 @@ pub fn format_size_comparison(actual_bytes: u64, limit_bytes: u64) -> String {
 #[cfg(test)]
 #[path = "logic_dockerfile_tests_convert_add.rs"]
 mod tests_extracted;
+
+/// The RUN line that creates the non-root user. Alpine images ship BusyBox
+/// `addgroup`/`adduser`, not `groupadd`/`useradd` (#747), so the final FROM's image decides.
+fn user_creation_run(lines: &[&str]) -> &'static str {
+    let final_image_is_alpine = lines
+        .iter()
+        .rev()
+        .find(|line| line.trim().starts_with("FROM "))
+        .is_some_and(|line| line.to_ascii_lowercase().contains("alpine"));
+    if final_image_is_alpine {
+        "RUN addgroup -S appuser && adduser -S -G appuser appuser"
+    } else {
+        "RUN groupadd -r appuser && useradd -r -g appuser appuser"
+    }
+}
