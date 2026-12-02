@@ -94,42 +94,60 @@ pub fn detect_duplicate_aliases(aliases: &[AliasDefinition]) -> Vec<ConfigIssue>
 
 /// Consolidate duplicate aliases, keeping only the last definition
 pub fn consolidate_aliases(source: &str) -> String {
-    let aliases = analyze_aliases(source);
-
-    if aliases.is_empty() {
+    if analyze_aliases(source).is_empty() {
         return source.to_string();
     }
 
-    // Build map of alias names to their last definition line
-    let mut last_definition: HashMap<String, usize> = HashMap::new();
-    for alias in &aliases {
-        last_definition.insert(alias.name.clone(), alias.line);
-    }
+    // Every name each line defines, not only the first one after `alias`.
+    let names_per_line: Vec<Vec<String>> = source.lines().map(alias_names_on_line).collect();
 
-    // Build set of lines to skip (duplicates)
-    let mut lines_to_skip = Vec::new();
-    for alias in &aliases {
-        if let Some(&last_line) = last_definition.get(&alias.name) {
-            if alias.line != last_line {
-                // This is not the last definition - skip it
-                lines_to_skip.push(alias.line);
-            }
+    // Last line that defines each name
+    let mut last_definition: HashMap<&str, usize> = HashMap::new();
+    for (idx, names) in names_per_line.iter().enumerate() {
+        for name in names {
+            last_definition.insert(name.as_str(), idx + 1);
         }
     }
 
-    // Reconstruct source, skipping duplicate lines
+    // A line is a duplicate only when every name it defines is redefined on a later line
+    // (bashrs#775: dropping the whole line lost the names that were never redefined).
     let mut result = Vec::new();
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
+    for (idx, line) in source.lines().enumerate() {
+        let line_num = idx + 1;
+        let names = &names_per_line[idx];
+        let all_redefined = !names.is_empty()
+            && names.iter().all(|name| {
+                last_definition
+                    .get(name.as_str())
+                    .is_some_and(|&l| l > line_num)
+            });
 
-        if lines_to_skip.contains(&line_num) {
-            continue; // Skip this duplicate
+        if all_redefined {
+            continue;
         }
 
         result.push(line.to_string());
     }
 
     result.join("\n")
+}
+
+/// Names defined by one `alias` line, in order. Each `name=value` pair after the word
+/// `alias` counts, including pairs after the first; quoted values may contain spaces.
+fn alias_names_on_line(line: &str) -> Vec<String> {
+    let Some(rest) = Regex::new(r"^\s*alias\s+(.*)$")
+        .ok()
+        .and_then(|re| re.captures(line))
+        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+    else {
+        return Vec::new();
+    };
+    let Ok(pair) = Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|\S+)"#) else {
+        return Vec::new();
+    };
+    pair.captures_iter(&rest)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -359,5 +377,32 @@ alias ll='ls -lAh'  # Final override"#;
         assert!(result.contains("alias ll='ls -lAh'"));
         assert!(result.contains("alias ..='cd ..'"));
         assert!(result.contains("alias grep='grep --color=auto'"));
+    }
+}
+
+#[cfg(test)]
+mod consolidate_keeps_second_alias_tests {
+    use super::*;
+
+    // bashrs#775: a line defining several aliases was dropped when only its first
+    // alias was redefined later, so the second alias was lost.
+    #[test]
+    fn test_config_003_keeps_second_alias_on_line() {
+        let out = consolidate_aliases("alias a='1' b='2'\nalias a='3'");
+        assert!(
+            out.contains("b='2'"),
+            "b must survive: line defines b, which is never redefined. got:\n{out}"
+        );
+        assert!(
+            out.contains("alias a='3'"),
+            "last definition of a must stay. got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn test_config_003_drops_line_when_every_alias_is_redefined() {
+        let out = consolidate_aliases("alias a='1' b='2'\nalias a='3' b='4'");
+        assert!(!out.contains("a='1'"), "got:\n{out}");
+        assert!(!out.contains("b='2'"), "got:\n{out}");
     }
 }
