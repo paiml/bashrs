@@ -100,19 +100,8 @@ pub fn generate_coverage(source: &str) -> Result<CoverageReport, String> {
 
     // Step 4: Run tests and track which functions are called
     match run_tests(source, &tests) {
-        Ok(_test_report) => {
-            // Mark functions as covered if they have tests
-            for test in &tests {
-                // Extract function name from test name (test_xxx tests xxx)
-                let tested_func = test.name.strip_prefix("test_").unwrap_or(&test.name);
-                if report.all_functions.iter().any(|f| tested_func.contains(f)) {
-                    for func in &report.all_functions {
-                        if tested_func.contains(func) {
-                            report.covered_functions.insert(func.clone());
-                        }
-                    }
-                }
-            }
+        Ok(test_report) => {
+            mark_passing_test_functions(&tests, &test_report, &mut report);
 
             // For now, assume all lines in covered functions are covered
             // This is a simplification - real coverage would trace actual execution
@@ -125,6 +114,35 @@ pub fn generate_coverage(source: &str) -> Result<CoverageReport, String> {
     }
 
     Ok(report)
+}
+
+/// Mark functions covered by tests that passed (paiml/bashrs#786).
+/// A failing test covers nothing.
+fn mark_passing_test_functions(
+    tests: &[crate::bash_quality::testing::BashTest],
+    test_report: &crate::bash_quality::testing::TestReport,
+    report: &mut CoverageReport,
+) {
+    use crate::bash_quality::testing::TestResult;
+
+    let passed: HashSet<&str> = test_report
+        .results
+        .iter()
+        .filter(|(_, r)| matches!(r, TestResult::Pass))
+        .map(|(name, _)| name.as_str())
+        .collect();
+
+    for test in tests.iter().filter(|t| passed.contains(t.name.as_str())) {
+        // Extract function name from test name (test_xxx tests xxx)
+        let tested_func = test.name.strip_prefix("test_").unwrap_or(&test.name);
+        if report.all_functions.iter().any(|f| tested_func.contains(f)) {
+            for func in &report.all_functions {
+                if tested_func.contains(func) {
+                    report.covered_functions.insert(func.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Analyze script to find all executable lines and functions
@@ -148,23 +166,9 @@ fn analyze_script(source: &str, report: &mut CoverageReport) {
         }
 
         // Detect function definitions
-        if trimmed.contains("() {") || trimmed.starts_with("function ") {
+        if is_function_start(trimmed) {
             in_function = true;
-            // Extract function name
-            let func_name = if let Some(idx) = trimmed.find("() {") {
-                trimmed[..idx].trim().to_string()
-            } else if trimmed.starts_with("function ") {
-                #[allow(clippy::expect_used)] // Safe: checked by starts_with() above
-                trimmed
-                    .strip_prefix("function ")
-                    .expect("checked by starts_with")
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                "unknown".to_string()
-            };
+            let func_name = extract_function_name(trimmed);
 
             // Don't track test functions as regular functions
             if !func_name.starts_with("test_") {
