@@ -45,6 +45,15 @@ fn test_truncate_path() {
 }
 
 #[test]
+fn truncate_multibyte_path() {
+    // #752: 20 x 'é' is 40 bytes; the byte cut at 40 - 27 = 13 falls inside a character
+    let path = "é".repeat(20);
+    let out = truncate_path(&path, 30);
+    assert!(out.starts_with("..."), "got {out:?}");
+    assert!(out.ends_with('é'), "got {out:?}");
+}
+
+#[test]
 fn test_memory_statistics_calculate() {
     let memory_kb = vec![1024.0, 2048.0, 1536.0, 2048.0, 1024.0];
     let stats = MemoryStatistics::calculate(&memory_kb);
