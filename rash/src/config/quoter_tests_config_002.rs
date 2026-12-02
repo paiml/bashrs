@@ -252,3 +252,15 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_test_bracket_is_not_assignment() {
+    // ARRANGE: a test command containing '=' is not an assignment (#768)
+    let source = "[ $a = b ] && echo yes";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT: quoted as a command, the test stays valid shell
+    assert_eq!(result, r#"[ "${a}" = b ] && echo yes"#);
+}

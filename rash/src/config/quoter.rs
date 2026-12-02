@@ -40,32 +40,35 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Find all variable references in the line
-        for cap in var_pattern.captures_iter(line) {
-            let var_match = cap.get(0).unwrap();
-            let var_name = var_match.as_str();
-            let start = var_match.start();
-
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
-                continue;
-            }
-
-            variables.push(UnquotedVariable {
-                line: line_num,
-                column: start,
-                variable: var_name.to_string(),
-                context: line.to_string(),
-            });
-        }
+        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
     }
 
     variables
+}
+
+/// Records the unquoted expansions on one line (split out to keep complexity under the gate)
+fn unquoted_in_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for cap in var_pattern.captures_iter(line) {
+        let var_match = cap.get(0).unwrap();
+        let start = var_match.start();
+
+        // Check if already quoted, or in a context where quoting is not needed
+        if is_already_quoted(line, start) || is_special_context(line, start) {
+            continue;
+        }
+
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: start,
+            variable: var_match.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
 }
 
 /// Check if a variable at position is already quoted
@@ -159,11 +162,7 @@ pub fn quote_variables(source: &str) -> String {
 
         if let Some(_vars_on_line) = lines_to_fix.get(&line_num) {
             // Check if this is an export/assignment line
-            if line.contains('=')
-                && (line.trim().starts_with("export ")
-                    || line.trim().starts_with("local ")
-                    || !line.trim().starts_with("if "))
-            {
+            if is_assignment_line(line) {
                 // For assignment lines, quote the entire RHS value
                 let fixed_line = quote_assignment_line(line);
                 result.push(fixed_line);
@@ -178,6 +177,24 @@ pub fn quote_variables(source: &str) -> String {
     }
 
     result.join("\n")
+}
+
+/// True when the line starts with `NAME=`, `export NAME=` or `local NAME=` (#768).
+/// A test such as `[ $a = b ]` contains `=` but is a command, not an assignment.
+fn is_assignment_line(line: &str) -> bool {
+    let t = line.trim();
+    let t = t
+        .strip_prefix("export ")
+        .or_else(|| t.strip_prefix("local "))
+        .unwrap_or(t)
+        .trim_start();
+    let Some(eq) = t.find('=') else {
+        return false;
+    };
+    let name = &t[..eq];
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Quote the RHS of an assignment line
