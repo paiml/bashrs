@@ -179,6 +179,13 @@ fn fallback_is_exempt(masked_tail: &str, original_tail: &str) -> bool {
     if fallback_is_pipeline(masked) {
         return false;
     }
+    // `! cmd` negates the fallback: ShellCheck does not report it (#714).
+    if masked
+        .strip_prefix('!')
+        .is_some_and(|r| r.starts_with(char::is_whitespace))
+    {
+        return true;
+    }
     match fallback_command(masked, original) {
         None => true,
         Some(cmd) => matches!(cmd.as_str(), "echo" | "exit" | "return" | "printf"),
@@ -869,6 +876,12 @@ my_func() {
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_negated_fallback_ok() {
+        assert_eq!(check("a && b || ! c").diagnostics.len(), 0);
+        assert_eq!(check("a && b || c").diagnostics.len(), 1);
     }
 
     #[test]
