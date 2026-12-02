@@ -481,13 +481,19 @@ fn continuation(line: &str) -> (&str, bool) {
     if t.trim_start().starts_with('#') {
         return (t, false);
     }
-    if t.ends_with("&&") || t.ends_with("||") {
+    // Judge the operator on the code: a trailing comment is masked (same byte
+    // length), so `&&` inside `# note &&` does not join the next line.
+    let masked = mask_quoted(t);
+    let code = masked.trim_end();
+    if code.ends_with("&&") || code.ends_with("||") {
         return (t, true);
     }
-    match t.strip_suffix('\\') {
-        Some(rest) if !rest.ends_with('\\') => (rest, true),
-        _ => (t, false),
+    if let Some(rest) = code.strip_suffix('\\') {
+        if let (false, Some(raw)) = (rest.ends_with('\\'), t.strip_suffix('\\')) {
+            return (raw, true);
+        }
     }
+    (t, false)
 }
 
 /// Masks one line for the chain scan; `None` for a heredoc body, which is data.
