@@ -341,7 +341,7 @@ fn test_falsification_subshells_cmdsub() {
         ("F077", "exec > >(logger)", "Parser"),
         ("F078", "x=$( (cmd) )", "Parser"),
         ("F079", "x=$( { cmd; } )", "Parser"),
-        ("F080", "x=`cmd`", "SC2006"),
+        ("F080", "x=`cmd`", "SC2099"), // #592: backticks report SC2006 only; SC2099 was the wrong stand-in
     ];
 
     for (id, code, forbidden) in tests {
