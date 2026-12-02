@@ -54,6 +54,18 @@ fn check_command(input: &Path) -> Result<()> {
 }
 
 fn init_command(path: &Path, name: Option<&str>) -> Result<()> {
+    // #796: refuse before any write when a project file already exists, so init never
+    // replaces a user's Cargo.toml, src/main.rs or .rash.toml.
+    for existing in ["Cargo.toml", "src/main.rs", ".rash.toml"] {
+        if path.join(existing).exists() {
+            return Err(Error::Validation(format!(
+                "{} already exists in {}; init will not overwrite it",
+                existing,
+                path.display()
+            )));
+        }
+    }
+
     // Create directory if it doesn't exist
     if !path.exists() {
         fs::create_dir_all(path).map_err(Error::Io)?;
