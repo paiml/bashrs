@@ -179,7 +179,6 @@ fn lint_shell_filtered(
     apply_rule!("SC2024", sc2024::check);
     apply_rule!("SC2025", sc2025::check);
     apply_rule!("SC2026", sc2026::check);
-    apply_rule!("SC2027", sc2027::check);
     apply_rule!("SC2028", sc2028::check); // Universal - echo may not expand \\n (use printf)
     apply_rule!("SC2029", sc2029::check);
     apply_rule!("SC2030", sc2030::check);
@@ -248,10 +247,10 @@ fn lint_shell_filtered(
     apply_rule!("SC2052", sc2052::check); // NotSh - [[ ]] for glob patterns
     apply_rule!("SC2053", sc2053::check); // Universal - quote RHS in [ ]
     apply_rule!("SC2054", sc2054::check); // Universal - comma in [[ ]]
-    apply_rule!("SC2055", sc2055::check); // Universal - deprecated -a
     apply_rule!("SC2056", sc2056::check); // Universal - deprecated -o
     apply_rule!("SC2057", sc2057::check); // Universal - unknown binary operator
     apply_rule!("SC2058", sc2058::check); // Universal - unknown unary operator
+    apply_rule!("SC2166", sc2166::check); // Universal - [ p -a q ] (#701)
 
     // Batch 3: Command safety and security (Universal - CRITICAL)
     apply_rule!("SC2059", sc2059::check); // Universal - CRITICAL printf format injection
