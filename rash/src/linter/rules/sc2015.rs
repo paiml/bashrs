@@ -405,12 +405,30 @@ fn push_mask(out: &mut String, c: char) {
     }
 }
 
-fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
+/// One physical line of a chain: (offset where its text starts in the joined chain, line number,
+/// byte offset of that text in the physical line). A chain is joined with one space per line.
+type Seg = (usize, usize, usize);
+
+/// Physical (line, 1-based column) of a byte offset in a joined chain. A match is reported on the
+/// physical line where it starts, not on the chain's first line.
+fn locate(segs: &[Seg], offset: usize) -> (usize, usize) {
+    let (joined_start, line_num, phys) = segs
+        .iter()
+        .rev()
+        .find(|s| s.0 <= offset)
+        .copied()
+        .unwrap_or(segs[0]);
+    (line_num, phys + (offset - joined_start) + 1)
+}
+
+fn diagnostic_for(segs: &[Seg], start: usize, end: usize) -> Diagnostic {
+    let (start_line, start_col) = locate(segs, start);
+    let (end_line, end_col) = locate(segs, end);
     Diagnostic::new(
         "SC2015",
         Severity::Info,
         "Note that 'A && B || C' is not if-then-else. C may run when A is true. Use 'if A; then B; else C; fi' for proper conditional logic".to_string(),
-        Span::new(line_num, start + 1, line_num, end + 1),
+        Span::new(start_line, start_col, end_line, end_col),
     )
 }
 
@@ -438,23 +456,36 @@ pub fn check(source: &str) -> LintResult {
         let masked_text = masked.get(..text.len()).unwrap_or(masked.as_str());
         match open.take() {
             None if !continues => {
-                check_line(line_num, line, &mask_test_and_arith(&masked), &mut result);
+                check_line(
+                    &[(0, line_num, 0)],
+                    line,
+                    &mask_test_and_arith(&masked),
+                    &mut result,
+                );
             }
-            None => open = Some((line_num, text.to_string(), masked_text.to_string())),
+            None => {
+                open = Some((
+                    vec![(0, line_num, 0)],
+                    text.to_string(),
+                    masked_text.to_string(),
+                ))
+            }
             // Bash reads on across a blank or comment line after `&&` or `||`: the chain stays open.
             Some(open_chain) if is_blank_or_comment(line) && ends_in_operator(&open_chain.2) => {
                 open = Some(open_chain);
             }
-            Some((start, mut joined, mut masked_joined)) => {
+            Some((mut segs, mut joined, mut masked_joined)) => {
+                let lead = text.len() - text.trim_start().len();
+                segs.push((joined.len() + 1, line_num, lead));
                 joined.push(' ');
                 joined.push_str(text.trim_start());
                 masked_joined.push(' ');
                 masked_joined.push_str(masked_text.trim_start());
                 if continues {
-                    open = Some((start, joined, masked_joined));
+                    open = Some((segs, joined, masked_joined));
                 } else {
                     check_line(
-                        start,
+                        &segs,
                         &joined,
                         &mask_test_and_arith(&masked_joined),
                         &mut result,
@@ -469,12 +500,12 @@ pub fn check(source: &str) -> LintResult {
 }
 
 /// A chain still open at the end of a physical line: first line number, original text, masked text.
-type OpenChain = (usize, String, String);
+type OpenChain = (Vec<Seg>, String, String);
 
 /// Examines a chain that ends at a line which does not continue, or at a heredoc body.
 fn flush_chain(open: &mut Option<OpenChain>, result: &mut LintResult) {
-    if let Some((start, joined, masked_joined)) = open.take() {
-        check_line(start, &joined, &mask_test_and_arith(&masked_joined), result);
+    if let Some((segs, joined, masked_joined)) = open.take() {
+        check_line(&segs, &joined, &mask_test_and_arith(&masked_joined), result);
     }
 }
 
@@ -525,7 +556,7 @@ fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<S
 }
 
 /// Scans one masked line for `&& ... || ...` chains that are not exempt.
-fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+fn check_line(segs: &[Seg], line: &str, masked: &str, result: &mut LintResult) {
     let trimmed = line.trim_start();
     // Comments, and proper control flow (if/elif/while), are never chains.
     if trimmed.starts_with('#')
@@ -547,7 +578,7 @@ fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult
         if !ends_and_then_or(&masked[start..]) {
             pos = end;
         } else if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
-            result.add(diagnostic_for(line_num, start, end));
+            result.add(diagnostic_for(segs, start, end));
             pos = end;
         } else {
             // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
@@ -1086,5 +1117,15 @@ my_func() {
         };
         assert_eq!(first("a &&\n\n  b || c"), (1, Some(1)));
         assert_eq!(first("a &&\n# note\nb || c"), (1, Some(1)));
+    }
+
+    #[test]
+    fn test_sc2015_joined_chain_reports_physical_position() {
+        // The match sits on physical line 2, so its position equals the standalone line's position.
+        let standalone = check("b; c && d || e").diagnostics[0].span.start_col;
+        let r = check("a &&\nb; c && d || e");
+        assert_eq!(r.diagnostics.len(), 1);
+        let span = &r.diagnostics[0].span;
+        assert_eq!((span.start_line, span.start_col), (2, standalone));
     }
 }
