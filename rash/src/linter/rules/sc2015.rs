@@ -231,8 +231,16 @@ fn ends_and_then_or(s: &str) -> bool {
 /// Copy of `line` with quoted text, backtick spans, `$( )` bodies and a trailing `#` comment
 /// masked by `_` (same byte length), so `;`, `|` and `&` inside them cannot split or join a chain.
 fn mask_quoted(line: &str) -> String {
+    mask_line(&mut Mask::default(), line)
+}
+
+/// Masks one physical line with a masker that may already be inside a quote from an
+/// earlier line (#711). A comment and an escape end at the newline; quotes do not.
+fn mask_line(mask: &mut Mask, line: &str) -> String {
+    mask.comment = false;
+    mask.escaped = false;
+    mask.prev = '\0';
     let mut out = String::with_capacity(line.len());
-    let mut mask = Mask::default();
     for c in line.chars() {
         mask.step(&mut out, c);
     }
@@ -411,38 +419,49 @@ pub fn check(source: &str) -> LintResult {
     // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
     let bodies = crate::linter::quoting::heredoc_body_lines(source);
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-        if bodies.contains(&line_num) {
-            continue;
-        }
+    // Quote state carries from line to line, so a quoted multi-line string is data (#711).
+    // A file with an unterminated quote falls back to per-line masking (fail-safe).
+    let carry = crate::linter::quoting::unterminated_quote(source).is_none();
+    // A heredoc body is data, quoted or not, and its apostrophes must not open a quote (#710).
+    let mut mask = Mask::default();
 
-        let trimmed = line.trim_start();
-        if is_skipped_line(trimmed) {
-            continue;
+    for (idx, line) in source.lines().enumerate() {
+        let line_num = idx + 1;
+        let masked = masked_line(&mut mask, line, carry, bodies.contains(&line_num));
+        if let Some(masked) = masked {
+            check_line(line_num, line, &mask_test_and_arith(&masked), &mut result);
         }
-        // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        scan_chains(
-            line_num,
-            line,
-            &mask_test_and_arith(&mask_quoted(line)),
-            &mut result,
-        );
     }
 
     result
 }
 
-/// Comments, and proper control flow (if/elif/while), are never chains.
-fn is_skipped_line(trimmed: &str) -> bool {
-    trimmed.starts_with('#')
+/// Masks one line for the chain scan; `None` for a heredoc body, which is data.
+/// The masker is reset where a body starts, and per line when quotes do not carry.
+fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<String> {
+    if body || !carry {
+        *mask = Mask::default();
+    }
+    if body {
+        return None;
+    }
+    Some(mask_line(mask, line))
+}
+
+/// Scans one masked line for `&& ... || ...` chains that are not exempt.
+fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+    let trimmed = line.trim_start();
+    // Comments, and proper control flow (if/elif/while), are never chains.
+    if trimmed.starts_with('#')
         || trimmed.starts_with("if ")
         || trimmed.starts_with("elif ")
         || trimmed.starts_with("while ")
-}
+    {
+        return;
+    }
 
-/// Examines every chain on a masked line; one exempt chain must not hide another.
-fn scan_chains(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+    // Examine every chain on the line; one exempt chain must not hide another.
+    // Matching runs on the masked copy so quoted or commented text cannot split a chain.
     let mut pos = 0;
     while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
         let (start, end) = (pos + m.start(), pos + m.end());
@@ -893,6 +912,14 @@ my_func() {
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_multiline_string_ok() {
+        assert_eq!(check("msg='\na && b || c\n'").diagnostics.len(), 0);
+        let r = check("msg='x\ny'\na && b || c");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].span.start_line, 3);
     }
 
     #[test]
