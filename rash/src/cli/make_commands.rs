@@ -254,11 +254,14 @@ pub(crate) fn run_filtered_lint(source: &str, rules: Option<&str>) -> crate::lin
     let mut result = lint_makefile(source);
 
     // Filter by specific rules if requested - uses logic::parse_rule_filter
+    // #758: a filter with no codes (e.g. "" or ",") means no filter, so every finding is kept.
     if let Some(rule_filter) = rules {
         let allowed_rules = parse_rule_filter(rule_filter);
-        result
-            .diagnostics
-            .retain(|d| allowed_rules.iter().any(|rule| d.code.contains(rule)));
+        if !allowed_rules.is_empty() {
+            result
+                .diagnostics
+                .retain(|d| allowed_rules.iter().any(|rule| d.code.contains(rule)));
+        }
     }
 
     result
