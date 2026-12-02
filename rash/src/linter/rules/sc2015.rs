@@ -34,7 +34,7 @@ static TEST_OR_ARITH_SPAN: std::sync::LazyLock<Regex> =
 /// Masks `[[ ... ]]` and `(( ... ))` spans (same byte length) in an already masked line.
 fn mask_test_and_arith(masked: &str) -> String {
     TEST_OR_ARITH_SPAN
-        .replace_all(masked, |c: &regex::Captures| "_".repeat(c[0].len()))
+        .replace_all(masked, |c: &regex::Captures<'_>| "_".repeat(c[0].len()))
         .into_owned()
 }
 
