@@ -210,7 +210,11 @@ fn dockerfile_purify_command_impl(
     if options.fix {
         // In-place modification
         if !options.no_backup {
-            let backup_path = input.with_extension("bak");
+            // #744: append to the whole file name; with_extension("bak") would map
+            // Dockerfile.dev and Dockerfile.prod to the same Dockerfile.bak.
+            let mut backup_name = input.as_os_str().to_owned();
+            backup_name.push(".bak");
+            let backup_path = std::path::PathBuf::from(backup_name);
             fs::copy(input, &backup_path).map_err(Error::Io)?;
         }
         fs::write(input, &purified).map_err(Error::Io)?;
