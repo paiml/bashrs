@@ -40,32 +40,56 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Find all variable references in the line
-        for cap in var_pattern.captures_iter(line) {
-            let var_match = cap.get(0).unwrap();
-            let var_name = var_match.as_str();
-            let start = var_match.start();
-
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
-                continue;
-            }
-
-            variables.push(UnquotedVariable {
-                line: line_num,
-                column: start,
-                variable: var_name.to_string(),
-                context: line.to_string(),
-            });
-        }
+        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
     }
 
     variables
+}
+
+/// Records the unquoted expansions on one line (split out to keep complexity under the gate)
+fn unquoted_in_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for cap in var_pattern.captures_iter(line) {
+        let var_match = cap.get(0).unwrap();
+        let start = var_match.start();
+
+        // Already quoted, in a context where quoting is not needed, or literal text
+        if is_already_quoted(line, start)
+            || is_special_context(line, start)
+            || in_single_quotes_or_comment(line, start)
+        {
+            continue;
+        }
+
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: start,
+            variable: var_match.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
+}
+
+/// True when `pos` is inside single quotes or after an unquoted `#` comment start (#765).
+/// Text in single quotes is literal, and a trailing comment is not code.
+fn in_single_quotes_or_comment(line: &str, pos: usize) -> bool {
+    let mut single = false;
+    let mut double = false;
+    let mut prev: Option<char> = None;
+    for c in line[..pos].chars() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '#' if !single && !double && prev.map_or(true, char::is_whitespace) => return true,
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    single
 }
 
 /// Check if a variable at position is already quoted
@@ -225,8 +249,8 @@ fn quote_command_line(line: &str) -> String {
         let start = mat.start();
         let end = mat.end();
 
-        // Skip if already quoted
-        if is_already_quoted(line, start) {
+        // Skip if already quoted, or literal text (single quotes, comment)
+        if is_already_quoted(line, start) || in_single_quotes_or_comment(line, start) {
             continue;
         }
 

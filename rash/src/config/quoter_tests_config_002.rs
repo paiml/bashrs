@@ -252,3 +252,24 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_skips_single_quotes_and_comments() {
+    // ARRANGE: single-quoted text and a trailing comment are not expansions (#765)
+    let quoted = "echo '$x'";
+    let comment = "true # $X";
+
+    // ACT
+    let quoted_result = quote_variables(quoted);
+    let comment_vars = analyze_unquoted_variables(comment);
+
+    // ASSERT
+    assert_eq!(
+        quoted_result, quoted,
+        "single-quoted text must be byte-identical"
+    );
+    assert!(
+        comment_vars.is_empty(),
+        "trailing comment must not be reported: {comment_vars:?}"
+    );
+}
