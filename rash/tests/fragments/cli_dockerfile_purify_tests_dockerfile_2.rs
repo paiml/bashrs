@@ -126,7 +126,7 @@ fn test_dockerfile_011_dry_run_flag() {
         .arg("--dry-run")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Would add USER directive"));
+        .stdout(predicate::str::contains("+ USER appuser"));
 }
 
 #[test]
