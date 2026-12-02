@@ -92,6 +92,11 @@ fn fix_single_file(
     let fixable = count_fixable(&lint_result.diagnostics, assumptions);
     if fixable == 0 {
         if !dry_run {
+            // bashrs#780: `-o` must produce the output file even when there is
+            // nothing to fix; it then holds the unchanged source.
+            if let Some(out) = output {
+                std::fs::write(out, &source).map_err(Error::Io)?;
+            }
             println!("  {}: no fixable issues", input.display());
         }
         return Ok(0);
