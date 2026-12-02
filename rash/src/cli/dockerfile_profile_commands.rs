@@ -304,7 +304,7 @@ pub(crate) fn dockerfile_size_check_command(
         _ => PlatformProfile::Standard,
     };
 
-    let custom_limit = parse_size_limit(max_size);
+    let custom_limit = parse_size_limit(max_size)?;
 
     match format {
         ReportFormat::Human => size_check_human_output(
@@ -332,25 +332,30 @@ pub(crate) fn dockerfile_size_check_command(
     }
 }
 
-fn parse_size_limit(max_size: Option<&str>) -> Option<u64> {
-    max_size.and_then(|s| {
-        let s = s.to_uppercase();
-        if s.ends_with("GB") {
-            s[..s.len() - 2]
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|n| (n * 1_000_000_000.0) as u64)
-        } else if s.ends_with("MB") {
-            s[..s.len() - 2]
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|n| (n * 1_000_000.0) as u64)
-        } else {
-            None
-        }
-    })
+/// Parses `--max-size`. No value means no custom limit. A value that is not a number
+/// followed by MB or GB is refused, so a mistyped limit is reported instead of dropped (#810).
+fn parse_size_limit(max_size: Option<&str>) -> Result<Option<u64>> {
+    let Some(raw) = max_size else {
+        return Ok(None);
+    };
+    let upper = raw.to_uppercase();
+    let (number, scale) = if let Some(n) = upper.strip_suffix("GB") {
+        (n, 1_000_000_000.0)
+    } else if let Some(n) = upper.strip_suffix("MB") {
+        (n, 1_000_000.0)
+    } else {
+        return Err(size_limit_error(raw));
+    };
+    match number.trim().parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Ok(Some((n * scale) as u64)),
+        _ => Err(size_limit_error(raw)),
+    }
+}
+
+fn size_limit_error(raw: &str) -> Error {
+    Error::Validation(format!(
+        "--max-size '{raw}' is not a size: use a number with MB or GB, e.g. 500MB or 2GB"
+    ))
 }
 
 struct SizeCheckOptions {
