@@ -108,22 +108,45 @@ pub fn add_package_manager_cleanup(line: &str) -> String {
         return line.to_string();
     }
 
+    match package_manager_cleanup_suffix(line) {
+        Some(suffix) => format!("{} && {}", line.trim_end(), suffix),
+        None => line.to_string(),
+    }
+}
+
+/// Apply DOCKER003 to one physical line of a RUN instruction (#745). `run_text` collects the
+/// lines of the instruction; a line ending in a backslash is passed through unchanged, and the
+/// cleanup is appended to the instruction's last line.
+fn cleanup_run_line(run_text: &mut String, line: String) -> String {
+    run_text.push_str(&line);
+    run_text.push(' ');
+    if line.trim_end().ends_with('\\') {
+        return line;
+    }
+    let out = match package_manager_cleanup_suffix(run_text) {
+        Some(suffix) => format!("{} && {}", line.trim_end(), suffix),
+        None => line,
+    };
+    run_text.clear();
+    out
+}
+
+/// Cleanup command a RUN text needs, or None when it installs nothing or already cleans (DOCKER003).
+/// The text may span a continued instruction (#745).
+fn package_manager_cleanup_suffix(text: &str) -> Option<&'static str> {
     // Check if cleanup already present
-    if line.contains("/var/lib/apt/lists") || line.contains("/var/cache/apk") {
-        return line.to_string();
+    if text.contains("/var/lib/apt/lists") || text.contains("/var/cache/apk") {
+        return None;
     }
-
     // Detect apt/apt-get commands
-    if line.contains("apt-get install") || line.contains("apt install") {
-        return format!("{} && rm -rf /var/lib/apt/lists/*", line.trim_end());
+    if text.contains("apt-get install") || text.contains("apt install") {
+        return Some("rm -rf /var/lib/apt/lists/*");
     }
-
     // Detect apk commands
-    if line.contains("apk add") {
-        return format!("{} && rm -rf /var/cache/apk/*", line.trim_end());
+    if text.contains("apk add") {
+        return Some("rm -rf /var/cache/apk/*");
     }
-
-    line.to_string()
+    None
 }
 
 /// Pin unpinned base images to stable versions (DOCKER002)
@@ -220,6 +243,8 @@ pub fn pin_base_image_version(line: &str) -> String {
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
+    // Text of the RUN instruction whose physical lines are being joined (#745)
+    let mut run_text = String::new();
 
     // Check if USER directive already exists
     let has_user = lines.iter().any(|line| line.trim().starts_with("USER "));
@@ -261,9 +286,10 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             processed_line = add_no_install_recommends(&processed_line);
         }
 
-        // DOCKER003: Add apt/apk cleanup
-        if line.trim().starts_with("RUN ") {
-            processed_line = add_package_manager_cleanup(&processed_line);
+        // DOCKER003 (#745): a RUN continued with a trailing backslash is one command. Decide on
+        // the whole instruction and append the cleanup after its last physical line only.
+        if line.trim().starts_with("RUN ") || !run_text.is_empty() {
+            processed_line = cleanup_run_line(&mut run_text, processed_line);
         }
 
         purified.push(processed_line);
