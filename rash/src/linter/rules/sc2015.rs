@@ -185,6 +185,30 @@ fn fallback_is_exempt(masked_tail: &str, original_tail: &str) -> bool {
     }
 }
 
+/// Whether the command list starting at `s` ends in `&& ... ||`: its last operator is `||`
+/// and the one before it is `&&`. That is the shape ShellCheck reports; `A && B || C || D`
+/// and `A && B || C && D` are not (#713). The list ends at `;` or a lone `&`; a lone `|` (pipeline) is part of it (#715).
+fn ends_and_then_or(s: &str) -> bool {
+    let mut ops: Vec<char> = Vec::new();
+    let mut rest = s;
+    loop {
+        if let Some(r) = rest.strip_prefix("&&") {
+            ops.push('&');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("||") {
+            ops.push('|');
+            rest = r;
+        } else {
+            match rest.chars().next() {
+                None | Some(';' | '&') => break,
+                Some(c) => rest = &rest[c.len_utf8()..],
+            }
+        }
+    }
+    let n = ops.len();
+    n >= 2 && ops[n - 1] == '|' && ops[n - 2] == '&'
+}
+
 /// Copy of `line` with quoted text, backtick spans, `$( )` bodies and a trailing `#` comment
 /// masked by `_` (same byte length), so `;`, `|` and `&` inside them cannot split or join a chain.
 fn mask_quoted(line: &str) -> String {
@@ -373,12 +397,13 @@ fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
+    let bodies = crate::linter::quoting::heredoc_body_lines(source);
 
     // Quote state carries from line to line, so a quoted multi-line string is data (#711).
     // A file with an unterminated quote falls back to per-line masking (fail-safe).
     let carry = crate::linter::quoting::unterminated_quote(source).is_none();
     // A heredoc body is data, quoted or not, and its apostrophes must not open a quote (#710).
-    let bodies = crate::linter::quoting::heredoc_body_lines(source);
     let mut mask = Mask::default();
 
     for (idx, line) in source.lines().enumerate() {
@@ -423,7 +448,10 @@ fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult
         let (start, end) = (pos + m.start(), pos + m.end());
         // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
         let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
-        if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
+        // Only a list whose last operator is `||`, right after an `&&`, is `A && B || C` (#713).
+        if !ends_and_then_or(&masked[start..]) {
+            pos = end;
+        } else if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
             result.add(diagnostic_for(line_num, start, end));
             pos = end;
         } else {
@@ -873,6 +901,25 @@ my_func() {
         let r = check("msg='x\ny'\na && b || c");
         assert_eq!(r.diagnostics.len(), 1);
         assert_eq!(r.diagnostics[0].span.start_line, 3);
+    }
+
+    #[test]
+    fn test_sc2015_longer_chain_parity() {
+        assert_eq!(check("a && b || c || d").diagnostics.len(), 0);
+        assert_eq!(check("a && b || c && d").diagnostics.len(), 0);
+        assert_eq!(check("a && b && c || d").diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_heredoc_body_ok() {
+        assert_eq!(check("cat <<X\na && b || c\nX").diagnostics.len(), 0);
+        assert_eq!(check("cat <<-X\n\ta && b || c\n\tX").diagnostics.len(), 0);
+        assert_eq!(
+            check("cat <<X\na && b || c\nX\nd && e || f")
+                .diagnostics
+                .len(),
+            1
+        );
     }
 
     #[test]

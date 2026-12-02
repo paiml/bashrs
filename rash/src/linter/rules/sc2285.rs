@@ -6,6 +6,12 @@ static ARITHMETIC_VAR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| 
     Regex::new(r"\(\(\s*\$\{?[a-zA-Z_][a-zA-Z0-9_]*\}?\s*[+\-*/]").unwrap()
 });
 
+/// A match that begins at `((` preceded by `$` is the `$((...))` expansion form,
+/// which these rules do not report (ShellCheck 0.8.0 does not report it either).
+fn is_command_form(line: &str, start: usize) -> bool {
+    start == 0 || line.as_bytes()[start - 1] != b'$'
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
     for (line_num, line) in source.lines().enumerate() {
@@ -14,7 +20,10 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        if ARITHMETIC_VAR.is_match(line) {
+        if ARITHMETIC_VAR
+            .find_iter(line)
+            .any(|m| is_command_form(line, m.start()))
+        {
             let diagnostic = Diagnostic::new(
                 "SC2285",
                 Severity::Info,

@@ -93,6 +93,19 @@ fn build_diagnostic(line_num: usize, cap: &regex::Captures<'_>) -> Diagnostic {
     .with_fix(Fix::new(format!("cd {} || exit", directory)))
 }
 
+/// `sudo cd` runs cd in a child process that changes no directory for this
+/// shell; ShellCheck reports it as SC2232, not SC2164 (#705).
+fn preceded_by_sudo(line: &str, at: usize) -> bool {
+    let before = line[..at].trim_end();
+    match before.strip_suffix("sudo") {
+        Some(rest) => rest
+            .chars()
+            .last()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_'),
+        None => false,
+    }
+}
+
 fn check_line(line_num: usize, line: &str, result: &mut LintResult) {
     if is_skipped_line(line) {
         return;
@@ -100,7 +113,7 @@ fn check_line(line_num: usize, line: &str, result: &mut LintResult) {
     let cond = condition_cd_offset(line);
     for cap in PATTERN.captures_iter(line) {
         let full = cap.get(0).unwrap();
-        if Some(full.start()) == cond {
+        if Some(full.start()) == cond || preceded_by_sudo(line, full.start()) {
             continue;
         }
         let end = full.end();
@@ -122,6 +135,16 @@ pub fn check(source: &str) -> LintResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sc2164_sudo_cd_not_flagged() {
+        assert_eq!(check("sudo cd /root").diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2164_plain_cd_still_flagged_after_sudo_line() {
+        assert_eq!(check("cd /root").diagnostics.len(), 1);
+    }
 
     #[test]
     fn test_sc2164_basic_detection() {
