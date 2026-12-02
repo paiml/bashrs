@@ -371,3 +371,23 @@ fn test_INSTALLER_006_generate_falsification_tests_content() {
     assert!(content.contains("falsify_dry_run_accuracy"));
     assert!(content.contains("falsify_rollback_completeness"));
 }
+
+// bashrs#762: `installer init` on an existing project must refuse before it writes anything.
+#[test]
+fn test_INSTALLER_762_init_keeps_existing_toml() {
+    let temp_dir = TempDir::new().unwrap();
+    let project_path = temp_dir.path().join("proj");
+    std::fs::create_dir_all(&project_path).unwrap();
+    std::fs::write(project_path.join("installer.toml"), "# mine\n").unwrap();
+
+    let result = init_project(&project_path, None);
+
+    assert!(
+        result.is_err(),
+        "init must refuse an existing installer.toml"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_path.join("installer.toml")).unwrap(),
+        "# mine\n"
+    );
+}
