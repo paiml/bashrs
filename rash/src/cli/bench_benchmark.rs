@@ -62,6 +62,15 @@ fn execute_and_time_with_memory(script: &Path) -> Result<(f64, f64)> {
         .output()
         .map_err(Error::Io)?;
 
+    // #883: a failing script is not a timed result (same as #751 in execute_and_time).
+    if !output.status.success() {
+        let code = output.status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
+        return Err(Error::Validation(format!(
+            "{} failed under memory measurement: exit status: {code}",
+            script.display()
+        )));
+    }
+
     let elapsed = start.elapsed();
     let time_ms = elapsed.as_secs_f64() * 1000.0;
 
@@ -362,3 +371,22 @@ fn display_comparison_results(results: &[BenchmarkResult]) -> Result<()> {
 
 
 include!("bench_truncate.rs");
+
+#[cfg(test)]
+mod memory_exit_status_tests {
+    use super::*;
+
+    /// #883: a script that exits non-zero under the memory variant is an error naming its
+    /// exit status, not a timed success (same defect as #751).
+    #[test]
+    fn failing_script_under_memory_measurement_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fails.sh");
+        std::fs::write(&script, "exit 3\n").expect("write script");
+
+        let err = execute_and_time_with_memory(&script)
+            .expect_err("a non-zero exit must not be reported as a result");
+        let msg = err.to_string();
+        assert!(msg.contains("exit status: 3"), "wrong error, got: {msg}");
+    }
+}
