@@ -154,7 +154,6 @@ export EDITOR=vim"#;
         .arg(&test_file)
         .arg("--output")
         .arg(&output_file)
-        .arg("--dry-run")
         .assert()
         .success();
 
@@ -239,7 +238,6 @@ fn test_config_004_idempotent_purification() {
         .arg(&test_file)
         .arg("--output")
         .arg(&output_file1)
-        .arg("--dry-run")
         .assert()
         .success();
 
@@ -250,7 +248,6 @@ fn test_config_004_idempotent_purification() {
         .arg(&output_file1)
         .arg("--output")
         .arg(&output_file2)
-        .arg("--dry-run")
         .assert()
         .success();
 

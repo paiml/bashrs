@@ -324,10 +324,12 @@ fn config_purify_command(
     // Purify
     let purified = purifier::purify_config(&source);
 
-    // Determine mode
-    if let Some(output_path) = output {
+    // Determine mode. #753: --dry-run is checked first so it never writes a file, even with -o.
+    if dry_run {
+        handle_dry_run(input, &source, &purified, &analysis);
+    } else if let Some(output_path) = output {
         handle_output_to_file(output_path, &purified)?;
-    } else if fix && !dry_run {
+    } else if fix {
         handle_inplace_fix(input, &purified, &analysis, no_backup)?;
     } else {
         handle_dry_run(input, &source, &purified, &analysis);
