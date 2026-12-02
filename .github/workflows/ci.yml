@@ -27,7 +27,9 @@ jobs:
     with:
       repo: ${{ github.event.repository.name }}
       # ORDER 146: PR jobs off the default clean-room runner (sovereign-ci runs_on default).
-      runs_on: '["self-hosted","tier2"]'
+      # Docker jobs (sovereign-ci initialises service containers) need a seat with docker:
+      # burst tier2 seats have no /var/run/docker.sock, so the label is required.
+      runs_on: '["self-hosted","tier2","docker"]'
       # Phase 3 pilot (medium workload) — build-performance.md §7 Phase 3.
       # Workspace with rash + runtime + wasm — moderate dep graph,
       # candidate for mid-range hit-rate signal between copia and aprender.
