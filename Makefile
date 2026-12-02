@@ -1448,3 +1448,7 @@ golden-clean: ## Remove all golden traces
 	@rm -rf rash/tests/golden_traces
 	@rm -rf /tmp/bashrs-golden-compare
 	@echo "✅ Golden traces removed"
+
+# ORDER 146: runner-label rule (PR jobs off clean-room, release jobs on it).
+runner-labels-test:
+	bash scripts/ci/runner-labels-test.sh

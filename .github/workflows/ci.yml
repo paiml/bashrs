@@ -95,6 +95,17 @@ jobs:
           fi
           echo "All required jobs passed"
 
+  # ORDER 146: PR-event jobs never run on clean-room; release jobs keep it (scripts/ci/runner-labels-test.sh).
+  runner-labels:
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: runner-label fixtures and real tree
+        run: make runner-labels-test
+
   # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
   # It lives in CI, not PR Gate, so it runs on every push to an open PR (synchronize)
   # and on every push to main; PR Gate fires on opened/reopened only (PR #491).
