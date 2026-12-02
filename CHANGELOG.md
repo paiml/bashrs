@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failing test no longer marks its function covered.** `generate_coverage` counted every function named by any test, including tests that failed. Only passing tests now mark a function covered (#786).
+
 - **The scheduled advisory lane runs again.** `cargo-deny-daily.yml` called a reusable workflow in a private repository, which a public repository cannot do: 18 of 18 scheduled runs (2026-11-06 to 2026-11-23) ended as a startup failure with zero jobs, so no advisory scan of `main` ran. It is replaced by `advisory-andon.yml`, a caller of the public `paiml/.github` advisory andon (one issue per advisory found on `main`), with `workflow_dispatch` so the lane can be measured on demand.
 
 ## [7.5.0] - 2026-11-24
