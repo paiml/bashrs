@@ -62,6 +62,16 @@ fn extract_path_addition(line: &str) -> Option<String> {
         return None;
     }
 
+    // Only the assigned name PATH counts; MANPATH= or CDPATH= must not match (#771)
+    let name = parts[0]
+        .trim()
+        .strip_prefix("export ")
+        .unwrap_or(parts[0])
+        .trim();
+    if name != "PATH" {
+        return None;
+    }
+
     let value = parts[1].trim();
 
     // Remove quotes
@@ -343,5 +353,34 @@ echo "Hello""#;
         // ASSERT
         assert_eq!(entries.len(), 0);
         assert_eq!(result, source);
+    }
+
+    #[test]
+    fn test_config_001_manpath_is_not_path() {
+        // ARRANGE: MANPATH is a different variable; its line must survive dedup (#771)
+        let source =
+            "export PATH=\"/usr/local/bin:$PATH\"\nexport MANPATH=\"/usr/local/bin:$MANPATH\"\n";
+
+        // ACT
+        let result = deduplicate_path_entries(source);
+
+        // ASSERT
+        assert!(
+            result.contains("export MANPATH="),
+            "MANPATH line was deleted as a PATH duplicate, got:\n{result}"
+        );
+    }
+
+    #[test]
+    fn test_config_001_extract_ignores_other_path_suffixed_names() {
+        // ARRANGE / ACT / ASSERT: only the assigned name PATH counts (#771)
+        assert_eq!(
+            extract_path_addition(r#"export MANPATH="/usr/local/bin:$MANPATH""#),
+            None
+        );
+        assert_eq!(
+            extract_path_addition(r#"export PATH="/usr/local/bin:$PATH""#),
+            Some("/usr/local/bin".to_string())
+        );
     }
 }
