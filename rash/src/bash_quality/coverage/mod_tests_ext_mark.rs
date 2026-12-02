@@ -448,3 +448,27 @@ test_greet() {
         let result = generate_coverage(source);
         assert!(result.is_ok());
     }
+
+#[test]
+fn test_coverage_ignores_failing_test_786() {
+    // A failing test covers nothing: deploy's test runs `false`, so deploy stays uncovered.
+    let source = "deploy() {\n  echo d\n}\ntest_deploy() {\n  false\n}\n";
+    let report = generate_coverage(source).expect("coverage runs");
+    assert!(
+        !report.covered_functions.contains("deploy"),
+        "a failing test must not mark deploy covered: {:?}",
+        report.covered_functions
+    );
+}
+
+#[test]
+fn test_coverage_passing_test_still_marks_function_786() {
+    // Control for the fix above: a passing test still marks its function covered.
+    let source = "deploy() {\n  echo d\n}\ntest_deploy() {\n  true\n}\n";
+    let report = generate_coverage(source).expect("coverage runs");
+    assert!(
+        report.covered_functions.contains("deploy"),
+        "a passing test must mark deploy covered: {:?}",
+        report.covered_functions
+    );
+}
