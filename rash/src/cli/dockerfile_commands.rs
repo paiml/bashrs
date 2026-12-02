@@ -14,8 +14,16 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
         DockerfileCommands::Build {
             input,
             output,
-            base_image: _,
+            base_image,
         } => {
+            // #808: --base-image is not implemented. Refuse it before reading or writing,
+            // so the flag is never silently dropped.
+            if base_image.is_some() {
+                return Err(Error::Validation(
+                    "--base-image is not supported by `dockerfile build` yet; remove it"
+                        .to_string(),
+                ));
+            }
             info!(
                 "Building Dockerfile from {} -> {}",
                 input.display(),
