@@ -1,0 +1,24 @@
+metadata:
+  version: 1.0.0
+  verification_level: L3
+  description: A function is marked covered only by a test that passed. A failing test
+    names a function and must not mark it covered (paiml/bashrs#786).
+  verification_command: cargo test -p bashrs --test coverage_failing_test_786
+  references:
+  - 'paiml/bashrs#786: coverage: a failing test still marks its function covered'
+equations:
+  covered_marking:
+    formula: covered(f) iff exists test t with t.name names f and result(t) = Pass
+    domain: 'script: String, tests: Vec<BashTest>'
+    codomain: set of function names in CoverageReport.covered_functions
+proof_obligations:
+- type: invariant
+  property: A function named only by a failing test is not in covered_functions
+  formal: result(t) = Fail and t names f and no passing test names f implies f not in covered_functions
+  applies_to: all
+invariants:
+- 'Any script whose only test for f fails: f is not covered'
+falsification_tests:
+- id: CV-786-001
+  description: deploy has one function and test_deploy fails; deploy must not be covered
+  test: rash/tests/coverage_failing_test_786.rs::coverage_ignores_failing_test
