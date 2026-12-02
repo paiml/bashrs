@@ -105,9 +105,9 @@ pub fn generate_coverage(source: &str) -> Result<CoverageReport, String> {
             for test in &tests {
                 // Extract function name from test name (test_xxx tests xxx)
                 let tested_func = test.name.strip_prefix("test_").unwrap_or(&test.name);
-                if report.all_functions.iter().any(|f| tested_func.contains(f)) {
+                if report.all_functions.iter().any(|f| tested_func == f) {
                     for func in &report.all_functions {
-                        if tested_func.contains(func) {
+                        if tested_func == func {
                             report.covered_functions.insert(func.clone());
                         }
                     }
@@ -148,23 +148,9 @@ fn analyze_script(source: &str, report: &mut CoverageReport) {
         }
 
         // Detect function definitions
-        if trimmed.contains("() {") || trimmed.starts_with("function ") {
+        if is_function_start(trimmed) {
             in_function = true;
-            // Extract function name
-            let func_name = if let Some(idx) = trimmed.find("() {") {
-                trimmed[..idx].trim().to_string()
-            } else if trimmed.starts_with("function ") {
-                #[allow(clippy::expect_used)] // Safe: checked by starts_with() above
-                trimmed
-                    .strip_prefix("function ")
-                    .expect("checked by starts_with")
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                "unknown".to_string()
-            };
+            let func_name = extract_function_name(trimmed);
 
             // Don't track test functions as regular functions
             if !func_name.starts_with("test_") {
