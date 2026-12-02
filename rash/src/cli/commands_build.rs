@@ -54,6 +54,16 @@ fn check_command(input: &Path) -> Result<()> {
 }
 
 fn init_command(path: &Path, name: Option<&str>) -> Result<()> {
+    // #796: never replace an existing project file. Checked before any write.
+    for existing in ["Cargo.toml", "src/main.rs", ".rash.toml"] {
+        if path.join(existing).exists() {
+            return Err(Error::Validation(format!(
+                "refusing to overwrite existing {}",
+                path.join(existing).display()
+            )));
+        }
+    }
+
     // Create directory if it doesn't exist
     if !path.exists() {
         fs::create_dir_all(path).map_err(Error::Io)?;
