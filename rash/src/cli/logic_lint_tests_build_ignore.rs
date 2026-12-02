@@ -241,6 +241,18 @@ fn test_parse_rule_filter_with_spaces() {
     assert_eq!(rules, vec!["SEC001", "DET002", "IDEM003"]);
 }
 
+// Issue #758: an empty entry matches every code (`str::contains("")` is true), so a trailing
+// or doubled comma turned the rule filter off.
+#[test]
+fn test_parse_rule_filter_trailing_comma() {
+    assert_eq!(parse_rule_filter("MAKE001,"), vec!["MAKE001"]);
+    assert_eq!(
+        parse_rule_filter("MAKE001,,DET002"),
+        vec!["MAKE001", "DET002"]
+    );
+    assert_eq!(parse_rule_filter(",MAKE001"), vec!["MAKE001"]);
+}
+
 #[test]
 fn test_parse_rule_filter_single() {
     let rules = parse_rule_filter("SEC001");
