@@ -228,6 +228,12 @@ fn verify_command(
 }
 
 fn generate_proof(source: &str, proof_path: &Path, config: &Config) -> Result<()> {
+    // With verification off (#809) no property was checked, so the proof claims none.
+    let properties = if matches!(config.verify, crate::models::VerificationLevel::None) {
+        "[]"
+    } else {
+        r#"["no-injection", "deterministic"]"#
+    };
     // For now, just create a simple proof file
     let proof = format!(
         r#"{{
@@ -236,12 +242,13 @@ fn generate_proof(source: &str, proof_path: &Path, config: &Config) -> Result<()
     "verification_level": "{:?}",
     "target": "{:?}",
     "timestamp": "{}",
-    "properties": ["no-injection", "deterministic"]
+    "properties": {}
 }}"#,
         blake3::hash(source.as_bytes()),
         config.verify,
         config.target,
-        crate::clock::utc_rfc3339()
+        crate::clock::utc_rfc3339(),
+        properties
     );
 
     fs::write(proof_path, proof).map_err(Error::Io)?;
