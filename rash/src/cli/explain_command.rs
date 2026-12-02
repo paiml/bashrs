@@ -376,12 +376,12 @@ fn explain_why(code: &str) -> String {
     match code {
         "SEC001" => "eval() executes arbitrary strings as code, enabling command injection attacks.",
         "SEC002" => "Unquoted variables expand unsafely — spaces and glob characters can alter command behavior.",
-        "SEC003" => "Executing code downloaded from the internet (curl|sh) bypasses all review and verification.",
+        "SEC003" => "Embedding {} in a find -exec sh -c string lets a filename inject shell commands.",
         "SEC004" => "wget or curl without TLS verification accepts forged certificates, so downloads can be intercepted.",
         "SEC005" => "Hardcoded secrets in scripts can be extracted from version control history.",
         "SEC006" => "Temporary file creation with predictable names enables symlink attacks and race conditions.",
         "SEC007" => "Running as root without checks risks destructive operations affecting the entire system.",
-        "SEC008" => "Unsanitized input in SQL or command strings enables injection attacks.",
+        "SEC008" => "Piping curl or wget into sh executes unreviewed remote code and bypasses all verification.",
         "SEC010" => "Externally-influenced paths in file operations let an attacker escape the intended directory with '..' or an absolute path.",
         "SEC016" => "Passing unvalidated positional parameters to dangerous commands enables injection.",
         "SEC019" => "Unquoted variable in command position can execute arbitrary commands.",
@@ -407,12 +407,12 @@ fn explain_fix(code: &str) -> String {
     match code {
         "SEC001" => "Replace eval with direct command execution or a safer alternative like a case statement.",
         "SEC002" => "Quote all variable expansions: use \"$var\" instead of $var.",
-        "SEC003" => "Download scripts to a file first, review them, then execute.",
+        "SEC003" => "Pass {} as a positional parameter: find . -exec sh -c 'cmd \"$1\"' _ {} \\;",
         "SEC004" => "Remove -k, --insecure or --no-check-certificate so TLS certificates are verified.",
         "SEC005" => "Use environment variables or a secrets manager instead of hardcoded values.",
         "SEC006" => "Use mktemp to create temporary files with unpredictable names.",
         "SEC007" => "Add a root check: [ \"$(id -u)\" -eq 0 ] || exit 1",
-        "SEC008" => "Use parameterized queries or properly escape/validate all inputs.",
+        "SEC008" => "Download with curl to a file, inspect it, then run it; never pipe curl or wget into sh.",
         "SEC010" => "Reject paths containing '..' or a leading '/' before use, or canonicalize with realpath and check the result stays under the intended root.",
         "SEC016" => "Validate positional parameters before passing to commands like eval, exec, or su.",
         "SEC019" => "Quote the variable or use a case statement to restrict allowed commands.",
@@ -519,3 +519,7 @@ mod sec004_to_sec006_text_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "explain_command_tests_sec003_sec008.rs"]
+mod tests_sec003_sec008;
