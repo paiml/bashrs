@@ -30,13 +30,8 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
 
-        // Skip comments
-        if line.trim().starts_with('#') {
-            continue;
-        }
-
-        // Check if line has variable expansions
-        if !line.contains('$') {
+        // Skip comments and lines without variable expansions
+        if line.trim().starts_with('#') || !line.contains('$') {
             continue;
         }
 
@@ -46,13 +41,8 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             let var_name = var_match.as_str();
             let start = var_match.start();
 
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
+            // Skip already-quoted expansions and special contexts where quoting is not needed
+            if is_already_quoted(line, start) || is_special_context(line, start) {
                 continue;
             }
 
@@ -90,11 +80,36 @@ fn is_already_quoted(line: &str, pos: usize) -> bool {
 }
 
 /// Check if variable is in a special context where quoting is not needed
+/// True when byte `pos` lies inside a `$(( ... ))` or `(( ... ))` span on `line` (#770).
+/// An unterminated span runs to the end of the line.
+fn in_arithmetic_span(line: &str, pos: usize) -> bool {
+    let mut search = 0;
+    while let Some(rel) = line[search..].find("((") {
+        let open = search + rel;
+        let start = if open > 0 && line.as_bytes()[open - 1] == b'$' {
+            open - 1
+        } else {
+            open
+        };
+        match line[open + 2..].find("))") {
+            Some(rel_close) => {
+                let end = open + 2 + rel_close + 2;
+                if pos >= start && pos < end {
+                    return true;
+                }
+                search = end;
+            }
+            None => return pos >= start,
+        }
+    }
+    false
+}
+
 fn is_special_context(line: &str, pos: usize) -> bool {
     let line_trimmed = line.trim();
 
-    // In arithmetic context: $(( )) or (( ))
-    if line_trimmed.contains("$((") || line_trimmed.contains("((") {
+    // In arithmetic context: inside a $(( )) or (( )) span only (#770), not anywhere on the line
+    if in_arithmetic_span(line, pos) {
         return true;
     }
 
