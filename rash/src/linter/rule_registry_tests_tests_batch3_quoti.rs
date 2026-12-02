@@ -2,7 +2,7 @@
 fn test_batch3_quoting_rules_universal() {
     // Quoting and glob safety rules (SC2053-SC2058, SC2060-SC2063, SC2065-SC2066)
     let quoting_rules = vec![
-        "SC2053", "SC2054", "SC2055", "SC2056", "SC2057", "SC2058", "SC2060", "SC2061", "SC2062",
+        "SC2053", "SC2054", "SC2056", "SC2057", "SC2058", "SC2060", "SC2061", "SC2062",
         "SC2063", "SC2065", "SC2066",
     ];
 
@@ -48,7 +48,7 @@ fn test_batch3_universal_count() {
         "SC2043", // Test operators (7, excluding SC2044 which is NotSh)
         "SC2045", "SC2046", "SC2047", "SC2048", "SC2049", "SC2050", "SC2051",
         // Quoting/glob (10, excluding SC2052 NotSh)
-        "SC2053", "SC2054", "SC2055", "SC2056", "SC2057", "SC2058", "SC2060", "SC2061", "SC2062",
+        "SC2053", "SC2054", "SC2056", "SC2057", "SC2058", "SC2060", "SC2061", "SC2062",
         "SC2063", // Security and trap (4)
         "SC2059", // format injection
         "SC2064", // trap timing
@@ -58,7 +58,7 @@ fn test_batch3_universal_count() {
 
     // Should be 26 unique rules
     let unique_count = universal_rules.len();
-    assert_eq!(unique_count, 26, "Batch 3 should have 26 Universal rules");
+    assert_eq!(unique_count, 25, "Batch 3 should have 25 Universal rules (SC2055 dropped, #701)");
 
     for rule in universal_rules {
         assert_eq!(

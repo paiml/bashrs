@@ -185,6 +185,30 @@ fn fallback_is_exempt(masked_tail: &str, original_tail: &str) -> bool {
     }
 }
 
+/// Whether the command list starting at `s` ends in `&& ... ||`: its last operator is `||`
+/// and the one before it is `&&`. That is the shape ShellCheck reports; `A && B || C || D`
+/// and `A && B || C && D` are not (#713). The list ends at `;` or a lone `&`; a lone `|` (pipeline) is part of it (#715).
+fn ends_and_then_or(s: &str) -> bool {
+    let mut ops: Vec<char> = Vec::new();
+    let mut rest = s;
+    loop {
+        if let Some(r) = rest.strip_prefix("&&") {
+            ops.push('&');
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("||") {
+            ops.push('|');
+            rest = r;
+        } else {
+            match rest.chars().next() {
+                None | Some(';' | '&') => break,
+                Some(c) => rest = &rest[c.len_utf8()..],
+            }
+        }
+    }
+    let n = ops.len();
+    n >= 2 && ops[n - 1] == '|' && ops[n - 2] == '&'
+}
+
 /// Copy of `line` with quoted text, backtick spans, `$( )` bodies and a trailing `#` comment
 /// masked by `_` (same byte length), so `;`, `|` and `&` inside them cannot split or join a chain.
 fn mask_quoted(line: &str) -> String {
@@ -404,38 +428,44 @@ fn logical_lines(source: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Whether a logical line is skipped: comments and proper control flow.
-fn is_skipped_chain(trimmed: &str) -> bool {
+pub fn check(source: &str) -> LintResult {
+    let mut result = LintResult::new();
+    // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
+    let bodies = crate::linter::quoting::heredoc_body_lines(source);
+
+    for (line_num, line) in logical_lines(source) {
+        if bodies.contains(&line_num) {
+            continue;
+        }
+        if is_skipped_line(line.trim_start()) {
+            continue;
+        }
+        // Matching runs on a masked copy so quoted or commented text cannot split a chain.
+        scan_chains(line_num, &line, &mask_quoted(&line), &mut result);
+    }
+
+    result
+}
+
+/// Comments, and proper control flow (if/elif/while), are never chains.
+fn is_skipped_line(trimmed: &str) -> bool {
     trimmed.starts_with('#')
         || trimmed.starts_with("if ")
         || trimmed.starts_with("elif ")
         || trimmed.starts_with("while ")
 }
 
-pub fn check(source: &str) -> LintResult {
-    let mut result = LintResult::new();
-
-    for (line_num, line) in logical_lines(source) {
-        if is_skipped_chain(line.trim_start()) {
-            continue;
-        }
-        check_chains(line_num, &line, &mut result);
-    }
-
-    result
-}
-
-fn check_chains(line_num: usize, line: &str, result: &mut LintResult) {
-    // Look for && followed by ||
-    // Examine every chain on the line; one exempt chain must not hide another.
-    // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-    let masked = mask_quoted(line);
+/// Examines every chain on a masked line; one exempt chain must not hide another.
+fn scan_chains(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
     let mut pos = 0;
     while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
         let (start, end) = (pos + m.start(), pos + m.end());
         // The fallback starts after the chain's last `||`; the match itself is a prefix of it.
         let fallback = start + masked[start..end].rfind("||").unwrap_or(0) + 2;
-        if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
+        // Only a list whose last operator is `||`, right after an `&&`, is `A && B || C` (#713).
+        if !ends_and_then_or(&masked[start..]) {
+            pos = end;
+        } else if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
             result.add(diagnostic_for(line_num, start, end));
             pos = end;
         } else {
@@ -891,6 +921,25 @@ my_func() {
         assert_eq!(first("a &&\n  b || c"), (1, Some(1)));
         assert_eq!(first("a && b \\\n  || c"), (1, Some(1)));
         assert_eq!(check("a && b ||\n  echo no").diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2015_longer_chain_parity() {
+        assert_eq!(check("a && b || c || d").diagnostics.len(), 0);
+        assert_eq!(check("a && b || c && d").diagnostics.len(), 0);
+        assert_eq!(check("a && b && c || d").diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2015_heredoc_body_ok() {
+        assert_eq!(check("cat <<X\na && b || c\nX").diagnostics.len(), 0);
+        assert_eq!(check("cat <<-X\n\ta && b || c\n\tX").diagnostics.len(), 0);
+        assert_eq!(
+            check("cat <<X\na && b || c\nX\nd && e || f")
+                .diagnostics
+                .len(),
+            1
+        );
     }
 
     #[test]

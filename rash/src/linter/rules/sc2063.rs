@@ -41,9 +41,10 @@ pub fn check(source: &str) -> LintResult {
         for cap in GREP_LITERAL_PATTERN.captures_iter(line) {
             let pattern = cap.get(1).unwrap().as_str();
 
-            // Simple heuristic: if it looks like a filename or path with dots
-            // Skip if dots are escaped (\.) - that's intentional regex
-            if pattern.contains('.') && !pattern.contains('*') && !pattern.contains(r"\.") {
+            // ShellCheck SC2063 fires when a quoted pattern starts with `*`
+            // (a glob written where a regex is expected). A dot is a regex
+            // metacharacter but not the defect this rule reports.
+            if pattern.starts_with('*') {
                 let full_match = cap.get(0).unwrap().as_str();
                 let pos = line.find(full_match).unwrap_or(0);
                 let start_col = pos + 1;
@@ -73,14 +74,14 @@ mod tests {
     fn test_sc2063_dot_in_pattern() {
         let code = r#"grep "file.txt" *"#;
         let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics.len(), 0);
     }
 
     #[test]
     fn test_sc2063_path_with_dot() {
         let code = r#"grep "/var/log/app.log" file"#;
         let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics.len(), 0);
     }
 
     #[test]
@@ -134,12 +135,19 @@ mod tests {
     fn test_sc2063_single_quotes() {
         let code = r#"grep 'config.json' file"#;
         let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics.len(), 0);
     }
 
     #[test]
     fn test_sc2063_with_flags() {
         let code = r#"grep -i "error.log" /var/log/*"#;
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2063_leading_star_flagged() {
+        let code = r#"grep "*foo" file"#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
     }
