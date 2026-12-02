@@ -27,9 +27,9 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
         return line.to_string();
     }
 
-    // Extract the source path (first argument after ADD)
+    // Extract the source path: the first argument after ADD that is not a --flag (#750)
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let source = match parts.get(1) {
+    let source = match parts.iter().skip(1).find(|p| !p.starts_with("--")) {
         Some(s) => *s,
         None => return line.to_string(), // Malformed ADD directive
     };

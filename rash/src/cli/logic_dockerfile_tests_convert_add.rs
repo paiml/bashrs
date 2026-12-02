@@ -484,3 +484,16 @@ fn test_format_size_comparison_exceeds() {
     assert!(result.contains("✗"));
     assert!(result.contains("EXCEEDS"));
 }
+
+// #750: a flag before a URL or tarball source must not turn the ADD into a COPY.
+#[test]
+fn add_with_chown_url_stays() {
+    let line = "ADD --chown=1000:1000 https://example.com/f /f";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
+
+#[test]
+fn add_with_chown_tarball_stays() {
+    let line = "ADD --chown=1000:1000 app.tar.gz /app/";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
