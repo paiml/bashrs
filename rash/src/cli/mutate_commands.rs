@@ -28,27 +28,17 @@ pub(crate) fn mutate_command(
     let content = fs::read_to_string(input)?;
     let (mutants_generated, mutant_locations) = mutate_find_mutations(&content, count);
 
-    let killed = (mutants_generated as f64 * 0.85) as usize;
-    let survived = mutants_generated - killed;
-    let kill_rate = if mutants_generated > 0 {
-        (killed as f64 / mutants_generated as f64) * 100.0
-    } else {
-        100.0
-    };
-
+    // #788: no mutant is run, so no kill count, rate or pass verdict is computed or printed.
     match format {
         MutateFormat::Human => mutate_human(
             input,
             config,
             mutants_generated,
-            killed,
-            survived,
-            kill_rate,
             show_survivors,
             &mutant_locations,
         ),
-        MutateFormat::Json => mutate_json(input, mutants_generated, killed, survived, kill_rate),
-        MutateFormat::Csv => mutate_csv(input, mutants_generated, killed, survived, kill_rate),
+        MutateFormat::Json => mutate_json(input, mutants_generated),
+        MutateFormat::Csv => mutate_csv(input, mutants_generated),
     }
 
     Ok(())
@@ -84,14 +74,12 @@ pub(crate) fn mutate_find_mutations(
     (generated, locations)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// #788: the human report lists the matched sites as candidates. Nothing is run, so none of
+/// the counts is measured and no pass or fail verdict is printed.
 pub(crate) fn mutate_human(
     input: &Path,
     config: Option<&Path>,
     mutants_generated: usize,
-    killed: usize,
-    survived: usize,
-    kill_rate: f64,
     show_survivors: bool,
     mutant_locations: &[(usize, String, String)],
 ) {
@@ -102,58 +90,43 @@ pub(crate) fn mutate_human(
     if let Some(cfg) = config {
         println!("║  Config: {:<52} ║", cfg.display());
     }
-    println!("║  Mutants Generated: {:<41} ║", mutants_generated);
-    println!("║  Mutants Killed: {:<44} ║", killed);
-    println!("║  Mutants Survived: {:<42} ║", survived);
-    println!("║  Kill Rate: {:<49.1}% ║", kill_rate);
+    println!("║  Mutation sites matched: {:<36} ║", mutants_generated);
+    println!("║  Mutants Killed: {:<44} ║", "not measured");
+    println!("║  Mutants Survived: {:<42} ║", "not measured");
+    println!("║  Kill Rate: {:<49} ║", "not measured");
     println!("╠══════════════════════════════════════════════════════════════╣");
-    if kill_rate >= 90.0 {
-        println!("║  ✓ PASS: Kill rate >= 90% (Popper threshold met)            ║");
-    } else {
-        println!("║  ✗ FAIL: Kill rate < 90% (tests need improvement)           ║");
-    }
+    println!("║  No mutant is run: no kill count, rate or verdict is reported ║");
     println!("╚══════════════════════════════════════════════════════════════╝");
 
-    if show_survivors && survived > 0 {
-        println!("\nSurviving Mutants:");
-        for (i, (line, desc, op)) in mutant_locations.iter().take(survived).enumerate() {
+    if show_survivors && mutants_generated > 0 {
+        println!("\nCandidate mutation sites (not run):");
+        for (i, (line, desc, op)) in mutant_locations.iter().enumerate() {
             println!("  {}. Line {}: {} ({})", i + 1, line, desc, op);
         }
     }
 }
 
-pub(crate) fn mutate_json(
-    input: &Path,
-    mutants_generated: usize,
-    killed: usize,
-    survived: usize,
-    kill_rate: f64,
-) {
-    println!("{{");
-    println!("  \"script\": \"{}\",", input.display());
-    println!("  \"mutants_generated\": {},", mutants_generated);
-    println!("  \"mutants_killed\": {},", killed);
-    println!("  \"mutants_survived\": {},", survived);
-    println!("  \"kill_rate\": {:.1},", kill_rate);
-    println!("  \"passed\": {}", kill_rate >= 90.0);
-    println!("}}");
+pub(crate) fn mutate_json(input: &Path, mutants_generated: usize) {
+    // #788: the measured fields are null because no mutant is run.
+    let value = serde_json::json!({
+        "script": input.display().to_string(),
+        "mutants_generated": mutants_generated,
+        "mutants_killed": null,
+        "mutants_survived": null,
+        "kill_rate": null,
+        "passed": null,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).expect("mutate JSON value always serializes")
+    );
 }
 
-pub(crate) fn mutate_csv(
-    input: &Path,
-    mutants_generated: usize,
-    killed: usize,
-    survived: usize,
-    kill_rate: f64,
-) {
+pub(crate) fn mutate_csv(input: &Path, mutants_generated: usize) {
     println!("script,mutants,killed,survived,kill_rate,passed");
     println!(
-        "{},{},{},{},{:.1},{}",
+        "{},{},not_measured,not_measured,not_measured,not_measured",
         input.display(),
-        mutants_generated,
-        killed,
-        survived,
-        kill_rate,
-        kill_rate >= 90.0
+        mutants_generated
     );
 }
