@@ -417,6 +417,14 @@ pub(crate) fn make_lint_command(
             apply_fixes_inplace(input, &result, format)?;
         }
     } else {
+        // Issue #763: with --fix -o and nothing fixable, FILE still gets the unchanged
+        // input, so the output path always exists. Written before the results are shown,
+        // because show_lint_results can exit the process.
+        if fix {
+            if let Some(output_path) = output {
+                fs::write(output_path, &source).map_err(Error::Io)?;
+            }
+        }
         // Just show lint results
         show_lint_results(&result, format, input)?;
     }
