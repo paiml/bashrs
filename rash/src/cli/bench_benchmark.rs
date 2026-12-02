@@ -38,12 +38,22 @@ fn benchmark_single_script(script: &Path, options: &BenchOptions) -> Result<Benc
 fn execute_and_time(script: &Path) -> Result<f64> {
     let start = Instant::now();
 
-    Command::new("bash")
+    let output = Command::new("bash")
         .arg(script)
         .output()
         .map_err(Error::Io)?;
 
     let elapsed = start.elapsed();
+    // #751: a script that fails is not a timed result; report it instead of timing it
+    if !output.status.success() {
+        return Err(Error::CommandFailed {
+            message: format!(
+                "benchmark failed: {} ({})",
+                script.display(),
+                output.status
+            ),
+        });
+    }
     Ok(elapsed.as_secs_f64() * 1000.0)
 }
 
