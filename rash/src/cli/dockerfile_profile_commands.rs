@@ -28,8 +28,9 @@ pub(crate) fn dockerfile_profile_command(
     info!("Profiling {} for runtime performance", input.display());
 
     if !is_docker_available() {
-        println!("\u{26a0}\u{fe0f}  Docker daemon not available");
-        println!("Runtime profiling requires Docker. Falling back to static analysis.\n");
+        // Notices go to stderr so stdout holds only the report (JSON/SARIF stay parseable).
+        eprintln!("\u{26a0}\u{fe0f}  Docker daemon not available");
+        eprintln!("Runtime profiling requires Docker. Falling back to static analysis.\n");
     }
 
     let source = fs::read_to_string(input).map_err(Error::Io)?;
