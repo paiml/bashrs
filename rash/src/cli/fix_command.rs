@@ -26,6 +26,14 @@ pub(crate) fn fix_command(
         return Err(Error::Validation("No input files specified".to_string()));
     }
 
+    // `-o` names one output file; with several inputs every input would be
+    // written to it and the last one would silently win (bashrs#779).
+    if output.is_some() && inputs.len() > 1 {
+        return Err(Error::Validation(
+            "-o/--output takes a single input file; got multiple inputs".to_string(),
+        ));
+    }
+
     // If --chat-model is provided, use ML-powered fix suggestions
     if let Some(model_dir) = chat_model {
         return fix_with_chat_model(inputs, model_dir);
