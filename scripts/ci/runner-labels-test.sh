@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ORDER 146 done test: PR-event jobs never run on clean-room; the named release
-# jobs always do. Planted fixtures must go red both ways, the real tree green.
+# ORDER 146 done test: PR-event jobs never run on clean-room, every PR call to the
+# reusable sovereign-ci.yml passes runs_on off clean-room, and the named release
+# jobs keep clean-room. Planted fixtures must go red both ways; the real tree green.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 checker="$here/runner-labels.sh"
@@ -19,6 +20,11 @@ jobs:
     runs-on: [self-hosted, tier2]
     steps:
       - run: echo ok
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      repo: fixture
+      runs_on: '["self-hosted","tier2"]'
 Y
   cat > "$1/release.yml" <<'Y'
 on:
@@ -61,6 +67,14 @@ check good-passes 0 "$work/good"
 fixture_good "$work/pr-on-clean"
 sed -i 's/runs-on: \[self-hosted, tier2\]/runs-on: [self-hosted, clean-room, X64]/' "$work/pr-on-clean/pr.yml"
 check pr-job-on-clean-room-fails 1 "$work/pr-on-clean"
+
+fixture_good "$work/caller-no-runs-on"
+sed -i '/runs_on:/d' "$work/caller-no-runs-on/pr.yml"
+check pr-sovereign-ci-without-runs-on-fails 1 "$work/caller-no-runs-on"
+
+fixture_good "$work/caller-on-clean"
+sed -i "s/runs_on: '\[\"self-hosted\",\"tier2\"\]'/runs_on: '[\"self-hosted\",\"clean-room\"]'/" "$work/caller-on-clean/pr.yml"
+check pr-sovereign-ci-on-clean-room-fails 1 "$work/caller-on-clean"
 
 fixture_good "$work/release-lost"
 sed -i '0,/runs-on: \[self-hosted, clean-room, X64\]/s//runs-on: [self-hosted, tier2]/' "$work/release-lost/release.yml"
