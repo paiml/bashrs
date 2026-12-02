@@ -13,8 +13,9 @@ fn test_CLI_MAKE_005_purify_report_json_format() {
         .arg(makefile)
         .assert()
         .success()
-        .stdout(predicate::str::contains("transformations_applied"))
-        .stdout(predicate::str::contains("{"));
+        // #764: the report goes to stderr; stdout carries the purified Makefile.
+        .stderr(predicate::str::contains("transformations_applied"))
+        .stderr(predicate::str::contains("{"));
 
     cleanup(makefile);
 }
@@ -32,7 +33,8 @@ fn test_CLI_MAKE_005_purify_report_no_changes() {
         .arg(makefile)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Transformations Applied: 0"));
+        // #764: the report goes to stderr; stdout carries the purified Makefile.
+        .stderr(predicate::str::contains("Transformations Applied: 0"));
 
     cleanup(makefile);
 }
@@ -154,7 +156,8 @@ clean:
         .arg(makefile)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Transformations Applied"));
+        // #764: the report goes to stderr; stdout carries the purified Makefile.
+        .stderr(predicate::str::contains("Transformations Applied"));
 
     cleanup(makefile);
 }
@@ -206,11 +209,12 @@ clean:
         .arg(input)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Transformations Applied"))
+        // #764: the report goes to stderr.
+        .stderr(predicate::str::contains("Transformations Applied"))
         .get_output()
         .clone();
 
-    let report = String::from_utf8(report_output.stdout).unwrap();
+    let report = String::from_utf8(report_output.stderr).unwrap();
     assert!(
         report.contains("wildcard"),
         "Report should mention wildcard transformations"
@@ -265,7 +269,7 @@ clean:
         .get_output()
         .clone();
 
-    let second_report = String::from_utf8(second_purify.stdout).unwrap();
+    let second_report = String::from_utf8(second_purify.stderr).unwrap();
     assert!(
         second_report.contains("Transformations Applied: 0"),
         "Should be idempotent"

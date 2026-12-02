@@ -140,7 +140,10 @@ pub(crate) fn make_purify_command(
     let purify_result = purify_makefile(&ast);
 
     if report {
-        print_purify_report(&purify_result, format);
+        // #764: when the purified Makefile goes to stdout, the report goes to stderr so
+        // `> out.mk` captures only Makefile text.
+        let makefile_on_stdout = output.is_none() && !fix;
+        print_purify_report(&purify_result, format, makefile_on_stdout);
     }
 
     let generator_options = MakefileGeneratorOptions {
@@ -213,6 +216,7 @@ fn make_purify_generate_tests(
 fn print_purify_report(
     result: &crate::make_parser::purify::PurificationResult,
     format: ReportFormat,
+    to_stderr: bool,
 ) {
     let output = match format {
         ReportFormat::Human => format_purify_report_human(
@@ -234,7 +238,11 @@ fn print_purify_report(
             &result.report,
         ),
     };
-    print!("{}", output);
+    if to_stderr {
+        eprint!("{}", output);
+    } else {
+        print!("{}", output);
+    }
 }
 
 /// Convert LintFormat to OutputFormat
