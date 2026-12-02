@@ -19,12 +19,11 @@ pub fn analyze_path_entries(source: &str) -> Vec<PathEntry> {
         // Match: export PATH="/some/path:${PATH}"
         // Match: PATH="/some/path:$PATH"
         if let Some(path) = extract_path_addition(line) {
-            let is_duplicate = seen.contains_key(&path);
-            if is_duplicate {
-                // Track which line had the original
-                let _original_line = seen.get(&path).copied();
-            } else {
-                seen.insert(path.clone(), line_num);
+            // A line is a duplicate only when every entry it adds was already added (#772).
+            let added: Vec<&str> = path.split(':').filter(|p| !p.is_empty()).collect();
+            let is_duplicate = !added.is_empty() && added.iter().all(|p| seen.contains_key(*p));
+            for p in added {
+                seen.entry(p.to_string()).or_insert(line_num);
             }
 
             entries.push(PathEntry {
@@ -67,13 +66,10 @@ fn extract_path_addition(line: &str) -> Option<String> {
     // Remove quotes
     let value = value.trim_matches('"').trim_matches('\'');
 
-    // Extract the path being added (before :$PATH or :${PATH})
-    if let Some(colon_pos) = value.find(':') {
-        let path = &value[..colon_pos];
-        Some(path.to_string())
-    } else {
-        None
-    }
+    // Extract every entry the line adds: everything before :$PATH or :${PATH}
+    let end = value.find(":$PATH").or_else(|| value.find(":${PATH}"));
+    end.or_else(|| value.find(':'))
+        .map(|colon_pos| value[..colon_pos].to_string())
 }
 
 /// Generate issues for duplicate PATH entries
@@ -251,6 +247,21 @@ export PATH="/usr/local/bin:$PATH"
         assert!(issues[0].message.contains("/usr/local/bin"));
         assert_eq!(issues[0].line, 4); // Third line (first duplicate)
         assert_eq!(issues[1].line, 6); // Fifth line (second duplicate)
+    }
+
+    #[test]
+    fn test_config_001_keeps_line_with_new_entry() {
+        // A line that adds a directory not yet in PATH must survive (paiml/bashrs#772).
+        let source = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:/opt/b:$PATH\"";
+        let out = deduplicate_path_entries(source);
+        assert!(
+            out.contains("/opt/b"),
+            "line adding /opt/b was removed, got:\n{out}"
+        );
+
+        // A true duplicate (every entry already added) is still removed.
+        let dup = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:$PATH\"";
+        assert_eq!(deduplicate_path_entries(dup).lines().count(), 1);
     }
 
     #[test]
