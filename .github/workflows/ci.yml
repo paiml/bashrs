@@ -76,24 +76,40 @@ jobs:
   # The reusable workflow produces "ci / gate" which doesn't satisfy the ruleset.
   gate:
     runs-on: [self-hosted, gate-light]
-    needs: [ci]
+    needs: [ci, gate-truth]
     if: always()
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Check required jobs
         env:
           CI_RESULT: ${{ needs.ci.result }}
+          GT_RESULT: ${{ needs.gate-truth.result }}
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           # A draft PR skips ci (RS-09); that is not a failure and cannot merge anyway.
           if [ "$CI_RESULT" = skipped ] && [ "$IS_DRAFT" = true ]; then
             echo "draft PR: ci skipped"; exit 0
           fi
+          scripts/gate-truth.sh --lane "$CI_RESULT" --log /dev/null --diff /dev/null | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GT_RESULT" != "success" ]; then echo "gate-truth failed: $GT_RESULT"; exit 1; fi
           if [ "$CI_RESULT" != "success" ]; then
             echo "ci failed: $CI_RESULT"
             exit 1
           fi
           echo "All required jobs passed"
+
+  # GATE-TRUTH-001 A: planted-fixture test of the verdict aggregator (scripts/gate-truth.sh).
+  gate-truth:
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: gate-truth fixture test
+        run: make gate-truth-test
 
   # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
   # It lives in CI, not PR Gate, so it runs on every push to an open PR (synchronize)

@@ -1448,3 +1448,7 @@ golden-clean: ## Remove all golden traces
 	@rm -rf rash/tests/golden_traces
 	@rm -rf /tmp/bashrs-golden-compare
 	@echo "✅ Golden traces removed"
+
+# GATE-TRUTH-001 A: planted-fixture test of the gate aggregator (scripts/gate-truth.sh).
+gate-truth-test:
+	bash scripts/gate-truth-test.sh
