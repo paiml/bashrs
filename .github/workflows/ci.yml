@@ -115,12 +115,9 @@ jobs:
           GT_RESULT: ${{ needs.gate-truth.result }}
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
-          rc=0
-          verdict="$(scripts/gate-verdict.sh --ci "$CI_RESULT" --gt "$GT_RESULT" --draft "$IS_DRAFT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt")" || rc=$?
-          printf '%s\n' "$verdict" > "$RUNNER_TEMP/gate-verdict.txt"
-          printf '%s\n' "$verdict" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' "$verdict"
-          exit "$rc"
+          # The wrapper captures the verdict's exit code itself (GATE-TRUTH-001 A): a red
+          # verdict must still be kept for the INFRA re-run before the step exits.
+          scripts/gate-verdict-step.sh --ci "$CI_RESULT" --gt "$GT_RESULT" --draft "$IS_DRAFT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt" --out "$RUNNER_TEMP" --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the verdict for the one-time INFRA re-run
         if: always()
