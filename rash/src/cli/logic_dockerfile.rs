@@ -126,6 +126,39 @@ pub fn add_package_manager_cleanup(line: &str) -> String {
     line.to_string()
 }
 
+/// Pin a FROM line unless its image names an earlier build stage (#748). Records this
+/// FROM's `AS` name in `stage_names` so later FROM lines can refer to it.
+fn pin_from_unless_stage_ref(line: &str, stage_names: &mut Vec<String>) -> String {
+    let (image, stage) = from_image_and_stage(line);
+    let refers_to_stage = image.is_some_and(|img| {
+        stage_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(img))
+    });
+    if let Some(name) = stage {
+        stage_names.push(name.to_string());
+    }
+    if refers_to_stage {
+        line.to_string()
+    } else {
+        pin_base_image_version(line)
+    }
+}
+
+/// The image a FROM line builds from and its `AS` stage name, skipping `--flag` words (#748).
+fn from_image_and_stage(line: &str) -> (Option<&str>, Option<&str>) {
+    let words: Vec<&str> = line
+        .split_whitespace()
+        .skip(1)
+        .filter(|w| !w.starts_with("--"))
+        .collect();
+    let stage = match words.as_slice() {
+        [_, kw, name, ..] if kw.eq_ignore_ascii_case("AS") => Some(*name),
+        _ => None,
+    };
+    (words.first().copied(), stage)
+}
+
 /// Pin unpinned base images to stable versions (DOCKER002)
 pub fn pin_base_image_version(line: &str) -> String {
     let trimmed = line.trim();
@@ -233,6 +266,9 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
         trimmed.starts_with("CMD ") || trimmed.starts_with("ENTRYPOINT ")
     });
 
+    // Names of the build stages (`FROM x AS name`) seen so far (#748)
+    let mut stage_names: Vec<String> = Vec::new();
+
     // Build purified Dockerfile
     for (i, line) in lines.iter().enumerate() {
         // Check if we should add USER before CMD/ENTRYPOINT
@@ -244,9 +280,9 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             purified.push(String::new());
         }
 
-        // DOCKER002: Pin unpinned base images
+        // DOCKER002: Pin unpinned base images, but not a FROM that names an earlier stage (#748)
         let mut processed_line = if line.trim().starts_with("FROM ") {
-            pin_base_image_version(line)
+            pin_from_unless_stage_ref(line, &mut stage_names)
         } else {
             line.to_string()
         };
