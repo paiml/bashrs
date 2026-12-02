@@ -217,6 +217,17 @@ pub fn pin_base_image_version(line: &str) -> String {
 /// - DOCKER005: Add --no-install-recommends to apt-get
 /// - DOCKER006: Convert ADD to COPY for local files
 /// - Add non-root USER directive before CMD/ENTRYPOINT
+/// The RUN line that creates the non-root user. Alpine ships busybox `addgroup`/`adduser`,
+/// not `groupadd`/`useradd`, so the final stage's image decides (#747).
+fn user_creation_line(lines: &[&str]) -> &'static str {
+    let final_from = lines.iter().rev().find(|l| l.trim().starts_with("FROM "));
+    if final_from.is_some_and(|l| l.contains("alpine")) {
+        "RUN addgroup -S appuser && adduser -S -G appuser appuser"
+    } else {
+        "RUN groupadd -r appuser && useradd -r -g appuser appuser"
+    }
+}
+
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
@@ -239,7 +250,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
         if !skip_user && !has_user && !is_scratch && Some(i) == cmd_pos {
             purified.push(String::new());
             purified.push("# Security: Run as non-root user".to_string());
-            purified.push("RUN groupadd -r appuser && useradd -r -g appuser appuser".to_string());
+            purified.push(user_creation_line(&lines).to_string());
             purified.push("USER appuser".to_string());
             purified.push(String::new());
         }

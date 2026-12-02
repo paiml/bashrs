@@ -484,3 +484,20 @@ fn test_format_size_comparison_exceeds() {
     assert!(result.contains("✗"));
     assert!(result.contains("EXCEEDS"));
 }
+
+// #747: alpine images ship busybox addgroup/adduser, not groupadd/useradd.
+#[test]
+fn alpine_user_creation() {
+    let out = purify_dockerfile_source("FROM alpine:3.19\nCMD [\"sh\"]\n", false);
+    assert!(
+        out.contains("RUN addgroup -S appuser && adduser -S -G appuser appuser"),
+        "alpine must use addgroup/adduser: {out}"
+    );
+    assert!(!out.contains("groupadd"), "alpine has no groupadd: {out}");
+}
+
+#[test]
+fn debian_user_creation_keeps_groupadd() {
+    let out = purify_dockerfile_source("FROM debian:12-slim\nCMD [\"sh\"]\n", false);
+    assert!(out.contains("groupadd -r appuser && useradd -r -g appuser appuser"));
+}
