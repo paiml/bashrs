@@ -252,3 +252,15 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_keeps_default_expansion() {
+    // ARRANGE: a ${NAME:-word} operator form must not be split by a quote (#769)
+    let source = "echo ${NAME:-world}";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, source, "default expansion must be left unchanged");
+}

@@ -17,9 +17,9 @@ use std::collections::HashMap;
 /// Pattern to match unquoted variable expansions
 /// Matches: $VAR or ${VAR} not already inside quotes
 fn create_unquoted_var_pattern() -> Regex {
-    // Match variable patterns: $VAR, ${VAR}, $1, etc.
-    // But NOT when already inside double quotes
-    Regex::new(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?").unwrap()
+    // Match $VAR and ${VAR} only. The braced form needs its closing brace, so an
+    // operator form such as ${VAR:-word} is not split (#769).
+    Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*").unwrap()
 }
 
 /// Analyze source for unquoted variable expansions
@@ -40,32 +40,35 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Find all variable references in the line
-        for cap in var_pattern.captures_iter(line) {
-            let var_match = cap.get(0).unwrap();
-            let var_name = var_match.as_str();
-            let start = var_match.start();
-
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
-                continue;
-            }
-
-            variables.push(UnquotedVariable {
-                line: line_num,
-                column: start,
-                variable: var_name.to_string(),
-                context: line.to_string(),
-            });
-        }
+        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
     }
 
     variables
+}
+
+/// Records the unquoted expansions on one line (split out to keep complexity under the gate)
+fn unquoted_in_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for cap in var_pattern.captures_iter(line) {
+        let var_match = cap.get(0).unwrap();
+        let start = var_match.start();
+
+        // Check if already quoted, or in a context where quoting is not needed
+        if is_already_quoted(line, start) || is_special_context(line, start) {
+            continue;
+        }
+
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: start,
+            variable: var_match.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
 }
 
 /// Check if a variable at position is already quoted
