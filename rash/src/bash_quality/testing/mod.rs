@@ -325,6 +325,11 @@ fn execute_test(source: &str, test_name: &str) -> Result<TestResult, String> {
         .expect("system time is after UNIX_EPOCH")
         .as_nanos();
     let script_path = temp_dir.join(format!("bashrs_test_{}_{}.sh", test_name, timestamp));
+    // bashrs#794: the script touches this marker right before it calls the test.
+    // A top-level `exit` in the sourced file skips the call; no marker means the
+    // test never ran, which must not count as a pass.
+    let marker_path = temp_dir.join(format!("bashrs_test_{}_{}.ran", test_name, timestamp));
+    let marker_arg = marker_path.display().to_string().replace('\'', "'\\''");
 
     // Write script with test execution
     let test_script = format!(
@@ -333,11 +338,14 @@ fn execute_test(source: &str, test_name: &str) -> Result<TestResult, String> {
 # Source the original script
 {}
 
+# Mark that the test is about to run (bashrs#794)
+: > '{}'
+
 # Run the test function and capture exit code
 {}
 exit $?
 ",
-        source, test_name
+        source, marker_arg, test_name
     );
 
     fs::write(&script_path, test_script)
@@ -363,8 +371,15 @@ exit $?
 
     // Clean up
     let _ = fs::remove_file(&script_path);
+    let test_ran = marker_path.exists();
+    let _ = fs::remove_file(&marker_path);
 
     // Check exit code
+    if !test_ran {
+        return Ok(TestResult::Fail(
+            "script exited before the test ran".to_string(),
+        ));
+    }
     if output.status.success() {
         Ok(TestResult::Pass)
     } else {
