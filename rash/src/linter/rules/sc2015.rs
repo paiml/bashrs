@@ -231,8 +231,16 @@ fn ends_and_then_or(s: &str) -> bool {
 /// Copy of `line` with quoted text, backtick spans, `$( )` bodies and a trailing `#` comment
 /// masked by `_` (same byte length), so `;`, `|` and `&` inside them cannot split or join a chain.
 fn mask_quoted(line: &str) -> String {
+    mask_line(&mut Mask::default(), line)
+}
+
+/// Masks one physical line with a masker that may already be inside a quote from an
+/// earlier line (#711). A comment and an escape end at the newline; quotes do not.
+fn mask_line(mask: &mut Mask, line: &str) -> String {
+    mask.comment = false;
+    mask.escaped = false;
+    mask.prev = '\0';
     let mut out = String::with_capacity(line.len());
-    let mut mask = Mask::default();
     for c in line.chars() {
         mask.step(&mut out, c);
     }
@@ -406,6 +414,66 @@ fn diagnostic_for(line_num: usize, start: usize, end: usize) -> Diagnostic {
     )
 }
 
+pub fn check(source: &str) -> LintResult {
+    let mut result = LintResult::new();
+    // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
+    let bodies = crate::linter::quoting::heredoc_body_lines(source);
+
+    // Quote state carries from line to line, so a quoted multi-line string is data (#711).
+    // A file with an unterminated quote falls back to per-line masking (fail-safe).
+    let carry = crate::linter::quoting::unterminated_quote(source).is_none();
+    // A heredoc body is data, quoted or not, and its apostrophes must not open a quote (#710).
+    let mut mask = Mask::default();
+    // A chain continued over lines (`&&`, `||` or a backslash) is examined whole, from its
+    // first physical line, so `a &&` / `b || c` is one chain (#709).
+    let mut open: Option<OpenChain> = None;
+
+    for (idx, line) in source.lines().enumerate() {
+        let line_num = idx + 1;
+        let Some(masked) = masked_line(&mut mask, line, carry, bodies.contains(&line_num)) else {
+            flush_chain(&mut open, &mut result);
+            continue;
+        };
+        let (text, continues) = continuation(line);
+        let masked_text = masked.get(..text.len()).unwrap_or(masked.as_str());
+        match open.take() {
+            None if !continues => {
+                check_line(line_num, line, &mask_test_and_arith(&masked), &mut result);
+            }
+            None => open = Some((line_num, text.to_string(), masked_text.to_string())),
+            Some((start, mut joined, mut masked_joined)) => {
+                joined.push(' ');
+                joined.push_str(text.trim_start());
+                masked_joined.push(' ');
+                masked_joined.push_str(masked_text.trim_start());
+                if continues {
+                    open = Some((start, joined, masked_joined));
+                } else {
+                    check_line(
+                        start,
+                        &joined,
+                        &mask_test_and_arith(&masked_joined),
+                        &mut result,
+                    );
+                }
+            }
+        }
+    }
+    flush_chain(&mut open, &mut result);
+
+    result
+}
+
+/// A chain still open at the end of a physical line: first line number, original text, masked text.
+type OpenChain = (usize, String, String);
+
+/// Examines a chain that ends at a line which does not continue, or at a heredoc body.
+fn flush_chain(open: &mut Option<OpenChain>, result: &mut LintResult) {
+    if let Some((start, joined, masked_joined)) = open.take() {
+        check_line(start, &joined, &mask_test_and_arith(&masked_joined), result);
+    }
+}
+
 /// Text of a physical line and whether it continues onto the next one: it ends
 /// in `&&`, `||` or an unquoted backslash. Comment lines never continue.
 fn continuation(line: &str) -> (&str, bool) {
@@ -422,65 +490,32 @@ fn continuation(line: &str) -> (&str, bool) {
     }
 }
 
-/// Physical lines joined into logical chains, each tagged with its first
-/// physical line number, so a chain split across lines is examined whole (#709).
-fn logical_lines(source: &str) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    let mut open: Option<(usize, String)> = None;
-    for (idx, line) in source.lines().enumerate() {
-        let (text, continues) = continuation(line);
-        let (start, mut joined) = match open.take() {
-            Some((start, mut buf)) => {
-                buf.push(' ');
-                buf.push_str(text.trim_start());
-                (start, buf)
-            }
-            None => (idx + 1, text.to_string()),
-        };
-        if continues {
-            open = Some((start, joined));
-        } else {
-            out.push((start, std::mem::take(&mut joined)));
-        }
+/// Masks one line for the chain scan; `None` for a heredoc body, which is data.
+/// The masker is reset where a body starts, and per line when quotes do not carry.
+fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<String> {
+    if body || !carry {
+        *mask = Mask::default();
     }
-    out.extend(open);
-    out
+    if body {
+        return None;
+    }
+    Some(mask_line(mask, line))
 }
 
-pub fn check(source: &str) -> LintResult {
-    let mut result = LintResult::new();
-    // A heredoc body is data, quoted delimiter or not: no command runs there (#710).
-    let bodies = crate::linter::quoting::heredoc_body_lines(source);
-
-    for (line_num, line) in logical_lines(source) {
-        if bodies.contains(&line_num) {
-            continue;
-        }
-        if is_skipped_line(line.trim_start()) {
-            continue;
-        }
-        // Matching runs on a masked copy so quoted or commented text cannot split a chain.
-        scan_chains(
-            line_num,
-            &line,
-            &mask_test_and_arith(&mask_quoted(&line)),
-            &mut result,
-        );
-    }
-
-    result
-}
-
-/// Comments, and proper control flow (if/elif/while), are never chains.
-fn is_skipped_line(trimmed: &str) -> bool {
-    trimmed.starts_with('#')
+/// Scans one masked line for `&& ... || ...` chains that are not exempt.
+fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+    let trimmed = line.trim_start();
+    // Comments, and proper control flow (if/elif/while), are never chains.
+    if trimmed.starts_with('#')
         || trimmed.starts_with("if ")
         || trimmed.starts_with("elif ")
         || trimmed.starts_with("while ")
-}
+    {
+        return;
+    }
 
-/// Examines every chain on a masked line; one exempt chain must not hide another.
-fn scan_chains(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+    // Examine every chain on the line; one exempt chain must not hide another.
+    // Matching runs on the masked copy so quoted or commented text cannot split a chain.
     let mut pos = 0;
     while let Some(m) = AND_OR_PATTERN.find(&masked[pos..]) {
         let (start, end) = (pos + m.start(), pos + m.end());
@@ -934,17 +969,11 @@ my_func() {
     }
 
     #[test]
-    fn test_sc2015_continued_chain() {
-        let first = |src: &str| {
-            let r = check(src);
-            (
-                r.diagnostics.len(),
-                r.diagnostics.first().map(|d| d.span.start_line),
-            )
-        };
-        assert_eq!(first("a &&\n  b || c"), (1, Some(1)));
-        assert_eq!(first("a && b \\\n  || c"), (1, Some(1)));
-        assert_eq!(check("a && b ||\n  echo no").diagnostics.len(), 0);
+    fn test_sc2015_multiline_string_ok() {
+        assert_eq!(check("msg='\na && b || c\n'").diagnostics.len(), 0);
+        let r = check("msg='x\ny'\na && b || c");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics[0].span.start_line, 3);
     }
 
     #[test]
@@ -984,5 +1013,19 @@ my_func() {
         assert_eq!(check("a && b | c || d").diagnostics.len(), 1);
         assert_eq!(check("a || b | c").diagnostics.len(), 0);
         assert_eq!(check("a && b & c || d").diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2015_continued_chain() {
+        let first = |src: &str| {
+            let r = check(src);
+            (
+                r.diagnostics.len(),
+                r.diagnostics.first().map(|d| d.span.start_line),
+            )
+        };
+        assert_eq!(first("a &&\n  b || c"), (1, Some(1)));
+        assert_eq!(first("a && b \\\n  || c"), (1, Some(1)));
+        assert_eq!(check("a && b ||\n  echo no").diagnostics.len(), 0);
     }
 }
