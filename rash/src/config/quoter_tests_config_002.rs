@@ -252,3 +252,39 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_assignment_keeps_comment_and_separator() {
+    // ARRANGE: a trailing comment or a second command must stay outside the quotes (#767)
+    let comment = "DIR=$HOME # keep";
+    let chained = "A=$B; C=$D";
+    let background = "A=$B & C=$D";
+
+    // ACT
+    let comment_result = quote_variables(comment);
+    let chained_result = quote_variables(chained);
+    let background_result = quote_variables(background);
+
+    // ASSERT
+    assert_eq!(
+        comment_result, comment,
+        "trailing comment must not be quoted"
+    );
+    assert_eq!(chained_result, chained, "second command must not be quoted");
+    assert_eq!(
+        background_result, background,
+        "background separator must not be quoted"
+    );
+}
+
+#[test]
+fn test_config_002_assignment_with_spaces_still_quoted() {
+    // ARRANGE: plain spaces inside a value keep the documented quoting (#767)
+    let source = "export PROJECT_DIR=$HOME/my projects";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, r#"export PROJECT_DIR="${HOME}/my projects""#);
+}

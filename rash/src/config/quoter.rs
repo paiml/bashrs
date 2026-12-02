@@ -40,32 +40,35 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Find all variable references in the line
-        for cap in var_pattern.captures_iter(line) {
-            let var_match = cap.get(0).unwrap();
-            let var_name = var_match.as_str();
-            let start = var_match.start();
-
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
-                continue;
-            }
-
-            variables.push(UnquotedVariable {
-                line: line_num,
-                column: start,
-                variable: var_name.to_string(),
-                context: line.to_string(),
-            });
-        }
+        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
     }
 
     variables
+}
+
+/// Records the unquoted expansions on one line (split out to keep complexity under the gate)
+fn unquoted_in_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for cap in var_pattern.captures_iter(line) {
+        let var_match = cap.get(0).unwrap();
+        let start = var_match.start();
+
+        // Check if already quoted, or in a context where quoting is not needed
+        if is_already_quoted(line, start) || is_special_context(line, start) {
+            continue;
+        }
+
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: start,
+            variable: var_match.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
 }
 
 /// Check if a variable at position is already quoted
@@ -194,6 +197,11 @@ fn quote_assignment_line(line: &str) -> String {
             return line.to_string();
         }
 
+        // A comment or a second command must not move inside the quotes (#767)
+        if rhs_has_command_separator(rhs) {
+            return line.to_string();
+        }
+
         // Convert $VAR to ${VAR} in the RHS before quoting
         let rhs_with_braces = add_braces_to_variables(rhs);
 
@@ -202,6 +210,12 @@ fn quote_assignment_line(line: &str) -> String {
     } else {
         line.to_string()
     }
+}
+
+/// True when the RHS holds a `;`, a `&`, or a `#` comment after whitespace (#767).
+/// Plain spaces are not a separator: `$HOME/my projects` is still quoted.
+fn rhs_has_command_separator(rhs: &str) -> bool {
+    rhs.contains(';') || rhs.contains('&') || rhs.contains(" #") || rhs.contains("\t#")
 }
 
 /// Convert $VAR to ${VAR} (add braces if missing)
