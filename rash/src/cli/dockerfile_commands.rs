@@ -14,8 +14,15 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
         DockerfileCommands::Build {
             input,
             output,
-            base_image: _,
+            base_image,
         } => {
+            // #808: the flag was bound to `_` and silently dropped. Refuse it by name.
+            if let Some(image) = base_image {
+                return Err(Error::Validation(format!(
+                    "--base-image {image} is not supported by `dockerfile build`; \
+                     set the base with from_image() in the source. No output was written."
+                )));
+            }
             info!(
                 "Building Dockerfile from {} -> {}",
                 input.display(),
