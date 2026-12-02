@@ -535,8 +535,11 @@ fn continuation(line: &str) -> (&str, bool) {
     if code.ends_with("&&") || code.ends_with("||") {
         return (t, true);
     }
-    if let Some(rest) = code.strip_suffix('\\') {
-        if let (false, Some(raw)) = (rest.ends_with('\\'), t.strip_suffix('\\')) {
+    // An odd run of trailing backslashes ends in a real continuation; an even run is escaped
+    // pairs. The masked code keeps one `\` per odd run, so its trailing run counts the parity.
+    let run = code.len() - code.trim_end_matches('\\').len();
+    if run % 2 == 1 {
+        if let Some(raw) = t.strip_suffix('\\') {
             return (raw, true);
         }
     }
