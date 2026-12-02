@@ -1028,4 +1028,12 @@ my_func() {
         assert_eq!(first("a && b \\\n  || c"), (1, Some(1)));
         assert_eq!(check("a && b ||\n  echo no").diagnostics.len(), 0);
     }
+
+    #[test]
+    fn test_sc2015_comment_ending_in_operator_is_not_a_continuation() {
+        // A comment ends at the newline, so `&&` inside it does not join line 2.
+        let r = check("a # note &&\nb && c || d");
+        assert_eq!(r.diagnostics.len(), 1);
+        assert_eq!(r.diagnostics.first().map(|d| d.span.start_line), Some(2));
+    }
 }
