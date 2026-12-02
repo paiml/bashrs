@@ -52,8 +52,8 @@ For now, use `cargo install bashrs`.
 #### Debian/Ubuntu (coming soon)
 
 ```bash
-# wget https://github.com/paiml/bashrs/releases/download/v6.67.0/bashrs_6.67.0_amd64.deb
-# sudo dpkg -i bashrs_6.67.0_amd64.deb
+wget https://github.com/paiml/bashrs/releases/download/v7.5.0/bashrs-v7.5.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf bashrs-v7.5.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 #### Arch Linux (coming soon)
@@ -75,7 +75,7 @@ cargo install bashrs
 
 ## Requirements
 
-- Rust 1.70+ (if building from source)
+- Rust 1.82+ (if building from source)
 - Linux, macOS, or WSL on Windows
 
 ## Optional Dependencies
