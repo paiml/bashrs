@@ -54,13 +54,33 @@ pub(crate) fn simulate_count_nondet(lines: &[&str]) -> usize {
     let patterns = ["$RANDOM", "$$", "$(date", "`date", "$PPID", "mktemp"];
     let mut count = 0;
     for line in lines {
+        let code = strip_shell_comment(line);
         for pattern in &patterns {
-            if line.contains(pattern) {
+            if code.contains(pattern) {
                 count += 1;
             }
         }
     }
     count
+}
+
+/// Returns the part of a line that is shell code: a `#` starts a comment only at the
+/// beginning of a word (line start or after whitespace) and outside single or double quotes.
+/// Issue #793: patterns named only in a comment must not count as non-determinism.
+fn strip_shell_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_space = true;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double && prev_space => return &line[..idx],
+            _ => {}
+        }
+        prev_space = ch.is_whitespace();
+    }
+    line
 }
 
 #[allow(clippy::too_many_arguments)]
