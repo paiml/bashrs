@@ -106,7 +106,7 @@ fn config_analyze_human_issues(issues: &[crate::config::ConfigIssue]) {
 
 fn config_analyze_json(input: &Path, analysis: &crate::config::ConfigAnalysis) {
     println!("{{");
-    println!("  \"file\": \"{}\",", input.display());
+    println!("  \"file\": {},", json_string(&input.display().to_string()));
     println!("  \"line_count\": {},", analysis.line_count);
     println!("  \"complexity_score\": {},", analysis.complexity_score);
     println!("  \"path_entries\": {},", analysis.path_entries.len());
@@ -124,11 +124,16 @@ fn config_analyze_json(input: &Path, analysis: &crate::config::ConfigAnalysis) {
         println!("    {{");
         println!("      \"rule_id\": \"{}\",", issue.rule_id);
         println!("      \"line\": {},", issue.line);
-        println!("      \"message\": \"{}\"", issue.message);
+        println!("      \"message\": {}", json_string(&issue.message));
         println!("    }}{}", comma);
     }
     println!("  ]");
     println!("}}");
+}
+
+/// Encode a value as a JSON string literal, escaping quotes, backslashes and control characters (#754)
+fn json_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 pub(crate) fn config_lint_command(input: &Path, format: ConfigOutputFormat) -> Result<()> {
@@ -170,7 +175,7 @@ pub(crate) fn config_lint_command(input: &Path, format: ConfigOutputFormat) -> R
         }
         ConfigOutputFormat::Json => {
             println!("{{");
-            println!("  \"file\": \"{}\",", input.display());
+            println!("  \"file\": {},", json_string(&input.display().to_string()));
             println!("  \"issues\": [");
             for (i, issue) in analysis.issues.iter().enumerate() {
                 let comma = if i < analysis.issues.len() - 1 {
@@ -182,7 +187,7 @@ pub(crate) fn config_lint_command(input: &Path, format: ConfigOutputFormat) -> R
                 println!("      \"rule_id\": \"{}\",", issue.rule_id);
                 println!("      \"line\": {},", issue.line);
                 println!("      \"column\": {},", issue.column);
-                println!("      \"message\": \"{}\"", issue.message);
+                println!("      \"message\": {}", json_string(&issue.message));
                 println!("    }}{}", comma);
             }
             println!("  ]");
