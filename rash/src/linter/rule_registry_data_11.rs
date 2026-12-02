@@ -141,14 +141,6 @@ pub(crate) fn register(registry: &mut HashMap<&'static str, RuleMetadata>) {
         },
     );
     registry.insert(
-        "SC2055",
-        RuleMetadata {
-            id: "SC2055",
-            name: "Deprecated -a operator in test (use &&)",
-            compatibility: ShellCompatibility::Universal,
-        },
-    );
-    registry.insert(
         "SC2056",
         RuleMetadata {
             id: "SC2056",

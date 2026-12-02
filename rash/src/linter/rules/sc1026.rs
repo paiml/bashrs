@@ -11,7 +11,7 @@
 // Good:
 //   [[ $x -eq 1 || $y -eq 2 ]]
 //   [[ -f file && -r file ]]
-//   [ $x -eq 1 -o $y -eq 2 ]   # -o is valid in [ ] (SC2055 handles deprecation)
+//   [ $x -eq 1 -o $y -eq 2 ]   # -o is valid in [ ]
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
