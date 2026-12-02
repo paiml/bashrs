@@ -61,7 +61,8 @@ pub(crate) fn format_load_config(input_path: &Path) -> crate::bash_quality::Form
 }
 
 pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str) -> bool {
-    if source.trim() == formatted.trim() {
+    // Issue #776: compare bytes, so a difference in blank lines is not hidden by trim().
+    if source == formatted {
         println!("✓ {} is properly formatted", input_path.display());
         true
     } else {
@@ -72,7 +73,7 @@ pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str
 
 pub(crate) fn format_dry_run_file(input_path: &Path, source: &str, formatted: &str) {
     println!("Would format: {}", input_path.display());
-    if source.trim() != formatted.trim() {
+    if source != formatted {
         println!("  Changes detected");
     } else {
         println!("  No changes needed");
