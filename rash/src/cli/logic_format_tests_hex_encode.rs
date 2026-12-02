@@ -411,3 +411,14 @@ fn test_truncate_str_tiny_max_len_is_dots_only() {
     assert_eq!(truncate_str("hello world", 2), "..");
     assert_eq!(truncate_str("hello world", 0), "");
 }
+
+// #760: the JSON report must stay valid for backslashes, tabs and newlines in items.
+#[test]
+fn test_purify_report_json_escapes_backslash_and_newline() {
+    let item = "a\\b\nc\td".to_string();
+    let report = format_purify_report_json(1, 1, 0, std::slice::from_ref(&item));
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&report).expect("purify report JSON must parse");
+    assert_eq!(parsed["report"][0], serde_json::Value::String(item));
+}

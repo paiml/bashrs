@@ -215,7 +215,9 @@ pub fn format_purify_report_json(
     output.push_str("  \"report\": [\n");
     for (i, item) in report_items.iter().enumerate() {
         let comma = if i < report_items.len() - 1 { "," } else { "" };
-        output.push_str(&format!("    \"{}\"{}\n", item.replace('"', "\\\""), comma));
+        // #760: serde_json escapes quotes, backslashes, tabs and newlines, so the report stays valid JSON.
+        let quoted = serde_json::to_string(item).unwrap_or_else(|_| "\"\"".to_string());
+        output.push_str(&format!("    {}{}\n", quoted, comma));
     }
     output.push_str("  ]\n");
     output.push_str("}\n");
