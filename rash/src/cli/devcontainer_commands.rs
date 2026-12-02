@@ -33,6 +33,14 @@ fn devcontainer_validate(
         return Ok(());
     }
 
+    // #798: --lint-dockerfile prints a second report, so it is refused for any
+    // machine-readable format before anything is written; stdout stays one document.
+    if lint_dockerfile && !matches!(format, LintFormat::Human) {
+        return Err(Error::Validation(
+            "--lint-dockerfile supports only --format human".to_string(),
+        ));
+    }
+
     info!("Validating devcontainer at {}", path.display());
     let devcontainer_path = logic_find_devcontainer_json(path)?;
     info!("Found devcontainer.json at {}", devcontainer_path.display());
