@@ -441,6 +441,10 @@ pub fn check(source: &str) -> LintResult {
                 check_line(line_num, line, &mask_test_and_arith(&masked), &mut result);
             }
             None => open = Some((line_num, text.to_string(), masked_text.to_string())),
+            // Bash reads on across a blank or comment line after `&&` or `||`: the chain stays open.
+            Some(open_chain) if is_blank_or_comment(line) && ends_in_operator(&open_chain.2) => {
+                open = Some(open_chain);
+            }
             Some((start, mut joined, mut masked_joined)) => {
                 joined.push(' ');
                 joined.push_str(text.trim_start());
@@ -472,6 +476,18 @@ fn flush_chain(open: &mut Option<OpenChain>, result: &mut LintResult) {
     if let Some((start, joined, masked_joined)) = open.take() {
         check_line(start, &joined, &mask_test_and_arith(&masked_joined), result);
     }
+}
+
+/// A blank line, or a comment line, which bash reads through inside an open `&&` / `||` chain.
+fn is_blank_or_comment(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty() || t.starts_with('#')
+}
+
+/// The masked text of an open chain ends in `&&` or `||` (a backslash continuation does not).
+fn ends_in_operator(masked: &str) -> bool {
+    let c = masked.trim_end();
+    c.ends_with("&&") || c.ends_with("||")
 }
 
 /// Text of a physical line and whether it continues onto the next one: it ends
@@ -1041,5 +1057,34 @@ my_func() {
         let r = check("a # note &&\nb && c || d");
         assert_eq!(r.diagnostics.len(), 1);
         assert_eq!(r.diagnostics.first().map(|d| d.span.start_line), Some(2));
+    }
+
+    #[test]
+    fn test_sc2015_odd_backslash_run_continues() {
+        // `x \\\` is an escaped backslash then a real continuation: line 2 joins line 1.
+        let first = |src: &str| {
+            let r = check(src);
+            (
+                r.diagnostics.len(),
+                r.diagnostics.first().map(|d| d.span.start_line),
+            )
+        };
+        assert_eq!(first("x \\\\\\\n&& b || c"), (1, Some(1)));
+        // An even run is an escaped backslash, not a continuation: line 2 stands alone.
+        assert_eq!(first("x \\\\\na && b || c"), (1, Some(2)));
+    }
+
+    #[test]
+    fn test_sc2015_blank_or_comment_keeps_operator_chain_open() {
+        // Bash reads on across blank and comment lines after && or ||.
+        let first = |src: &str| {
+            let r = check(src);
+            (
+                r.diagnostics.len(),
+                r.diagnostics.first().map(|d| d.span.start_line),
+            )
+        };
+        assert_eq!(first("a &&\n\n  b || c"), (1, Some(1)));
+        assert_eq!(first("a &&\n# note\nb || c"), (1, Some(1)));
     }
 }
