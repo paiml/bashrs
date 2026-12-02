@@ -22,13 +22,83 @@ fn create_unquoted_var_pattern() -> Regex {
     Regex::new(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?").unwrap()
 }
 
+/// Delimiter of a heredoc opened with a quoted word (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
+/// Its body is literal text, so no expansion there needs quoting (#766).
+fn quoted_heredoc_delimiter(line: &str) -> Option<String> {
+    let rest = line.split_once("<<")?.1.trim_start_matches('-');
+    let word = if let Some(r) = rest.strip_prefix('\\') {
+        r
+    } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
+        &r[..r.find(['\'', '"'])?]
+    } else {
+        return None;
+    };
+    let word: String = word
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Tracks quoted heredoc bodies: true when `line` is body text to skip.
+/// The opener line is not a body line, so it is still analysed.
+fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
+    if let Some(delim) = end.as_deref() {
+        if line.trim_start_matches('\t') == delim {
+            *end = None;
+        }
+        return true;
+    }
+    if !line.trim().starts_with('#') {
+        *end = quoted_heredoc_delimiter(line);
+    }
+    false
+}
+
+/// Records the unquoted expansions on one line
+fn unquoted_in_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    // Find all variable references in the line
+    for cap in var_pattern.captures_iter(line) {
+        let var_match = cap.get(0).unwrap();
+        let var_name = var_match.as_str();
+        let start = var_match.start();
+
+        // Check if already quoted
+        if is_already_quoted(line, start) {
+            continue;
+        }
+
+        // Check if in special contexts where quoting not needed
+        if is_special_context(line, start) {
+            continue;
+        }
+
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: start,
+            variable: var_name.to_string(),
+            context: line.to_string(),
+        });
+    }
+}
+
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
     let var_pattern = create_unquoted_var_pattern();
+    let mut heredoc_end: Option<String> = None;
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
+
+        if in_quoted_heredoc(line, &mut heredoc_end) {
+            continue;
+        }
 
         // Skip comments
         if line.trim().starts_with('#') {
@@ -40,29 +110,7 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Find all variable references in the line
-        for cap in var_pattern.captures_iter(line) {
-            let var_match = cap.get(0).unwrap();
-            let var_name = var_match.as_str();
-            let start = var_match.start();
-
-            // Check if already quoted
-            if is_already_quoted(line, start) {
-                continue;
-            }
-
-            // Check if in special contexts where quoting not needed
-            if is_special_context(line, start) {
-                continue;
-            }
-
-            variables.push(UnquotedVariable {
-                line: line_num,
-                column: start,
-                variable: var_name.to_string(),
-                context: line.to_string(),
-            });
-        }
+        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
     }
 
     variables

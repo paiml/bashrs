@@ -252,3 +252,29 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_skips_quoted_heredoc_body() {
+    // ARRANGE: a quoted delimiter means the body is literal text, not shell expansion (#766)
+    let source = "cat <<'XX'\n$literal here\nXX";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, source, "quoted heredoc body must stay literal");
+    assert!(analyze_unquoted_variables(source).is_empty());
+}
+
+#[test]
+fn test_config_002_unquoted_heredoc_body_is_still_checked() {
+    // ARRANGE: an unquoted delimiter expands variables, so the body line is still reported (#766)
+    let source = "cat <<XX\n$literal here\nXX";
+
+    // ACT
+    let variables = analyze_unquoted_variables(source);
+
+    // ASSERT
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].line, 2);
+}
