@@ -206,6 +206,15 @@ pub(crate) fn print_json_test_results(report: &crate::bash_quality::testing::Tes
     }
 }
 
+/// Escape text for an XML attribute value (#795). `&` goes first so the
+/// entities added for the other characters are not double-escaped.
+fn xml_attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// Print JUnit XML test results
 pub(crate) fn print_junit_test_results(report: &crate::bash_quality::testing::TestReport) {
     println!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
@@ -218,21 +227,19 @@ pub(crate) fn print_junit_test_results(report: &crate::bash_quality::testing::Te
     );
 
     for (test_name, result) in &report.results {
+        let test_name = xml_attr_escape(test_name);
         match result {
             crate::bash_quality::testing::TestResult::Pass => {
                 println!("  <testcase name=\"{}\" />", test_name);
             }
             crate::bash_quality::testing::TestResult::Fail(msg) => {
                 println!("  <testcase name=\"{}\">", test_name);
-                println!("    <failure message=\"{}\" />", msg.replace('"', "&quot;"));
+                println!("    <failure message=\"{}\" />", xml_attr_escape(msg));
                 println!("  </testcase>");
             }
             crate::bash_quality::testing::TestResult::Skip(reason) => {
                 println!("  <testcase name=\"{}\">", test_name);
-                println!(
-                    "    <skipped message=\"{}\" />",
-                    reason.replace('"', "&quot;")
-                );
+                println!("    <skipped message=\"{}\" />", xml_attr_escape(reason));
                 println!("  </testcase>");
             }
         }
