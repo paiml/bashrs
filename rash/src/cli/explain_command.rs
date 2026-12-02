@@ -80,7 +80,13 @@ fn detect_format(path: &Path) -> ClassifyFormat {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if name == "makefile" || name == "gnumakefile" || name.ends_with(".mk") {
+            // #807: GNU make variants (Makefile.wasm, Makefile.in) are makefiles too.
+            if name == "makefile"
+                || name == "gnumakefile"
+                || name.starts_with("makefile.")
+                || name.starts_with("gnumakefile.")
+                || name.ends_with(".mk")
+            {
                 ClassifyFormat::Makefile
             } else if name == "dockerfile"
                 || name.starts_with("dockerfile.")
