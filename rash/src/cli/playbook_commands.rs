@@ -26,6 +26,13 @@ pub(crate) fn playbook_command(
         ));
     }
 
+    // bashrs#790: no step is executed, so `--run` without `--dry-run` must not report a run.
+    if run && !dry_run {
+        return Err(Error::Validation(
+            "--run is not implemented: playbooks are only validated (no step runs)".to_string(),
+        ));
+    }
+
     match format {
         PlaybookFormat::Human => playbook_human(
             input,
@@ -105,11 +112,7 @@ pub(crate) fn playbook_human(
         println!("\nPlaybook structure validated successfully.");
         println!("State machine: {} -> ...", initial_state);
     }
-    if run && !dry_run {
-        println!("\n✓ Playbook executed successfully");
-    } else {
-        println!("\n✓ Playbook validated successfully");
-    }
+    println!("\n✓ Playbook validated successfully");
 }
 
 pub(crate) fn playbook_json(
