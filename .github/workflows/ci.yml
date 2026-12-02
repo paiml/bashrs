@@ -96,8 +96,14 @@ jobs:
         run: |
           : > "$RUNNER_TEMP/gt.log"
           : > "$RUNNER_TEMP/gt-diff.txt"
+          # The run is still in progress, so the run-level log is not readable. Each ci
+          # lane job has completed by now (gate needs ci), and its job log is readable.
           if [ "$CI_RESULT" = failure ]; then
-            gh run view "$RUN_ID" --log-failed > "$RUNNER_TEMP/gt.log" 2>/dev/null || : > "$RUNNER_TEMP/gt.log"
+            gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure" and .name != "gate" and .name != "gate-truth") | .id' > "$RUNNER_TEMP/failed-jobs.txt" 2>/dev/null || : > "$RUNNER_TEMP/failed-jobs.txt"
+            while read -r job_id; do
+              [ -n "$job_id" ] || continue
+              gh run view --repo "$GH_REPO" --job "$job_id" --log-failed >> "$RUNNER_TEMP/gt.log" 2>/dev/null || true
+            done < "$RUNNER_TEMP/failed-jobs.txt"
           fi
           if [ -n "$PR_NUMBER" ]; then
             gh pr diff "$PR_NUMBER" --name-only > "$RUNNER_TEMP/gt-diff.txt" 2>/dev/null || : > "$RUNNER_TEMP/gt-diff.txt"
