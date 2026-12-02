@@ -23,6 +23,14 @@ pub(crate) fn installer_run_command(
         ProgressRenderer, StepExecutor, TerminalRenderer,
     };
 
+    // #756: accept a path to installer.toml as well as the project directory
+    let path = if path.is_file() {
+        path.parent().unwrap_or(Path::new(".")).to_path_buf()
+    } else {
+        path.to_path_buf()
+    };
+    let path = path.as_path();
+
     // Phase 1: Validate and parse installer spec
     let result = installer::validate_installer(path)?;
     let installer_toml = path.join("installer.toml");
