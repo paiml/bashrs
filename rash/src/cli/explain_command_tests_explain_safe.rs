@@ -131,3 +131,14 @@ fn test_detect_format_extensions() {
         ClassifyFormat::Dockerfile
     ));
 }
+
+#[test]
+fn explain_text_det003_is_wildcard() {
+    // #806: DET003 flags unordered wildcard expansion, not the process ID.
+    let why = explain_why("DET003");
+    assert!(why.contains("wildcard"), "explain_why(DET003) = {why}");
+    assert!(!why.contains("process ID"), "explain_why(DET003) = {why}");
+    let fix = explain_fix("DET003");
+    assert!(fix.contains("sort"), "explain_fix(DET003) = {fix}");
+    assert!(!fix.contains("$$"), "explain_fix(DET003) = {fix}");
+}

@@ -392,7 +392,7 @@ fn explain_why(code: &str) -> String {
         "SEC024" => "Race conditions (TOCTOU, symlink attacks) enable privilege escalation.",
         "DET001" => "$RANDOM produces different values on each run, making output unpredictable.",
         "DET002" => "A timestamp that reaches a build artifact's name or contents makes the build unreproducible.",
-        "DET003" => "$$ (process ID) changes on each invocation, breaking reproducibility.",
+        "DET003" => "Unordered wildcard expansion (for f in *) follows filesystem order, which differs across machines and breaks reproducibility.",
         "DET004" => "System state commands (df, free, ps, etc.) return different values each time.",
         "IDEM001" => "mkdir without -p fails if the directory already exists.",
         "IDEM002" => "rm without -f fails if the file doesn't exist.",
@@ -425,7 +425,7 @@ fn explain_fix(code: &str) -> String {
         // GH-230: the old advice, `${BUILD_TIME:-$(date +%s)}`, was itself
         // flagged by DET002. Reading SOURCE_DATE_EPOCH clears the rule.
         "DET002" => "Derive build timestamps from SOURCE_DATE_EPOCH: BUILD_DATE=$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}\" +%Y%m%d). Timestamps that only reach logs (>>, tee -a, logger) are not flagged.",
-        "DET003" => "Use a fixed identifier instead of $$: ${RUN_ID:-default}",
+        "DET003" => "Sort the expansion so its order is fixed: for f in $(printf '%s\\n' * | sort).",
         "DET004" => "Pass system state as parameters instead of querying at runtime.",
         "IDEM001" => "Use mkdir -p to create directories idempotently.",
         "IDEM002" => "Use rm -f to remove files without failing if absent.",
