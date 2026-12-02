@@ -92,6 +92,13 @@ pub fn detect_duplicate_aliases(aliases: &[AliasDefinition]) -> Vec<ConfigIssue>
     issues
 }
 
+/// True when `line` assigns a name other than `name` (#775).
+fn line_defines_other_name(line: &str, name: &str) -> bool {
+    let assign = Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=['"]"#).unwrap();
+    let other = assign.captures_iter(line).any(|cap| &cap[1] != name);
+    other
+}
+
 /// Consolidate duplicate aliases, keeping only the last definition
 pub fn consolidate_aliases(source: &str) -> String {
     let aliases = analyze_aliases(source);
@@ -110,7 +117,9 @@ pub fn consolidate_aliases(source: &str) -> String {
     let mut lines_to_skip = Vec::new();
     for alias in &aliases {
         if let Some(&last_line) = last_definition.get(&alias.name) {
-            if alias.line != last_line {
+            // Skip only when the line defines no other name: a line such as
+            // `alias a='1' b='2'` must survive for `b` even if `a` is redefined (#775).
+            if alias.line != last_line && !line_defines_other_name(&alias.context, &alias.name) {
                 // This is not the last definition - skip it
                 lines_to_skip.push(alias.line);
             }
@@ -359,5 +368,20 @@ alias ll='ls -lAh'  # Final override"#;
         assert!(result.contains("alias ll='ls -lAh'"));
         assert!(result.contains("alias ..='cd ..'"));
         assert!(result.contains("alias grep='grep --color=auto'"));
+    }
+
+    // Regression test for paiml/bashrs#775: a line that defines two aliases lost
+    // the second one when the first was redefined later.
+    #[test]
+    fn test_config_003_keeps_second_alias_on_line() {
+        let result = consolidate_aliases("alias a='1' b='2'\nalias a='3'");
+        assert!(
+            result.contains("b='2'"),
+            "second alias on the line was dropped: {result}"
+        );
+        assert!(
+            result.contains("alias a='3'"),
+            "last definition was dropped: {result}"
+        );
     }
 }
