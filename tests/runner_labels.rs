@@ -31,6 +31,60 @@ const RELEASE_JOBS: &[(&str, &str)] = &[
 const RELEASE_FILES: &[&str] = &["release.yml", "binary-release.yml"];
 const GENERIC_LABELS: &[&str] = &["self-hosted", "x64", "arm64", "linux"];
 
+/// Workflow schema keys (and sovereign-ci's `runs_on` input). A mapping key that equals one of
+/// these only in another letter case is non-canonical: it is refused, never read as the schema key.
+const SCHEMA_KEYS: &[&str] = &[
+    "on",
+    "jobs",
+    "runs-on",
+    "runs_on",
+    "uses",
+    "with",
+    "needs",
+    "strategy",
+    "matrix",
+    "include",
+    "exclude",
+    "steps",
+    "name",
+    "env",
+    "if",
+    "run",
+    "id",
+    "permissions",
+    "concurrency",
+    "timeout-minutes",
+    "continue-on-error",
+    "container",
+    "services",
+    "outputs",
+    "secrets",
+    "inputs",
+    "defaults",
+    "shell",
+    "working-directory",
+    "pull_request",
+    "pull_request_target",
+    "push",
+    "workflow_call",
+    "workflow_dispatch",
+    "schedule",
+    "tags",
+    "branches",
+    "paths",
+    "types",
+    "fail-fast",
+    "max-parallel",
+    "cancel-in-progress",
+    "group",
+    "default",
+    "required",
+    "description",
+    "type",
+    "options",
+    "value",
+];
+
 /// A parsed YAML node. Aliases and `<<` merge keys are resolved while building, so checks read
 /// values. `props` is set when the node carried an anchor, a tag or was reached through an alias.
 #[derive(Clone, Debug)]
@@ -68,6 +122,8 @@ enum Frame {
         pending: Option<(String, usize)>,
         props: bool,
         anchor: usize,
+        /// Inside `env:`: keys are variable names (data), not workflow schema keys.
+        data: bool,
     },
 }
 
@@ -125,11 +181,19 @@ impl Builder<'_> {
         self.add(node);
     }
 
-    /// Fails on a repeated key, naming both lines. Runs before merge keys are resolved.
-    fn check_duplicates(&mut self, entries: &[Entry]) {
+    /// Refuses, before merge keys are resolved: a schema key in another letter case (never read as
+    /// the schema key; not checked inside `env:`, where keys are data), and a repeated key, `<<`
+    /// included, naming both lines.
+    fn check_keys(&mut self, entries: &[Entry], data: bool) {
         for (i, e) in entries.iter().enumerate() {
-            if e.key == "<<" {
-                continue;
+            if let Some(s) = SCHEMA_KEYS
+                .iter()
+                .find(|s| !data && s.eq_ignore_ascii_case(&e.key) && **s != e.key)
+            {
+                self.defects.push(format!(
+                    "{} line {}: non-canonical key case (refused): {} (canonical {s})",
+                    self.file, e.line, e.key
+                ));
             }
             if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
                 self.defects.push(format!(
@@ -201,21 +265,32 @@ impl Builder<'_> {
                     self.finish(Node::Seq { items, props }, anchor);
                 }
             }
-            Event::MappingStart(_, anchor, tag) => self.stack.push(Frame::Map {
-                entries: Vec::new(),
-                pending: None,
-                props: anchor != 0 || tag.is_some(),
-                anchor,
-            }),
+            Event::MappingStart(_, anchor, tag) => {
+                // The parent's pending key is this mapping's key. `env:` and everything under it is data.
+                let data = match self.stack.last() {
+                    Some(Frame::Map { pending, data, .. }) => {
+                        *data || matches!(pending, Some((k, _)) if k == "env")
+                    }
+                    _ => false,
+                };
+                self.stack.push(Frame::Map {
+                    entries: Vec::new(),
+                    pending: None,
+                    props: anchor != 0 || tag.is_some(),
+                    anchor,
+                    data,
+                })
+            }
             Event::MappingEnd => {
                 if let Some(Frame::Map {
                     entries,
                     props,
                     anchor,
+                    data,
                     ..
                 }) = self.stack.pop()
                 {
-                    self.check_duplicates(&entries);
+                    self.check_keys(&entries, data);
                     let entries = self.resolve_merges(entries);
                     self.finish(Node::Map { entries, props }, anchor);
                 }
@@ -311,22 +386,57 @@ fn labels_of(node: &Node, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<S
         ));
         return Vec::new();
     }
-    let texts: Vec<&str> = match node {
-        Node::Scalar { text, .. } => vec![text.as_str()],
-        Node::Seq { items, .. } => items
-            .iter()
-            .filter_map(|i| scalar_item(i, ctx, d))
-            .collect(),
+    let items: Vec<&Node> = match node {
+        Node::Scalar { .. } => vec![node],
+        Node::Seq { items, .. } => items.iter().collect(),
         Node::Map { .. } => {
             d.push(format!("{ctx} runs-on is a mapping (cannot be checked)"));
-            Vec::new()
+            return Vec::new();
         }
     };
-    texts
-        .into_iter()
-        .flat_map(|t| split_label(t, ctx, strict, d))
-        .map(|s| lower(&s))
-        .collect()
+    let mut out = Vec::new();
+    for item in items {
+        let Some(text) = scalar_item(item, ctx, d) else {
+            continue;
+        };
+        if is_null(text) {
+            d.push(format!("{ctx} runs-on is null (refused)"));
+            continue;
+        }
+        if let Some(label) = one_label(text, ctx, strict, d) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// YAML null in any spelling (`~`, `null`, `Null`, `NULL`) or an empty value. Refused as a label.
+fn is_null(text: &str) -> bool {
+    text.is_empty() || text == "~" || text.eq_ignore_ascii_case("null")
+}
+
+/// One runs-on scalar is ONE label, matched whole, as GitHub matches it. It is never split on
+/// whitespace or commas. Release jobs keep the whole text (an exact `clean-room` is the only match
+/// they need). PR jobs refuse a scalar that is not a single plain label. Expressions are unknown.
+fn one_label(text: &str, ctx: &str, strict: bool, d: &mut Vec<String>) -> Option<String> {
+    if text.contains("${{") {
+        if strict {
+            d.push(format!(
+                "{ctx} runs-on is an expression (cannot be checked)"
+            ));
+        }
+        return None;
+    }
+    let plain = !text.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'));
+    if strict && !plain {
+        d.push(format!(
+            "{ctx} runs-on is not a single plain label (refused): {text:?}"
+        ));
+    }
+    Some(lower(text))
 }
 
 /// A scalar item of a runs-on list; anything else cannot be checked.
@@ -344,25 +454,6 @@ fn scalar_item<'a>(item: &'a Node, ctx: &str, d: &mut Vec<String>) -> Option<&'a
         ));
     }
     text
-}
-
-/// Labels in one runs-on scalar. The null scalar `~` (an empty `runs-on:`) names none.
-fn split_label(text: &str, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<String> {
-    if text.contains("${{") {
-        if strict {
-            d.push(format!(
-                "{ctx} runs-on is an expression (cannot be checked)"
-            ));
-        }
-        return Vec::new();
-    }
-    if text == "~" {
-        return Vec::new();
-    }
-    text.split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
 }
 
 fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
@@ -1488,6 +1579,165 @@ fn lane4_runs_on_item_alias_fails() {
         &put(good(), "pr.yml", pr),
         "runs-on carries an anchor, alias or tag on a label",
     );
+}
+
+// --- round 2 (agy 25e75aed): refuse every non-canonical spelling, never interpret it ----------
+
+#[test]
+fn non_canonical_on_key_with_clean_room_fails() {
+    // agy finding 1: `On:` made get("on") return None, so every job was skipped and the file passed.
+    let pr = "On:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn non_canonical_jobs_key_in_pr_workflow_fails() {
+    // agy finding 1: `Jobs:` made the workflow look jobless, and it passed.
+    let pr = "on:\n  pull_request:\nJobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn non_canonical_jobs_key_in_local_callee_fails() {
+    // agy finding 1: a callee whose `JOBS:` hid its clean-room job passed.
+    let build = "on:\n  workflow_call:\nJOBS:\n  t:\n    runs-on: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    let f = put(put(good(), "pr.yml", PR_LOCAL), "build.yml", build);
+    assert_msg(&f, "non-canonical key case (refused)");
+}
+
+#[test]
+fn runs_on_beside_runs_on_in_other_case_fails() {
+    // agy finding 1: `runs-on` beside `Runs-On` is one key spelled two ways. Refused.
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Runs-On: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn every_schema_key_in_another_case_fails() {
+    let sov = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with:\n      Runs_On: '[\"self-hosted\",\"tier2\"]'\n");
+    let cases = [
+        "On:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "ON:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  PULL_REQUEST:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\nJOBS:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    Runs-On: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    RUNS-ON: [self-hosted, tier2]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Name: ci\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  ci:\n    Uses: paiml/.github/.github/workflows/pr-gate.yml@0123456789abcdef0123456789abcdef01234567\n",
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: paiml/.github/.github/workflows/pr-gate.yml@0123456789abcdef0123456789abcdef01234567\n    With:\n      x: 1\n",
+        sov.as_str(),
+    ];
+    for pr in cases {
+        assert_msg(
+            &put(good(), "pr.yml", pr),
+            "non-canonical key case (refused)",
+        );
+    }
+}
+
+#[test]
+fn repeated_merge_key_on_pr_job_fails() {
+    // agy finding 2, verbatim: the first `<<:` (tier2) won here. A last-key-wins loader reads clean-room.
+    let pr = "a: &a\n  runs-on: [self-hosted, tier2]\nb: &b\n  runs-on: [self-hosted, clean-room]\non:\n  pull_request:\njobs:\n  test:\n    <<: *a\n    <<: *b\n    steps:\n      - run: echo ok\n";
+    assert_msg(&put(good(), "pr.yml", pr), "duplicate key <<");
+}
+
+#[test]
+fn release_scalar_runs_on_words_with_clean_room_fails() {
+    // agy finding 3, verbatim: a scalar runs-on is one label. Its words do not make clean-room.
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: self-hosted, clean-room, X64",
+    );
+    assert_msg(&f, "release job lost clean-room: release.yml release");
+}
+
+#[test]
+fn release_quoted_scalar_not_clean_room_fails() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: \"not clean-room\"",
+    );
+    assert_msg(&f, "release job lost clean-room: release.yml release");
+}
+
+#[test]
+fn release_exact_clean_room_scalar_passes() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: clean-room",
+    );
+    assert_pass(&f);
+}
+
+#[test]
+fn pr_scalar_runs_on_with_words_fails() {
+    // agy finding 3: a scalar is never split. Words are not one plain label, so a PR job fails.
+    for v in [
+        "self-hosted tier2",
+        "self-hosted, clean-room",
+        "\"self-hosted, tier2\"",
+    ] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: {v}\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "not a single plain label");
+    }
+}
+
+#[test]
+fn pr_scalar_single_label_tier2_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: tier2\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn pr_list_item_with_words_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, \"tier2 clean-room\"]\n    steps:\n      - run: echo ok\n";
+    assert_msg(&put(good(), "pr.yml", pr), "not a single plain label");
+}
+
+#[test]
+fn null_scalar_runs_on_in_every_spelling_fails() {
+    // agy finding 3: null is a defect in any spelling, not just `~`.
+    for v in ["~", "null", "Null", "NULL", "", "\"\""] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: {v}\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "runs-on is null (refused)");
+    }
+}
+
+#[test]
+fn null_list_item_on_pr_job_fails() {
+    // agy finding 3, verbatim: `[self-hosted, null]` read as ["self-hosted", "null"] and passed.
+    for v in ["~", "null", "Null", "NULL"] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, {v}]\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "runs-on is null (refused)");
+    }
+}
+
+#[test]
+fn null_list_item_on_release_job_fails() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: [self-hosted, clean-room, NULL]",
+    );
+    assert_msg(&f, "runs-on is null (refused)");
 }
 
 // --- the real tree --------------------------------------------------------------------------
