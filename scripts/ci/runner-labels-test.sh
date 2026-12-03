@@ -61,6 +61,16 @@ check() { # $1 name, $2 want exit (0 pass, 1 fail), $3 dir
   fi
 }
 
+check_msg() { # $1 name, $2 want exit, $3 dir, $4 text the output must contain
+  local out rc
+  out="$(bash "$checker" "$3" 2>&1)"; rc=$?
+  if [ "$rc" = "$2" ] && printf '%s\n' "$out" | grep -qF -- "$4"; then
+    echo "ok   $1: exit $rc, names \"$4\""
+  else
+    echo "FAIL $1: want exit $2 naming \"$4\", got $rc: $out"; fails=$((fails + 1))
+  fi
+}
+
 fixture_good "$work/good"
 check good-passes 0 "$work/good"
 
@@ -139,7 +149,14 @@ fixture_good "$work/comment-on-pr-passes"
 sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on: [self-hosted, tier2]\n    # runs-on: [self-hosted, clean-room, X64]/' "$work/comment-on-pr-passes/pr.yml"
 check commented-clean-room-on-pr-passes 0 "$work/comment-on-pr-passes"
 
+# A repeated key in one with: mapping does not load, so the workflow runs nothing. The message
+# names the file and both line numbers. pr.yml: caller's runs_on is line 12, the repeat is line 13.
+fixture_good "$work/with-key-repeated"
+printf '%s\n' "      runs_on: '[\"self-hosted\",\"tier2\"]'" >> "$work/with-key-repeated/pr.yml"
+check_msg with-key-repeated-refused 1 "$work/with-key-repeated" "pr.yml lines 12 and 13"
+
 check real-tree-passes 0 "$root/.github/workflows"
+check real-tree-has-no-repeated-with-key 0 "$root/.github/workflows"
 
 if [ "$fails" -ne 0 ]; then echo "runner-labels-test: $fails FAILED"; exit 1; fi
 echo "runner-labels-test: all states PASS"
