@@ -6,7 +6,9 @@
 //! - every pull_request call to sovereign-ci.yml passes with.runs_on (a JSON list) with tier2 and
 //!   without clean-room;
 //! - the release jobs (release.yml:release, binary-release.yml:build and :summary) keep clean-room;
-//! - decisions are made on resolved values: the parser resolves aliases and merge keys;
+//! - decisions are made on resolved values: the parser expands aliases; a `<<` merge key FAILS (refused);
+//! - key case is checked by position only (root, `on`, triggers, jobs, job, strategy, step);
+//!   runs-on, runs_on and uses FAIL in any other case anywhere;
 //! - duplicate keys FAIL; anchors, aliases and tags on a runs-on or with node FAIL (refused, not read);
 //! - a value the checker cannot read on a pull_request job FAILS closed; a parse error FAILS.
 //!
@@ -31,8 +33,66 @@ const RELEASE_JOBS: &[(&str, &str)] = &[
 const RELEASE_FILES: &[&str] = &["release.yml", "binary-release.yml"];
 const GENERIC_LABELS: &[&str] = &["self-hosted", "x64", "arm64", "linux"];
 
-/// A parsed YAML node. Aliases and `<<` merge keys are resolved while building, so checks read
-/// values. `props` is set when the node carried an anchor, a tag or was reached through an alias.
+/// Workflow schema keys (and sovereign-ci's `runs_on` input). A mapping key that equals one of
+/// these only in another letter case is non-canonical: it is refused, never read as the schema key.
+const SCHEMA_KEYS: &[&str] = &[
+    "on",
+    "jobs",
+    "runs-on",
+    "runs_on",
+    "uses",
+    "with",
+    "needs",
+    "strategy",
+    "matrix",
+    "include",
+    "exclude",
+    "steps",
+    "name",
+    "env",
+    "if",
+    "run",
+    "id",
+    "permissions",
+    "concurrency",
+    "timeout-minutes",
+    "continue-on-error",
+    "container",
+    "services",
+    "outputs",
+    "secrets",
+    "inputs",
+    "defaults",
+    "shell",
+    "working-directory",
+    "pull_request",
+    "pull_request_target",
+    "push",
+    "workflow_call",
+    "workflow_dispatch",
+    "schedule",
+    "tags",
+    "branches",
+    "paths",
+    "types",
+    "fail-fast",
+    "max-parallel",
+    "cancel-in-progress",
+    "group",
+    "default",
+    "required",
+    "description",
+    "type",
+    "options",
+    "value",
+];
+
+/// Keys refused in any letter case other than the canonical one, at any position.
+const ANYWHERE_KEYS: &[&str] = &["runs-on", "runs_on", "uses"];
+
+/// A parsed YAML node. Aliases are expanded while building, so checks read values. A `<<` merge
+/// key is refused, not resolved. `props` is set when the node carried an anchor, a tag or was
+/// reached through an alias.
 #[derive(Clone, Debug)]
 enum Node {
     Scalar {
@@ -57,18 +117,50 @@ struct Entry {
     value: Node,
 }
 
+/// Where a node sits in a workflow. Only the schema positions have their keys case-checked; every
+/// other mapping is user data (job IDs, secrets, matrix dimensions, inputs/outputs, `with`, `env`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Root,
+    On,
+    Trigger,
+    Jobs,
+    Job,
+    Strategy,
+    /// A `steps:` sequence; its mappings are `Step`s.
+    Steps,
+    Step,
+    Free,
+}
+
 enum Frame {
     Seq {
         items: Vec<Node>,
         props: bool,
         anchor: usize,
+        role: Role,
     },
     Map {
         entries: Vec<Entry>,
         pending: Option<(String, usize)>,
         props: bool,
         anchor: usize,
+        role: Role,
     },
+}
+
+/// The role of a child value, from its parent's role and the parent's key for it. Positions are
+/// structural: a job named `env` is a Job, and the mapping under `env:` at the root is Free.
+fn child_role(parent: Role, key: Option<&str>) -> Role {
+    match (parent, key) {
+        (Role::Root, Some("on")) => Role::On,
+        (Role::Root, Some("jobs")) => Role::Jobs,
+        (Role::On, _) => Role::Trigger,
+        (Role::Jobs, _) => Role::Job,
+        (Role::Job, Some("strategy")) => Role::Strategy,
+        (Role::Job, Some("steps")) => Role::Steps,
+        _ => Role::Free,
+    }
 }
 
 struct Builder<'a> {
@@ -125,55 +217,21 @@ impl Builder<'_> {
         self.add(node);
     }
 
-    /// Fails on a repeated key, naming both lines. Runs before merge keys are resolved.
-    fn check_duplicates(&mut self, entries: &[Entry]) {
-        for (i, e) in entries.iter().enumerate() {
-            if e.key == "<<" {
-                continue;
+    /// The role of the next node to start, from the enclosing mapping's pending key.
+    fn child_role_here(&self) -> Role {
+        match self.stack.last() {
+            None => Role::Root,
+            Some(Frame::Map { role, pending, .. }) => {
+                child_role(*role, pending.as_ref().map(|(k, _)| k.as_str()))
             }
-            if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
-                self.defects.push(format!(
-                    "{} lines {} and {}: duplicate key {}",
-                    self.file, first.line, e.line, e.key
-                ));
-            }
-        }
-    }
-
-    /// Resolves `<<` merge keys: explicit keys win, earlier merge sources win over later ones.
-    fn resolve_merges(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
-        let mut out = Vec::new();
-        let mut merged = Vec::new();
-        for e in entries {
-            if e.key != "<<" {
-                out.push(e);
-                continue;
-            }
-            match e.value {
-                Node::Map { entries, .. } => merged.extend(entries),
-                Node::Seq { items, .. } => {
-                    for item in items {
-                        match item {
-                            Node::Map { entries, .. } => merged.extend(entries),
-                            _ => self.defects.push(format!(
-                                "{}: merge key item is not a mapping (line {})",
-                                self.file, e.line
-                            )),
-                        }
-                    }
+            Some(Frame::Seq { role, .. }) => {
+                if *role == Role::Steps {
+                    Role::Step
+                } else {
+                    Role::Free
                 }
-                _ => self.defects.push(format!(
-                    "{}: merge key value is not a mapping (line {})",
-                    self.file, e.line
-                )),
             }
         }
-        for m in merged {
-            if !out.iter().any(|x| x.key == m.key) {
-                out.push(m);
-            }
-        }
-        out
     }
 
     fn event(&mut self, ev: Event<'_>, line: usize) {
@@ -186,27 +244,41 @@ impl Builder<'_> {
                 };
                 self.finish(node, anchor);
             }
-            Event::SequenceStart(_, anchor, tag) => self.stack.push(Frame::Seq {
-                items: Vec::new(),
-                props: anchor != 0 || tag.is_some(),
-                anchor,
-            }),
+            Event::SequenceStart(_, anchor, tag) => {
+                let role = match self.stack.last() {
+                    Some(Frame::Map { role, pending, .. }) => {
+                        child_role(*role, pending.as_ref().map(|(k, _)| k.as_str()))
+                    }
+                    _ => Role::Free,
+                };
+                self.stack.push(Frame::Seq {
+                    items: Vec::new(),
+                    props: anchor != 0 || tag.is_some(),
+                    anchor,
+                    role,
+                })
+            }
             Event::SequenceEnd => {
                 if let Some(Frame::Seq {
                     items,
                     props,
                     anchor,
+                    ..
                 }) = self.stack.pop()
                 {
                     self.finish(Node::Seq { items, props }, anchor);
                 }
             }
-            Event::MappingStart(_, anchor, tag) => self.stack.push(Frame::Map {
-                entries: Vec::new(),
-                pending: None,
-                props: anchor != 0 || tag.is_some(),
-                anchor,
-            }),
+            Event::MappingStart(_, anchor, tag) => {
+                let role = self.child_role_here();
+                self.stack.push(Frame::Map {
+                    entries: Vec::new(),
+                    pending: None,
+                    props: anchor != 0 || tag.is_some(),
+                    anchor,
+                    role,
+                })
+            }
             Event::MappingEnd => {
                 if let Some(Frame::Map {
                     entries,
@@ -215,8 +287,6 @@ impl Builder<'_> {
                     ..
                 }) = self.stack.pop()
                 {
-                    self.check_duplicates(&entries);
-                    let entries = self.resolve_merges(entries);
                     self.finish(Node::Map { entries, props }, anchor);
                 }
             }
@@ -251,7 +321,74 @@ fn parse(file: &str, text: &str, defects: &mut Vec<String>) -> Option<Node> {
         }
     }
     defects.append(&mut b.defects);
+    // An empty or comment-only document is no workflow. It is a defect for any workflow file,
+    // so it can never be skipped as if it were checked.
+    match &b.root {
+        None => defects.push(format!("{file}: empty YAML document (no workflow)")),
+        Some(Node::Scalar { text, .. }) if text.is_empty() => {
+            defects.push(format!("{file}: empty YAML document (no workflow)"))
+        }
+        _ => {}
+    }
+    if let Some(root) = &b.root {
+        check_tree(file, root, Role::Root, defects);
+    }
     b.root
+        .filter(|r| !matches!(r, Node::Scalar { text, .. } if text.is_empty()))
+}
+
+/// Keys that are refused: a `<<` merge key (merges are not read), a key equal to runs-on, runs_on
+/// or uses in any letter case, a schema key in another case at a schema position, and a repeated
+/// key naming both lines. Walks the final tree, so an alias is checked where it lands.
+fn check_keys(file: &str, entries: &[Entry], role: Role, d: &mut Vec<String>) {
+    let checked = matches!(
+        role,
+        Role::Root | Role::On | Role::Trigger | Role::Job | Role::Strategy | Role::Step
+    );
+    let canon: &[&str] = if checked { SCHEMA_KEYS } else { ANYWHERE_KEYS };
+    for (i, e) in entries.iter().enumerate() {
+        if e.key == "<<" {
+            d.push(format!("{file} line {}: merge key (refused)", e.line));
+        }
+        if let Some(s) = canon
+            .iter()
+            .find(|s| s.eq_ignore_ascii_case(&e.key) && **s != e.key)
+        {
+            d.push(format!(
+                "{file} line {}: non-canonical key case (refused): {} (canonical {s})",
+                e.line, e.key
+            ));
+        }
+        if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
+            d.push(format!(
+                "{file} lines {} and {}: duplicate key {}",
+                first.line, e.line, e.key
+            ));
+        }
+    }
+}
+
+/// Checks every key in the tree, each node under the role its position gives it.
+fn check_tree(file: &str, node: &Node, role: Role, d: &mut Vec<String>) {
+    match node {
+        Node::Scalar { .. } => {}
+        Node::Seq { items, .. } => {
+            let item_role = if role == Role::Steps {
+                Role::Step
+            } else {
+                Role::Free
+            };
+            for item in items {
+                check_tree(file, item, item_role, d);
+            }
+        }
+        Node::Map { entries, .. } => {
+            check_keys(file, entries, role, d);
+            for e in entries {
+                check_tree(file, &e.value, child_role(role, Some(&e.key)), d);
+            }
+        }
+    }
 }
 
 impl Node {
@@ -301,26 +438,67 @@ fn labels_of(node: &Node, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<S
         ));
         return Vec::new();
     }
-    let texts: Vec<&str> = match node {
-        Node::Scalar { text, .. } => vec![text.as_str()],
-        Node::Seq { items, .. } => items
-            .iter()
-            .filter_map(|i| scalar_item(i, ctx, d))
-            .collect(),
+    let items: Vec<&Node> = match node {
+        Node::Scalar { .. } => vec![node],
+        Node::Seq { items, .. } => items.iter().collect(),
         Node::Map { .. } => {
             d.push(format!("{ctx} runs-on is a mapping (cannot be checked)"));
-            Vec::new()
+            return Vec::new();
         }
     };
-    texts
-        .into_iter()
-        .flat_map(|t| split_label(t, ctx, strict, d))
-        .map(|s| lower(&s))
-        .collect()
+    let mut out = Vec::new();
+    for item in items {
+        let Some(text) = scalar_item(item, ctx, d) else {
+            continue;
+        };
+        if is_null(text) {
+            d.push(format!("{ctx} runs-on is null (refused)"));
+            continue;
+        }
+        if let Some(label) = one_label(text, ctx, strict, d) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// YAML null in any spelling (`~`, `null`, `Null`, `NULL`) or an empty value. Refused as a label.
+fn is_null(text: &str) -> bool {
+    text.is_empty() || text == "~" || text.eq_ignore_ascii_case("null")
+}
+
+/// One runs-on scalar is ONE label, matched whole, as GitHub matches it. It is never split on
+/// whitespace or commas. Release jobs keep the whole text (an exact `clean-room` is the only match
+/// they need). PR jobs refuse a scalar that is not a single plain label. Expressions are unknown.
+fn one_label(text: &str, ctx: &str, strict: bool, d: &mut Vec<String>) -> Option<String> {
+    if text.contains("${{") {
+        if strict {
+            d.push(format!(
+                "{ctx} runs-on is an expression (cannot be checked)"
+            ));
+        }
+        return None;
+    }
+    let plain = !text.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'));
+    if strict && !plain {
+        d.push(format!(
+            "{ctx} runs-on is not a single plain label (refused): {text:?}"
+        ));
+    }
+    Some(lower(text))
 }
 
 /// A scalar item of a runs-on list; anything else cannot be checked.
 fn scalar_item<'a>(item: &'a Node, ctx: &str, d: &mut Vec<String>) -> Option<&'a str> {
+    if item.props() {
+        d.push(format!(
+            "{ctx} runs-on carries an anchor, alias or tag on a label (refused)"
+        ));
+        return None;
+    }
     let text = item.text();
     if text.is_none() {
         d.push(format!(
@@ -328,25 +506,6 @@ fn scalar_item<'a>(item: &'a Node, ctx: &str, d: &mut Vec<String>) -> Option<&'a
         ));
     }
     text
-}
-
-/// Labels in one runs-on scalar. The null scalar `~` (an empty `runs-on:`) names none.
-fn split_label(text: &str, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<String> {
-    if text.contains("${{") {
-        if strict {
-            d.push(format!(
-                "{ctx} runs-on is an expression (cannot be checked)"
-            ));
-        }
-        return Vec::new();
-    }
-    if text == "~" {
-        return Vec::new();
-    }
-    text.split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
 }
 
 fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
@@ -363,6 +522,15 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
         d.push(no_tier2);
         return;
     };
+    if let Node::Map { entries, .. } = with {
+        if let Some(e) = entries.iter().find(|e| e.value.props()) {
+            d.push(format!(
+                "pull_request sovereign-ci with item carries an anchor, alias or tag (refused): {file} {key} {}",
+                e.key
+            ));
+            return;
+        }
+    }
     if ro.props() {
         d.push(format!("pull_request sovereign-ci runs_on carries an anchor, alias or tag (refused): {file} {key}"));
         return;
@@ -373,6 +541,13 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
         ));
         return;
     };
+    // An expression is evaluated by GitHub before sovereign-ci sees it, so its value is unknown.
+    if text.contains("${{") {
+        d.push(format!(
+            "pull_request sovereign-ci runs_on is an expression (cannot be checked): {file} {key}"
+        ));
+        return;
+    }
     let labels: Vec<String> = match serde_json::from_str::<Vec<String>>(text) {
         Ok(v) => v.iter().map(|s| lower(s)).collect(),
         Err(_) => {
@@ -391,6 +566,9 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
     }
 }
 
+/// The one sovereign-ci workflow, by exact path without `@ref`, lowercased.
+const SOVEREIGN_PATH: &str = "paiml/.github/.github/workflows/sovereign-ci.yml";
+
 /// Remote reusable workflows a pull_request job may call, by path without `@ref`, lowercased.
 /// Sovereign-ci has its own rule (runs_on tier2). Anything else remote fails closed; add a real
 /// one here with a test.
@@ -399,17 +577,16 @@ const REMOTE_REUSABLE_ALLOWLIST: &[&str] = &[
     "paiml/.github/.github/workflows/runner-smells.yml",
 ];
 
-/// Finds the local reusable workflow a `./.github/workflows/<name>` reference names. The lookup
-/// ignores case, and the `.yml`/`.yaml` extension may be left out.
+/// Finds the local reusable workflow a `./.github/workflows/<name>` reference names. The path
+/// matches exactly (no case folding); the `.yml`/`.yaml` extension may be left out.
 fn local_callee<'a>(uses: &str, all: &'a [(String, Node)]) -> Option<&'a (String, Node)> {
-    let u = lower(uses);
-    let name = u.strip_prefix("./.github/workflows/")?;
+    let name = uses.strip_prefix("./.github/workflows/")?;
     let candidates = [
         name.to_string(),
         format!("{name}.yml"),
         format!("{name}.yaml"),
     ];
-    all.iter().find(|(f, _)| candidates.contains(&lower(f)))
+    all.iter().find(|(f, _)| candidates.contains(f))
 }
 
 /// Checks a pull_request job. A local reusable workflow is followed, and every job it defines is
@@ -431,17 +608,31 @@ fn check_uses_job(
         ));
         return;
     };
+    if uses.props() {
+        d.push(format!(
+            "pull_request job {file} {key} uses carries an anchor, alias or tag (refused)"
+        ));
+        return;
+    }
+    if u.contains("${{") {
+        d.push(format!(
+            "pull_request job {file} {key} uses carries an expression (cannot be checked)"
+        ));
+        return;
+    }
     if lower(u).starts_with("./") {
         check_local_callee(file, key, u, all, visited, d);
-    } else if lower(u).contains("sovereign-ci.yml") {
+        return;
+    }
+    // Remote: compare the path without `@ref`, exactly. A substring of the whole string never
+    // decides a remote call.
+    let path = lower(u.split('@').next().unwrap_or_default());
+    if path == SOVEREIGN_PATH {
         check_sovereign(file, key, job, d);
-    } else {
-        let path = lower(u.split('@').next().unwrap_or_default());
-        if !REMOTE_REUSABLE_ALLOWLIST.contains(&path.as_str()) {
-            d.push(format!(
-                "pull_request job {file} {key} calls an unlisted remote reusable workflow: {path}"
-            ));
-        }
+    } else if !REMOTE_REUSABLE_ALLOWLIST.contains(&path.as_str()) {
+        d.push(format!(
+            "pull_request job {file} {key} calls an unlisted remote reusable workflow: {path}"
+        ));
     }
 }
 
@@ -517,12 +708,14 @@ fn check_workflow(file: &str, root: &Node, all: &[(String, Node)], d: &mut Vec<S
     let pr = triggers(root.get("on"))
         .iter()
         .any(|t| t == "pull_request" || t == "pull_request_target");
-    let Some(jobs) = root.get("jobs") else {
-        return;
-    };
-    let Node::Map { entries, .. } = jobs else {
-        d.push(format!("{file}: jobs is not a mapping"));
-        return;
+    // No `jobs:` means no jobs: the release-job presence check below still runs.
+    let entries: &[Entry] = match root.get("jobs") {
+        None => &[],
+        Some(Node::Map { entries, .. }) => entries,
+        Some(_) => {
+            d.push(format!("{file}: jobs is not a mapping"));
+            &[]
+        }
     };
     for e in entries {
         let job = &e.value;
@@ -556,6 +749,16 @@ fn check_workflow(file: &str, root: &Node, all: &[(String, Node)], d: &mut Vec<S
 /// an empty result is a PASS.
 pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     let mut d = Vec::new();
+    // Two names that differ only by case are refused: a case-folded lookup could not tell them apart.
+    for (i, (a, _)) in files.iter().enumerate() {
+        for (b, _) in &files[..i] {
+            if a != b && lower(a) == lower(b) {
+                d.push(format!(
+                    "case-colliding workflow files (refused): {b} and {a}"
+                ));
+            }
+        }
+    }
     let mut parsed: Vec<(String, Node)> = Vec::new();
     for (file, text) in files {
         if let Some(root) = parse(file, text, &mut d) {
@@ -565,9 +768,10 @@ pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     for (file, root) in &parsed {
         check_workflow(file, root, &parsed, &mut d);
     }
+    // Release files are checked against what was parsed and checked, not what was supplied.
     for f in RELEASE_FILES {
-        if !files.iter().any(|(n, _)| n == f) {
-            d.push(format!("release workflow missing: {f}"));
+        if !parsed.iter().any(|(n, _)| n == f) {
+            d.push(format!("release workflow missing or unparsed: {f}"));
         }
     }
     d
@@ -1138,7 +1342,7 @@ fn lane3_tab_indented_lines_in_run_block_pass() {
 #[test]
 fn lane3_quoted_keys_in_env_and_with_pass() {
     let pr = format!(
-        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNS_ON\": clean-room\n      'fetch-depth': 0\n    steps:\n      - run: echo ok\n  ci:\n    uses: {SOV}\n    with:\n      \"runs_on\": '[\"self-hosted\",\"tier2\"]'\n"
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNNER_LABEL\": clean-room\n      'fetch-depth': 0\n    steps:\n      - run: echo ok\n  ci:\n    uses: {SOV}\n    with:\n      \"runs_on\": '[\"self-hosted\",\"tier2\"]'\n"
     );
     assert_pass(&put(good(), "pr.yml", &pr));
 }
@@ -1227,7 +1431,23 @@ fn pr_job_local_workflow_cycle_terminates_and_passes() {
 }
 
 #[test]
-fn pr_job_local_workflow_lookup_ignores_case_and_extension_fails() {
+fn pr_job_local_workflow_extension_may_be_left_out_fails() {
+    // The path matches exactly; only the `.yml`/`.yaml` extension may be left out.
+    let f = put(
+        put(
+            good(),
+            "pr.yml",
+            "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/build\n",
+        ),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+}
+
+#[test]
+fn pr_job_local_workflow_path_is_matched_exactly_fails() {
+    // Ruling (agy lane 594b772b): no case folding in the lookup. `Workflows/BUILD` names no file.
     let f = put(
         put(
             good(),
@@ -1237,7 +1457,78 @@ fn pr_job_local_workflow_lookup_ignores_case_and_extension_fails() {
         "build.yml",
         BUILD_CLEAN,
     );
-    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+    assert_msg(&f, "local reusable workflow that is missing");
+}
+
+#[test]
+fn pr_job_local_workflow_name_differing_in_case_is_missing_fails() {
+    let f = put(
+        put(
+            good(),
+            "pr.yml",
+            "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/BUILD.yml\n",
+        ),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "local reusable workflow that is missing");
+}
+
+// --- agy lane 594b772b (RED first): structure, not key names, decides the case rule -------------
+
+#[test]
+fn agy_job_named_env_with_runs_on_case_variant_fails() {
+    // agy bypass 1: a job named `env` used to take the env-data exemption for its whole body.
+    let pr = "on:\n  pull_request:\njobs:\n  env:\n    runs-on: [self-hosted, tier2]\n    Runs-On: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn agy_env_anchor_merged_into_root_fails() {
+    // agy bypass 2: an anchor under `env:` carried `On:`/`Jobs:` into the root through `<<`.
+    let pr = "env:\n  x: &h\n    On:\n      pull_request:\n    Jobs:\n      test:\n        runs-on: [self-hosted, clean-room]\n        steps:\n          - run: echo ok\n<<: *h\n";
+    assert_msg(&put(good(), "pr.yml", pr), "merge key (refused)");
+}
+
+#[test]
+fn agy_case_colliding_workflow_files_fail() {
+    // agy finding 2: Build.yml (tier2) shadowed build.yml (clean-room) in the local lookup.
+    let pr = "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/build.yml\n";
+    let f = put(
+        put(put(good(), "pr.yml", pr), "Build.yml", BUILD_TIER2),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "case-colliding workflow files (refused)");
+}
+
+// --- agy lane 594b772b false positives: user data is never case-checked (must PASS) -----------
+
+#[test]
+fn agy_secrets_named_id_and_name_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    secrets:\n      ID: a\n      NAME: b\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_job_id_push_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  Push:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_matrix_dimension_type_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    strategy:\n      matrix:\n        Type: [a, b]\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_action_input_name_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          Name: x\n";
+    assert_pass(&put(good(), "pr.yml", pr));
 }
 
 #[test]
@@ -1264,6 +1555,347 @@ fn directory_entry_error_is_a_defect_not_skipped() {
         d.iter().any(|x| x.contains("entry boom")),
         "want a defect naming the entry error, got {d:?}"
     );
+}
+
+// --- lane 4 (agy, 38fd78d8): one test per example ---------------------------------------------
+
+const SOV_TIER2_WITH: &str = "    with:\n      runs_on: '[\"self-hosted\",\"tier2\"]'\n";
+
+#[test]
+fn lane4_other_org_sovereign_ci_path_with_tier2_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: other-org/repo/.github/workflows/sovereign-ci.yml@0123456789abcdef0123456789abcdef01234567\n{SOV_TIER2_WITH}"
+    );
+    assert_msg(
+        &put(good(), "pr.yml", &pr),
+        "unlisted remote reusable workflow: other-org/",
+    );
+}
+
+#[test]
+fn lane4_other_workflow_with_sovereign_ref_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: other-org/tools/.github/workflows/other.yml@sovereign-ci.yml\n{SOV_TIER2_WITH}"
+    );
+    assert_msg(
+        &put(good(), "pr.yml", &pr),
+        "unlisted remote reusable workflow: other-org/",
+    );
+}
+
+#[test]
+fn lane4_sovereign_uses_with_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: "paiml/.github/.github/workflows/sovereign-ci.yml@${{ github.sha }}"
+    with:
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "uses carries an expression");
+}
+
+#[test]
+fn lane4_sovereign_uses_with_anchor_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: &u paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "uses carries an anchor");
+}
+
+#[test]
+fn lane4_sovereign_runs_on_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","tier2","${{ inputs.pool }}"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "runs_on is an expression");
+}
+
+#[test]
+fn lane4_sovereign_runs_on_ternary_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["tier2","${{ github.event_name == ''pull_request'' && ''clean-room'' || ''x64'' }}"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "runs_on is an expression");
+}
+
+#[test]
+fn lane4_sovereign_with_anchored_item_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      repo: &r fixture
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "with item carries an anchor");
+}
+
+#[test]
+fn lane4_empty_release_file_fails() {
+    assert_msg(
+        &put(good(), "release.yml", ""),
+        "release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_comment_only_release_file_fails() {
+    assert_msg(
+        &put(good(), "release.yml", "# release jobs were removed\n"),
+        "release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_empty_binary_release_file_fails() {
+    assert_msg(
+        &put(good(), "binary-release.yml", "# nothing\n"),
+        "binary-release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_release_without_jobs_fails() {
+    assert_msg(
+        &put(good(), "release.yml", "on:\n  push:\n    tags: ['v*']\n"),
+        "release job missing: release.yml release",
+    );
+}
+
+#[test]
+fn lane4_binary_release_without_jobs_fails() {
+    assert_msg(
+        &put(good(), "binary-release.yml", "on:\n  workflow_call:\n"),
+        "release job missing: binary-release.yml build",
+    );
+}
+
+#[test]
+fn lane4_empty_non_release_workflow_fails() {
+    assert_msg(&put(good(), "pr.yml", ""), "pr.yml: empty YAML document");
+}
+
+#[test]
+fn lane4_comment_only_non_release_workflow_fails() {
+    assert_msg(
+        &put(good(), "ci.yml", "# placeholder\n"),
+        "ci.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_with_tag_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, !!str tier2]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_with_anchor_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, &t tier2]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_alias_fails() {
+    let pr = "tier2: &t tier2\non:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, *t]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
+    );
+}
+
+// --- round 2 (agy 25e75aed): refuse every non-canonical spelling, never interpret it ----------
+
+#[test]
+fn non_canonical_on_key_with_clean_room_fails() {
+    // agy finding 1: `On:` made get("on") return None, so every job was skipped and the file passed.
+    let pr = "On:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn non_canonical_jobs_key_in_pr_workflow_fails() {
+    // agy finding 1: `Jobs:` made the workflow look jobless, and it passed.
+    let pr = "on:\n  pull_request:\nJobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn non_canonical_jobs_key_in_local_callee_fails() {
+    // agy finding 1: a callee whose `JOBS:` hid its clean-room job passed.
+    let build = "on:\n  workflow_call:\nJOBS:\n  t:\n    runs-on: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    let f = put(put(good(), "pr.yml", PR_LOCAL), "build.yml", build);
+    assert_msg(&f, "non-canonical key case (refused)");
+}
+
+#[test]
+fn runs_on_beside_runs_on_in_other_case_fails() {
+    // agy finding 1: `runs-on` beside `Runs-On` is one key spelled two ways. Refused.
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Runs-On: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn every_schema_key_in_another_case_fails() {
+    let sov = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with:\n      Runs_On: '[\"self-hosted\",\"tier2\"]'\n");
+    let cases = [
+        "On:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "ON:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  PULL_REQUEST:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\nJOBS:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    Runs-On: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    RUNS-ON: [self-hosted, tier2]\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    Name: ci\n    steps:\n      - run: echo ok\n",
+        "on:\n  pull_request:\njobs:\n  ci:\n    Uses: paiml/.github/.github/workflows/pr-gate.yml@0123456789abcdef0123456789abcdef01234567\n",
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: paiml/.github/.github/workflows/pr-gate.yml@0123456789abcdef0123456789abcdef01234567\n    With:\n      x: 1\n",
+        sov.as_str(),
+    ];
+    for pr in cases {
+        assert_msg(
+            &put(good(), "pr.yml", pr),
+            "non-canonical key case (refused)",
+        );
+    }
+}
+
+#[test]
+fn repeated_merge_key_on_pr_job_fails() {
+    // agy finding 2, verbatim: the first `<<:` (tier2) won here. A last-key-wins loader reads clean-room.
+    let pr = "a: &a\n  runs-on: [self-hosted, tier2]\nb: &b\n  runs-on: [self-hosted, clean-room]\non:\n  pull_request:\njobs:\n  test:\n    <<: *a\n    <<: *b\n    steps:\n      - run: echo ok\n";
+    assert_msg(&put(good(), "pr.yml", pr), "merge key (refused)");
+}
+
+#[test]
+fn runs_on_word_in_env_is_refused_anywhere() {
+    // Ruling: a key equal to runs-on, runs_on or uses in any letter case is refused anywhere.
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNS_ON\": clean-room\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn release_scalar_runs_on_words_with_clean_room_fails() {
+    // agy finding 3, verbatim: a scalar runs-on is one label. Its words do not make clean-room.
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: self-hosted, clean-room, X64",
+    );
+    assert_msg(&f, "release job lost clean-room: release.yml release");
+}
+
+#[test]
+fn release_quoted_scalar_not_clean_room_fails() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: \"not clean-room\"",
+    );
+    assert_msg(&f, "release job lost clean-room: release.yml release");
+}
+
+#[test]
+fn release_exact_clean_room_scalar_passes() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: clean-room",
+    );
+    assert_pass(&f);
+}
+
+#[test]
+fn pr_scalar_runs_on_with_words_fails() {
+    // agy finding 3: a scalar is never split. Words are not one plain label, so a PR job fails.
+    for v in [
+        "self-hosted tier2",
+        "self-hosted, clean-room",
+        "\"self-hosted, tier2\"",
+    ] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: {v}\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "not a single plain label");
+    }
+}
+
+#[test]
+fn pr_scalar_single_label_tier2_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: tier2\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn pr_list_item_with_words_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, \"tier2 clean-room\"]\n    steps:\n      - run: echo ok\n";
+    assert_msg(&put(good(), "pr.yml", pr), "not a single plain label");
+}
+
+#[test]
+fn null_scalar_runs_on_in_every_spelling_fails() {
+    // agy finding 3: null is a defect in any spelling, not just `~`.
+    for v in ["~", "null", "Null", "NULL", "", "\"\""] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: {v}\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "runs-on is null (refused)");
+    }
+}
+
+#[test]
+fn null_list_item_on_pr_job_fails() {
+    // agy finding 3, verbatim: `[self-hosted, null]` read as ["self-hosted", "null"] and passed.
+    for v in ["~", "null", "Null", "NULL"] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, {v}]\n    steps:\n      - run: echo ok\n");
+        assert_msg(&put(good(), "pr.yml", &pr), "runs-on is null (refused)");
+    }
+}
+
+#[test]
+fn null_list_item_on_release_job_fails() {
+    let f = sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: [self-hosted, clean-room, NULL]",
+    );
+    assert_msg(&f, "runs-on is null (refused)");
 }
 
 // --- the real tree --------------------------------------------------------------------------
