@@ -44,3 +44,26 @@ fn test_SURFACE_002_text_default_exits_zero() {
         .success()
         .stdout(predicates::str::contains("comply"));
 }
+
+/// #849: every command without verbs declares a non-empty intent in the JSON surface.
+#[test]
+fn test_849_surface_bare_command_declares_intent() {
+    let out = bashrs_cmd()
+        .args(["surface", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("surface output is JSON");
+    let commands = v["commands"].as_array().expect("commands array");
+    let bare: Vec<&serde_json::Value> = commands
+        .iter()
+        .filter(|c| c["verbs"].as_array().is_some_and(|a| a.is_empty()))
+        .collect();
+    assert!(!bare.is_empty(), "expected commands without verbs");
+    for c in bare {
+        let intent = c["intent"].as_str().unwrap_or("");
+        assert!(!intent.trim().is_empty(), "no intent for {}", c["name"]);
+    }
+}
