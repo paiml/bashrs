@@ -238,6 +238,217 @@ fixture_good "$work/pr-target-on-clean"
 sed -i 's/^  pull_request:$/  pull_request_target:/; s/runs-on: \[self-hosted, tier2\]/runs-on: [self-hosted, clean-room, X64]/' "$work/pr-target-on-clean/pr.yml"
 check pull-request-target-on-clean-room-fails 1 "$work/pr-target-on-clean"
 
+# Lane 842-b21176c1 FAIL (new bypass classes). The class rule: labels are case-insensitive, runs-on
+# is accepted only in the allowlisted forms, job keys are unquoted, and any PR trigger word in the
+# on: block is a PR. Each planted PR workflow below must FAIL (or PASS where marked) on the checker.
+planted_pr() { fixture_good "$1"; cat > "$1/pr.yml"; } # $1 dir; the PR workflow on stdin
+
+d="$work/caps-clean-room-runs-on"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: [self-hosted, Clean-Room, X64]
+    steps:
+      - run: echo ok
+Y
+check caps-clean-room-runs-on-pr-fails 1 "$d"
+
+d="$work/caps-tier2-caller"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","TIER2"]'
+Y
+check caps-tier2-caller-passes 0 "$d"
+
+d="$work/caps-clean-room-caller-json"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","tier2","CLEAN-ROOM"]'
+Y
+check caps-clean-room-in-sovereign-json-fails 1 "$d"
+
+d="$work/generic-caps"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: [Self-Hosted, X64]
+    steps:
+      - run: echo ok
+Y
+check caps-generic-labels-only-fails 1 "$d"
+
+d="$work/block-scalar"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: >-
+      self-hosted clean-room
+    steps:
+      - run: echo ok
+Y
+check runs-on-block-scalar-refused-fails 1 "$d"
+
+d="$work/multiline-flow"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: [self-hosted, tier2,
+      clean-room]
+    steps:
+      - run: echo ok
+Y
+check runs-on-multiline-flow-refused-fails 1 "$d"
+
+d="$work/flow-map-group"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: {group: clean-room}
+    steps:
+      - run: echo ok
+Y
+check runs-on-flow-map-group-refused-fails 1 "$d"
+
+d="$work/flow-map-labels"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: {labels: clean-room}
+    steps:
+      - run: echo ok
+Y
+check runs-on-flow-map-labels-refused-fails 1 "$d"
+
+d="$work/alias-runs-on"; planted_pr "$d" <<'Y'
+defaults: &pool [self-hosted, clean-room]
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: *pool
+    steps:
+      - run: echo ok
+Y
+check runs-on-alias-refused-fails 1 "$d"
+
+d="$work/tag-runs-on"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: !!seq [self-hosted, tier2]
+    steps:
+      - run: echo ok
+Y
+check runs-on-tag-refused-fails 1 "$d"
+
+d="$work/anchor-runs-on"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: &pool [self-hosted, tier2]
+    steps:
+      - run: echo ok
+Y
+check runs-on-anchor-refused-fails 1 "$d"
+
+d="$work/quoted-runs-on-key"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    "runs-on": [self-hosted, clean-room, X64]
+    steps:
+      - run: echo ok
+Y
+check quoted-runs-on-key-fails 1 "$d"
+
+qj=0
+for qk in '"test":' "'test':"; do
+  qj=$((qj + 1)); d="$work/quoted-job-$qj"; planted_pr "$d" <<Y
+on:
+  pull_request:
+jobs:
+  $qk
+    runs-on: [clean-room, tier2]
+    steps:
+      - run: echo ok
+Y
+  check quoted-job-key-fails 1 "$d"
+done
+
+d="$work/empty-job-field"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+jobs:
+    runs-on: [clean-room, tier2]
+    steps:
+      - run: echo ok
+Y
+check job-key-missing-fields-fail 1 "$d"
+
+d="$work/quoted-jobs-key"; planted_pr "$d" <<'Y'
+on:
+  pull_request:
+"jobs":
+  test:
+    runs-on: [self-hosted, clean-room]
+    steps:
+      - run: echo ok
+Y
+check quoted-jobs-key-fails 1 "$d"
+
+d="$work/quoted-pr-key"; planted_pr "$d" <<'Y'
+on:
+  "pull_request":
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room]
+    steps:
+      - run: echo ok
+Y
+check quoted-pull-request-key-fails 1 "$d"
+
+d="$work/quoted-pr-item"; planted_pr "$d" <<'Y'
+on:
+  - push
+  - "pull_request"
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room]
+    steps:
+      - run: echo ok
+Y
+check quoted-pull-request-list-item-fails 1 "$d"
+
+d="$work/multiline-on"; planted_pr "$d" <<'Y'
+on: [
+  push,
+  pull_request,
+]
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room]
+    steps:
+      - run: echo ok
+Y
+check multiline-flow-on-pull-request-fails 1 "$d"
+
 check real-tree-passes 0 "$root/.github/workflows"
 
 if [ "$fails" -ne 0 ]; then echo "runner-labels-test: $fails FAILED"; exit 1; fi
