@@ -417,9 +417,15 @@ pub fn filter_diagnostics_by_rules(
         .collect()
 }
 
-/// Parse comma-separated rule filter into list
+/// Parse comma-separated rule filter into list.
+/// Issue #758: empty entries (trailing or doubled commas) are dropped. An empty string matches
+/// every code under `contains`, so keeping them turned the filter off.
 pub fn parse_rule_filter(filter: &str) -> Vec<&str> {
-    filter.split(',').map(|s| s.trim()).collect()
+    filter
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Parse multiple rule codes from comma-separated string
