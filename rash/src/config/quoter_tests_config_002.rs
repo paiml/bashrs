@@ -313,3 +313,43 @@ fn test_config_002_skips_single_quotes_and_comments() {
     assert_eq!(quote_variables("echo '$x'"), "echo '$x'");
     assert_eq!(quote_variables("true # $X"), "true # $X");
 }
+
+#[test]
+fn test_config_002_escaped_single_quote_does_not_open_quoting() {
+    // `\'` outside single quotes is one escaped character: the quote does not
+    // start a literal run, so $HOME is still an unquoted expansion (#765).
+    let line = r#"echo it\'s $HOME"#;
+    let vars = analyze_unquoted_variables(line);
+    assert_eq!(vars.len(), 1, "{vars:?}");
+    assert_eq!(vars[0].variable, "$HOME");
+    assert_eq!(quote_variables(line), r#"echo it\'s "${HOME}""#);
+}
+
+#[test]
+fn test_config_002_escaped_hash_starts_no_comment() {
+    // `\#` is an escaped character, not a comment start, so $X is reported.
+    let line = r#"echo \# $X"#;
+    let vars = analyze_unquoted_variables(line);
+    assert_eq!(vars.len(), 1, "{vars:?}");
+    assert_eq!(vars[0].variable, "$X");
+    assert_eq!(quote_variables(line), r#"echo \# "${X}""#);
+}
+
+#[test]
+fn test_config_002_escaped_double_quote_stays_inside_double_quotes() {
+    // `\"` does not end the double-quoted string, so $x is still inside it.
+    let line = r#"echo "a \" $x""#;
+    assert!(analyze_unquoted_variables(line).is_empty());
+    assert_eq!(quote_variables(line), line);
+}
+
+#[test]
+fn test_config_002_backslash_is_literal_inside_single_quotes() {
+    // Inside single quotes `\` is ordinary text, so the `'` after it closes the
+    // literal run and $Y is an unquoted expansion.
+    let line = r#"echo 'a\' $Y"#;
+    let vars = analyze_unquoted_variables(line);
+    assert_eq!(vars.len(), 1, "{vars:?}");
+    assert_eq!(vars[0].variable, "$Y");
+    assert_eq!(quote_variables(line), r#"echo 'a\' "${Y}""#);
+}

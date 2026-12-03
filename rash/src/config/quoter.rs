@@ -109,23 +109,56 @@ fn unquoted_in_line(
 
 /// True when byte `pos` is inside single quotes, or after an unquoted `#` that
 /// starts a trailing comment (#765). Double quotes are tracked so a `#` or `'`
-/// inside them does not change state.
+/// inside them does not change state. Outside single quotes a backslash escapes
+/// the next character, which is skipped and counts as non-blank for the comment
+/// test; inside single quotes a backslash is literal text.
 fn in_literal_or_comment(line: &str, pos: usize) -> bool {
-    let (mut single, mut double) = (false, false);
-    let mut prev: Option<char> = None;
+    let mut scan = QuoteScan::default();
     for (i, c) in line.char_indices() {
         if i >= pos {
             break;
         }
+        if scan.feed(c) {
+            return true;
+        }
+    }
+    scan.single
+}
+
+/// Quote and escape state of a left-to-right scan of one line.
+#[derive(Default)]
+struct QuoteScan {
+    single: bool,
+    double: bool,
+    escaped: bool,
+    prev: Option<char>,
+}
+
+impl QuoteScan {
+    /// Advances past `c`; true when `c` is a `#` that starts a trailing comment.
+    fn feed(&mut self, c: char) -> bool {
+        // The character after an escaping backslash is skipped; the pair is non-blank.
+        if self.escaped {
+            self.escaped = false;
+            self.prev = Some('\\');
+            return false;
+        }
+        if c == '\\' && !self.single {
+            self.escaped = true;
+            self.prev = Some(c);
+            return false;
+        }
         match c {
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            '#' if !single && !double && prev.is_none_or(char::is_whitespace) => return true,
+            '\'' if !self.double => self.single = !self.single,
+            '"' if !self.single => self.double = !self.double,
+            '#' if !self.single && !self.double && self.prev.is_none_or(char::is_whitespace) => {
+                return true;
+            }
             _ => {}
         }
-        prev = Some(c);
+        self.prev = Some(c);
+        false
     }
-    single
 }
 
 /// Check if a variable at position is already quoted
