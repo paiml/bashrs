@@ -371,3 +371,28 @@ fn test_INSTALLER_006_generate_falsification_tests_content() {
     assert!(content.contains("falsify_dry_run_accuracy"));
     assert!(content.contains("falsify_rollback_completeness"));
 }
+
+// =============================================================================
+// #762: init must not overwrite an existing installer project
+// =============================================================================
+
+#[test]
+fn test_INSTALLER_762_init_refuses_existing_installer_toml() {
+    let temp_dir = TempDir::new().unwrap();
+    let project_path = temp_dir.path().join("test-installer");
+    std::fs::create_dir_all(&project_path).unwrap();
+    std::fs::write(project_path.join("installer.toml"), "# mine\n").unwrap();
+
+    let result = init_project(&project_path, None);
+    assert!(
+        result.is_err(),
+        "init over an existing installer.toml must fail"
+    );
+
+    let kept = std::fs::read_to_string(project_path.join("installer.toml")).unwrap();
+    assert_eq!(kept, "# mine\n", "existing installer.toml was overwritten");
+    assert!(
+        !project_path.join("tests").exists(),
+        "a refused init must not create tests/"
+    );
+}
