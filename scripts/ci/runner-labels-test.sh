@@ -155,6 +155,65 @@ fixture_good "$work/with-key-repeated"
 printf '%s\n' "      runs_on: '[\"self-hosted\",\"tier2\"]'" >> "$work/with-key-repeated/pr.yml"
 check_msg with-key-repeated-refused 1 "$work/with-key-repeated" "pr.yml lines 12 and 13"
 
+# Review FAIL on this PR: quoted "on": / 'on': keys still set the pull_request trigger.
+qn=0
+for qkey in '"on":' "'on':"; do
+  qn=$((qn + 1))
+  d="$work/quoted-on-$qn"
+  fixture_good "$d"
+  { printf '%s\n' "$qkey" "  pull_request:"
+    cat <<'Y'
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo ok
+Y
+  } > "$d/pr.yml"
+  check quoted-on-key-pr-on-clean-room-fails 1 "$d"
+done
+
+# Review FAIL on this PR: a job indented other than 2 spaces must still be named and checked.
+d="$work/indent4-clean"
+fixture_good "$d"
+cat > "$d/pr.yml" <<'Y'
+on:
+  pull_request:
+jobs:
+    build:
+        runs-on: [self-hosted, clean-room, X64]
+        steps:
+            - run: echo ok
+Y
+check_msg indent4-job-on-clean-room-fails 1 "$d" "pull_request job on clean-room: pr.yml build"
+
+d="$work/indent4-tier2"
+fixture_good "$d"
+cat > "$d/pr.yml" <<'Y'
+on:
+  pull_request:
+jobs:
+    build:
+        runs-on: [self-hosted, tier2]
+        steps:
+            - run: echo ok
+Y
+check indent4-job-on-tier2-passes 0 "$d"
+
+# Review FAIL on this PR: a runs-on expression on a PR job cannot be checked, so it fails.
+d="$work/expr-runs-on"
+fixture_good "$d"
+cat > "$d/pr.yml" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - run: echo ok
+Y
+check pr-job-expression-runs-on-fails 1 "$d"
+
 check real-tree-passes 0 "$root/.github/workflows"
 check real-tree-has-no-repeated-with-key 0 "$root/.github/workflows"
 

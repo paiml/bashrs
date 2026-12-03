@@ -2,7 +2,19 @@
 # Runner-label checker: no job of a pull_request workflow runs on clean-room (by any
 # label set that can match it), every reusable sovereign-ci call in one passes
 # runs_on off clean-room, and the named release jobs keep clean-room.
-# Reads *.yml and *.yaml. Comment lines are ignored. Exit 0 PASS, 1 FAIL (one line per defect).
+#
+# SCOPE (line-pattern scan, not a YAML parse; no Python allowed in this repo):
+#   - reads top-level *.yml and *.yaml in the directory (no recursion)
+#   - trigger: `on:` / `"on":` / `'on':`, scalar, flow [..] or block list/map form
+#   - jobs: the job names are the keys at the first indent under `jobs:`, any width
+#   - runs-on / runs_on: literal scalar, flow sequence or block sequence; a value that
+#     is a ${{ }} expression on a PR job FAILS (cannot be checked)
+#   - sovereign-ci call: a `uses:` line naming sovereign-ci.yml under `jobs:`
+#   - repeated keys inside one with: block (GitHub refuses the workflow)
+#   NOT checked: YAML anchors/aliases, multi-document files, keys written with
+#   escapes, a callee workflow's own runs-on (reusable workflows), and any job
+#   whose runs-on is set only through a matrix or an include.
+# Comment lines are ignored. Exit 0 PASS, 1 FAIL (one line per defect).
 set -u
 dir="${1:-.github/workflows}"
 tmp="$(mktemp)"
@@ -35,16 +47,17 @@ for f in "$dir"/*.yml "$dir"/*.yaml; do
         }
         emit(rkey, blabels); rb = 0
       }
-      if (line ~ /^on:/) {
-        on = 1; rest = line; sub(/^on:/, "", rest)
+      if (line ~ /^[\042\047]?on[\042\047]?:/) {
+        on = 1; rest = line; sub(/^[\042\047]?on[\042\047]?:/, "", rest)
         if (rest ~ /(^|[^a-z_])pull_request([^a-z_]|$)/) pr = 1
         next
       }
-      if (line ~ /^[^ \t]/) on = 0
+      if (line ~ /^[^ \t]/ && line !~ /^jobs:/) { on = 0; injobs = 0 }
       if (on && line ~ /^[ \t]+-?[ \t]*pull_request[ \t]*(:|$)/) pr = 1
-      if (line ~ /^jobs:/) { injobs = 1; next }
-      if (injobs && line ~ /^  [A-Za-z0-9_-]+:[ \t]*$/) {
-        job = line; sub(/^  /, "", job); sub(/:[ \t]*$/, "", job)
+      if (line ~ /^jobs:/) { injobs = 1; jind = -1; next }
+      if (injobs && line ~ /^[ \t]+[A-Za-z0-9_-]+:[ \t]*$/) {
+        if (jind < 0) jind = ind
+        if (ind == jind) { job = line; sub(/^[ \t]+/, "", job); sub(/:[ \t]*$/, "", job) }
       }
       if (injobs && line ~ /^[ \t]+runs[-_]on:/) {
         k = (line ~ /runs_on:/) ? "runs_on" : "runs-on"
@@ -102,6 +115,9 @@ while read -r kind file job key labels; do
     if grep -qxF "PR $file" "$tmp"; then
       fail "pull_request job on clean-room: $file $job"
     fi
+  fi
+  if [[ "$labels" == *'${{'* ]] && grep -qxF "PR $file" "$tmp"; then
+    fail "pull_request job runs-on is an expression (cannot be checked): $file $job"
   fi
   if [ "$key" = runs_on ] && [[ "$padded" == *" tier2 "* ]]; then
     echo "RO $file $job" >> "$ro"
