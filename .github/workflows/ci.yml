@@ -25,8 +25,8 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
     with:
-      # Pull-request jobs run on the tier2 pool, off the clean-room default of sovereign-ci.
-      runs_on: '["self-hosted","tier2"]'
+      # ORDER 146: PR jobs off the default clean-room runner (sovereign-ci runs_on default).
+      runs_on: '["self-hosted","tier2","docker"]'
       repo: ${{ github.event.repository.name }}
       # Phase 3 pilot (medium workload) — build-performance.md §7 Phase 3.
       # Workspace with rash + runtime + wasm — moderate dep graph,
