@@ -107,10 +107,15 @@ pub fn consolidate_aliases(source: &str) -> String {
     }
 
     // Build set of lines to skip (duplicates)
+    // An indented alias may sit in an if, case or function branch: never skip it (#774)
+    let source_lines: Vec<&str> = source.lines().collect();
     let mut lines_to_skip = Vec::new();
     for alias in &aliases {
+        let indented = source_lines
+            .get(alias.line - 1)
+            .is_some_and(|l| l.starts_with(char::is_whitespace));
         if let Some(&last_line) = last_definition.get(&alias.name) {
-            if alias.line != last_line {
+            if alias.line != last_line && !indented {
                 // This is not the last definition - skip it
                 lines_to_skip.push(alias.line);
             }
@@ -359,5 +364,41 @@ alias ll='ls -lAh'  # Final override"#;
         assert!(result.contains("alias ll='ls -lAh'"));
         assert!(result.contains("alias ..='cd ..'"));
         assert!(result.contains("alias grep='grep --color=auto'"));
+    }
+}
+
+#[cfg(test)]
+mod tests_774_branch_aliases {
+    use super::consolidate_aliases;
+
+    #[test]
+    fn test_config_003_keeps_alias_in_if_branch() {
+        // ARRANGE: the same alias in both branches of an if/else (#774)
+        let source = "if [ -t 1 ]; then\n  alias ll='ls -l'\nelse\n  alias ll='ls -G'\nfi";
+
+        // ACT
+        let result = consolidate_aliases(source);
+
+        // ASSERT: both branches keep their definition, so the if stays valid
+        assert!(
+            result.contains("alias ll='ls -l'"),
+            "if branch alias lost: {result}"
+        );
+        assert!(
+            result.contains("alias ll='ls -G'"),
+            "else branch alias lost: {result}"
+        );
+    }
+
+    #[test]
+    fn test_config_003_top_level_duplicate_still_removed() {
+        // ARRANGE: a top-level redefinition keeps only the last definition
+        let source = "alias a='1'\nalias a='3'";
+
+        // ACT
+        let result = consolidate_aliases(source);
+
+        // ASSERT
+        assert_eq!(result, "alias a='3'");
     }
 }

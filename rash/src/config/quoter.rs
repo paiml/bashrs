@@ -55,38 +55,6 @@ fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
     false
 }
 
-/// Records the unquoted expansions on one line
-fn unquoted_in_line(
-    line: &str,
-    line_num: usize,
-    var_pattern: &Regex,
-    variables: &mut Vec<UnquotedVariable>,
-) {
-    // Find all variable references in the line
-    for cap in var_pattern.captures_iter(line) {
-        let var_match = cap.get(0).unwrap();
-        let var_name = var_match.as_str();
-        let start = var_match.start();
-
-        // Check if already quoted
-        if is_already_quoted(line, start) {
-            continue;
-        }
-
-        // Check if in special contexts where quoting not needed
-        if is_special_context(line, start) {
-            continue;
-        }
-
-        variables.push(UnquotedVariable {
-            line: line_num,
-            column: start,
-            variable: var_name.to_string(),
-            context: line.to_string(),
-        });
-    }
-}
-
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
@@ -100,17 +68,29 @@ pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
             continue;
         }
 
-        // Skip comments
-        if line.trim().starts_with('#') {
+        // Skip comments and lines without variable expansions
+        if line.trim().starts_with('#') || !line.contains('$') {
             continue;
         }
 
-        // Check if line has variable expansions
-        if !line.contains('$') {
-            continue;
-        }
+        // Find all variable references in the line
+        for cap in var_pattern.captures_iter(line) {
+            let var_match = cap.get(0).unwrap();
+            let var_name = var_match.as_str();
+            let start = var_match.start();
 
-        unquoted_in_line(line, line_num, &var_pattern, &mut variables);
+            // Skip already-quoted expansions and special contexts where quoting is not needed
+            if is_already_quoted(line, start) || is_special_context(line, start) {
+                continue;
+            }
+
+            variables.push(UnquotedVariable {
+                line: line_num,
+                column: start,
+                variable: var_name.to_string(),
+                context: line.to_string(),
+            });
+        }
     }
 
     variables
@@ -138,11 +118,36 @@ fn is_already_quoted(line: &str, pos: usize) -> bool {
 }
 
 /// Check if variable is in a special context where quoting is not needed
+/// True when byte `pos` lies inside a `$(( ... ))` or `(( ... ))` span on `line` (#770).
+/// An unterminated span runs to the end of the line.
+fn in_arithmetic_span(line: &str, pos: usize) -> bool {
+    let mut search = 0;
+    while let Some(rel) = line[search..].find("((") {
+        let open = search + rel;
+        let start = if open > 0 && line.as_bytes()[open - 1] == b'$' {
+            open - 1
+        } else {
+            open
+        };
+        match line[open + 2..].find("))") {
+            Some(rel_close) => {
+                let end = open + 2 + rel_close + 2;
+                if pos >= start && pos < end {
+                    return true;
+                }
+                search = end;
+            }
+            None => return pos >= start,
+        }
+    }
+    false
+}
+
 fn is_special_context(line: &str, pos: usize) -> bool {
     let line_trimmed = line.trim();
 
-    // In arithmetic context: $(( )) or (( ))
-    if line_trimmed.contains("$((") || line_trimmed.contains("((") {
+    // In arithmetic context: inside a $(( )) or (( )) span only (#770), not anywhere on the line
+    if in_arithmetic_span(line, pos) {
         return true;
     }
 

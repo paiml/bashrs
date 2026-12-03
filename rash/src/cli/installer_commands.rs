@@ -348,6 +348,11 @@ pub(crate) fn parse_public_key(hex_str: &str) -> Result<crate::installer::Public
         )));
     }
 
+    // #761: from_str_radix accepts a leading '+', so only ASCII hex digits may reach it.
+    if !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Validation("Invalid hex character".to_string()));
+    }
+
     let mut result = [0u8; 32];
     for (dest, chunk) in result.iter_mut().zip(hex_str.as_bytes().chunks(2)) {
         let hex = std::str::from_utf8(chunk)

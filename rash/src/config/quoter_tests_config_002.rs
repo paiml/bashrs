@@ -254,6 +254,19 @@ alias ll='ls -la'"#;
 }
 
 #[test]
+fn test_config_002_reports_variable_after_arithmetic() {
+    // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
+    let line = "echo $((1+1)) $USER";
+
+    // ACT
+    let variables = analyze_unquoted_variables(line);
+
+    // ASSERT: #770 skipped every variable on a line containing "((", so $USER was lost
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].variable, "$USER");
+}
+
+#[test]
 fn test_config_002_skips_quoted_heredoc_body() {
     // ARRANGE: a quoted delimiter means the body is literal text, not shell expansion (#766)
     let source = "cat <<'XX'\n$literal here\nXX";
