@@ -99,23 +99,23 @@ pub fn consolidate_aliases(source: &str) -> String {
     }
 
     // Every name each line defines, not only the first one after `alias` (#775).
-    let names_per_line: Vec<Vec<String>> = source.lines().map(alias_names_on_line).collect();
+    let parts_per_line: Vec<(Vec<String>, bool)> = source.lines().map(alias_line_parts).collect();
 
     // Last line that defines each name
     let mut last_definition: HashMap<&str, usize> = HashMap::new();
-    for (idx, names) in names_per_line.iter().enumerate() {
+    for (idx, (names, _)) in parts_per_line.iter().enumerate() {
         for name in names {
             last_definition.insert(name.as_str(), idx + 1);
         }
     }
 
-    // A line is a duplicate only when every name it defines is redefined on a later line
-    // (#775: dropping the whole line lost the names that were never redefined).
+    // A line is a duplicate only when it holds nothing but alias definitions and every name
+    // it defines is redefined on a later line. A line that also runs a command is kept whole.
     // An indented alias may sit in an if, case or function branch: never skip it (#774).
     let mut result = Vec::new();
     for (idx, line) in source.lines().enumerate() {
         let line_num = idx + 1;
-        let names = &names_per_line[idx];
+        let (names, only_definitions) = &parts_per_line[idx];
         let indented = line.starts_with(char::is_whitespace);
         let all_redefined = !names.is_empty()
             && names.iter().all(|name| {
@@ -124,7 +124,7 @@ pub fn consolidate_aliases(source: &str) -> String {
                     .is_some_and(|&l| l > line_num)
             });
 
-        if all_redefined && !indented {
+        if all_redefined && *only_definitions && !indented {
             continue;
         }
 
@@ -400,21 +400,40 @@ mod tests_774_branch_aliases {
     }
 }
 
-/// Names defined by one `alias name=value ...` line; empty for any other line.
-fn alias_names_on_line(line: &str) -> Vec<String> {
-    let Some(rest) = Regex::new(r"^\s*alias\s+(.*)$")
-        .ok()
-        .and_then(|re| re.captures(line))
-        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+/// `alias ...` line prefix; capture 1 is the text after `alias`. Compiled once.
+fn alias_prefix_pattern() -> &'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"^\s*alias\s+(.*)$").expect("valid alias prefix pattern"))
+}
+
+/// One `name=value` pair; capture 1 is the name. An unquoted value stops at a
+/// command separator, so `alias a=1;echo` is not read as definitions only. Compiled once.
+fn alias_pair_pattern() -> &'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s;&|()<>'"]+)"#)
+            .expect("valid alias pair pattern")
+    })
+}
+
+/// Names defined by one `alias name=value ...` line, and whether the line holds nothing
+/// else: once the pairs are taken out, only blanks and an optional trailing comment may
+/// remain. Any other line gives no names and `false`.
+fn alias_line_parts(line: &str) -> (Vec<String>, bool) {
+    let Some(body) = alias_prefix_pattern()
+        .captures(line)
+        .and_then(|cap| cap.get(1).map(|m| m.as_str()))
     else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    let Ok(pair) = Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|\S+)"#) else {
-        return Vec::new();
-    };
-    pair.captures_iter(&rest)
+    let pair = alias_pair_pattern();
+    let names = pair
+        .captures_iter(body)
         .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
-        .collect()
+        .collect();
+    let leftover = pair.replace_all(body, "");
+    let leftover = leftover.trim_start();
+    (names, leftover.is_empty() || leftover.starts_with('#'))
 }
 
 #[cfg(test)]
@@ -434,6 +453,13 @@ mod consolidate_keeps_second_alias_tests {
             out.contains("alias a='3'"),
             "last definition of a must stay. got:\n{out}"
         );
+    }
+
+    // A line that also runs a command is kept whole, even when its alias is redefined.
+    #[test]
+    fn test_config_003_keeps_line_that_also_runs_a_command() {
+        let out = consolidate_aliases("alias a='1'; echo hi\nalias a='3'");
+        assert!(out.contains("echo hi"), "echo must survive. got:\n{out}");
     }
 
     #[test]
