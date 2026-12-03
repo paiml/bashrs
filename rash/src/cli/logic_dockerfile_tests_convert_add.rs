@@ -37,6 +37,27 @@ fn test_convert_add_to_copy_non_add_line() {
     assert_eq!(convert_add_to_copy_if_local(line), line);
 }
 
+// #750: a leading --flag is not the source. ADD with a URL or tarball keeps ADD.
+#[test]
+fn add_with_chown_url_stays() {
+    let line = "ADD --chown=1000:1000 https://example.com/f /f";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
+
+#[test]
+fn add_with_chown_tarball_stays() {
+    let line = "ADD --chown=1000:1000 archive.tar.gz /app/";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
+
+#[test]
+fn add_with_chown_local_file_becomes_copy() {
+    assert_eq!(
+        convert_add_to_copy_if_local("ADD --chown=1000:1000 file.txt /app/"),
+        "COPY --chown=1000:1000 file.txt /app/"
+    );
+}
+
 #[test]
 fn test_add_no_install_recommends() {
     assert_eq!(
