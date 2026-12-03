@@ -960,4 +960,31 @@ my_func() {
         assert_eq!(check("a || b | c").diagnostics.len(), 0);
         assert_eq!(check("a && b & c || d").diagnostics.len(), 0);
     }
+    #[test]
+    fn test_sc2015_continued_chain() {
+        // #709: a chain continued over two lines is one chain, reported on its first line.
+        let joined = check("a &&\n  b || c");
+        assert_eq!(
+            joined.diagnostics.len(),
+            1,
+            "joined by &&: {:?}",
+            joined.diagnostics
+        );
+        assert_eq!(joined.diagnostics[0].span.start_line, 1);
+        let backslash = check("a && b \\\n  || c");
+        assert_eq!(
+            backslash.diagnostics.len(),
+            1,
+            "backslash: {:?}",
+            backslash.diagnostics
+        );
+        assert_eq!(backslash.diagnostics[0].span.start_line, 1);
+        let exempt = check("a && b ||\n  echo no");
+        assert_eq!(
+            exempt.diagnostics.len(),
+            0,
+            "exempt fallback: {:?}",
+            exempt.diagnostics
+        );
+    }
 }
