@@ -220,11 +220,7 @@ pub fn quote_variables(source: &str) -> String {
 
         if let Some(_vars_on_line) = lines_to_fix.get(&line_num) {
             // Check if this is an export/assignment line
-            if line.contains('=')
-                && (line.trim().starts_with("export ")
-                    || line.trim().starts_with("local ")
-                    || !line.trim().starts_with("if "))
-            {
+            if is_assignment_line(line) {
                 // For assignment lines, quote the entire RHS value
                 let fixed_line = quote_assignment_line(line);
                 result.push(fixed_line);
@@ -239,6 +235,24 @@ pub fn quote_variables(source: &str) -> String {
     }
 
     result.join("\n")
+}
+
+/// True when the line starts with `NAME=`, `export NAME=` or `local NAME=` (#768).
+/// A test such as `[ $a = b ]` contains `=` but is a command, not an assignment.
+fn is_assignment_line(line: &str) -> bool {
+    let t = line.trim();
+    let t = t
+        .strip_prefix("export ")
+        .or_else(|| t.strip_prefix("local "))
+        .unwrap_or(t)
+        .trim_start();
+    let Some(eq) = t.find('=') else {
+        return false;
+    };
+    let name = &t[..eq];
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Quote the RHS of an assignment line
