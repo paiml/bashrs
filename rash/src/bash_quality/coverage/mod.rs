@@ -100,14 +100,24 @@ pub fn generate_coverage(source: &str) -> Result<CoverageReport, String> {
 
     // Step 4: Run tests and track which functions are called
     match run_tests(source, &tests) {
-        Ok(_test_report) => {
-            // Mark functions as covered if they have tests
-            for test in &tests {
+        Ok(test_report) => {
+            // Only a passing test covers anything; a failing test covers nothing (#786)
+            let passing: HashSet<&str> = test_report
+                .results
+                .iter()
+                .filter(|(_, result)| {
+                    matches!(result, crate::bash_quality::testing::TestResult::Pass)
+                })
+                .map(|(name, _)| name.as_str())
+                .collect();
+
+            // Mark functions as covered if they have passing tests
+            for test in tests.iter().filter(|t| passing.contains(t.name.as_str())) {
                 // Extract function name from test name (test_xxx tests xxx)
                 let tested_func = test.name.strip_prefix("test_").unwrap_or(&test.name);
-                if report.all_functions.iter().any(|f| tested_func.contains(f)) {
+                if report.all_functions.iter().any(|f| tested_func == f) {
                     for func in &report.all_functions {
-                        if tested_func.contains(func) {
+                        if tested_func == func {
                             report.covered_functions.insert(func.clone());
                         }
                     }
@@ -148,23 +158,9 @@ fn analyze_script(source: &str, report: &mut CoverageReport) {
         }
 
         // Detect function definitions
-        if trimmed.contains("() {") || trimmed.starts_with("function ") {
+        if is_function_start(trimmed) {
             in_function = true;
-            // Extract function name
-            let func_name = if let Some(idx) = trimmed.find("() {") {
-                trimmed[..idx].trim().to_string()
-            } else if trimmed.starts_with("function ") {
-                #[allow(clippy::expect_used)] // Safe: checked by starts_with() above
-                trimmed
-                    .strip_prefix("function ")
-                    .expect("checked by starts_with")
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                "unknown".to_string()
-            };
+            let func_name = function_name(trimmed);
 
             // Don't track test functions as regular functions
             if !func_name.starts_with("test_") {
@@ -182,6 +178,24 @@ fn analyze_script(source: &str, report: &mut CoverageReport) {
         // Count this as an executable line
         report.total_lines += 1;
         report.line_coverage.insert(line_num, false);
+    }
+}
+
+/// Name of the function a definition line opens (`name() {` or `function name`)
+fn function_name(trimmed: &str) -> String {
+    if let Some(idx) = trimmed.find("() {") {
+        trimmed[..idx].trim().to_string()
+    } else if trimmed.starts_with("function ") {
+        #[allow(clippy::expect_used)] // Safe: checked by starts_with() above
+        trimmed
+            .strip_prefix("function ")
+            .expect("checked by starts_with")
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    } else {
+        "unknown".to_string()
     }
 }
 
