@@ -488,6 +488,13 @@ mod consolidate_keeps_second_alias_tests {
         );
     }
 
+    // A quoted value may hold = and spaces: the only names on the line are a and b.
+    #[test]
+    fn test_config_003_quoted_value_with_equals_and_space() {
+        let out = consolidate_aliases("alias a='x=1 y' b='2'\nalias a='3' b='4'");
+        assert_eq!(out, "alias a='3' b='4'", "x is not a name. got:\n{out}");
+    }
+
     // A # inside quotes is not a comment, so the pair before it still counts.
     #[test]
     fn test_config_003_quoted_hash_is_not_a_comment() {
