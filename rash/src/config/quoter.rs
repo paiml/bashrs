@@ -161,16 +161,19 @@ impl QuoteScan {
     }
 }
 
-/// Check if a variable at position is already quoted
+/// Check if a variable at position is already quoted: inside a double-quoted string
+/// by the same scan as the comment test (#765), or immediately after a `"`.
 fn is_already_quoted(line: &str, pos: usize) -> bool {
-    // Check for double quotes before variable
-    let before = &line[..pos];
+    let mut scan = QuoteScan::default();
+    for (i, c) in line.char_indices() {
+        if i >= pos {
+            break;
+        }
+        scan.feed(c);
+    }
 
-    // Count quotes before this position
-    let quote_count = before.matches('"').count();
-
-    // If odd number of quotes, we're inside quotes
-    if quote_count % 2 == 1 {
+    // Inside double quotes: an escaped `\"` or a `"` in single quotes does not count
+    if scan.double {
         return true;
     }
 

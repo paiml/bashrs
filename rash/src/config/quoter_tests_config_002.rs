@@ -353,3 +353,14 @@ fn test_config_002_backslash_is_literal_inside_single_quotes() {
     assert_eq!(vars[0].variable, "$Y");
     assert_eq!(quote_variables(line), r#"echo 'a\' "${Y}""#);
 }
+
+#[test]
+fn test_config_002_double_quote_inside_single_quotes_does_not_quote_the_variable() {
+    // A `"` inside single quotes is literal text: it opens no double-quoted string,
+    // so $Z after the closing quote is unquoted and reported (#765).
+    let line = r#"echo '"' $Z"#;
+    let vars = analyze_unquoted_variables(line);
+    assert_eq!(vars.len(), 1, "{vars:?}");
+    assert_eq!(vars[0].variable, "$Z");
+    assert_eq!(quote_variables(line), r#"echo '"' "${Z}""#);
+}
