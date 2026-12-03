@@ -62,9 +62,9 @@ fn extract_path_addition(line: &str) -> Option<String> {
     }
 
     // Only the PATH variable itself counts: LD_LIBRARY_PATH and friends are not PATH lines.
-    let lhs = parts[0].trim();
-    let lhs = lhs.strip_prefix("export ").unwrap_or(lhs).trim();
-    if lhs != "PATH" {
+    // The assignment is the last word before '=', so `cd /x && export PATH=` and
+    // `export<TAB>PATH=` both still match.
+    if parts[0].split_whitespace().last() != Some("PATH") {
         return None;
     }
 
@@ -273,6 +273,13 @@ export PATH="/usr/local/bin:$PATH"
         // A true duplicate (every entry already added) is still removed.
         let dup = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:$PATH\"";
         assert_eq!(deduplicate_path_entries(dup).lines().count(), 1);
+    }
+
+    #[test]
+    fn test_config_001_detects_path_after_compound_prefix() {
+        // A PATH assignment after && is still a PATH line, so a true duplicate is removed.
+        let source = "export PATH=\"/a:$PATH\"\n[ -d /x ] && export PATH=\"/a:$PATH\"";
+        assert_eq!(deduplicate_path_entries(source).lines().count(), 1);
     }
 
     #[test]
