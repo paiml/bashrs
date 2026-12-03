@@ -33,13 +33,13 @@ fn test_798_devcontainer_json_never_prints_two_documents() {
     // An empty stdout with no refusal means the command never validated anything.
     let docs = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
-        .map(|r| {
-            r.unwrap_or_else(|e| {
+        .inspect(|r| {
+            if let Err(e) = r {
                 panic!(
                     "stdout not JSON ({e}): {}",
                     String::from_utf8_lossy(&out.stdout)
                 )
-            })
+            }
         })
         .count();
     let stderr = String::from_utf8_lossy(&out.stderr);
