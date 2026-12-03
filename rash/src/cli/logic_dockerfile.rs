@@ -137,10 +137,12 @@ pub fn pin_base_image_version(line: &str) -> String {
 
     // Parse FROM line
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let image_part = match parts.get(1) {
-        Some(img) => *img,
+    // Leading `--flag` words (e.g. `--platform=...`) are not the image: skip them and keep them.
+    let image_idx = match parts.iter().skip(1).position(|p| !p.starts_with("--")) {
+        Some(i) => i + 1,
         None => return line.to_string(), // Malformed FROM line
     };
+    let image_part = parts[image_idx];
 
     // Parse registry prefix
     let (registry_prefix, image_with_tag) = if let Some(slash_pos) = image_part.find('/') {
@@ -191,13 +193,20 @@ pub fn pin_base_image_version(line: &str) -> String {
         format!("{}:{}", image_name, pinned_tag)
     };
 
-    // Preserve "AS <name>" if present
-    if parts.len() > 2 {
-        let rest = parts.get(2..).map(|s| s.join(" ")).unwrap_or_default();
-        format!("FROM {} {}", pinned_image, rest)
-    } else {
-        format!("FROM {}", pinned_image)
+    // Keep any `--flag` words before the image, and preserve "AS <name>" if present.
+    let flags = parts[1..image_idx].join(" ");
+    let rest = parts[image_idx + 1..].join(" ");
+    let mut out = String::from("FROM ");
+    if !flags.is_empty() {
+        out.push_str(&flags);
+        out.push(' ');
     }
+    out.push_str(&pinned_image);
+    if !rest.is_empty() {
+        out.push(' ');
+        out.push_str(&rest);
+    }
+    out
 }
 
 /// Purify a Dockerfile source (pure function - no I/O)
