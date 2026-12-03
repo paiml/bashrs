@@ -163,6 +163,14 @@ pub fn init_project(name: &Path, description: Option<&str>) -> Result<InstallerP
         ));
     }
 
+    // #762: an existing project is not ours to overwrite; refuse before anything is created or written
+    if name.join("installer.toml").exists() {
+        return Err(Error::Validation(format!(
+            "installer project already exists at {}: refusing to overwrite installer.toml",
+            name.display()
+        )));
+    }
+
     // Create project directory
     std::fs::create_dir_all(name).map_err(|e| {
         Error::Io(std::io::Error::new(

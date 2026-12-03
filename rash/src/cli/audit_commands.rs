@@ -378,6 +378,29 @@ pub(crate) fn print_sarif_audit_results(results: &AuditResults, input: &Path) {
         }));
     }
 
+    // Issue #783: a failing audit with no parse, lint or test result (for example only
+    // --min-grade failed) must still report its failure reason, not an empty results list.
+    if !results.overall_pass && sarif_results.is_empty() {
+        let reason = results
+            .failure_reason
+            .clone()
+            .unwrap_or_else(|| "audit failed".to_string());
+        sarif_results.push(json!({
+            "ruleId": "AUDIT-001",
+            "level": "error",
+            "message": {
+                "text": reason
+            },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": input.display().to_string()
+                    }
+                }
+            }]
+        }));
+    }
+
     let sarif = json!({
         "version": "2.1.0",
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
