@@ -22,50 +22,88 @@ fn create_unquoted_var_pattern() -> Regex {
     Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*").unwrap()
 }
 
-/// Delimiter of a heredoc opened with a quoted word (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
-/// Its body is literal text, so no expansion there needs quoting (#766).
-fn quoted_heredoc_delimiter(line: &str) -> Option<String> {
+/// Delimiter of a heredoc opened on `line`, and whether it is quoted. A quoted word
+/// (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) makes the body literal text (#766). A bare word (`<<EOF`)
+/// makes it expand. A bare `<<` on a `((` line is a shift, not a heredoc.
+fn heredoc_delimiter(line: &str) -> Option<(String, bool)> {
     let rest = line.split_once("<<")?.1.trim_start_matches('-');
-    let word = if let Some(r) = rest.strip_prefix('\\') {
-        r
+    let (word, quoted) = if let Some(r) = rest.strip_prefix('\\') {
+        (r, true)
     } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
-        &r[..r.find(['\'', '"'])?]
-    } else {
+        (&r[..r.find(['\'', '"'])?], true)
+    } else if line.contains("((") {
         return None;
+    } else {
+        (rest, false)
     };
     let word: String = word
         .chars()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
-    (!word.is_empty()).then_some(word)
+    (!word.is_empty()).then_some((word, quoted))
 }
 
-/// Tracks quoted heredoc bodies: true when `line` is body text to skip.
-/// The opener line is not a body line, so it is still analysed.
-fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
-    if let Some(delim) = end.as_deref() {
+/// How a line relates to a heredoc body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeredocLine {
+    Code,
+    QuotedBody,
+    UnquotedBody,
+}
+
+/// Tracks heredoc bodies. The opener line is code and is still analysed. A quoted body is
+/// literal and skipped. An unquoted body expands, so its lines are not run through the
+/// quote scan: an apostrophe or `#` there is plain text (#766 follow-up).
+fn heredoc_line(line: &str, end: &mut Option<(String, bool)>) -> HeredocLine {
+    if let Some((delim, quoted)) = end.clone() {
         if line.trim_start_matches('\t') == delim {
             *end = None;
         }
-        return true;
+        return if quoted {
+            HeredocLine::QuotedBody
+        } else {
+            HeredocLine::UnquotedBody
+        };
     }
     if !line.trim().starts_with('#') {
-        *end = quoted_heredoc_delimiter(line);
+        *end = heredoc_delimiter(line);
     }
-    false
+    HeredocLine::Code
+}
+
+/// Records every expansion on an unquoted heredoc body line. Quote state does not apply here.
+fn unquoted_body_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for mat in var_pattern.find_iter(line) {
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: mat.start(),
+            variable: mat.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
 }
 
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
     let var_pattern = create_unquoted_var_pattern();
-    let mut heredoc_end: Option<String> = None;
+    let mut heredoc_end: Option<(String, bool)> = None;
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
 
-        if in_quoted_heredoc(line, &mut heredoc_end) {
-            continue;
+        match heredoc_line(line, &mut heredoc_end) {
+            HeredocLine::QuotedBody => continue,
+            HeredocLine::UnquotedBody => {
+                unquoted_body_line(line, line_num, &var_pattern, &mut variables);
+                continue;
+            }
+            HeredocLine::Code => {}
         }
 
         // Skip comments and lines without variable expansions
@@ -343,14 +381,17 @@ fn has_unquoted_separator(text: &str) -> bool {
     };
     let mut span = SubstSpan::default();
     for c in text.chars() {
+        // Quote state before this character: a paren inside double quotes is text, so it
+        // must not change the span depth (#767 review).
         let escaped = scan.escaped;
         let prev = scan.prev;
-        let top = !escaped && span.is_top() && !scan.single && !scan.double;
+        let quoted = scan.single || scan.double;
+        let top = !escaped && span.is_top() && !quoted;
         let comment = scan.feed(c);
         if top && (comment || matches!(c, ';' | '&' | '|')) {
             return true;
         }
-        if !escaped && !scan.single {
+        if !escaped && !quoted {
             span.feed(c, prev);
         }
     }

@@ -305,6 +305,27 @@ fn test_config_002_unquoted_heredoc_body_is_still_checked() {
 }
 
 #[test]
+fn test_config_002_unquoted_heredoc_apostrophe_does_not_hide_expansion() {
+    // An apostrophe in an unquoted heredoc body is plain text, not a quote: $HOME is still
+    // reported on the body line, as it was before the quote scan (#766 follow-up).
+    let source = "cat <<XX\ndon't $HOME\nXX";
+    let variables = analyze_unquoted_variables(source);
+    assert_eq!(variables.len(), 1, "{variables:?}");
+    assert_eq!(variables[0].line, 2);
+    assert_eq!(variables[0].variable, "$HOME");
+}
+
+#[test]
+fn test_config_002_shift_in_arithmetic_does_not_open_heredoc() {
+    // `<<` inside `$((...))` is a shift, not a heredoc, so the next line is not a body
+    // and its $HOME is reported as code.
+    let source = "A=$((1<<2))\necho $HOME";
+    let variables = analyze_unquoted_variables(source);
+    assert_eq!(variables.len(), 1, "{variables:?}");
+    assert_eq!(variables[0].line, 2);
+}
+
+#[test]
 fn test_config_002_skips_single_quotes_and_comments() {
     // A `$` inside single quotes is literal text, and a `$` after an unquoted
     // `#` is in a trailing comment. Neither is an expansion to quote (#765).
@@ -426,4 +447,29 @@ fn test_config_002_assignment_unquoted_pipe_is_kept() {
 fn test_config_002_assignment_hash_at_value_start_is_not_a_comment() {
     // `#` right after `=` is part of the word, not a trailing comment (unchanged behaviour).
     assert_eq!(quote_assignment_line("A=#$B"), r##"A="#${B}""##);
+}
+
+#[test]
+fn test_config_002_assignment_double_quoted_paren_keeps_second_command() {
+    // A `(` inside double quotes is text, so it must not open a substitution span. The `;`
+    // after the closed substitution is then top-level and the line is left unchanged (#767).
+    let line = r##"X=$(echo "("); touch "$T""##;
+    assert_eq!(quote_assignment_line(line), line);
+}
+
+#[test]
+fn test_config_002_assignment_quoted_separator_in_substitution_is_kept() {
+    // A `;` inside double quotes is text, but the `;` after the closed quote is top-level,
+    // so the line is left unchanged (#767).
+    let line = r#"X="$(a; b)" ; c"#;
+    assert_eq!(quote_assignment_line(line), line);
+}
+
+#[test]
+fn test_config_002_assignment_nested_quoted_substitution_is_wrapped() {
+    // A `$(...)` inside double quotes inside a substitution is still one value: it is wrapped.
+    assert_eq!(
+        quote_assignment_line(r#"X=$(echo "$(date)")"#),
+        r#"X="$(echo "$(date)")""#
+    );
 }
