@@ -254,6 +254,18 @@ alias ll='ls -la'"#;
 }
 
 #[test]
+fn test_config_002_test_bracket_is_not_assignment() {
+    // ARRANGE: a test command containing '=' is not an assignment (#768)
+    let source = "[ $a = b ] && echo yes";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT: quoted as a command, the test stays valid shell
+    assert_eq!(result, r#"[ "${a}" = b ] && echo yes"#);
+}
+
+#[test]
 fn test_config_002_reports_variable_after_arithmetic() {
     // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
     let line = "echo $((1+1)) $USER";
