@@ -113,8 +113,16 @@ fn in_single_quotes_or_comment(line: &str, pos: usize) -> bool {
     let mut single = false;
     let mut double = false;
     let mut prev: Option<char> = None;
+    let mut escaped = false;
     for c in line[..pos].chars() {
+        if escaped {
+            // #765: a backslash outside single quotes escapes the next character (`\'` is not a quote)
+            escaped = false;
+            prev = Some(c);
+            continue;
+        }
         match c {
+            '\\' if !single => escaped = true,
             '\'' if !double => single = !single,
             '"' if !single => double = !double,
             '#' if !single && !double && prev.is_none_or(char::is_whitespace) => return true,

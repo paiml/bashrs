@@ -266,6 +266,21 @@ fn test_config_002_keeps_default_expansion() {
 }
 
 #[test]
+fn test_config_765_escaped_single_quote_does_not_open_quote() {
+    // ARRANGE: `\'` outside quotes is an escaped quote, not an opening quote, so $HOME is unquoted code
+    let source = r#"echo it\'s $HOME"#;
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(
+        result, r#"echo it\'s "${HOME}""#,
+        "escaped quote must not hide $HOME"
+    );
+}
+
+#[test]
 fn test_config_002_reports_variable_after_arithmetic() {
     // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
     let line = "echo $((1+1)) $USER";
