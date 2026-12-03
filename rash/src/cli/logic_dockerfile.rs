@@ -108,22 +108,34 @@ pub fn add_package_manager_cleanup(line: &str) -> String {
         return line.to_string();
     }
 
+    add_cleanup_to_run_group(line, line)
+}
+
+/// Cleanup command for the package manager a RUN instruction uses, or `None` when
+/// there is none to add or cleanup is already present.
+fn package_manager_cleanup_suffix(group_text: &str) -> Option<&'static str> {
     // Check if cleanup already present
-    if line.contains("/var/lib/apt/lists") || line.contains("/var/cache/apk") {
-        return line.to_string();
+    if group_text.contains("/var/lib/apt/lists") || group_text.contains("/var/cache/apk") {
+        return None;
     }
-
     // Detect apt/apt-get commands
-    if line.contains("apt-get install") || line.contains("apt install") {
-        return format!("{} && rm -rf /var/lib/apt/lists/*", line.trim_end());
+    if group_text.contains("apt-get install") || group_text.contains("apt install") {
+        return Some("rm -rf /var/lib/apt/lists/*");
     }
-
     // Detect apk commands
-    if line.contains("apk add") {
-        return format!("{} && rm -rf /var/cache/apk/*", line.trim_end());
+    if group_text.contains("apk add") {
+        return Some("rm -rf /var/cache/apk/*");
     }
+    None
+}
 
-    line.to_string()
+/// Append the package-manager cleanup to the last physical line of a RUN
+/// instruction. `group_text` is the raw text of every line of that instruction (#745).
+fn add_cleanup_to_run_group(last_line: &str, group_text: &str) -> String {
+    match package_manager_cleanup_suffix(group_text) {
+        Some(suffix) => format!("{} && {suffix}", last_line.trim_end()),
+        None => last_line.to_string(),
+    }
 }
 
 /// Pin unpinned base images to stable versions (DOCKER002)
@@ -137,10 +149,12 @@ pub fn pin_base_image_version(line: &str) -> String {
 
     // Parse FROM line
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let image_part = match parts.get(1) {
-        Some(img) => *img,
+    // Leading `--flag` words (e.g. `--platform=...`) are not the image: skip them and keep them.
+    let image_idx = match parts.iter().skip(1).position(|p| !p.starts_with("--")) {
+        Some(i) => i + 1,
         None => return line.to_string(), // Malformed FROM line
     };
+    let image_part = parts[image_idx];
 
     // Parse registry prefix
     let (registry_prefix, image_with_tag) = if let Some(slash_pos) = image_part.find('/') {
@@ -191,13 +205,20 @@ pub fn pin_base_image_version(line: &str) -> String {
         format!("{}:{}", image_name, pinned_tag)
     };
 
-    // Preserve "AS <name>" if present
-    if parts.len() > 2 {
-        let rest = parts.get(2..).map(|s| s.join(" ")).unwrap_or_default();
-        format!("FROM {} {}", pinned_image, rest)
-    } else {
-        format!("FROM {}", pinned_image)
+    // Keep any `--flag` words before the image, and preserve "AS <name>" if present.
+    let flags = parts[1..image_idx].join(" ");
+    let rest = parts[image_idx + 1..].join(" ");
+    let mut out = String::from("FROM ");
+    if !flags.is_empty() {
+        out.push_str(&flags);
+        out.push(' ');
     }
+    out.push_str(&pinned_image);
+    if !rest.is_empty() {
+        out.push(' ');
+        out.push_str(&rest);
+    }
+    out
 }
 
 /// Purify a Dockerfile source (pure function - no I/O)
@@ -223,6 +244,9 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
         let trimmed = line.trim();
         trimmed.starts_with("CMD ") || trimmed.starts_with("ENTRYPOINT ")
     });
+
+    // Raw text of a RUN instruction whose lines are still open (#745).
+    let mut run_group: Option<String> = None;
 
     // Build purified Dockerfile
     for (i, line) in lines.iter().enumerate() {
@@ -252,9 +276,16 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             processed_line = add_no_install_recommends(&processed_line);
         }
 
-        // DOCKER003: Add apt/apk cleanup
-        if line.trim().starts_with("RUN ") {
-            processed_line = add_package_manager_cleanup(&processed_line);
+        // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
+        // its last physical line, never after a backslash (#745).
+        if line.trim().starts_with("RUN ") || run_group.is_some() {
+            let group = run_group.get_or_insert_with(String::new);
+            group.push_str(line);
+            group.push('\n');
+            if !line.trim_end().ends_with('\\') {
+                let text = run_group.take().unwrap_or_default();
+                processed_line = add_cleanup_to_run_group(&processed_line, &text);
+            }
         }
 
         purified.push(processed_line);

@@ -26,18 +26,7 @@ pub(crate) fn coverage_command(
     let coverage = generate_coverage(&source)
         .map_err(|e| Error::Internal(format!("Failed to generate coverage: {}", e)))?;
 
-    // Check minimum coverage if specified
-    if let Some(min_percent) = min {
-        let line_coverage = coverage.line_coverage_percent();
-        if line_coverage < min_percent as f64 {
-            return Err(Error::Internal(format!(
-                "Coverage {:.1}% is below minimum {}%",
-                line_coverage, min_percent
-            )));
-        }
-    }
-
-    // Output results
+    // Output results first, so a --min failure still leaves the report (#784).
     match format {
         CoverageOutputFormat::Terminal => {
             print_terminal_coverage(&coverage, detailed, input);
@@ -49,7 +38,18 @@ pub(crate) fn coverage_command(
             print_html_coverage(&coverage, input, output);
         }
         CoverageOutputFormat::Lcov => {
-            print_lcov_coverage(&coverage, input);
+            print_lcov_coverage(&coverage, input, output);
+        }
+    }
+
+    // Check minimum coverage after the report is written (#784).
+    if let Some(min_percent) = min {
+        let line_coverage = coverage.line_coverage_percent();
+        if line_coverage < min_percent as f64 {
+            return Err(Error::Internal(format!(
+                "Coverage {:.1}% is below minimum {}%",
+                line_coverage, min_percent
+            )));
         }
     }
 
@@ -253,29 +253,40 @@ pub(crate) fn print_html_coverage(
 }
 
 /// Print LCOV coverage output
+/// Writes to `output` when given (#785), else to stdout.
 pub(crate) fn print_lcov_coverage(
     coverage: &crate::bash_quality::coverage::CoverageReport,
     input: &Path,
+    output: Option<&Path>,
 ) {
-    println!("TN:");
-    println!("SF:{}", input.display());
+    let mut lines = vec!["TN:".to_string(), format!("SF:{}", input.display())];
 
     // Function coverage
     for func in &coverage.all_functions {
         let covered = i32::from(coverage.covered_functions.contains(func));
-        println!("FN:0,{}", func);
-        println!("FNDA:{},{}", covered, func);
+        lines.push(format!("FN:0,{}", func));
+        lines.push(format!("FNDA:{},{}", covered, func));
     }
-    println!("FNF:{}", coverage.all_functions.len());
-    println!("FNH:{}", coverage.covered_functions.len());
+    lines.push(format!("FNF:{}", coverage.all_functions.len()));
+    lines.push(format!("FNH:{}", coverage.covered_functions.len()));
 
     // Line coverage
     for (line_num, &is_covered) in &coverage.line_coverage {
         let hit = i32::from(is_covered);
-        println!("DA:{},{}", line_num, hit);
+        lines.push(format!("DA:{},{}", line_num, hit));
     }
-    println!("LF:{}", coverage.total_lines);
-    println!("LH:{}", coverage.covered_lines.len());
+    lines.push(format!("LF:{}", coverage.total_lines));
+    lines.push(format!("LH:{}", coverage.covered_lines.len()));
+    lines.push("end_of_record".to_string());
 
-    println!("end_of_record");
+    let report = lines.join("\n") + "\n";
+    if let Some(output_path) = output {
+        if let Err(e) = fs::write(output_path, &report) {
+            eprintln!("Error writing LCOV report: {}", e);
+            std::process::exit(1);
+        }
+        println!("LCOV coverage report written to {}", output_path.display());
+    } else {
+        print!("{}", report);
+    }
 }
