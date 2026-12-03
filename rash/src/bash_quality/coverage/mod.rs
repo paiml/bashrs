@@ -115,9 +115,9 @@ pub fn generate_coverage(source: &str) -> Result<CoverageReport, String> {
             for test in tests.iter().filter(|t| passing.contains(t.name.as_str())) {
                 // Extract function name from test name (test_xxx tests xxx)
                 let tested_func = test.name.strip_prefix("test_").unwrap_or(&test.name);
-                if report.all_functions.iter().any(|f| tested_func.contains(f)) {
+                if report.all_functions.iter().any(|f| tested_func == f) {
                     for func in &report.all_functions {
-                        if tested_func.contains(func) {
+                        if tested_func == func {
                             report.covered_functions.insert(func.clone());
                         }
                     }
@@ -158,7 +158,7 @@ fn analyze_script(source: &str, report: &mut CoverageReport) {
         }
 
         // Detect function definitions
-        if trimmed.contains("() {") || trimmed.starts_with("function ") {
+        if is_function_start(trimmed) {
             in_function = true;
             let func_name = function_name(trimmed);
 

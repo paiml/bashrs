@@ -55,6 +55,20 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
     line.replacen("ADD ", "COPY ", 1)
 }
 
+/// True when `lines[i]` is a RUN line or a line continued from one (#746).
+fn in_run_instruction(lines: &[&str], i: usize) -> bool {
+    let mut j = i;
+    loop {
+        if lines[j].trim().starts_with("RUN ") {
+            return true;
+        }
+        if j == 0 || !lines[j - 1].trim_end().ends_with('\\') {
+            return false;
+        }
+        j -= 1;
+    }
+}
+
 /// Add --no-install-recommends flag to apt-get install commands (DOCKER005)
 pub fn add_no_install_recommends(line: &str) -> String {
     let trimmed = line.trim();
@@ -221,6 +235,22 @@ pub fn pin_base_image_version(line: &str) -> String {
     out
 }
 
+/// The alias from `FROM image AS name`, lowercased (#748).
+fn stage_alias(line: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let as_idx = parts.iter().position(|p| p.eq_ignore_ascii_case("AS"))?;
+    parts.get(as_idx + 1).map(|s| s.to_ascii_lowercase())
+}
+
+/// True when a FROM's image is an earlier stage's alias, not a registry image (#748).
+fn names_earlier_stage(line: &str, stages: &[String]) -> bool {
+    let image = line
+        .split_whitespace()
+        .skip(1)
+        .find(|p| !p.starts_with("--"));
+    image.is_some_and(|img| stages.contains(&img.to_ascii_lowercase()))
+}
+
 /// Purify a Dockerfile source (pure function - no I/O)
 ///
 /// Applies the following transformations:
@@ -232,6 +262,7 @@ pub fn pin_base_image_version(line: &str) -> String {
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
+    let mut stages: Vec<String> = Vec::new();
 
     // Check if USER directive already exists
     let has_user = lines.iter().any(|line| line.trim().starts_with("USER "));
@@ -259,39 +290,57 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             purified.push(String::new());
         }
 
-        // DOCKER002: Pin unpinned base images
-        let mut processed_line = if line.trim().starts_with("FROM ") {
-            pin_base_image_version(line)
-        } else {
-            line.to_string()
-        };
-
-        // DOCKER006: Convert ADD to COPY for local files
-        if line.trim().starts_with("ADD ") {
-            processed_line = convert_add_to_copy_if_local(&processed_line);
-        }
-
-        // DOCKER005: Add --no-install-recommends to apt-get install
-        if line.trim().starts_with("RUN ") && processed_line.contains("apt-get install") {
-            processed_line = add_no_install_recommends(&processed_line);
-        }
-
-        // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
-        // its last physical line, never after a backslash (#745).
-        if line.trim().starts_with("RUN ") || run_group.is_some() {
-            let group = run_group.get_or_insert_with(String::new);
-            group.push_str(line);
-            group.push('\n');
-            if !line.trim_end().ends_with('\\') {
-                let text = run_group.take().unwrap_or_default();
-                processed_line = add_cleanup_to_run_group(&processed_line, &text);
-            }
-        }
-
+        let processed_line = purify_dockerfile_line(&lines, i, &mut stages, &mut run_group);
         purified.push(processed_line);
     }
 
     purified.join("\n")
+}
+
+/// Applies the per-line DOCKER rules to `lines[i]`. `stages` and `run_group` carry
+/// state between lines: earlier stage aliases and a RUN whose lines are still open.
+fn purify_dockerfile_line(
+    lines: &[&str],
+    i: usize,
+    stages: &mut Vec<String>,
+    run_group: &mut Option<String>,
+) -> String {
+    let line = lines[i];
+    // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
+    let mut processed_line =
+        if line.trim().starts_with("FROM ") && !names_earlier_stage(line, stages) {
+            pin_base_image_version(line)
+        } else {
+            line.to_string()
+        };
+    if let Some(alias) = stage_alias(line) {
+        stages.push(alias);
+    }
+
+    // DOCKER006: Convert ADD to COPY for local files
+    if line.trim().starts_with("ADD ") {
+        processed_line = convert_add_to_copy_if_local(&processed_line);
+    }
+
+    // DOCKER005: Add --no-install-recommends to apt-get install, on the RUN line or on
+    // a continuation line of it (#746)
+    if in_run_instruction(lines, i) && processed_line.contains("apt-get install") {
+        processed_line = add_no_install_recommends(&processed_line);
+    }
+
+    // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
+    // its last physical line, never after a backslash (#745).
+    if line.trim().starts_with("RUN ") || run_group.is_some() {
+        let group = run_group.get_or_insert_with(String::new);
+        group.push_str(line);
+        group.push('\n');
+        if !line.trim_end().ends_with('\\') {
+            let text = run_group.take().unwrap_or_default();
+            processed_line = add_cleanup_to_run_group(&processed_line, &text);
+        }
+    }
+
+    processed_line
 }
 
 /// Check if Dockerfile has USER directive
