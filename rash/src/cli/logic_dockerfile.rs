@@ -209,14 +209,6 @@ pub fn pin_base_image_version(line: &str) -> String {
     out
 }
 
-/// Purify a Dockerfile source (pure function - no I/O)
-///
-/// Applies the following transformations:
-/// - DOCKER002: Pin unpinned base images to stable versions
-/// - DOCKER003: Add package manager cleanup
-/// - DOCKER005: Add --no-install-recommends to apt-get
-/// - DOCKER006: Convert ADD to COPY for local files
-/// - Add non-root USER directive before CMD/ENTRYPOINT
 /// The alias from `FROM image AS name`, lowercased (#748).
 fn stage_alias(line: &str) -> Option<String> {
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -233,6 +225,14 @@ fn names_earlier_stage(line: &str, stages: &[String]) -> bool {
     image.is_some_and(|img| stages.contains(&img.to_ascii_lowercase()))
 }
 
+/// Purify a Dockerfile source (pure function - no I/O)
+///
+/// Applies the following transformations:
+/// - DOCKER002: Pin unpinned base images to stable versions
+/// - DOCKER003: Add package manager cleanup
+/// - DOCKER005: Add --no-install-recommends to apt-get
+/// - DOCKER006: Convert ADD to COPY for local files
+/// - Add non-root USER directive before CMD/ENTRYPOINT
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
