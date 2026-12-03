@@ -530,3 +530,12 @@ fn test_config_002_assignment_nested_quoted_substitution_is_wrapped() {
         r#"X="$(echo "$(date)")""#
     );
 }
+
+#[test]
+fn test_974_brace_parens_do_not_open_substitution_span() {
+    // `${x%(}` has a parenthesis inside a parameter expansion. It is not a
+    // substitution, so the `)` after `}` closes `$(`, and `; echo RAN` is top level.
+    // With a top-level separator the line is left unchanged, so `echo RAN` still runs.
+    let line = "A=$V$(echo ${x%(}); echo RAN";
+    assert_eq!(quote_variables(line), line);
+}
