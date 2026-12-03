@@ -295,19 +295,15 @@ RUN apt-get update && \
 
     let purified = fs::read_to_string(&output_file).expect("Failed to read purified file");
 
-    // NOTE: Multi-line RUN commands with backslash continuations are NOT transformed
-    // This is a known architectural limitation of line-by-line processing (see commands.rs:1072-1105)
-    // Similar to Issue #2, would require preprocessing to handle continuation lines
-    //
-    // Current behavior: Multi-line commands are preserved but NOT transformed
-    // Verify the multi-line structure is preserved (not broken)
+    // #746: an install on a continuation line gets --no-install-recommends, and the
+    // backslash continuation stays intact.
     assert!(
         purified.contains("apt-get update && \\"),
         "Multi-line structure should be preserved"
     );
     assert!(
-        purified.contains("apt-get install -y \\"),
-        "Multi-line continuation should be preserved"
+        purified.contains("apt-get install -y --no-install-recommends \\"),
+        "Continued install should get the flag and keep its continuation"
     );
 
     // FROM transformation still works (single-line)

@@ -37,6 +37,14 @@ fn devcontainer_validate(
     let devcontainer_path = logic_find_devcontainer_json(path)?;
     info!("Found devcontainer.json at {}", devcontainer_path.display());
 
+    // Refuse before any output: the Dockerfile report is a second document, so the
+    // combination cannot be written as one JSON/SARIF document (paiml/bashrs#798).
+    if lint_dockerfile && !matches!(format, LintFormat::Human) {
+        return Err(Error::Validation(
+            "--lint-dockerfile supports only --format human".to_string(),
+        ));
+    }
+
     let content = fs::read_to_string(&devcontainer_path).map_err(Error::Io)?;
     let result = validate_devcontainer(&content)
         .map_err(|e| Error::Validation(format!("Invalid devcontainer.json: {}", e)))?;

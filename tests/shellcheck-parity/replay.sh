@@ -29,5 +29,9 @@ echo "known-diffs: $known"
 # RA-3 step 2: every known-diffs row carries an issue column of the form #N
 bad="$([ -f "$KNOWN" ] && awk -F'\t' '!/^#/ && NF>=3 && $1!="file" && $0!="" && $3 !~ /^#[0-9]+$/ {printf "known-diffs: bad issue column: %s %s %s\n", $1, $2, $3; exit}' "$KNOWN")"
 if [ -n "$bad" ]; then echo "$bad"; echo "FAIL replay"; exit 1; fi
+# RA-3 step 3: the README's known-diffs line must equal the count printed above
+README="${SC_README:-$HERE/README.md}"
+readme_count="$(sed -n 's/^known-diffs: \([0-9]*\)$/\1/p' "$README" | head -n 1)"
+if [ "$readme_count" != "$known" ]; then echo "README known-diffs: ${readme_count:-missing} != run $known"; echo "FAIL replay"; exit 1; fi
 if [ "$rc" -eq 0 ]; then echo "PASS replay"; else echo "FAIL replay"; fi
 exit "$rc"

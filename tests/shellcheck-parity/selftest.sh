@@ -20,7 +20,8 @@ out="$(PATH="$T/stub:$PATH" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -eq 2 ] && grep -qF 'shellcheck changed: 0.9.0 vs pinned 0.8.0' <<<"$out"; then echo "ok   version drift prints 'shellcheck changed' and exits 2"; else echo "FAIL selftest: drift line not printed or exit not 2"; exit 1; fi
 # RA-3: the replay prints the known-diffs count before its verdict line
 printf '# comment line\nfile\tSCcode\tissue\nunquoted-var.sh\tSC2086\t#1\nlocal-assign.sh\tSC2155\t#2\n' >"$T/known2.tsv"
-out="$(SC_KNOWN="$T/known2.tsv" bash "$R" 2>&1)"
+sed 's/^known-diffs: 0$/known-diffs: 2/' "$HERE/README.md" >"$T/readme2.md"
+out="$(SC_KNOWN="$T/known2.tsv" SC_README="$T/readme2.md" bash "$R" 2>&1)"
 if grep -qx 'known-diffs: 2' <<<"$out" && grep -qx 'PASS replay' <<<"$out"; then echo "ok   known-diffs count prints 2 before PASS"; else echo "FAIL selftest: known-diffs count of 2 not printed"; exit 1; fi
 : >"$T/known0.tsv"
 out="$(SC_KNOWN="$T/known0.tsv" bash "$R" 2>&1)"
@@ -29,4 +30,8 @@ if grep -qx 'known-diffs: 0' <<<"$out"; then echo "ok   empty known-diffs file p
 printf 'file\tSCcode\tissue\nunquoted-var.sh\tSC2086\tnone\n' >"$T/knownbad.tsv"
 out="$(SC_KNOWN="$T/knownbad.tsv" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && grep -qxF 'known-diffs: bad issue column: unquoted-var.sh SC2086 none' <<<"$out" && grep -qx 'FAIL replay' <<<"$out"; then echo "ok   a known-diffs row with a non-#N issue fails the replay"; else echo "FAIL selftest: bad issue column not caught"; exit 1; fi
+# RA-3 step 3: the README known-diffs line must equal the run count; a planted wrong count must fail the replay
+sed 's/^known-diffs: 0$/known-diffs: 1/' "$HERE/README.md" >"$T/readme-planted.md"
+out="$(SC_README="$T/readme-planted.md" bash "$R" 2>&1)"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'README known-diffs' <<<"$out"; then echo "ok   a README count that differs from the run FAILS the replay"; else echo "FAIL selftest: planted README count was not caught"; exit 1; fi
 echo "PASS selftest"
