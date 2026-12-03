@@ -498,6 +498,23 @@ fn add_with_chown_tarball_stays() {
     assert_eq!(convert_add_to_copy_if_local(line), line);
 }
 
+// #747: alpine images ship busybox addgroup/adduser, not groupadd/useradd.
+#[test]
+fn alpine_user_creation() {
+    let out = purify_dockerfile_source("FROM alpine:3.19\nCMD [\"sh\"]\n", false);
+    assert!(
+        out.contains("RUN addgroup -S appuser && adduser -S -G appuser appuser"),
+        "alpine must use addgroup/adduser: {out}"
+    );
+    assert!(!out.contains("groupadd"), "alpine has no groupadd: {out}");
+}
+
+#[test]
+fn debian_user_creation_keeps_groupadd() {
+    let out = purify_dockerfile_source("FROM debian:12-slim\nCMD [\"sh\"]\n", false);
+    assert!(out.contains("groupadd -r appuser && useradd -r -g appuser appuser"));
+}
+
 // #748: a FROM that names an earlier build stage is a reference, not an image to pin.
 #[test]
 fn stage_alias_not_pinned() {
