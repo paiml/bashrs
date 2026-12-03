@@ -406,12 +406,14 @@ fn alias_prefix_pattern() -> &'static Regex {
     PATTERN.get_or_init(|| Regex::new(r"^\s*alias\s+(.*)$").expect("valid alias prefix pattern"))
 }
 
-/// One `name=value` pair; capture 1 is the name. An unquoted value stops at a
-/// command separator, so `alias a=1;echo` is not read as definitions only. Compiled once.
+/// One `name=value` pair that starts a word (start of the text or after whitespace);
+/// capture 1 is the name. A name that is only the tail of a longer word (`ll-a=`) is not
+/// matched. An unquoted value stops at a command separator, so `alias a=1;echo` is not
+/// read as definitions only. Compiled once.
 fn alias_pair_pattern() -> &'static Regex {
     static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s;&|()<>'"]+)"#)
+        Regex::new(r#"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s;&|()<>'"]+)"#)
             .expect("valid alias pair pattern")
     })
 }
@@ -486,6 +488,27 @@ mod consolidate_keeps_second_alias_tests {
             out.contains("alias b='0'"),
             "b is never defined. got:\n{out}"
         );
+    }
+
+    // A name must start a word: the tail of `ll-a` is not the name `a`.
+    #[test]
+    fn test_config_003_partial_name_is_not_a_definition() {
+        let source = "alias a='0'\nalias ll-a='1'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // `apt-get` is a name this code does not read, so `a` stays defined.
+    #[test]
+    fn test_config_003_hyphenated_name_keeps_earlier_alias() {
+        let source = "alias a='0'\nalias apt-get='x'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // A name with a dot is not read, so the line is kept as it is.
+    #[test]
+    fn test_config_003_dotted_name_is_left_as_is() {
+        let source = "alias cd..='cd ..'\nalias cd..='cd ..'";
+        assert_eq!(consolidate_aliases(source), source);
     }
 
     // A quoted value may hold = and spaces: the only names on the line are a and b.
