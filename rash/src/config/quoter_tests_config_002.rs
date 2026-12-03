@@ -252,3 +252,16 @@ alias ll='ls -la'"#;
     // ASSERT
     assert_eq!(result, source, "Should not change lines without variables");
 }
+
+#[test]
+fn test_config_002_reports_variable_after_arithmetic() {
+    // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
+    let line = "echo $((1+1)) $USER";
+
+    // ACT
+    let variables = analyze_unquoted_variables(line);
+
+    // ASSERT: #770 skipped every variable on a line containing "((", so $USER was lost
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].variable, "$USER");
+}
