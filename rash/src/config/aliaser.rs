@@ -416,6 +416,25 @@ fn alias_pair_pattern() -> &'static Regex {
     })
 }
 
+/// The part of `body` before an unquoted `#` that starts a word (a shell comment).
+fn before_comment(body: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut word_start = true;
+    for (idx, ch) in body.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '#' if word_start => return &body[..idx],
+                _ => {}
+            },
+        }
+        word_start = quote.is_none() && ch.is_whitespace();
+    }
+    body
+}
+
 /// Names defined by one `alias name=value ...` line, and whether the line holds nothing
 /// else: once the pairs are taken out, only blanks and an optional trailing comment may
 /// remain. Any other line gives no names and `false`.
@@ -426,6 +445,7 @@ fn alias_line_parts(line: &str) -> (Vec<String>, bool) {
     else {
         return (Vec::new(), false);
     };
+    let body = before_comment(body);
     let pair = alias_pair_pattern();
     let names = pair
         .captures_iter(body)
@@ -453,6 +473,26 @@ mod consolidate_keeps_second_alias_tests {
             out.contains("alias a='3'"),
             "last definition of a must stay. got:\n{out}"
         );
+    }
+
+    // A name=value after an unquoted # is a comment, not a definition.
+    #[test]
+    fn test_config_003_comment_pair_is_not_a_definition() {
+        let out = consolidate_aliases("alias a='1' # b=2\nalias a='3'");
+        assert_eq!(out, "alias a='3'", "got:\n{out}");
+
+        let out = consolidate_aliases("alias b='0'\nalias a='1' # b=2\nalias a='3'");
+        assert!(
+            out.contains("alias b='0'"),
+            "b is never defined. got:\n{out}"
+        );
+    }
+
+    // A # inside quotes is not a comment, so the pair before it still counts.
+    #[test]
+    fn test_config_003_quoted_hash_is_not_a_comment() {
+        let out = consolidate_aliases("alias a='#1' b='2'\nalias a='3' b='4'");
+        assert_eq!(out, "alias a='3' b='4'", "got:\n{out}");
     }
 
     // A line that also runs a command is kept whole, even when its alias is redefined.
