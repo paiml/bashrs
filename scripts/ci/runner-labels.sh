@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ORDER 146 checker: no job of a pull_request workflow runs on clean-room (by any
+# Runner-label checker: no job of a pull_request workflow runs on clean-room (by any
 # label set that can match it), every reusable sovereign-ci call in one passes
 # runs_on off clean-room, and the named release jobs keep clean-room.
 # Reads *.yml and *.yaml. Comment lines are ignored. Exit 0 PASS, 1 FAIL (one line per defect).
@@ -126,7 +126,7 @@ while read -r kind file job; do
   fi
 done < "$tmp"
 
-# Release jobs that must keep clean-room (ORDER 146, file:job).
+# Release jobs that must keep clean-room (file:job).
 for pair in release.yml:release binary-release.yml:build binary-release.yml:summary; do
   file="${pair%%:*}"; job="${pair#*:}"
   if ! grep -qxF "CR $file $job" "$cr"; then

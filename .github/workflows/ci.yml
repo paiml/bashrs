@@ -140,7 +140,7 @@ jobs:
       - name: gate-truth fixture test
         run: make gate-truth-test
 
-  # ORDER 146: PR-event jobs never run on clean-room; release jobs keep it (scripts/ci/runner-labels-test.sh).
+  # Runner-label rule: pull-request jobs never run on clean-room; release jobs keep it (scripts/ci/runner-labels-test.sh).
   runner-labels:
     runs-on: [self-hosted, gate-light]
     timeout-minutes: 5

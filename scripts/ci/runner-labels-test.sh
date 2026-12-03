@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ORDER 146 done test: PR-event jobs never run on clean-room, every PR call to the
+# Runner-label rule done test: pull-request jobs never run on clean-room, every PR call to the
 # reusable sovereign-ci.yml passes runs_on off clean-room, and the named release
 # jobs keep clean-room. Planted fixtures must go red both ways; the real tree green.
 set -u
@@ -90,7 +90,7 @@ fixture_good "$work/release-lost"
 sed -i '0,/runs-on: \[self-hosted, clean-room, X64\]/s//runs-on: [self-hosted, tier2]/' "$work/release-lost/release.yml"
 check release-job-lost-clean-room-fails 1 "$work/release-lost"
 
-# Review findings on paiml/bashrs#842 (quorum, 2026-12-02T21:14:16Z): each gets a
+# Review findings on this PR: each gets a
 # planted fixture that must go red, then the checker is fixed until all pass.
 fixture_good "$work/yaml-ext-pr-on-clean"
 cat > "$work/yaml-ext-pr-on-clean/pr.yaml" <<'Y'
