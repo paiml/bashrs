@@ -259,6 +259,17 @@ fn rebuild_from_line(parts: &[&str], image_idx: usize, pinned_image: &str) -> St
     out
 }
 
+/// The RUN line that creates the non-root user. Alpine ships busybox `addgroup`/`adduser`,
+/// not `groupadd`/`useradd`, so the final stage's image decides (#747).
+fn user_creation_line(lines: &[&str]) -> &'static str {
+    let final_from = lines.iter().rev().find(|l| l.trim().starts_with("FROM "));
+    if final_from.is_some_and(|l| l.contains("alpine")) {
+        "RUN addgroup -S appuser && adduser -S -G appuser appuser"
+    } else {
+        "RUN groupadd -r appuser && useradd -r -g appuser appuser"
+    }
+}
+
 /// The alias from `FROM image AS name`, lowercased (#748).
 fn stage_alias(line: &str) -> Option<String> {
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -308,7 +319,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     for (i, line) in lines.iter().enumerate() {
         // Add a non-root USER before CMD/ENTRYPOINT
         if insert_user && Some(i) == cmd_pos {
-            purified.extend(non_root_user_lines());
+            purified.extend(non_root_user_lines(&lines));
         }
 
         let processed_line = purify_dockerfile_line(&lines, i, &mut stages, &mut run_group);
@@ -319,11 +330,11 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
 }
 
 /// The non-root user block inserted before CMD/ENTRYPOINT.
-fn non_root_user_lines() -> [String; 5] {
+fn non_root_user_lines(lines: &[&str]) -> [String; 5] {
     [
         String::new(),
         "# Security: Run as non-root user".to_string(),
-        "RUN groupadd -r appuser && useradd -r -g appuser appuser".to_string(),
+        user_creation_line(lines).to_string(),
         "USER appuser".to_string(),
         String::new(),
     ]
