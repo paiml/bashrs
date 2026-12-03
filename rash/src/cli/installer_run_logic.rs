@@ -23,6 +23,18 @@ pub(crate) fn installer_run_command(
         ProgressRenderer, StepExecutor, TerminalRenderer,
     };
 
+    // #756: accept a path to installer.toml as well as the project directory
+    let path = if path.is_file() {
+        // A bare file name ("installer.toml") has parent Some(""), not a usable directory.
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => Path::new(".").to_path_buf(),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let path = path.as_path();
+
     // Phase 1: Validate and parse installer spec
     let result = installer::validate_installer(path)?;
     let installer_toml = path.join("installer.toml");
