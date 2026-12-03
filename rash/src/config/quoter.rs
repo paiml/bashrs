@@ -22,13 +22,51 @@ fn create_unquoted_var_pattern() -> Regex {
     Regex::new(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?").unwrap()
 }
 
+/// Delimiter of a heredoc opened with a quoted word (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
+/// Its body is literal text, so no expansion there needs quoting (#766).
+fn quoted_heredoc_delimiter(line: &str) -> Option<String> {
+    let rest = line.split_once("<<")?.1.trim_start_matches('-');
+    let word = if let Some(r) = rest.strip_prefix('\\') {
+        r
+    } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
+        &r[..r.find(['\'', '"'])?]
+    } else {
+        return None;
+    };
+    let word: String = word
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Tracks quoted heredoc bodies: true when `line` is body text to skip.
+/// The opener line is not a body line, so it is still analysed.
+fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
+    if let Some(delim) = end.as_deref() {
+        if line.trim_start_matches('\t') == delim {
+            *end = None;
+        }
+        return true;
+    }
+    if !line.trim().starts_with('#') {
+        *end = quoted_heredoc_delimiter(line);
+    }
+    false
+}
+
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
     let var_pattern = create_unquoted_var_pattern();
+    let mut heredoc_end: Option<String> = None;
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
+
+        if in_quoted_heredoc(line, &mut heredoc_end) {
+            continue;
+        }
 
         // Skip comments and lines without variable expansions
         if line.trim().starts_with('#') || !line.contains('$') {

@@ -311,7 +311,8 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             purified.extend(non_root_user_lines());
         }
 
-        purified.push(purify_line(&lines, i, line, &mut stages, &mut run_group));
+        let processed_line = purify_dockerfile_line(&lines, i, &mut stages, &mut run_group);
+        purified.push(processed_line);
     }
 
     purified.join("\n")
@@ -328,16 +329,22 @@ fn non_root_user_lines() -> [String; 5] {
     ]
 }
 
-/// Apply every per-line transformation to `lines[i]`, updating the stage and RUN-group state.
-fn purify_line(
+/// Applies the per-line DOCKER rules to `lines[i]`. `stages` and `run_group` carry
+/// state between lines: earlier stage aliases and a RUN whose lines are still open.
+fn purify_dockerfile_line(
     lines: &[&str],
     i: usize,
-    line: &str,
     stages: &mut Vec<String>,
     run_group: &mut Option<String>,
 ) -> String {
+    let line = lines[i];
     // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
-    let mut processed_line = pin_or_keep_from_line(line, stages);
+    let mut processed_line =
+        if line.trim().starts_with("FROM ") && !names_earlier_stage(line, stages) {
+            pin_base_image_version(line)
+        } else {
+            line.to_string()
+        };
     if let Some(alias) = stage_alias(line) {
         stages.push(alias);
     }
@@ -353,33 +360,19 @@ fn purify_line(
         processed_line = add_no_install_recommends(&processed_line);
     }
 
-    // DOCKER003: Add apt/apk cleanup (#745)
-    apply_run_cleanup(line, processed_line, run_group)
-}
+    // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
+    // its last physical line, never after a backslash (#745).
+    if line.trim().starts_with("RUN ") || run_group.is_some() {
+        let group = run_group.get_or_insert_with(String::new);
+        group.push_str(line);
+        group.push('\n');
+        if !line.trim_end().ends_with('\\') {
+            let text = run_group.take().unwrap_or_default();
+            processed_line = add_cleanup_to_run_group(&processed_line, &text);
+        }
+    }
 
-/// DOCKER002 on a FROM line, unless it names an earlier stage (#748). Other lines are kept.
-fn pin_or_keep_from_line(line: &str, stages: &[String]) -> String {
-    if line.trim().starts_with("FROM ") && !names_earlier_stage(line, stages) {
-        pin_base_image_version(line)
-    } else {
-        line.to_string()
-    }
-}
-
-/// DOCKER003 on a RUN instruction. A RUN continued with a backslash gets its cleanup after
-/// its last physical line, never after a backslash (#745).
-fn apply_run_cleanup(line: &str, processed_line: String, run_group: &mut Option<String>) -> String {
-    if !(line.trim().starts_with("RUN ") || run_group.is_some()) {
-        return processed_line;
-    }
-    let group = run_group.get_or_insert_with(String::new);
-    group.push_str(line);
-    group.push('\n');
-    if line.trim_end().ends_with('\\') {
-        return processed_line;
-    }
-    let text = run_group.take().unwrap_or_default();
-    add_cleanup_to_run_group(&processed_line, &text)
+    processed_line
 }
 
 /// Check if Dockerfile has USER directive
