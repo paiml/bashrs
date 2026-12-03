@@ -255,6 +255,12 @@ fn quote_assignment_line(line: &str) -> String {
             return line.to_string();
         }
 
+        // A trailing comment, a second command or a background `&` is not part of the value.
+        // Wrapping the RHS would move it inside the quotes (#767), so the line is left alone.
+        if has_unquoted_separator(rhs) {
+            return line.to_string();
+        }
+
         // Convert $VAR to ${VAR} in the RHS before quoting
         let rhs_with_braces = add_braces_to_variables(rhs);
 
@@ -263,6 +269,24 @@ fn quote_assignment_line(line: &str) -> String {
     } else {
         line.to_string()
     }
+}
+
+/// True when `text` holds a command separator outside quotes: `;`, `&`, or a `#` comment that
+/// starts a word (#767). A plain space inside a value (`$HOME/my projects`) is not one.
+fn has_unquoted_separator(text: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut prev_ws = false;
+    for c in text.chars() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, ';' | '&') => return true,
+            (None, '#') if prev_ws => return true,
+            _ => {}
+        }
+        prev_ws = quote.is_none() && c.is_whitespace();
+    }
+    false
 }
 
 /// Convert $VAR to ${VAR} (add braces if missing)
