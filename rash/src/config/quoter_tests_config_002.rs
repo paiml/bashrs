@@ -254,6 +254,18 @@ alias ll='ls -la'"#;
 }
 
 #[test]
+fn test_config_002_keeps_default_expansion() {
+    // ARRANGE: a ${NAME:-word} operator form must not be split by a quote (#769)
+    let source = "echo ${NAME:-world}";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, source, "default expansion must be left unchanged");
+}
+
+#[test]
 fn test_config_002_reports_variable_after_arithmetic() {
     // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
     let line = "echo $((1+1)) $USER";
