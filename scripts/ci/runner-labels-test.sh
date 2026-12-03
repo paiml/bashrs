@@ -105,12 +105,16 @@ Y
 mv "$work/yaml-ext-pr-on-clean/pr.yml" "$work/yaml-ext-pr-on-clean/pr.yml.bak"
 check yaml-workflow-pr-on-clean-room-fails 1 "$work/yaml-ext-pr-on-clean"
 
-for form in inline-scalar inline-flow list-form; do
+for form in inline-scalar inline-flow list-form list-col0 target-scalar target-flow target-list; do
   fixture_good "$work/on-$form"
   case "$form" in
     inline-scalar) on_block='on: pull_request' ;;
     inline-flow) on_block='on: [push, pull_request]' ;;
     list-form) on_block=$'on:\n  - push\n  - pull_request' ;;
+    list-col0) on_block=$'on:\n- push\n- pull_request' ;;
+    target-scalar) on_block='on: pull_request_target' ;;
+    target-flow) on_block='on: [push, pull_request_target]' ;;
+    target-list) on_block=$'on:\n  - pull_request_target' ;;
   esac
   { printf '%s\n' "$on_block"
     cat <<'Y'
@@ -214,8 +218,27 @@ jobs:
 Y
 check pr-job-expression-runs-on-fails 1 "$d"
 
+# Review FAIL (lane 842-9d8af2e4): a block-list runs-on at the key's own indent is valid YAML
+# and its labels must be collected, so a clean-room item fails the PR job.
+fixture_good "$work/block-same-indent-clean"
+sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on:\n    - self-hosted\n    - clean-room/' "$work/block-same-indent-clean/pr.yml"
+check_msg block-same-indent-runs-on-clean-room-fails 1 "$work/block-same-indent-clean" "pull_request job on clean-room: pr.yml test"
+
+fixture_good "$work/block-same-indent-tier2"
+sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on:\n    - self-hosted\n    - tier2/' "$work/block-same-indent-tier2/pr.yml"
+check block-same-indent-runs-on-tier2-passes 0 "$work/block-same-indent-tier2"
+
+# A runs-on block that collects no labels on a PR job is unknown, so it fails closed.
+fixture_good "$work/block-no-labels"
+sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on:/' "$work/block-no-labels/pr.yml"
+check_msg block-runs-on-without-labels-fails 1 "$work/block-no-labels" "runs-on collects no labels"
+
+# Review FAIL (lane 842-9d8af2e4): pull_request_target runs on PRs, so it is a PR trigger.
+fixture_good "$work/pr-target-on-clean"
+sed -i 's/^  pull_request:$/  pull_request_target:/; s/runs-on: \[self-hosted, tier2\]/runs-on: [self-hosted, clean-room, X64]/' "$work/pr-target-on-clean/pr.yml"
+check pull-request-target-on-clean-room-fails 1 "$work/pr-target-on-clean"
+
 check real-tree-passes 0 "$root/.github/workflows"
-check real-tree-has-no-repeated-with-key 0 "$root/.github/workflows"
 
 if [ "$fails" -ne 0 ]; then echo "runner-labels-test: $fails FAILED"; exit 1; fi
 echo "runner-labels-test: all states PASS"

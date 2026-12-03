@@ -5,10 +5,13 @@
 #
 # SCOPE (line-pattern scan, not a YAML parse; no Python allowed in this repo):
 #   - reads top-level *.yml and *.yaml in the directory (no recursion)
-#   - trigger: `on:` / `"on":` / `'on':`, scalar, flow [..] or block list/map form
+#   - trigger: `on:` / `"on":` / `'on':`, scalar, flow [..] or block list/map form; the
+#     block list may sit at column 0 (`on:` then `- push` at column 0 is read)
+#   - PR trigger: pull_request OR pull_request_target (both run on pull requests)
 #   - jobs: the job names are the keys at the first indent under `jobs:`, any width
-#   - runs-on / runs_on: literal scalar, flow sequence or block sequence; a value that
-#     is a ${{ }} expression on a PR job FAILS (cannot be checked)
+#   - runs-on / runs_on: literal scalar, flow sequence, or block sequence whose `- ` items sit
+#     at the key's own indent or deeper; a PR job whose runs-on collects no labels FAILS
+#     (unknown = fail closed), and so does a ${{ }} expression on a PR job (cannot be checked)
 #   - sovereign-ci call: a `uses:` line naming sovereign-ci.yml under `jobs:`
 #   - repeated keys inside one with: block (GitHub refuses the workflow)
 #   NOT checked: YAML anchors/aliases, multi-document files, keys written with
@@ -42,18 +45,19 @@ for f in "$dir"/*.yml "$dir"/*.yaml; do
       if (line ~ /^[ \t]*$/) next
       ind = match(line, /[^ ]/) - 1
       if (rb) {
-        if (line ~ /^[ \t]*-[ \t]/ && ind > rind) {
+        if (line ~ /^[ \t]*-[ \t]/ && ind >= rind) {
           sub(/^[ \t]*-[ \t]*/, "", line); blabels = blabels " " line; next
         }
         emit(rkey, blabels); rb = 0
       }
       if (line ~ /^[\042\047]?on[\042\047]?:/) {
         on = 1; rest = line; sub(/^[\042\047]?on[\042\047]?:/, "", rest)
-        if (rest ~ /(^|[^a-z_])pull_request([^a-z_]|$)/) pr = 1
+        if (rest ~ /(^|[^a-z_])pull_request(_target)?([^a-z_]|$)/) pr = 1
         next
       }
-      if (line ~ /^[^ \t]/ && line !~ /^jobs:/) { on = 0; injobs = 0 }
-      if (on && line ~ /^[ \t]+-?[ \t]*pull_request[ \t]*(:|$)/) pr = 1
+      # a column-0 key ends on: (jobs: included); a column-0 "- " item stays inside the on: list
+      if (line ~ /^[^ \t-]/) { on = 0; injobs = 0 }
+      if (on && line ~ /^[ \t]*-?[ \t]*pull_request(_target)?[ \t]*(:|$)/) pr = 1
       if (line ~ /^jobs:/) { injobs = 1; jind = -1; next }
       if (injobs && line ~ /^[ \t]+[A-Za-z0-9_-]+:[ \t]*$/) {
         if (jind < 0) jind = ind
@@ -118,6 +122,11 @@ while read -r kind file job key labels; do
   fi
   if [[ "$labels" == *'${{'* ]] && grep -qxF "PR $file" "$tmp"; then
     fail "pull_request job runs-on is an expression (cannot be checked): $file $job"
+  fi
+  # A PR job whose runs-on collects no labels (empty scalar, or a block whose items were not read)
+  # is unknown, so it fails closed.
+  if [ -z "$labels" ] && grep -qxF "PR $file" "$tmp"; then
+    fail "pull_request job runs-on collects no labels: $file $job"
   fi
   if [ "$key" = runs_on ] && [[ "$padded" == *" tier2 "* ]]; then
     echo "RO $file $job" >> "$ro"
