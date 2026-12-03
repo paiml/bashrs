@@ -23,6 +23,10 @@ pub(crate) struct AuditResults {
     pub(crate) failure_reason: Option<String>,
 }
 
+/// Every grade `grade_thresholds` can return, lowest first (#782, #781).
+pub(crate) const AUDIT_GRADES: [&str; 11] =
+    ["F", "D", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"];
+
 pub(crate) fn audit_command(
     input: &Path,
     format: &AuditOutputFormat,
@@ -32,6 +36,17 @@ pub(crate) fn audit_command(
 ) -> Result<()> {
     use crate::linter::diagnostic::Severity;
     use crate::linter::rules::lint_shell;
+
+    // #782: a mistyped minimum grade is an error, not a silent pass.
+    if let Some(g) = min_grade {
+        if !AUDIT_GRADES.contains(&g) {
+            return Err(Error::Validation(format!(
+                "unknown --min-grade '{}': expected one of {}",
+                g,
+                AUDIT_GRADES.join(", ")
+            )));
+        }
+    }
 
     let source = fs::read_to_string(input)
         .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input.display(), e)))?;
@@ -142,9 +157,8 @@ pub(crate) fn audit_check_score(source: &str, min_grade: Option<&str>, results: 
     };
 
     if let Some(min_grade_str) = min_grade {
-        let grade_order = ["F", "D", "C", "C+", "B", "B+", "A", "A+"];
-        let actual_grade_pos = grade_order.iter().position(|&g| g == score.grade.as_str());
-        let min_grade_pos = grade_order.iter().position(|&g| g == min_grade_str);
+        let actual_grade_pos = AUDIT_GRADES.iter().position(|&g| g == score.grade.as_str());
+        let min_grade_pos = AUDIT_GRADES.iter().position(|&g| g == min_grade_str);
         if let (Some(actual), Some(min)) = (actual_grade_pos, min_grade_pos) {
             if actual < min {
                 results.overall_pass = false;
@@ -353,6 +367,29 @@ pub(crate) fn print_sarif_audit_results(results: &AuditResults, input: &Path) {
             "level": "error",
             "message": {
                 "text": format!("{}/{} tests failed", results.test_failed, results.test_total)
+            },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": input.display().to_string()
+                    }
+                }
+            }]
+        }));
+    }
+
+    // Issue #783: a failing audit with no parse, lint or test result (for example only
+    // --min-grade failed) must still report its failure reason, not an empty results list.
+    if !results.overall_pass && sarif_results.is_empty() {
+        let reason = results
+            .failure_reason
+            .clone()
+            .unwrap_or_else(|| "audit failed".to_string());
+        sarif_results.push(json!({
+            "ruleId": "AUDIT-001",
+            "level": "error",
+            "message": {
+                "text": reason
             },
             "locations": [{
                 "physicalLocation": {

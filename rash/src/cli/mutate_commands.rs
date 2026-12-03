@@ -12,6 +12,12 @@ pub(crate) fn mutate_command(
     show_survivors: bool,
     output: Option<&Path>,
 ) -> Result<()> {
+    // #789: no mutant files are written, so refuse rather than claim they were.
+    if output.is_some() {
+        return Err(Error::Validation(
+            "--output is not implemented: no mutant files are written".to_string(),
+        ));
+    }
     if !input.exists() {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -40,7 +46,6 @@ pub(crate) fn mutate_command(
             kill_rate,
             show_survivors,
             &mutant_locations,
-            output,
         ),
         MutateFormat::Json => mutate_json(input, mutants_generated, killed, survived, kill_rate),
         MutateFormat::Csv => mutate_csv(input, mutants_generated, killed, survived, kill_rate),
@@ -89,7 +94,6 @@ pub(crate) fn mutate_human(
     kill_rate: f64,
     show_survivors: bool,
     mutant_locations: &[(usize, String, String)],
-    output: Option<&Path>,
 ) {
     println!("╔══════════════════════════════════════════════════════════════╗");
     println!("║                    MUTATION TESTING                          ║");
@@ -115,9 +119,6 @@ pub(crate) fn mutate_human(
         for (i, (line, desc, op)) in mutant_locations.iter().take(survived).enumerate() {
             println!("  {}. Line {}: {} ({})", i + 1, line, desc, op);
         }
-    }
-    if let Some(out_dir) = output {
-        println!("\nMutant files written to: {}", out_dir.display());
     }
 }
 

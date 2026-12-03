@@ -141,7 +141,7 @@ pub enum CommandsExt {
         #[arg(long, default_value = "42")]
         seed: u64,
 
-        /// Verify determinism (run twice, compare outputs)
+        /// Verify determinism by scanning for non-deterministic patterns (the script is not executed)
         #[arg(long)]
         verify: bool,
 

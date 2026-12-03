@@ -54,6 +54,16 @@ fn check_command(input: &Path) -> Result<()> {
 }
 
 fn init_command(path: &Path, name: Option<&str>) -> Result<()> {
+    // #796: never replace an existing project file. Checked before any write.
+    for existing in ["Cargo.toml", "src/main.rs", ".rash.toml"] {
+        if path.join(existing).exists() {
+            return Err(Error::Validation(format!(
+                "refusing to overwrite existing {}",
+                path.join(existing).display()
+            )));
+        }
+    }
+
     // Create directory if it doesn't exist
     if !path.exists() {
         fs::create_dir_all(path).map_err(Error::Io)?;
@@ -228,6 +238,12 @@ fn verify_command(
 }
 
 fn generate_proof(source: &str, proof_path: &Path, config: &Config) -> Result<()> {
+    // #809: with verification off, the proof claims no verified property.
+    let properties = if matches!(config.verify, crate::models::VerificationLevel::None) {
+        "[]"
+    } else {
+        r#"["no-injection", "deterministic"]"#
+    };
     // For now, just create a simple proof file
     let proof = format!(
         r#"{{
@@ -236,12 +252,13 @@ fn generate_proof(source: &str, proof_path: &Path, config: &Config) -> Result<()
     "verification_level": "{:?}",
     "target": "{:?}",
     "timestamp": "{}",
-    "properties": ["no-injection", "deterministic"]
+    "properties": {}
 }}"#,
         blake3::hash(source.as_bytes()),
         config.verify,
         config.target,
-        crate::clock::utc_rfc3339()
+        crate::clock::utc_rfc3339(),
+        properties
     );
 
     fs::write(proof_path, proof).map_err(Error::Io)?;

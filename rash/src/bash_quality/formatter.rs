@@ -52,7 +52,12 @@ impl Formatter {
             .parse()
             .map_err(|e| anyhow::anyhow!("Parse error: {}", e))?;
 
-        self.format(&ast)
+        // Issue #776: a non-empty formatted script ends with exactly one newline.
+        let mut formatted = self.format(&ast)?;
+        if !formatted.is_empty() {
+            formatted.push('\n');
+        }
+        Ok(formatted)
     }
 
     /// Format a statement (thin dispatcher)
