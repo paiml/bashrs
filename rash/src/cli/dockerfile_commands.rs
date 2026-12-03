@@ -210,7 +210,7 @@ fn dockerfile_purify_command_impl(
 
     // Handle output
     if options.dry_run {
-        println!("Would add USER directive");
+        print_dry_run_changes(&source, &purified);
         return Ok(());
     }
 
@@ -236,6 +236,22 @@ fn dockerfile_purify_command_impl(
     }
 
     Ok(())
+}
+
+/// #743: `--dry-run` prints the lines that differ between source and purified, or "No changes".
+fn print_dry_run_changes(source: &str, purified: &str) {
+    let before: Vec<&str> = source.lines().collect();
+    let after: Vec<&str> = purified.lines().collect();
+    if before == after {
+        println!("No changes");
+        return;
+    }
+    for line in before.iter().filter(|l| !after.contains(l)) {
+        println!("- {line}");
+    }
+    for line in after.iter().filter(|l| !before.contains(l)) {
+        println!("+ {line}");
+    }
 }
 
 /// Thin shim - delegates to pure logic function
