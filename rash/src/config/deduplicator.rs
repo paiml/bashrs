@@ -61,6 +61,13 @@ fn extract_path_addition(line: &str) -> Option<String> {
         return None;
     }
 
+    // Only the PATH variable itself counts: LD_LIBRARY_PATH and friends are not PATH lines.
+    let lhs = parts[0].trim();
+    let lhs = lhs.strip_prefix("export ").unwrap_or(lhs).trim();
+    if lhs != "PATH" {
+        return None;
+    }
+
     let value = parts[1].trim();
 
     // Remove quotes
@@ -266,6 +273,17 @@ export PATH="/usr/local/bin:$PATH"
         // A true duplicate (every entry already added) is still removed.
         let dup = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:$PATH\"";
         assert_eq!(deduplicate_path_entries(dup).lines().count(), 1);
+    }
+
+    #[test]
+    fn test_config_001_ignores_other_variables_ending_in_path() {
+        // LD_LIBRARY_PATH entries must not mark PATH entries as seen (paiml/bashrs#772).
+        let source = "export LD_LIBRARY_PATH=\"/x:/y\"\nexport PATH=\"/y:$PATH\"";
+        let out = deduplicate_path_entries(source);
+        assert!(
+            out.contains("export PATH=\"/y:$PATH\""),
+            "PATH line was removed because of LD_LIBRARY_PATH, got:\n{out}"
+        );
     }
 
     #[test]
