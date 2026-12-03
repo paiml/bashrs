@@ -36,7 +36,7 @@ pub(crate) fn format_command(
 pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, String)> {
     use crate::bash_quality::Formatter;
 
-    let config = format_load_config(input_path);
+    let config = format_load_config(input_path)?;
     let mut formatter = Formatter::with_config(config);
 
     let source = fs::read_to_string(input_path)
@@ -48,20 +48,31 @@ pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, Strin
     Ok((source, formatted))
 }
 
-pub(crate) fn format_load_config(input_path: &Path) -> crate::bash_quality::FormatterConfig {
+/// Issue #778: a config file that exists but does not load is an error that names the file.
+/// A missing file still means the default settings.
+pub(crate) fn format_load_config(
+    input_path: &Path,
+) -> Result<crate::bash_quality::FormatterConfig> {
     use crate::bash_quality::FormatterConfig;
 
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(parent) = input_path.parent() {
-        let script_dir_config = parent.join(".bashrs-fmt.toml");
-        if script_dir_config.exists() {
-            return FormatterConfig::from_file(&script_dir_config).unwrap_or_default();
+        candidates.push(parent.join(".bashrs-fmt.toml"));
+    }
+    candidates.push(PathBuf::from(".bashrs-fmt.toml"));
+
+    for path in candidates {
+        if path.exists() {
+            return FormatterConfig::from_file(&path)
+                .map_err(|e| Error::Internal(format!("Invalid config {}: {}", path.display(), e)));
         }
     }
-    FormatterConfig::from_file(".bashrs-fmt.toml").unwrap_or_default()
+    Ok(FormatterConfig::default())
 }
 
 pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str) -> bool {
-    if source.trim() == formatted.trim() {
+    // Issue #776: compare bytes, so a difference in blank lines is not hidden by trim().
+    if source == formatted {
         println!("✓ {} is properly formatted", input_path.display());
         true
     } else {
@@ -72,7 +83,7 @@ pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str
 
 pub(crate) fn format_dry_run_file(input_path: &Path, source: &str, formatted: &str) {
     println!("Would format: {}", input_path.display());
-    if source.trim() != formatted.trim() {
+    if source != formatted {
         println!("  Changes detected");
     } else {
         println!("  No changes needed");
