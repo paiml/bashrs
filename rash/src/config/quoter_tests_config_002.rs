@@ -303,3 +303,13 @@ fn test_config_002_unquoted_heredoc_body_is_still_checked() {
     assert_eq!(variables.len(), 1);
     assert_eq!(variables[0].line, 2);
 }
+
+#[test]
+fn test_config_002_skips_single_quotes_and_comments() {
+    // A `$` inside single quotes is literal text, and a `$` after an unquoted
+    // `#` is in a trailing comment. Neither is an expansion to quote (#765).
+    assert!(analyze_unquoted_variables("echo '$x'").is_empty());
+    assert!(analyze_unquoted_variables("true # $X").is_empty());
+    assert_eq!(quote_variables("echo '$x'"), "echo '$x'");
+    assert_eq!(quote_variables("true # $X"), "true # $X");
+}
