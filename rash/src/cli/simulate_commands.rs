@@ -53,14 +53,56 @@ pub(crate) fn simulate_command(
 pub(crate) fn simulate_count_nondet(lines: &[&str]) -> usize {
     let patterns = ["$RANDOM", "$$", "$(date", "`date", "$PPID", "mktemp"];
     let mut count = 0;
+    // Quote state carries across lines: a quoted string may span several lines (#793).
+    let mut quotes = QuoteState::default();
     for line in lines {
+        let code = strip_shell_comment(line, &mut quotes);
         for pattern in &patterns {
-            if line.contains(pattern) {
+            if code.contains(pattern) {
                 count += 1;
             }
         }
     }
     count
+}
+
+/// Returns the part of a line that is shell code: a `#` starts a comment only at the
+/// beginning of a word (line start or after whitespace) and outside single or double quotes.
+/// Issue #793: patterns named only in a comment must not count as non-determinism.
+/// `quotes` is the quote state at the start of the line and is updated to the state at its end.
+fn strip_shell_comment<'a>(line: &'a str, quotes: &mut QuoteState) -> &'a str {
+    let mut prev_space = true;
+    let mut chars = line.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if quotes.in_single {
+            if ch == '\'' {
+                quotes.in_single = false;
+            }
+            prev_space = false;
+            continue;
+        }
+        match ch {
+            // A backslash escapes the next character outside single quotes (`\"` is literal).
+            '\\' => {
+                chars.next();
+                prev_space = false;
+                continue;
+            }
+            '\'' if !quotes.in_double => quotes.in_single = true,
+            '"' => quotes.in_double = !quotes.in_double,
+            '#' if !quotes.in_double && prev_space => return &line[..idx],
+            _ => {}
+        }
+        prev_space = ch.is_whitespace();
+    }
+    line
+}
+
+/// Quote state carried from one script line to the next.
+#[derive(Default)]
+struct QuoteState {
+    in_single: bool,
+    in_double: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
