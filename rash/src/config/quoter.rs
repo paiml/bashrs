@@ -22,50 +22,124 @@ fn create_unquoted_var_pattern() -> Regex {
     Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*").unwrap()
 }
 
-/// Delimiter of a heredoc opened with a quoted word (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
-/// Its body is literal text, so no expansion there needs quoting (#766).
-fn quoted_heredoc_delimiter(line: &str) -> Option<String> {
+/// Delimiter of a heredoc opened on `line`, and whether it is quoted. A quoted word
+/// (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) makes the body literal text (#766). A bare word (`<<EOF`)
+/// makes it expand. A bare `<<` on a `((` line is a shift, not a heredoc.
+fn heredoc_delimiter(line: &str) -> Option<(String, bool)> {
     let rest = line.split_once("<<")?.1.trim_start_matches('-');
-    let word = if let Some(r) = rest.strip_prefix('\\') {
-        r
+    // A quoted quote-form word runs to its closing quote; any other word runs to whitespace
+    // or a shell operator character.
+    let (word, quoted) = if let Some(r) = rest.strip_prefix('\\') {
+        (word_to_operator(r), true)
     } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
-        &r[..r.find(['\'', '"'])?]
-    } else {
+        (r[..r.find(['\'', '"'])?].to_string(), true)
+    } else if line.contains("((") {
         return None;
+    } else {
+        (word_to_operator(rest), false)
     };
-    let word: String = word
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    (!word.is_empty()).then_some(word)
+    (!word.is_empty()).then_some((word, quoted))
 }
 
-/// Tracks quoted heredoc bodies: true when `line` is body text to skip.
-/// The opener line is not a body line, so it is still analysed.
-fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
-    if let Some(delim) = end.as_deref() {
+/// The leading word of `text`, up to whitespace or one of `;&|<>()`.
+fn word_to_operator(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || ";&|<>()".contains(c))
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// How a line relates to a heredoc body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeredocLine {
+    Code,
+    QuotedBody,
+    UnquotedBody,
+}
+
+/// Tracks heredoc bodies. The opener line is code and is still analysed. A quoted body is
+/// literal and skipped. An unquoted body expands, so its lines are not run through the
+/// quote scan: an apostrophe or `#` there is plain text (#766 follow-up).
+fn heredoc_line(line: &str, end: &mut Option<(String, bool)>) -> HeredocLine {
+    if let Some((delim, quoted)) = end.clone() {
         if line.trim_start_matches('\t') == delim {
             *end = None;
         }
-        return true;
+        return if quoted {
+            HeredocLine::QuotedBody
+        } else {
+            HeredocLine::UnquotedBody
+        };
     }
     if !line.trim().starts_with('#') {
-        *end = quoted_heredoc_delimiter(line);
+        *end = heredoc_delimiter(line);
     }
-    false
+    HeredocLine::Code
+}
+
+/// True when byte `pos` on a heredoc body line is inside double quotes or right after one.
+/// Only double quotes count: an apostrophe and a `#` are plain text on a body line, and a
+/// backslash escapes the character after it.
+fn body_pos_double_quoted(line: &str, pos: usize) -> bool {
+    let mut double = false;
+    let mut after_quote = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if i >= pos {
+            break;
+        }
+        after_quote = false;
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            double = !double;
+            after_quote = true;
+        }
+    }
+    double || after_quote
+}
+
+/// Records the expansions on an unquoted heredoc body line. A match inside double quotes, or
+/// one that is arithmetic or special in code, is skipped as on a code line (#957 review).
+/// Quote state of the body is not otherwise tracked.
+fn unquoted_body_line(
+    line: &str,
+    line_num: usize,
+    var_pattern: &Regex,
+    variables: &mut Vec<UnquotedVariable>,
+) {
+    for mat in var_pattern.find_iter(line) {
+        let start = mat.start();
+        if body_pos_double_quoted(line, start) || is_special_context(line, start) {
+            continue;
+        }
+        variables.push(UnquotedVariable {
+            line: line_num,
+            column: mat.start(),
+            variable: mat.as_str().to_string(),
+            context: line.to_string(),
+        });
+    }
 }
 
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
     let var_pattern = create_unquoted_var_pattern();
-    let mut heredoc_end: Option<String> = None;
+    let mut heredoc_end: Option<(String, bool)> = None;
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
 
-        if in_quoted_heredoc(line, &mut heredoc_end) {
-            continue;
+        match heredoc_line(line, &mut heredoc_end) {
+            HeredocLine::QuotedBody => continue,
+            HeredocLine::UnquotedBody => {
+                unquoted_body_line(line, line_num, &var_pattern, &mut variables);
+                continue;
+            }
+            HeredocLine::Code => {}
         }
 
         // Skip comments and lines without variable expansions
@@ -90,10 +164,10 @@ fn unquoted_in_line(
         let var_match = cap.get(0).unwrap();
         let start = var_match.start();
 
-        // Already quoted, in a context where quoting is not needed, or literal text
+        // Check if already quoted, or in a context where quoting is not needed
         if is_already_quoted(line, start)
             || is_special_context(line, start)
-            || in_single_quotes_or_comment(line, start)
+            || in_literal_or_comment(line, start)
         {
             continue;
         }
@@ -107,42 +181,73 @@ fn unquoted_in_line(
     }
 }
 
-/// True when `pos` is inside single quotes or after an unquoted `#` comment start (#765).
-/// Text in single quotes is literal, and a trailing comment is not code.
-fn in_single_quotes_or_comment(line: &str, pos: usize) -> bool {
-    let mut single = false;
-    let mut double = false;
-    let mut prev: Option<char> = None;
-    let mut escaped = false;
-    for c in line[..pos].chars() {
-        if escaped {
-            // #765: a backslash outside single quotes escapes the next character (`\'` is not a quote)
-            escaped = false;
-            prev = Some(c);
-            continue;
+/// True when byte `pos` is inside single quotes, or after an unquoted `#` that
+/// starts a trailing comment (#765). Double quotes are tracked so a `#` or `'`
+/// inside them does not change state. Outside single quotes a backslash escapes
+/// the next character, which is skipped and counts as non-blank for the comment
+/// test; inside single quotes a backslash is literal text.
+fn in_literal_or_comment(line: &str, pos: usize) -> bool {
+    let mut scan = QuoteScan::default();
+    for (i, c) in line.char_indices() {
+        if i >= pos {
+            break;
         }
-        match c {
-            '\\' if !single => escaped = true,
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            '#' if !single && !double && prev.is_none_or(char::is_whitespace) => return true,
-            _ => {}
+        if scan.feed(c) {
+            return true;
         }
-        prev = Some(c);
     }
-    single
+    scan.single
 }
 
-/// Check if a variable at position is already quoted
+/// Quote and escape state of a left-to-right scan of one line.
+#[derive(Default)]
+struct QuoteScan {
+    single: bool,
+    double: bool,
+    escaped: bool,
+    prev: Option<char>,
+}
+
+impl QuoteScan {
+    /// Advances past `c`; true when `c` is a `#` that starts a trailing comment.
+    fn feed(&mut self, c: char) -> bool {
+        // The character after an escaping backslash is skipped; the pair is non-blank.
+        if self.escaped {
+            self.escaped = false;
+            self.prev = Some('\\');
+            return false;
+        }
+        if c == '\\' && !self.single {
+            self.escaped = true;
+            self.prev = Some(c);
+            return false;
+        }
+        match c {
+            '\'' if !self.double => self.single = !self.single,
+            '"' if !self.single => self.double = !self.double,
+            '#' if !self.single && !self.double && self.prev.is_none_or(char::is_whitespace) => {
+                return true;
+            }
+            _ => {}
+        }
+        self.prev = Some(c);
+        false
+    }
+}
+
+/// Check if a variable at position is already quoted: inside a double-quoted string
+/// by the same scan as the comment test (#765), or immediately after a `"`.
 fn is_already_quoted(line: &str, pos: usize) -> bool {
-    // Check for double quotes before variable
-    let before = &line[..pos];
+    let mut scan = QuoteScan::default();
+    for (i, c) in line.char_indices() {
+        if i >= pos {
+            break;
+        }
+        scan.feed(c);
+    }
 
-    // Count quotes before this position
-    let quote_count = before.matches('"').count();
-
-    // If odd number of quotes, we're inside quotes
-    if quote_count % 2 == 1 {
+    // Inside double quotes: an escaped `\"` or a `"` in single quotes does not count
+    if scan.double {
         return true;
     }
 
@@ -249,11 +354,7 @@ pub fn quote_variables(source: &str) -> String {
 
         if let Some(_vars_on_line) = lines_to_fix.get(&line_num) {
             // Check if this is an export/assignment line
-            if line.contains('=')
-                && (line.trim().starts_with("export ")
-                    || line.trim().starts_with("local ")
-                    || !line.trim().starts_with("if "))
-            {
+            if is_assignment_line(line) {
                 // For assignment lines, quote the entire RHS value
                 let fixed_line = quote_assignment_line(line);
                 result.push(fixed_line);
@@ -268,6 +369,24 @@ pub fn quote_variables(source: &str) -> String {
     }
 
     result.join("\n")
+}
+
+/// True when the line starts with `NAME=`, `export NAME=` or `local NAME=` (#768).
+/// A test such as `[ $a = b ]` contains `=` but is a command, not an assignment.
+fn is_assignment_line(line: &str) -> bool {
+    let t = line.trim();
+    let t = t
+        .strip_prefix("export ")
+        .or_else(|| t.strip_prefix("local "))
+        .unwrap_or(t)
+        .trim_start();
+    let Some(eq) = t.find('=') else {
+        return false;
+    };
+    let name = &t[..eq];
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Quote the RHS of an assignment line
@@ -300,22 +419,57 @@ fn quote_assignment_line(line: &str) -> String {
     }
 }
 
-/// True when `text` holds a command separator outside quotes: `;`, `&`, or a `#` comment that
+/// True when `text` holds a top-level command separator: `;`, `&`, `|`, or a `#` comment that
 /// starts a word (#767). A plain space inside a value (`$HOME/my projects`) is not one.
+/// Quotes and escapes come from `QuoteScan`. A `$(...)`, `$((...))` or backtick span is
+/// tracked by depth, so a separator inside it is not a top-level one (#767 review).
 fn has_unquoted_separator(text: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut prev_ws = false;
+    // A leading `=` before the text makes a `#` at its start part of the word.
+    let mut scan = QuoteScan {
+        prev: Some('='),
+        ..QuoteScan::default()
+    };
+    let mut span = SubstSpan::default();
     for c in text.chars() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if c == q => quote = None,
-            (None, ';' | '&') => return true,
-            (None, '#') if prev_ws => return true,
-            _ => {}
+        // Quote state before this character: a paren inside double quotes is text, so it
+        // must not change the span depth (#767 review).
+        let escaped = scan.escaped;
+        let prev = scan.prev;
+        let quoted = scan.single || scan.double;
+        let top = !escaped && span.is_top() && !quoted;
+        let comment = scan.feed(c);
+        if top && (comment || matches!(c, ';' | '&' | '|')) {
+            return true;
         }
-        prev_ws = quote.is_none() && c.is_whitespace();
+        if !escaped && !quoted {
+            span.feed(c, prev);
+        }
     }
     false
+}
+
+/// Nesting of `$(...)`, `$((...))` and backtick spans on one line (outside single quotes).
+#[derive(Default)]
+struct SubstSpan {
+    depth: usize,
+    backtick: bool,
+}
+
+impl SubstSpan {
+    /// True when the position is outside every substitution and backtick span.
+    fn is_top(&self) -> bool {
+        self.depth == 0 && !self.backtick
+    }
+
+    /// Advances past `c`; `prev` is the character before it.
+    fn feed(&mut self, c: char, prev: Option<char>) {
+        match c {
+            '`' => self.backtick = !self.backtick,
+            '(' if self.depth > 0 || prev == Some('$') => self.depth += 1,
+            ')' if self.depth > 0 => self.depth -= 1,
+            _ => {}
+        }
+    }
 }
 
 /// Convert $VAR to ${VAR} (add braces if missing)
@@ -339,8 +493,8 @@ fn quote_command_line(line: &str) -> String {
         let start = mat.start();
         let end = mat.end();
 
-        // Skip if already quoted, or literal text (single quotes, comment)
-        if is_already_quoted(line, start) || in_single_quotes_or_comment(line, start) {
+        // Skip if already quoted, literal in single quotes, or in a comment
+        if is_already_quoted(line, start) || in_literal_or_comment(line, start) {
             continue;
         }
 
