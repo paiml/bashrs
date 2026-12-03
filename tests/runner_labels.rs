@@ -6,7 +6,9 @@
 //! - every pull_request call to sovereign-ci.yml passes with.runs_on (a JSON list) with tier2 and
 //!   without clean-room;
 //! - the release jobs (release.yml:release, binary-release.yml:build and :summary) keep clean-room;
-//! - decisions are made on resolved values: the parser resolves aliases and merge keys;
+//! - decisions are made on resolved values: the parser expands aliases; a `<<` merge key FAILS (refused);
+//! - key case is checked by position only (root, `on`, triggers, jobs, job, strategy, step);
+//!   runs-on, runs_on and uses FAIL in any other case anywhere;
 //! - duplicate keys FAIL; anchors, aliases and tags on a runs-on or with node FAIL (refused, not read);
 //! - a value the checker cannot read on a pull_request job FAILS closed; a parse error FAILS.
 //!
@@ -85,8 +87,12 @@ const SCHEMA_KEYS: &[&str] = &[
     "value",
 ];
 
-/// A parsed YAML node. Aliases and `<<` merge keys are resolved while building, so checks read
-/// values. `props` is set when the node carried an anchor, a tag or was reached through an alias.
+/// Keys refused in any letter case other than the canonical one, at any position.
+const ANYWHERE_KEYS: &[&str] = &["runs-on", "runs_on", "uses"];
+
+/// A parsed YAML node. Aliases are expanded while building, so checks read values. A `<<` merge
+/// key is refused, not resolved. `props` is set when the node carried an anchor, a tag or was
+/// reached through an alias.
 #[derive(Clone, Debug)]
 enum Node {
     Scalar {
@@ -111,20 +117,50 @@ struct Entry {
     value: Node,
 }
 
+/// Where a node sits in a workflow. Only the schema positions have their keys case-checked; every
+/// other mapping is user data (job IDs, secrets, matrix dimensions, inputs/outputs, `with`, `env`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Root,
+    On,
+    Trigger,
+    Jobs,
+    Job,
+    Strategy,
+    /// A `steps:` sequence; its mappings are `Step`s.
+    Steps,
+    Step,
+    Free,
+}
+
 enum Frame {
     Seq {
         items: Vec<Node>,
         props: bool,
         anchor: usize,
+        role: Role,
     },
     Map {
         entries: Vec<Entry>,
         pending: Option<(String, usize)>,
         props: bool,
         anchor: usize,
-        /// Inside `env:`: keys are variable names (data), not workflow schema keys.
-        data: bool,
+        role: Role,
     },
+}
+
+/// The role of a child value, from its parent's role and the parent's key for it. Positions are
+/// structural: a job named `env` is a Job, and the mapping under `env:` at the root is Free.
+fn child_role(parent: Role, key: Option<&str>) -> Role {
+    match (parent, key) {
+        (Role::Root, Some("on")) => Role::On,
+        (Role::Root, Some("jobs")) => Role::Jobs,
+        (Role::On, _) => Role::Trigger,
+        (Role::Jobs, _) => Role::Job,
+        (Role::Job, Some("strategy")) => Role::Strategy,
+        (Role::Job, Some("steps")) => Role::Steps,
+        _ => Role::Free,
+    }
 }
 
 struct Builder<'a> {
@@ -181,63 +217,21 @@ impl Builder<'_> {
         self.add(node);
     }
 
-    /// Refuses, before merge keys are resolved: a schema key in another letter case (never read as
-    /// the schema key; not checked inside `env:`, where keys are data), and a repeated key, `<<`
-    /// included, naming both lines.
-    fn check_keys(&mut self, entries: &[Entry], data: bool) {
-        for (i, e) in entries.iter().enumerate() {
-            if let Some(s) = SCHEMA_KEYS
-                .iter()
-                .find(|s| !data && s.eq_ignore_ascii_case(&e.key) && **s != e.key)
-            {
-                self.defects.push(format!(
-                    "{} line {}: non-canonical key case (refused): {} (canonical {s})",
-                    self.file, e.line, e.key
-                ));
+    /// The role of the next node to start, from the enclosing mapping's pending key.
+    fn child_role_here(&self) -> Role {
+        match self.stack.last() {
+            None => Role::Root,
+            Some(Frame::Map { role, pending, .. }) => {
+                child_role(*role, pending.as_ref().map(|(k, _)| k.as_str()))
             }
-            if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
-                self.defects.push(format!(
-                    "{} lines {} and {}: duplicate key {}",
-                    self.file, first.line, e.line, e.key
-                ));
-            }
-        }
-    }
-
-    /// Resolves `<<` merge keys: explicit keys win, earlier merge sources win over later ones.
-    fn resolve_merges(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
-        let mut out = Vec::new();
-        let mut merged = Vec::new();
-        for e in entries {
-            if e.key != "<<" {
-                out.push(e);
-                continue;
-            }
-            match e.value {
-                Node::Map { entries, .. } => merged.extend(entries),
-                Node::Seq { items, .. } => {
-                    for item in items {
-                        match item {
-                            Node::Map { entries, .. } => merged.extend(entries),
-                            _ => self.defects.push(format!(
-                                "{}: merge key item is not a mapping (line {})",
-                                self.file, e.line
-                            )),
-                        }
-                    }
+            Some(Frame::Seq { role, .. }) => {
+                if *role == Role::Steps {
+                    Role::Step
+                } else {
+                    Role::Free
                 }
-                _ => self.defects.push(format!(
-                    "{}: merge key value is not a mapping (line {})",
-                    self.file, e.line
-                )),
             }
         }
-        for m in merged {
-            if !out.iter().any(|x| x.key == m.key) {
-                out.push(m);
-            }
-        }
-        out
     }
 
     fn event(&mut self, ev: Event<'_>, line: usize) {
@@ -250,35 +244,39 @@ impl Builder<'_> {
                 };
                 self.finish(node, anchor);
             }
-            Event::SequenceStart(_, anchor, tag) => self.stack.push(Frame::Seq {
-                items: Vec::new(),
-                props: anchor != 0 || tag.is_some(),
-                anchor,
-            }),
+            Event::SequenceStart(_, anchor, tag) => {
+                let role = match self.stack.last() {
+                    Some(Frame::Map { role, pending, .. }) => {
+                        child_role(*role, pending.as_ref().map(|(k, _)| k.as_str()))
+                    }
+                    _ => Role::Free,
+                };
+                self.stack.push(Frame::Seq {
+                    items: Vec::new(),
+                    props: anchor != 0 || tag.is_some(),
+                    anchor,
+                    role,
+                })
+            }
             Event::SequenceEnd => {
                 if let Some(Frame::Seq {
                     items,
                     props,
                     anchor,
+                    ..
                 }) = self.stack.pop()
                 {
                     self.finish(Node::Seq { items, props }, anchor);
                 }
             }
             Event::MappingStart(_, anchor, tag) => {
-                // The parent's pending key is this mapping's key. `env:` and everything under it is data.
-                let data = match self.stack.last() {
-                    Some(Frame::Map { pending, data, .. }) => {
-                        *data || matches!(pending, Some((k, _)) if k == "env")
-                    }
-                    _ => false,
-                };
+                let role = self.child_role_here();
                 self.stack.push(Frame::Map {
                     entries: Vec::new(),
                     pending: None,
                     props: anchor != 0 || tag.is_some(),
                     anchor,
-                    data,
+                    role,
                 })
             }
             Event::MappingEnd => {
@@ -286,12 +284,9 @@ impl Builder<'_> {
                     entries,
                     props,
                     anchor,
-                    data,
                     ..
                 }) = self.stack.pop()
                 {
-                    self.check_keys(&entries, data);
-                    let entries = self.resolve_merges(entries);
                     self.finish(Node::Map { entries, props }, anchor);
                 }
             }
@@ -335,8 +330,65 @@ fn parse(file: &str, text: &str, defects: &mut Vec<String>) -> Option<Node> {
         }
         _ => {}
     }
+    if let Some(root) = &b.root {
+        check_tree(file, root, Role::Root, defects);
+    }
     b.root
         .filter(|r| !matches!(r, Node::Scalar { text, .. } if text.is_empty()))
+}
+
+/// Keys that are refused: a `<<` merge key (merges are not read), a key equal to runs-on, runs_on
+/// or uses in any letter case, a schema key in another case at a schema position, and a repeated
+/// key naming both lines. Walks the final tree, so an alias is checked where it lands.
+fn check_keys(file: &str, entries: &[Entry], role: Role, d: &mut Vec<String>) {
+    let checked = matches!(
+        role,
+        Role::Root | Role::On | Role::Trigger | Role::Job | Role::Strategy | Role::Step
+    );
+    let canon: &[&str] = if checked { SCHEMA_KEYS } else { ANYWHERE_KEYS };
+    for (i, e) in entries.iter().enumerate() {
+        if e.key == "<<" {
+            d.push(format!("{file} line {}: merge key (refused)", e.line));
+        }
+        if let Some(s) = canon
+            .iter()
+            .find(|s| s.eq_ignore_ascii_case(&e.key) && **s != e.key)
+        {
+            d.push(format!(
+                "{file} line {}: non-canonical key case (refused): {} (canonical {s})",
+                e.line, e.key
+            ));
+        }
+        if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
+            d.push(format!(
+                "{file} lines {} and {}: duplicate key {}",
+                first.line, e.line, e.key
+            ));
+        }
+    }
+}
+
+/// Checks every key in the tree, each node under the role its position gives it.
+fn check_tree(file: &str, node: &Node, role: Role, d: &mut Vec<String>) {
+    match node {
+        Node::Scalar { .. } => {}
+        Node::Seq { items, .. } => {
+            let item_role = if role == Role::Steps {
+                Role::Step
+            } else {
+                Role::Free
+            };
+            for item in items {
+                check_tree(file, item, item_role, d);
+            }
+        }
+        Node::Map { entries, .. } => {
+            check_keys(file, entries, role, d);
+            for e in entries {
+                check_tree(file, &e.value, child_role(role, Some(&e.key)), d);
+            }
+        }
+    }
 }
 
 impl Node {
@@ -525,17 +577,16 @@ const REMOTE_REUSABLE_ALLOWLIST: &[&str] = &[
     "paiml/.github/.github/workflows/runner-smells.yml",
 ];
 
-/// Finds the local reusable workflow a `./.github/workflows/<name>` reference names. The lookup
-/// ignores case, and the `.yml`/`.yaml` extension may be left out.
+/// Finds the local reusable workflow a `./.github/workflows/<name>` reference names. The path
+/// matches exactly (no case folding); the `.yml`/`.yaml` extension may be left out.
 fn local_callee<'a>(uses: &str, all: &'a [(String, Node)]) -> Option<&'a (String, Node)> {
-    let u = lower(uses);
-    let name = u.strip_prefix("./.github/workflows/")?;
+    let name = uses.strip_prefix("./.github/workflows/")?;
     let candidates = [
         name.to_string(),
         format!("{name}.yml"),
         format!("{name}.yaml"),
     ];
-    all.iter().find(|(f, _)| candidates.contains(&lower(f)))
+    all.iter().find(|(f, _)| candidates.contains(f))
 }
 
 /// Checks a pull_request job. A local reusable workflow is followed, and every job it defines is
@@ -698,6 +749,16 @@ fn check_workflow(file: &str, root: &Node, all: &[(String, Node)], d: &mut Vec<S
 /// an empty result is a PASS.
 pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     let mut d = Vec::new();
+    // Two names that differ only by case are refused: a case-folded lookup could not tell them apart.
+    for (i, (a, _)) in files.iter().enumerate() {
+        for (b, _) in &files[..i] {
+            if a != b && lower(a) == lower(b) {
+                d.push(format!(
+                    "case-colliding workflow files (refused): {b} and {a}"
+                ));
+            }
+        }
+    }
     let mut parsed: Vec<(String, Node)> = Vec::new();
     for (file, text) in files {
         if let Some(root) = parse(file, text, &mut d) {
@@ -1281,7 +1342,7 @@ fn lane3_tab_indented_lines_in_run_block_pass() {
 #[test]
 fn lane3_quoted_keys_in_env_and_with_pass() {
     let pr = format!(
-        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNS_ON\": clean-room\n      'fetch-depth': 0\n    steps:\n      - run: echo ok\n  ci:\n    uses: {SOV}\n    with:\n      \"runs_on\": '[\"self-hosted\",\"tier2\"]'\n"
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNNER_LABEL\": clean-room\n      'fetch-depth': 0\n    steps:\n      - run: echo ok\n  ci:\n    uses: {SOV}\n    with:\n      \"runs_on\": '[\"self-hosted\",\"tier2\"]'\n"
     );
     assert_pass(&put(good(), "pr.yml", &pr));
 }
@@ -1370,7 +1431,23 @@ fn pr_job_local_workflow_cycle_terminates_and_passes() {
 }
 
 #[test]
-fn pr_job_local_workflow_lookup_ignores_case_and_extension_fails() {
+fn pr_job_local_workflow_extension_may_be_left_out_fails() {
+    // The path matches exactly; only the `.yml`/`.yaml` extension may be left out.
+    let f = put(
+        put(
+            good(),
+            "pr.yml",
+            "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/build\n",
+        ),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+}
+
+#[test]
+fn pr_job_local_workflow_path_is_matched_exactly_fails() {
+    // Ruling (agy lane 594b772b): no case folding in the lookup. `Workflows/BUILD` names no file.
     let f = put(
         put(
             good(),
@@ -1380,7 +1457,78 @@ fn pr_job_local_workflow_lookup_ignores_case_and_extension_fails() {
         "build.yml",
         BUILD_CLEAN,
     );
-    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+    assert_msg(&f, "local reusable workflow that is missing");
+}
+
+#[test]
+fn pr_job_local_workflow_name_differing_in_case_is_missing_fails() {
+    let f = put(
+        put(
+            good(),
+            "pr.yml",
+            "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/BUILD.yml\n",
+        ),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "local reusable workflow that is missing");
+}
+
+// --- agy lane 594b772b (RED first): structure, not key names, decides the case rule -------------
+
+#[test]
+fn agy_job_named_env_with_runs_on_case_variant_fails() {
+    // agy bypass 1: a job named `env` used to take the env-data exemption for its whole body.
+    let pr = "on:\n  pull_request:\njobs:\n  env:\n    runs-on: [self-hosted, tier2]\n    Runs-On: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
+}
+
+#[test]
+fn agy_env_anchor_merged_into_root_fails() {
+    // agy bypass 2: an anchor under `env:` carried `On:`/`Jobs:` into the root through `<<`.
+    let pr = "env:\n  x: &h\n    On:\n      pull_request:\n    Jobs:\n      test:\n        runs-on: [self-hosted, clean-room]\n        steps:\n          - run: echo ok\n<<: *h\n";
+    assert_msg(&put(good(), "pr.yml", pr), "merge key (refused)");
+}
+
+#[test]
+fn agy_case_colliding_workflow_files_fail() {
+    // agy finding 2: Build.yml (tier2) shadowed build.yml (clean-room) in the local lookup.
+    let pr = "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/build.yml\n";
+    let f = put(
+        put(put(good(), "pr.yml", pr), "Build.yml", BUILD_TIER2),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "case-colliding workflow files (refused)");
+}
+
+// --- agy lane 594b772b false positives: user data is never case-checked (must PASS) -----------
+
+#[test]
+fn agy_secrets_named_id_and_name_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    secrets:\n      ID: a\n      NAME: b\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_job_id_push_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  Push:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_matrix_dimension_type_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    strategy:\n      matrix:\n        Type: [a, b]\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn agy_action_input_name_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          Name: x\n";
+    assert_pass(&put(good(), "pr.yml", pr));
 }
 
 #[test]
@@ -1649,7 +1797,17 @@ fn every_schema_key_in_another_case_fails() {
 fn repeated_merge_key_on_pr_job_fails() {
     // agy finding 2, verbatim: the first `<<:` (tier2) won here. A last-key-wins loader reads clean-room.
     let pr = "a: &a\n  runs-on: [self-hosted, tier2]\nb: &b\n  runs-on: [self-hosted, clean-room]\non:\n  pull_request:\njobs:\n  test:\n    <<: *a\n    <<: *b\n    steps:\n      - run: echo ok\n";
-    assert_msg(&put(good(), "pr.yml", pr), "duplicate key <<");
+    assert_msg(&put(good(), "pr.yml", pr), "merge key (refused)");
+}
+
+#[test]
+fn runs_on_word_in_env_is_refused_anywhere() {
+    // Ruling: a key equal to runs-on, runs_on or uses in any letter case is refused anywhere.
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNS_ON\": clean-room\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "non-canonical key case (refused)",
+    );
 }
 
 #[test]
