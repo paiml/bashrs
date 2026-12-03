@@ -25,6 +25,7 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
     with:
+      runs_on: '["self-hosted","tier2"]'
       repo: ${{ github.event.repository.name }}
       # Phase 3 pilot (medium workload) — build-performance.md §7 Phase 3.
       # Workspace with rash + runtime + wasm — moderate dep graph,
