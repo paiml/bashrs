@@ -497,3 +497,17 @@ fn add_with_chown_tarball_stays() {
     let line = "ADD --chown=1000:1000 app.tar.gz /app/";
     assert_eq!(convert_add_to_copy_if_local(line), line);
 }
+
+// #748: a FROM that names an earlier build stage is a reference, not an image to pin.
+#[test]
+fn stage_alias_not_pinned() {
+    let out = purify_dockerfile_source("FROM debian:12-slim AS python\nFROM python\n", false);
+    assert!(
+        out.lines().any(|l| l.trim() == "FROM python"),
+        "stage reference must stay literal: {out}"
+    );
+    assert!(
+        !out.contains("python:3.11-slim"),
+        "stage reference was pinned: {out}"
+    );
+}
