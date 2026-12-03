@@ -72,3 +72,33 @@ fn test_SCRIPT_003_script_help_lists_comply_and_score() {
         .stdout(predicate::str::contains("comply"))
         .stdout(predicate::str::contains("score"));
 }
+
+/// #844: `script comply status` and `script comply rules` must match the old `comply` commands
+/// byte for byte with --format json. `rules` takes no --path.
+#[test]
+fn test_SCRIPT_004_script_comply_status_and_rules_match_comply() {
+    let dir = create_violation_project();
+    let cases: [(&str, bool); 2] = [("status", true), ("rules", false)];
+    for (sub, takes_path) in cases {
+        let run = |prefix: &[&str]| {
+            let mut cmd = bashrs_cmd();
+            cmd.args(prefix).arg(sub);
+            if takes_path {
+                cmd.arg("--path").arg(dir.path());
+            }
+            cmd.args(["--format", "json"]).output().expect("run comply")
+        };
+        let new = run(&["script", "comply"]);
+        let old = run(&["comply"]);
+        assert_eq!(
+            new.status.code(),
+            old.status.code(),
+            "{sub}: exit codes differ"
+        );
+        assert_eq!(new.stdout, old.stdout, "{sub}: stdout bytes differ");
+        assert!(
+            !new.stdout.is_empty(),
+            "{sub}: script comply printed nothing"
+        );
+    }
+}

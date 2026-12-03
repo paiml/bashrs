@@ -501,3 +501,17 @@ fn debian_user_creation_keeps_groupadd() {
     let out = purify_dockerfile_source("FROM debian:12-slim\nCMD [\"sh\"]\n", false);
     assert!(out.contains("groupadd -r appuser && useradd -r -g appuser appuser"));
 }
+
+// #748: a FROM that names an earlier build stage is a reference, not an image to pin.
+#[test]
+fn stage_alias_not_pinned() {
+    let out = purify_dockerfile_source("FROM debian:12-slim AS python\nFROM python\n", false);
+    assert!(
+        out.lines().any(|l| l.trim() == "FROM python"),
+        "stage reference must stay literal: {out}"
+    );
+    assert!(
+        !out.contains("python:3.11-slim"),
+        "stage reference was pinned: {out}"
+    );
+}
