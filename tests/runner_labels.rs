@@ -14,7 +14,7 @@
 
 use serde_saphyr::granit_parser::{Event, Parser};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CLEAN_ROOM: &str = "clean-room";
 
@@ -391,14 +391,101 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
     }
 }
 
-fn check_pr_job(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
-    if let Some(uses) = job.get("uses") {
-        if uses
-            .text()
-            .is_some_and(|u| lower(u).contains("sovereign-ci.yml"))
-        {
-            check_sovereign(file, key, job, d);
+/// Remote reusable workflows a pull_request job may call, by path without `@ref`, lowercased.
+/// Sovereign-ci has its own rule (runs_on tier2). Anything else remote fails closed; add a real
+/// one here with a test.
+const REMOTE_REUSABLE_ALLOWLIST: &[&str] = &[
+    "paiml/.github/.github/workflows/pr-gate.yml",
+    "paiml/.github/.github/workflows/runner-smells.yml",
+];
+
+/// Finds the local reusable workflow a `./.github/workflows/<name>` reference names. The lookup
+/// ignores case, and the `.yml`/`.yaml` extension may be left out.
+fn local_callee<'a>(uses: &str, all: &'a [(String, Node)]) -> Option<&'a (String, Node)> {
+    let u = lower(uses);
+    let name = u.strip_prefix("./.github/workflows/")?;
+    let candidates = [
+        name.to_string(),
+        format!("{name}.yml"),
+        format!("{name}.yaml"),
+    ];
+    all.iter().find(|(f, _)| candidates.contains(&lower(f)))
+}
+
+/// Checks a pull_request job. A local reusable workflow is followed, and every job it defines is
+/// checked as a pull_request job (the callee's own `on:` does not matter). `visited` stops cycles.
+/// A pull_request job that calls a reusable workflow (`uses:`): local, sovereign-ci, or a
+/// listed remote. Anything else FAILS closed.
+fn check_uses_job(
+    file: &str,
+    key: &str,
+    job: &Node,
+    uses: &Node,
+    all: &[(String, Node)],
+    visited: &mut Vec<String>,
+    d: &mut Vec<String>,
+) {
+    let Some(u) = uses.text() else {
+        d.push(format!(
+            "pull_request job {file} {key} uses is not a plain string (cannot be checked)"
+        ));
+        return;
+    };
+    if lower(u).starts_with("./") {
+        check_local_callee(file, key, u, all, visited, d);
+    } else if lower(u).contains("sovereign-ci.yml") {
+        check_sovereign(file, key, job, d);
+    } else {
+        let path = lower(u.split('@').next().unwrap_or_default());
+        if !REMOTE_REUSABLE_ALLOWLIST.contains(&path.as_str()) {
+            d.push(format!(
+                "pull_request job {file} {key} calls an unlisted remote reusable workflow: {path}"
+            ));
         }
+    }
+}
+
+/// Follows a local reusable workflow and checks each of its jobs as a pull_request job.
+fn check_local_callee(
+    file: &str,
+    key: &str,
+    u: &str,
+    all: &[(String, Node)],
+    visited: &mut Vec<String>,
+    d: &mut Vec<String>,
+) {
+    let Some((cfile, croot)) = local_callee(u, all) else {
+        d.push(format!(
+            "pull_request job {file} {key} calls a local reusable workflow that is missing: {u}"
+        ));
+        return;
+    };
+    if visited.iter().any(|v| v == cfile) {
+        return;
+    }
+    visited.push(cfile.clone());
+    let Some(Node::Map { entries, .. }) = croot.get("jobs") else {
+        return;
+    };
+    for e in entries {
+        if let Node::Map { .. } = &e.value {
+            check_pr_job(cfile, &e.key, &e.value, all, visited, d);
+        } else {
+            d.push(format!("{cfile} {}: job is not a mapping", e.key));
+        }
+    }
+}
+
+fn check_pr_job(
+    file: &str,
+    key: &str,
+    job: &Node,
+    all: &[(String, Node)],
+    visited: &mut Vec<String>,
+    d: &mut Vec<String>,
+) {
+    if let Some(uses) = job.get("uses") {
+        check_uses_job(file, key, job, uses, all, visited, d);
         return;
     }
     let Some(ro) = job.get("runs-on") else {
@@ -422,7 +509,7 @@ fn check_pr_job(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
     }
 }
 
-fn check_workflow(file: &str, root: &Node, d: &mut Vec<String>) {
+fn check_workflow(file: &str, root: &Node, all: &[(String, Node)], d: &mut Vec<String>) {
     let Node::Map { .. } = root else {
         d.push(format!("{file}: top level is not a mapping"));
         return;
@@ -444,7 +531,7 @@ fn check_workflow(file: &str, root: &Node, d: &mut Vec<String>) {
             continue;
         };
         if pr {
-            check_pr_job(file, &e.key, job, d);
+            check_pr_job(file, &e.key, job, all, &mut Vec::new(), d);
         }
         if RELEASE_JOBS.iter().any(|(f, j)| *f == file && *j == e.key) {
             match job.get("runs-on") {
@@ -469,10 +556,14 @@ fn check_workflow(file: &str, root: &Node, d: &mut Vec<String>) {
 /// an empty result is a PASS.
 pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     let mut d = Vec::new();
+    let mut parsed: Vec<(String, Node)> = Vec::new();
     for (file, text) in files {
         if let Some(root) = parse(file, text, &mut d) {
-            check_workflow(file, &root, &mut d);
+            parsed.push((file.to_string(), root));
         }
+    }
+    for (file, root) in &parsed {
+        check_workflow(file, root, &parsed, &mut d);
     }
     for f in RELEASE_FILES {
         if !files.iter().any(|(n, _)| n == f) {
@@ -482,15 +573,30 @@ pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     d
 }
 
+/// Paths from a directory listing. An entry that cannot be read is a defect, never skipped.
+fn collect_paths<I>(entries: I, dir: &Path, d: &mut Vec<String>) -> Vec<PathBuf>
+where
+    I: Iterator<Item = std::io::Result<PathBuf>>,
+{
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(p) => out.push(p),
+            Err(e) => d.push(format!("cannot read an entry of {}: {e}", dir.display())),
+        }
+    }
+    out
+}
+
 /// Checks every *.yml and *.yaml file in `dir`.
 pub fn check_dir(dir: &Path) -> Vec<String> {
-    let mut entries: Vec<_> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(Result::ok).map(|e| e.path()).collect(),
+    let mut d = Vec::new();
+    let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => collect_paths(rd.map(|e| e.map(|e| e.path())), dir, &mut d),
         Err(e) => return vec![format!("cannot read {}: {e}", dir.display())],
     };
     entries.sort();
     let mut owned: Vec<(String, String)> = Vec::new();
-    let mut d = Vec::new();
     for p in entries {
         let is_yaml = matches!(p.extension().and_then(|x| x.to_str()), Some("yml" | "yaml"));
         if !is_yaml {
@@ -1048,6 +1154,116 @@ fn lane3_runs_on_text_in_release_run_block_does_not_mask_real_runs_on() {
 fn lane3_runs_on_text_in_release_run_block_passes_when_real_runs_on_is_clean_room() {
     let rel = "on:\n  push:\njobs:\n  release:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: |\n          runs-on: [self-hosted, tier2]\n          publish-tag \"$TAG\"\n";
     assert_pass(&put(good(), "release.yml", rel));
+}
+
+// --- reusable workflows called from a pull_request job ----------------------------------------
+
+const PR_GATE_REMOTE: &str =
+    "paiml/.github/.github/workflows/pr-gate.yml@fbee3788a0ed92d09974ac21ea9bc97d373af6f0";
+
+const PR_LOCAL: &str =
+    "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/workflows/build.yml\n";
+
+const BUILD_CLEAN: &str = "on:\n  workflow_call:\njobs:\n  t:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+
+const BUILD_TIER2: &str = "on:\n  workflow_call:\njobs:\n  t:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: echo ok\n";
+
+#[test]
+fn pr_job_calling_local_workflow_on_clean_room_fails() {
+    let f = put(put(good(), "pr.yml", PR_LOCAL), "build.yml", BUILD_CLEAN);
+    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+}
+
+#[test]
+fn pr_job_calling_local_workflow_on_tier2_passes() {
+    let f = put(put(good(), "pr.yml", PR_LOCAL), "build.yml", BUILD_TIER2);
+    assert_pass(&f);
+}
+
+#[test]
+fn pr_job_calling_missing_local_workflow_fails() {
+    assert_msg(
+        &put(good(), "pr.yml", PR_LOCAL),
+        "local reusable workflow that is missing",
+    );
+}
+
+#[test]
+fn pr_job_calling_unlisted_remote_workflow_fails() {
+    let f = put(
+        good(),
+        "pr.yml",
+        "on:\n  pull_request:\njobs:\n  b:\n    uses: other-org/tools/.github/workflows/x.yml@0123456789abcdef0123456789abcdef01234567\n",
+    );
+    assert_msg(&f, "unlisted remote reusable workflow: other-org/");
+}
+
+#[test]
+fn pr_job_calling_listed_remote_workflow_passes() {
+    let f = put(
+        good(),
+        "pr.yml",
+        &format!("on:\n  pull_request:\njobs:\n  b:\n    uses: {PR_GATE_REMOTE}\n"),
+    );
+    assert_pass(&f);
+}
+
+#[test]
+fn pr_job_local_workflow_is_followed_transitively_fails() {
+    let mid = "on:\n  workflow_call:\njobs:\n  m:\n    uses: ./.github/workflows/leaf.yml\n";
+    let f = put(
+        put(put(good(), "pr.yml", PR_LOCAL), "build.yml", mid),
+        "leaf.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "pull_request job on clean-room: leaf.yml t");
+}
+
+#[test]
+fn pr_job_local_workflow_cycle_terminates_and_passes() {
+    let cycle = "on:\n  workflow_call:\njobs:\n  t:\n    uses: ./.github/workflows/pr.yml\n";
+    let f = put(put(good(), "pr.yml", PR_LOCAL), "build.yml", cycle);
+    assert_pass(&f);
+}
+
+#[test]
+fn pr_job_local_workflow_lookup_ignores_case_and_extension_fails() {
+    let f = put(
+        put(
+            good(),
+            "pr.yml",
+            "on:\n  pull_request:\njobs:\n  b:\n    uses: ./.github/Workflows/BUILD\n",
+        ),
+        "build.yml",
+        BUILD_CLEAN,
+    );
+    assert_msg(&f, "pull_request job on clean-room: build.yml t");
+}
+
+#[test]
+fn pr_job_uses_that_is_not_a_string_fails() {
+    let f = put(
+        good(),
+        "pr.yml",
+        "on:\n  pull_request:\njobs:\n  b:\n    uses: [ ./.github/workflows/build.yml ]\n",
+    );
+    assert_msg(&f, "uses is not a plain string");
+}
+
+#[test]
+fn directory_entry_error_is_a_defect_not_skipped() {
+    let mut d = Vec::new();
+    let entries = vec![
+        Ok(PathBuf::from("a.yml")),
+        Err(std::io::Error::other("entry boom")),
+        Ok(PathBuf::from("b.yml")),
+    ];
+    let out = collect_paths(entries.into_iter(), Path::new(".github/workflows"), &mut d);
+    assert_eq!(out.len(), 2, "readable entries must still be listed");
+    assert!(
+        d.iter().any(|x| x.contains("entry boom")),
+        "want a defect naming the entry error, got {d:?}"
+    );
 }
 
 // --- the real tree --------------------------------------------------------------------------
