@@ -1,0 +1,1060 @@
+//! Runner-label rule, decided on parsed YAML (replaces the line scanner in scripts/ci/).
+//!
+//! Rules:
+//! - no job of a pull_request workflow runs on clean-room (labels compared lowercased);
+//! - a pull_request job whose runs-on names only generic self-hosted labels FAILS (clean-room matches);
+//! - every pull_request call to sovereign-ci.yml passes with.runs_on (a JSON list) with tier2 and
+//!   without clean-room;
+//! - the release jobs (release.yml:release, binary-release.yml:build and :summary) keep clean-room;
+//! - decisions are made on resolved values: the parser resolves aliases and merge keys;
+//! - duplicate keys FAIL; anchors, aliases and tags on a runs-on or with node FAIL (refused, not read);
+//! - a value the checker cannot read on a pull_request job FAILS closed; a parse error FAILS.
+//!
+//! Run: `scripts/ci/runner-labels.sh` (or `cargo test -p bashrs-specs --test runner_labels`).
+
+use serde_saphyr::granit_parser::{Event, Parser};
+use std::collections::HashMap;
+use std::path::Path;
+
+const CLEAN_ROOM: &str = "clean-room";
+
+// -------------------------------------------------------------------------------------------
+// Checker
+// -------------------------------------------------------------------------------------------
+
+/// Release jobs that must keep clean-room: (file, job).
+const RELEASE_JOBS: &[(&str, &str)] = &[
+    ("release.yml", "release"),
+    ("binary-release.yml", "build"),
+    ("binary-release.yml", "summary"),
+];
+const RELEASE_FILES: &[&str] = &["release.yml", "binary-release.yml"];
+const GENERIC_LABELS: &[&str] = &["self-hosted", "x64", "arm64", "linux"];
+
+/// A parsed YAML node. Aliases and `<<` merge keys are resolved while building, so checks read
+/// values. `props` is set when the node carried an anchor, a tag or was reached through an alias.
+#[derive(Clone, Debug)]
+enum Node {
+    Scalar {
+        text: String,
+        line: usize,
+        props: bool,
+    },
+    Seq {
+        items: Vec<Node>,
+        props: bool,
+    },
+    Map {
+        entries: Vec<Entry>,
+        props: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    key: String,
+    line: usize,
+    value: Node,
+}
+
+enum Frame {
+    Seq {
+        items: Vec<Node>,
+        props: bool,
+        anchor: usize,
+    },
+    Map {
+        entries: Vec<Entry>,
+        pending: Option<(String, usize)>,
+        props: bool,
+        anchor: usize,
+    },
+}
+
+struct Builder<'a> {
+    file: &'a str,
+    stack: Vec<Frame>,
+    anchors: HashMap<usize, Node>,
+    root: Option<Node>,
+    defects: Vec<String>,
+}
+
+fn with_props(mut n: Node) -> Node {
+    match &mut n {
+        Node::Scalar { props, .. } | Node::Seq { props, .. } | Node::Map { props, .. } => {
+            *props = true
+        }
+    }
+    n
+}
+
+impl Builder<'_> {
+    fn add(&mut self, node: Node) {
+        match self.stack.last_mut() {
+            None => {
+                if self.root.is_some() {
+                    self.defects
+                        .push(format!("{}: more than one YAML document", self.file));
+                } else {
+                    self.root = Some(node);
+                }
+            }
+            Some(Frame::Seq { items, .. }) => items.push(node),
+            Some(Frame::Map {
+                entries, pending, ..
+            }) => match pending.take() {
+                None => match node {
+                    Node::Scalar { text, line, .. } => *pending = Some((text, line)),
+                    _ => self
+                        .defects
+                        .push(format!("{}: non-scalar mapping key", self.file)),
+                },
+                Some((key, line)) => entries.push(Entry {
+                    key,
+                    line,
+                    value: node,
+                }),
+            },
+        }
+    }
+
+    fn finish(&mut self, node: Node, anchor: usize) {
+        if anchor != 0 {
+            self.anchors.insert(anchor, node.clone());
+        }
+        self.add(node);
+    }
+
+    /// Fails on a repeated key, naming both lines. Runs before merge keys are resolved.
+    fn check_duplicates(&mut self, entries: &[Entry]) {
+        for (i, e) in entries.iter().enumerate() {
+            if e.key == "<<" {
+                continue;
+            }
+            if let Some(first) = entries[..i].iter().find(|p| p.key == e.key) {
+                self.defects.push(format!(
+                    "{} lines {} and {}: duplicate key {}",
+                    self.file, first.line, e.line, e.key
+                ));
+            }
+        }
+    }
+
+    /// Resolves `<<` merge keys: explicit keys win, earlier merge sources win over later ones.
+    fn resolve_merges(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
+        let mut out = Vec::new();
+        let mut merged = Vec::new();
+        for e in entries {
+            if e.key != "<<" {
+                out.push(e);
+                continue;
+            }
+            match e.value {
+                Node::Map { entries, .. } => merged.extend(entries),
+                Node::Seq { items, .. } => {
+                    for item in items {
+                        match item {
+                            Node::Map { entries, .. } => merged.extend(entries),
+                            _ => self.defects.push(format!(
+                                "{}: merge key item is not a mapping (line {})",
+                                self.file, e.line
+                            )),
+                        }
+                    }
+                }
+                _ => self.defects.push(format!(
+                    "{}: merge key value is not a mapping (line {})",
+                    self.file, e.line
+                )),
+            }
+        }
+        for m in merged {
+            if !out.iter().any(|x| x.key == m.key) {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    fn event(&mut self, ev: Event<'_>, line: usize) {
+        match ev {
+            Event::Scalar(value, _style, anchor, tag) => {
+                let node = Node::Scalar {
+                    text: value.into_owned(),
+                    line,
+                    props: anchor != 0 || tag.is_some(),
+                };
+                self.finish(node, anchor);
+            }
+            Event::SequenceStart(_, anchor, tag) => self.stack.push(Frame::Seq {
+                items: Vec::new(),
+                props: anchor != 0 || tag.is_some(),
+                anchor,
+            }),
+            Event::SequenceEnd => {
+                if let Some(Frame::Seq {
+                    items,
+                    props,
+                    anchor,
+                }) = self.stack.pop()
+                {
+                    self.finish(Node::Seq { items, props }, anchor);
+                }
+            }
+            Event::MappingStart(_, anchor, tag) => self.stack.push(Frame::Map {
+                entries: Vec::new(),
+                pending: None,
+                props: anchor != 0 || tag.is_some(),
+                anchor,
+            }),
+            Event::MappingEnd => {
+                if let Some(Frame::Map {
+                    entries,
+                    props,
+                    anchor,
+                    ..
+                }) = self.stack.pop()
+                {
+                    self.check_duplicates(&entries);
+                    let entries = self.resolve_merges(entries);
+                    self.finish(Node::Map { entries, props }, anchor);
+                }
+            }
+            Event::Alias(id) => match self.anchors.get(&id).cloned() {
+                Some(n) => self.add(with_props(n)),
+                None => self.defects.push(format!(
+                    "{}: alias to an unknown anchor (line {line})",
+                    self.file
+                )),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Parses one file into a resolved tree. A parse error is a defect (fails closed).
+fn parse(file: &str, text: &str, defects: &mut Vec<String>) -> Option<Node> {
+    let mut b = Builder {
+        file,
+        stack: Vec::new(),
+        anchors: HashMap::new(),
+        root: None,
+        defects: Vec::new(),
+    };
+    for item in Parser::new_from_str(text) {
+        match item {
+            Ok((ev, span)) => b.event(ev, span.start.line()),
+            Err(e) => {
+                defects.push(format!("{file}: YAML parse error: {e}"));
+                return None;
+            }
+        }
+    }
+    defects.append(&mut b.defects);
+    b.root
+}
+
+impl Node {
+    fn get(&self, key: &str) -> Option<&Node> {
+        match self {
+            Node::Map { entries, .. } => entries.iter().find(|e| e.key == key).map(|e| &e.value),
+            _ => None,
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Node::Scalar { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    fn props(&self) -> bool {
+        match self {
+            Node::Scalar { props, .. } | Node::Seq { props, .. } | Node::Map { props, .. } => {
+                *props
+            }
+        }
+    }
+}
+
+fn lower(s: &str) -> String {
+    s.to_lowercase()
+}
+
+/// Triggers named by `on:`: a scalar, a sequence of scalars, or a mapping's keys.
+fn triggers(on: Option<&Node>) -> Vec<String> {
+    match on {
+        Some(Node::Scalar { text, .. }) => vec![lower(text)],
+        Some(Node::Seq { items, .. }) => items.iter().filter_map(|i| i.text()).map(lower).collect(),
+        Some(Node::Map { entries, .. }) => entries.iter().map(|e| lower(&e.key)).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Labels a runs-on value names, lowercased. `strict` (PR jobs) refuses expressions; release jobs
+/// may keep a matrix expression as one label among others.
+fn labels_of(node: &Node, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<String> {
+    if node.props() {
+        d.push(format!(
+            "{ctx} runs-on carries an anchor, alias or tag (refused)"
+        ));
+        return Vec::new();
+    }
+    let texts: Vec<&str> = match node {
+        Node::Scalar { text, .. } => vec![text.as_str()],
+        Node::Seq { items, .. } => items
+            .iter()
+            .filter_map(|i| scalar_item(i, ctx, d))
+            .collect(),
+        Node::Map { .. } => {
+            d.push(format!("{ctx} runs-on is a mapping (cannot be checked)"));
+            Vec::new()
+        }
+    };
+    texts
+        .into_iter()
+        .flat_map(|t| split_label(t, ctx, strict, d))
+        .map(|s| lower(&s))
+        .collect()
+}
+
+/// A scalar item of a runs-on list; anything else cannot be checked.
+fn scalar_item<'a>(item: &'a Node, ctx: &str, d: &mut Vec<String>) -> Option<&'a str> {
+    let text = item.text();
+    if text.is_none() {
+        d.push(format!(
+            "{ctx} runs-on has a non-scalar label (cannot be checked)"
+        ));
+    }
+    text
+}
+
+/// Labels in one runs-on scalar. The null scalar `~` (an empty `runs-on:`) names none.
+fn split_label(text: &str, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<String> {
+    if text.contains("${{") {
+        if strict {
+            d.push(format!(
+                "{ctx} runs-on is an expression (cannot be checked)"
+            ));
+        }
+        return Vec::new();
+    }
+    if text == "~" {
+        return Vec::new();
+    }
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
+    let no_tier2 = format!("pull_request sovereign-ci call without runs_on tier2: {file} {key}");
+    let Some(with @ Node::Map { .. }) = job.get("with") else {
+        d.push(no_tier2);
+        return;
+    };
+    if with.props() {
+        d.push(format!("pull_request sovereign-ci with carries an anchor, alias or tag (refused): {file} {key}"));
+        return;
+    }
+    let Some(ro) = with.get("runs_on") else {
+        d.push(no_tier2);
+        return;
+    };
+    if ro.props() {
+        d.push(format!("pull_request sovereign-ci runs_on carries an anchor, alias or tag (refused): {file} {key}"));
+        return;
+    }
+    let Some(text) = ro.text() else {
+        d.push(format!(
+            "pull_request sovereign-ci runs_on is not a string: {file} {key}"
+        ));
+        return;
+    };
+    let labels: Vec<String> = match serde_json::from_str::<Vec<String>>(text) {
+        Ok(v) => v.iter().map(|s| lower(s)).collect(),
+        Err(_) => {
+            d.push(format!(
+                "pull_request sovereign-ci runs_on is not a JSON list: {file} {key}"
+            ));
+            return;
+        }
+    };
+    if labels.iter().any(|l| l == CLEAN_ROOM) {
+        d.push(format!(
+            "pull_request sovereign-ci call on clean-room: {file} {key}"
+        ));
+    } else if !labels.iter().any(|l| l == "tier2") {
+        d.push(no_tier2);
+    }
+}
+
+fn check_pr_job(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
+    if let Some(uses) = job.get("uses") {
+        if uses
+            .text()
+            .is_some_and(|u| lower(u).contains("sovereign-ci.yml"))
+        {
+            check_sovereign(file, key, job, d);
+        }
+        return;
+    }
+    let Some(ro) = job.get("runs-on") else {
+        d.push(format!("pull_request job runs-on missing: {file} {key}"));
+        return;
+    };
+    let ctx = format!("pull_request job {file} {key}");
+    let labels = labels_of(ro, &ctx, true, d);
+    if labels.is_empty() {
+        d.push(format!(
+            "pull_request job {file} {key} runs-on collects no labels"
+        ));
+        return;
+    }
+    if labels.iter().any(|l| l == CLEAN_ROOM) {
+        d.push(format!("pull_request job on clean-room: {file} {key}"));
+    } else if labels.iter().all(|l| GENERIC_LABELS.contains(&l.as_str())) {
+        d.push(format!(
+            "pull_request job on generic labels only (self-hosted|x64|arm64|linux): {file} {key}"
+        ));
+    }
+}
+
+fn check_workflow(file: &str, root: &Node, d: &mut Vec<String>) {
+    let Node::Map { .. } = root else {
+        d.push(format!("{file}: top level is not a mapping"));
+        return;
+    };
+    let pr = triggers(root.get("on"))
+        .iter()
+        .any(|t| t == "pull_request" || t == "pull_request_target");
+    let Some(jobs) = root.get("jobs") else {
+        return;
+    };
+    let Node::Map { entries, .. } = jobs else {
+        d.push(format!("{file}: jobs is not a mapping"));
+        return;
+    };
+    for e in entries {
+        let job = &e.value;
+        let Node::Map { .. } = job else {
+            d.push(format!("{file} {}: job is not a mapping", e.key));
+            continue;
+        };
+        if pr {
+            check_pr_job(file, &e.key, job, d);
+        }
+        if RELEASE_JOBS.iter().any(|(f, j)| *f == file && *j == e.key) {
+            match job.get("runs-on") {
+                None => d.push(format!("release job lost clean-room: {file} {}", e.key)),
+                Some(ro) => {
+                    let labels = labels_of(ro, &format!("release job {file} {}", e.key), false, d);
+                    if !labels.iter().any(|l| l == CLEAN_ROOM) {
+                        d.push(format!("release job lost clean-room: {file} {}", e.key));
+                    }
+                }
+            }
+        }
+    }
+    for (f, j) in RELEASE_JOBS {
+        if *f == file && !entries.iter().any(|e| e.key == *j) {
+            d.push(format!("release job missing: {file} {j}"));
+        }
+    }
+}
+
+/// Checks a set of workflow files given as (file name, YAML text). Returns one line per defect;
+/// an empty result is a PASS.
+pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
+    let mut d = Vec::new();
+    for (file, text) in files {
+        if let Some(root) = parse(file, text, &mut d) {
+            check_workflow(file, &root, &mut d);
+        }
+    }
+    for f in RELEASE_FILES {
+        if !files.iter().any(|(n, _)| n == f) {
+            d.push(format!("release workflow missing: {f}"));
+        }
+    }
+    d
+}
+
+/// Checks every *.yml and *.yaml file in `dir`.
+pub fn check_dir(dir: &Path) -> Vec<String> {
+    let mut entries: Vec<_> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(Result::ok).map(|e| e.path()).collect(),
+        Err(e) => return vec![format!("cannot read {}: {e}", dir.display())],
+    };
+    entries.sort();
+    let mut owned: Vec<(String, String)> = Vec::new();
+    let mut d = Vec::new();
+    for p in entries {
+        let is_yaml = matches!(p.extension().and_then(|x| x.to_str()), Some("yml" | "yaml"));
+        if !is_yaml {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        match std::fs::read_to_string(&p) {
+            Ok(t) => owned.push((name, t)),
+            Err(e) => d.push(format!("cannot read {name}: {e}")),
+        }
+    }
+    let refs: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    d.extend(check_files(&refs));
+    d
+}
+
+// -------------------------------------------------------------------------------------------
+// Fixtures
+// -------------------------------------------------------------------------------------------
+
+const GOOD_PR: &str = r#"on:
+  pull_request:
+jobs:
+  test:
+    runs-on: [self-hosted, tier2]
+    steps:
+      - run: echo ok
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      repo: fixture
+      runs_on: '["self-hosted","tier2"]'
+"#;
+
+const GOOD_RELEASE: &str = r#"on:
+  push:
+    tags: ['v*']
+jobs:
+  release:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: publish-tag "$TAG"
+"#;
+
+const GOOD_BINARY: &str = r#"on:
+  workflow_call:
+jobs:
+  build:
+    runs-on: [self-hosted, clean-room, "${{ matrix.arch }}"]
+    steps:
+      - run: upload-assets "$TAG"
+  summary:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo done
+"#;
+
+const SOV: &str =
+    "paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392";
+
+/// A pull_request job body that runs on clean-room (the defect every PR-side fixture plants).
+const CLEAN_JOB: &str = "jobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+
+type Files = Vec<(String, String)>;
+
+fn good() -> Files {
+    vec![
+        ("pr.yml".into(), GOOD_PR.into()),
+        ("release.yml".into(), GOOD_RELEASE.into()),
+        ("binary-release.yml".into(), GOOD_BINARY.into()),
+    ]
+}
+
+/// Replaces (or adds) one file.
+fn put(mut f: Files, name: &str, text: &str) -> Files {
+    f.retain(|e| e.0 != name);
+    f.push((name.to_string(), text.to_string()));
+    f
+}
+
+/// Removes one file.
+fn drop_file(mut f: Files, name: &str) -> Files {
+    f.retain(|e| e.0 != name);
+    f
+}
+
+/// Replaces the first occurrence of `from` in one file; the edit must apply, or the fixture is void.
+fn sub(mut f: Files, name: &str, from: &str, to: &str) -> Files {
+    let entry = f
+        .iter_mut()
+        .find(|e| e.0 == name)
+        .expect("fixture file present");
+    assert!(
+        entry.1.contains(from),
+        "fixture edit did not apply: {from:?}"
+    );
+    entry.1 = entry.1.replacen(from, to, 1);
+    f
+}
+
+fn run(f: &Files) -> Vec<String> {
+    let refs: Vec<(&str, &str)> = f.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    check_files(&refs)
+}
+
+fn assert_pass(f: &Files) {
+    let d = run(f);
+    assert!(d.is_empty(), "want PASS, got defects: {d:?}");
+}
+
+fn assert_fail(f: &Files) {
+    let d = run(f);
+    assert!(!d.is_empty(), "want FAIL, got PASS");
+}
+
+fn assert_msg(f: &Files, needle: &str) {
+    let d = run(f);
+    assert!(
+        d.iter().any(|x| x.contains(needle)),
+        "want a defect naming {needle:?}, got {d:?}"
+    );
+}
+
+// --- the fixtures ported from scripts/ci/runner-labels-test.sh ---------------------------------
+
+#[test]
+fn good_fixture_passes() {
+    assert_pass(&good());
+}
+
+#[test]
+fn pr_job_on_clean_room_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "runs-on: [self-hosted, tier2]",
+        "runs-on: [self-hosted, clean-room, X64]",
+    ));
+}
+
+#[test]
+fn pr_sovereign_ci_without_runs_on_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "      runs_on: '[\"self-hosted\",\"tier2\"]'\n",
+        "",
+    ));
+}
+
+#[test]
+fn pr_sovereign_ci_on_clean_room_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "'[\"self-hosted\",\"tier2\"]'",
+        "'[\"self-hosted\",\"clean-room\"]'",
+    ));
+}
+
+#[test]
+fn release_job_lost_clean_room_fails() {
+    assert_fail(&sub(
+        good(),
+        "release.yml",
+        "runs-on: [self-hosted, clean-room, X64]",
+        "runs-on: [self-hosted, tier2]",
+    ));
+}
+
+#[test]
+fn yaml_extension_pr_on_clean_room_fails() {
+    let pr = format!("on:\n  pull_request:\n{CLEAN_JOB}");
+    assert_fail(&put(drop_file(good(), "pr.yml"), "pr.yaml", &pr));
+}
+
+#[test]
+fn pull_request_in_any_on_form_with_clean_room_fails() {
+    let forms = [
+        "on: pull_request\n",
+        "on: [push, pull_request]\n",
+        "on:\n  - push\n  - pull_request\n",
+        "on:\n- push\n- pull_request\n",
+        "on: pull_request_target\n",
+        "on: [push, pull_request_target]\n",
+        "on:\n  - pull_request_target\n",
+    ];
+    for on in forms {
+        assert_fail(&put(good(), "pr.yml", &format!("{on}{CLEAN_JOB}")));
+    }
+}
+
+#[test]
+fn bare_self_hosted_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "runs-on: [self-hosted, tier2]",
+        "runs-on: self-hosted",
+    ));
+}
+
+#[test]
+fn self_hosted_x64_only_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "runs-on: [self-hosted, tier2]",
+        "runs-on: [self-hosted, X64]",
+    ));
+}
+
+#[test]
+fn block_runs_on_clean_room_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "    runs-on: [self-hosted, tier2]",
+        "    runs-on:\n      - self-hosted\n      - clean-room",
+    ));
+}
+
+#[test]
+fn commented_runs_on_does_not_satisfy_caller_fails() {
+    let pr = GOOD_PR.replace(
+        "      runs_on: '[\"self-hosted\",\"tier2\"]'\n",
+        "      # runs_on: '[\"self-hosted\",\"tier2\"]'\n",
+    );
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn commented_clean_room_does_not_keep_release_fails() {
+    let rel = GOOD_RELEASE.replace(
+        "    runs-on: [self-hosted, clean-room, X64]\n",
+        "    runs-on: [self-hosted, tier2]\n    # runs-on: [self-hosted, clean-room, X64]\n",
+    );
+    assert_fail(&put(good(), "release.yml", &rel));
+}
+
+#[test]
+fn commented_clean_room_on_pr_passes() {
+    let pr = GOOD_PR.replace(
+        "    runs-on: [self-hosted, tier2]\n",
+        "    runs-on: [self-hosted, tier2]\n    # runs-on: [self-hosted, clean-room, X64]\n",
+    );
+    assert_pass(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn repeated_key_in_with_is_refused_naming_both_lines() {
+    let pr = format!("{GOOD_PR}      runs_on: '[\"self-hosted\",\"tier2\"]'\n");
+    assert_msg(&put(good(), "pr.yml", &pr), "pr.yml lines 12 and 13");
+}
+
+#[test]
+fn quoted_on_key_still_sets_pull_request() {
+    for key in ["\"on\":", "'on':"] {
+        let pr = format!("{key}\n  pull_request:\n{CLEAN_JOB}");
+        assert_fail(&put(good(), "pr.yml", &pr));
+    }
+}
+
+#[test]
+fn job_indented_four_spaces_is_named_and_checked() {
+    let pr = "on:\n  pull_request:\njobs:\n    build:\n        runs-on: [self-hosted, clean-room, X64]\n        steps:\n            - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "pull_request job on clean-room: pr.yml build",
+    );
+}
+
+#[test]
+fn job_indented_four_spaces_on_tier2_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n    build:\n        runs-on: [self-hosted, tier2]\n        steps:\n            - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn pr_job_expression_runs_on_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: ${{ inputs.runner }}\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn block_list_at_key_indent_with_clean_room_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on:\n    - self-hosted\n    - clean-room\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "pull_request job on clean-room: pr.yml test",
+    );
+}
+
+#[test]
+fn block_list_at_key_indent_with_tier2_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on:\n    - self-hosted\n    - tier2\n    steps:\n      - run: echo ok\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_block_without_labels_fails() {
+    let pr =
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on:\n    steps:\n      - run: echo ok\n";
+    assert_msg(&put(good(), "pr.yml", pr), "runs-on collects no labels");
+}
+
+#[test]
+fn pull_request_target_on_clean_room_fails() {
+    let pr = "on:\n  pull_request_target:\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn clean_room_label_is_case_insensitive() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "runs-on: [self-hosted, tier2]",
+        "runs-on: [self-hosted, Clean-Room, X64]",
+    ));
+}
+
+#[test]
+fn sovereign_caller_with_tier2_in_mixed_case_passes() {
+    let pr = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with:\n      runs_on: '[\"self-hosted\",\"TIER2\"]'\n");
+    assert_pass(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn sovereign_caller_with_clean_room_in_json_fails() {
+    let pr = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with:\n      runs_on: '[\"self-hosted\",\"tier2\",\"CLEAN-ROOM\"]'\n");
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn generic_labels_only_in_different_case_fails() {
+    assert_fail(&sub(
+        good(),
+        "pr.yml",
+        "runs-on: [self-hosted, tier2]",
+        "runs-on: [Self-Hosted, X64]",
+    ));
+}
+
+#[test]
+fn runs_on_folded_block_scalar_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: >-\n      self-hosted clean-room\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_multiline_flow_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2,\n      clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_flow_map_group_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: {group: clean-room}\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_flow_map_labels_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: {labels: clean-room}\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_alias_fails() {
+    let pr = "defaults: &pool [self-hosted, clean-room]\non:\n  pull_request:\njobs:\n  test:\n    runs-on: *pool\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_tag_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: !!seq [self-hosted, tier2]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn runs_on_anchor_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: &pool [self-hosted, tier2]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn quoted_runs_on_key_with_clean_room_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    \"runs-on\": [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn quoted_job_key_fails() {
+    for key in ["\"test\":", "'test':"] {
+        let pr = format!("on:\n  pull_request:\njobs:\n  {key}\n    runs-on: [clean-room, tier2]\n    steps:\n      - run: echo ok\n");
+        assert_fail(&put(good(), "pr.yml", &pr));
+    }
+}
+
+#[test]
+fn job_key_with_missing_job_name_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n    runs-on: [clean-room, tier2]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn quoted_jobs_key_with_clean_room_fails() {
+    let pr = "on:\n  pull_request:\n\"jobs\":\n  test:\n    runs-on: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn quoted_pull_request_key_with_clean_room_fails() {
+    let pr = "on:\n  \"pull_request\":\njobs:\n  test:\n    runs-on: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn quoted_pull_request_list_item_fails() {
+    let pr = "on:\n  - push\n  - \"pull_request\"\njobs:\n  test:\n    runs-on: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn multiline_flow_on_with_pull_request_fails() {
+    let pr = format!("on: [\n  push,\n  pull_request,\n]\n{CLEAN_JOB}");
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+// --- round 3 (lane 842-ce789d8c, agy): one test per finding -----------------------------------
+
+#[test]
+fn lane3_space_before_colon_on_runs_on_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on : [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_tab_before_colon_on_quoted_runs_on_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    \"runs-on\"\t: [self-hosted, clean-room]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_space_before_colon_on_uses_without_runs_on_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses : {SOV}\n    with:\n      repo: fixture\n"
+    );
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_upper_case_uses_without_runs_on_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: {}\n    with:\n      repo: fixture\n",
+        SOV.replace("paiml/", "PAIML/")
+    );
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_multiline_uses_without_runs_on_fails() {
+    let pr = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses:\n      {SOV}\n    with:\n      repo: fixture\n");
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_space_before_colon_on_with_and_runs_on_tier2_passes() {
+    let pr = format!("on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with :\n      runs_on : '[\"self-hosted\",\"tier2\"]'\n");
+    assert_pass(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_repeated_runs_on_with_spaces_before_colon_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: {SOV}\n    with :\n      runs_on : '[\"self-hosted\",\"tier2\"]'\n      runs_on : '[\"self-hosted\",\"tier2\"]'\n"
+    );
+    assert_fail(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_flow_jobs_with_clean_room_fails() {
+    let pr = "on:\n  pull_request:\njobs: { test: { runs-on: [self-hosted, clean-room, X64], steps: [{ run: echo ok }] } }\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_jobs_alias_with_clean_room_fails() {
+    let pr = "x: &j\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\non:\n  pull_request:\njobs: *j\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_on_alias_to_pull_request_fails() {
+    let pr = "triggers: &t\n  pull_request:\non: *t\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_flow_on_with_column_zero_key_fails() {
+    let pr = "on: {\npull_request: {}\n}\njobs:\n  test:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_indented_top_level_mapping_fails() {
+    let pr = "  on:\n    pull_request:\n  jobs:\n    test:\n      runs-on: [self-hosted, clean-room, X64]\n      steps:\n        - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_merge_key_brings_clean_room_into_job_fails() {
+    let pr = "base: &base\n  runs-on: [self-hosted, clean-room, X64]\non:\n  pull_request:\njobs:\n  test:\n    <<: *base\n    steps:\n      - run: echo ok\n";
+    assert_fail(&put(good(), "pr.yml", pr));
+}
+
+// --- round 3: no false positives -----------------------------------------------------------
+
+#[test]
+fn lane3_look_alike_text_in_run_block_passes() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: |\n          printf '%s\\n' '{\"event\": \"build\"}'\n          echo \"event\": \"build\"\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_tab_indented_lines_in_run_block_pass() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: |\n          if true; then\n          \techo tab\n          fi\n";
+    assert_pass(&put(good(), "pr.yml", pr));
+}
+
+#[test]
+fn lane3_quoted_keys_in_env_and_with_pass() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, tier2]\n    env:\n      \"RUNS_ON\": clean-room\n      'fetch-depth': 0\n    steps:\n      - run: echo ok\n  ci:\n    uses: {SOV}\n    with:\n      \"runs_on\": '[\"self-hosted\",\"tier2\"]'\n"
+    );
+    assert_pass(&put(good(), "pr.yml", &pr));
+}
+
+#[test]
+fn lane3_runs_on_text_in_release_run_block_does_not_mask_real_runs_on() {
+    // Real runs-on has no clean-room; the run block says it does. The job must still FAIL.
+    let rel = "on:\n  push:\njobs:\n  release:\n    runs-on: [self-hosted, tier2]\n    steps:\n      - run: |\n          # runs-on: [self-hosted, clean-room, X64]\n          publish-tag \"$TAG\"\n";
+    assert_fail(&put(good(), "release.yml", rel));
+}
+
+#[test]
+fn lane3_runs_on_text_in_release_run_block_passes_when_real_runs_on_is_clean_room() {
+    let rel = "on:\n  push:\njobs:\n  release:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: |\n          runs-on: [self-hosted, tier2]\n          publish-tag \"$TAG\"\n";
+    assert_pass(&put(good(), "release.yml", rel));
+}
+
+// --- the real tree --------------------------------------------------------------------------
+
+#[test]
+fn real_tree_passes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let d = check_dir(&dir);
+    assert!(d.is_empty(), "real tree defects: {d:?}");
+}
