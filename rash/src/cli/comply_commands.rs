@@ -148,9 +148,10 @@ fn comply_check_command(
     comply_output_score(&score, format, failures_only);
 
     // An empty input set is "no verdict", never a pass: exit 2 (UG-11f, #846).
+    // Returned as an error rather than process::exit so the handler stays
+    // testable in-process; bin/bashrs.rs maps Internal to exit 2.
     if score.total_artifacts == 0 {
-        eprintln!("no verdict: 0 artifacts found");
-        std::process::exit(2);
+        return Err(Error::Internal("no verdict: 0 artifacts found".to_string()));
     }
 
     // --strict: exit non-zero on grade F
