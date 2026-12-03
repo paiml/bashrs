@@ -425,15 +425,58 @@ pub fn check(source: &str) -> LintResult {
     // A heredoc body is data, quoted or not, and its apostrophes must not open a quote (#710).
     let mut mask = Mask::default();
 
-    for (idx, line) in source.lines().enumerate() {
-        let line_num = idx + 1;
-        let masked = masked_line(&mut mask, line, carry, bodies.contains(&line_num));
-        if let Some(masked) = masked {
-            check_line(line_num, line, &mask_test_and_arith(&masked), &mut result);
+    let lines: Vec<&str> = source.lines().collect();
+    let masks: Vec<Option<String>> = lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| masked_line(&mut mask, line, carry, bodies.contains(&(idx + 1))))
+        .collect();
+
+    // A chain continued over lines (`a &&` / `b || c`, or a trailing backslash) is one chain (#709).
+    // Each logical line is the physical lines joined, so the chain is checked once, on its first line.
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(first) = masks[i].as_ref() else {
+            i += 1;
+            continue;
+        };
+        let mut raw = lines[i].to_string();
+        let mut masked = first.clone();
+        let mut last = i;
+        while continues(&masked) && last + 1 < lines.len() {
+            let Some(next) = masks[last + 1].as_ref() else {
+                break;
+            };
+            if next.trim_start().starts_with('#') {
+                break;
+            }
+            drop_continuation(&mut raw);
+            drop_continuation(&mut masked);
+            raw.push(' ');
+            masked.push(' ');
+            raw.push_str(lines[last + 1]);
+            masked.push_str(next);
+            last += 1;
         }
+        check_line(i + 1, &raw, &mask_test_and_arith(&masked), &mut result);
+        i = last + 1;
     }
 
     result
+}
+
+/// True when a masked line ends in an operator or an unquoted backslash, so the chain goes on.
+fn continues(masked: &str) -> bool {
+    let t = masked.trim_end();
+    t.ends_with("&&") || t.ends_with("||") || t.ends_with('\\')
+}
+
+/// Replaces a trailing unquoted backslash with a space, keeping the byte length.
+fn drop_continuation(s: &mut String) {
+    let end = s.trim_end().len();
+    if s[..end].ends_with('\\') {
+        s.replace_range(end - 1..end, " ");
+    }
 }
 
 /// Masks one line for the chain scan; `None` for a heredoc body, which is data.
