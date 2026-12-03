@@ -47,24 +47,42 @@ fn execute_and_time(script: &Path) -> Result<f64> {
     Ok(elapsed.as_secs_f64() * 1000.0)
 }
 
+/// Measurement tool used for the memory variant.
+const MEMORY_TOOL: &str = "/usr/bin/time";
+
 /// Execute script and measure both time and memory usage
 /// Returns (time_ms, memory_kb)
 fn execute_and_time_with_memory(script: &Path) -> Result<(f64, f64)> {
+    execute_and_time_with_memory_via(Path::new(MEMORY_TOOL), script)
+}
+
+/// The memory variant with the measurement tool path as a parameter. A missing tool is a named
+/// error that says which tool is absent: it is never a script failure and never a success.
+fn execute_and_time_with_memory_via(tool: &Path, script: &Path) -> Result<(f64, f64)> {
     let start = Instant::now();
 
-    // Use /usr/bin/time to measure memory
     // -f "%M" outputs maximum resident set size in KB
-    let output = Command::new("/usr/bin/time")
+    let output = Command::new(tool)
         .arg("-f")
         .arg("%M")
         .arg("bash")
         .arg(script)
         .output()
-        .map_err(Error::Io)?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Error::Validation(format!(
+                "memory measurement tool {} is not installed; {} was not measured",
+                tool.display(),
+                script.display()
+            )),
+            _ => Error::Io(e),
+        })?;
 
     // #883: a failing script is not a timed result (same as #751 in execute_and_time).
     if !output.status.success() {
-        let code = output.status.code().map_or_else(|| "signal".to_string(), |c| c.to_string());
+        let code = output
+            .status
+            .code()
+            .map_or_else(|| "signal".to_string(), |c| c.to_string());
         return Err(Error::Validation(format!(
             "{} failed under memory measurement: exit status: {code}",
             script.display()
@@ -369,24 +387,77 @@ fn display_comparison_results(results: &[BenchmarkResult]) -> Result<()> {
     Ok(())
 }
 
-
 include!("bench_truncate.rs");
 
 #[cfg(test)]
 mod memory_exit_status_tests {
     use super::*;
 
+    /// A stand-in for /usr/bin/time: drops the "-f %M" options and runs the command it is given,
+    /// so the exit code of the script is what the helper sees. The CI image has no /usr/bin/time.
+    #[cfg(unix)]
+    fn stand_in_tool(dir: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = dir.join("time");
+        std::fs::write(&tool, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        tool
+    }
+
     /// #883: a script that exits non-zero under the memory variant is an error naming its
     /// exit status, not a timed success (same defect as #751).
+    #[cfg(unix)]
     #[test]
     fn failing_script_under_memory_measurement_is_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let tool = stand_in_tool(dir.path());
         let script = dir.path().join("fails.sh");
         std::fs::write(&script, "exit 3\n").expect("write script");
 
-        let err = execute_and_time_with_memory(&script)
+        let err = execute_and_time_with_memory_via(&tool, &script)
             .expect_err("a non-zero exit must not be reported as a result");
         let msg = err.to_string();
         assert!(msg.contains("exit status: 3"), "wrong error, got: {msg}");
+    }
+
+    /// The same path with a script that exits 0 is a measured result, so the stand-in is what
+    /// makes the success and failure tests differ.
+    #[cfg(unix)]
+    #[test]
+    fn successful_script_under_memory_measurement_returns_a_result() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = stand_in_tool(dir.path());
+        let script = dir.path().join("ok.sh");
+        std::fs::write(&script, "exit 0\n").expect("write script");
+
+        let (time_ms, _memory_kb) =
+            execute_and_time_with_memory_via(&tool, &script).expect("a zero exit is a result");
+        assert!(time_ms >= 0.0);
+    }
+
+    /// A missing measurement tool is its own named error: it names the tool and does not
+    /// report the script's exit status or a success.
+    #[test]
+    fn missing_measurement_tool_is_a_named_error_not_a_script_result() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = dir.path().join("no-such-time");
+        let script = dir.path().join("ok.sh");
+        std::fs::write(&script, "exit 0\n").expect("write script");
+
+        let err = execute_and_time_with_memory_via(&tool, &script)
+            .expect_err("a missing tool must not be reported as a result");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("no-such-time"),
+            "error must name the tool, got: {msg}"
+        );
+        assert!(
+            msg.contains("is not installed"),
+            "error must say it is missing, got: {msg}"
+        );
+        assert!(
+            !msg.contains("exit status"),
+            "not the script's failure, got: {msg}"
+        );
     }
 }
