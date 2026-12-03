@@ -325,7 +325,8 @@ fn config_purify_command(
     let purified = purifier::purify_config(&source);
 
     // Determine mode
-    if let Some(output_path) = output {
+    // A dry run never writes, so --output is ignored when --dry-run is set (#753).
+    if let Some(output_path) = output.filter(|_| !dry_run) {
         handle_output_to_file(output_path, &purified)?;
     } else if fix && !dry_run {
         handle_inplace_fix(input, &purified, &analysis, no_backup)?;
