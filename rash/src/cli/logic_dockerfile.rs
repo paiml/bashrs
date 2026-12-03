@@ -209,14 +209,6 @@ pub fn pin_base_image_version(line: &str) -> String {
     out
 }
 
-/// Purify a Dockerfile source (pure function - no I/O)
-///
-/// Applies the following transformations:
-/// - DOCKER002: Pin unpinned base images to stable versions
-/// - DOCKER003: Add package manager cleanup
-/// - DOCKER005: Add --no-install-recommends to apt-get
-/// - DOCKER006: Convert ADD to COPY for local files
-/// - Add non-root USER directive before CMD/ENTRYPOINT
 /// The RUN line that creates the non-root user. Alpine ships busybox `addgroup`/`adduser`,
 /// not `groupadd`/`useradd`, so the final stage's image decides (#747).
 fn user_creation_line(lines: &[&str]) -> &'static str {
@@ -228,6 +220,14 @@ fn user_creation_line(lines: &[&str]) -> &'static str {
     }
 }
 
+/// Purify a Dockerfile source (pure function - no I/O)
+///
+/// Applies the following transformations:
+/// - DOCKER002: Pin unpinned base images to stable versions
+/// - DOCKER003: Add package manager cleanup
+/// - DOCKER005: Add --no-install-recommends to apt-get
+/// - DOCKER006: Convert ADD to COPY for local files
+/// - Add non-root USER directive before CMD/ENTRYPOINT
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
