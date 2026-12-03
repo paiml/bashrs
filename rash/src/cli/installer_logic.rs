@@ -282,11 +282,12 @@ pub(crate) fn installer_graph_command(path: &Path, format: InstallerGraphFormat)
         }
     }
 
-    // Print execution plan summary for non-JSON formats
+    // Print execution plan summary for non-JSON formats. #755: it goes to stderr, so the dot or
+    // mermaid text on stdout is the graph alone.
     if !matches!(format, InstallerGraphFormat::Json) {
-        println!();
+        eprintln!();
         let plan = graph.create_plan();
-        println!("{}", format_execution_plan(&plan, 4));
+        eprintln!("{}", format_execution_plan(&plan, 4));
     }
 
     Ok(())

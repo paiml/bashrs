@@ -68,7 +68,7 @@ fn test_COMPLY_CLI_002_check_empty_project() {
         .arg("--path")
         .arg(dir.path())
         .assert()
-        .success()
+        .code(2)
         .stdout(predicate::str::contains("0 artifacts"));
 }
 
