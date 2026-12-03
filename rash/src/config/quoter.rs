@@ -449,24 +449,53 @@ fn has_unquoted_separator(text: &str) -> bool {
 }
 
 /// Nesting of `$(...)`, `$((...))` and backtick spans on one line (outside single quotes).
+/// One open construct on the span stack. Only `Sub` makes a position non-top.
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    /// `$(` or `$((`: a command or arithmetic substitution.
+    Sub,
+    /// A plain `(` nested inside a substitution.
+    Paren,
+    /// `${`: a parameter expansion. Parentheses in it are text (`${x%(}`), not nesting (#974).
+    Param,
+}
+
 #[derive(Default)]
 struct SubstSpan {
-    depth: usize,
+    stack: Vec<Open>,
     backtick: bool,
 }
 
 impl SubstSpan {
     /// True when the position is outside every substitution and backtick span.
     fn is_top(&self) -> bool {
-        self.depth == 0 && !self.backtick
+        !self.stack.contains(&Open::Sub) && !self.backtick
     }
 
     /// Advances past `c`; `prev` is the character before it.
     fn feed(&mut self, c: char, prev: Option<char>) {
+        let last = self.stack.last().copied();
         match c {
             '`' => self.backtick = !self.backtick,
-            '(' if self.depth > 0 || prev == Some('$') => self.depth += 1,
-            ')' if self.depth > 0 => self.depth -= 1,
+            // Only `${` opens a parameter expansion; a bare `{` inside one is text.
+            '{' if prev == Some('$') => self.stack.push(Open::Param),
+            '}' if last == Some(Open::Param) => {
+                self.stack.pop();
+            }
+            '(' if prev == Some('$') => self.stack.push(Open::Sub),
+            '(' if matches!(last, Some(Open::Sub | Open::Paren)) => self.stack.push(Open::Paren),
+            ')' if matches!(last, Some(Open::Sub | Open::Paren)) => {
+                self.stack.pop();
+            }
+            // A `)` inside an unclosed `${` cannot close the expansion; recover by popping
+            // back to the enclosing substitution so it still ends the `$(`.
+            ')' if last == Some(Open::Param) && self.stack.contains(&Open::Sub) => {
+                while let Some(o) = self.stack.pop() {
+                    if o == Open::Sub {
+                        break;
+                    }
+                }
+            }
             _ => {}
         }
     }
