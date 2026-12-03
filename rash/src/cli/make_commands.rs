@@ -97,8 +97,10 @@ pub(crate) fn make_parse_command(input: &Path, format: MakeOutputFormat) -> Resu
             println!("{:#?}", ast);
         }
         MakeOutputFormat::Json => {
-            // Note: MakeAst doesn't derive Serialize yet, so we'll use Debug format
-            println!("{:#?}", ast);
+            // Issue #757: the AST derives Serialize, so JSON output is real JSON.
+            let json = serde_json::to_string_pretty(&ast)
+                .map_err(|e| Error::Validation(format!("Failed to serialize AST: {}", e)))?;
+            println!("{}", json);
         }
         MakeOutputFormat::Debug => {
             println!("{:?}", ast);
