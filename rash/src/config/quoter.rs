@@ -331,22 +331,54 @@ fn quote_assignment_line(line: &str) -> String {
     }
 }
 
-/// True when `text` holds a command separator outside quotes: `;`, `&`, or a `#` comment that
+/// True when `text` holds a top-level command separator: `;`, `&`, `|`, or a `#` comment that
 /// starts a word (#767). A plain space inside a value (`$HOME/my projects`) is not one.
+/// Quotes and escapes come from `QuoteScan`. A `$(...)`, `$((...))` or backtick span is
+/// tracked by depth, so a separator inside it is not a top-level one (#767 review).
 fn has_unquoted_separator(text: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut prev_ws = false;
+    // A leading `=` before the text makes a `#` at its start part of the word.
+    let mut scan = QuoteScan {
+        prev: Some('='),
+        ..QuoteScan::default()
+    };
+    let mut span = SubstSpan::default();
     for c in text.chars() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), _) if c == q => quote = None,
-            (None, ';' | '&') => return true,
-            (None, '#') if prev_ws => return true,
-            _ => {}
+        let escaped = scan.escaped;
+        let prev = scan.prev;
+        let top = !escaped && span.is_top() && !scan.single && !scan.double;
+        let comment = scan.feed(c);
+        if top && (comment || matches!(c, ';' | '&' | '|')) {
+            return true;
         }
-        prev_ws = quote.is_none() && c.is_whitespace();
+        if !escaped && !scan.single {
+            span.feed(c, prev);
+        }
     }
     false
+}
+
+/// Nesting of `$(...)`, `$((...))` and backtick spans on one line (outside single quotes).
+#[derive(Default)]
+struct SubstSpan {
+    depth: usize,
+    backtick: bool,
+}
+
+impl SubstSpan {
+    /// True when the position is outside every substitution and backtick span.
+    fn is_top(&self) -> bool {
+        self.depth == 0 && !self.backtick
+    }
+
+    /// Advances past `c`; `prev` is the character before it.
+    fn feed(&mut self, c: char, prev: Option<char>) {
+        match c {
+            '`' => self.backtick = !self.backtick,
+            '(' if self.depth > 0 || prev == Some('$') => self.depth += 1,
+            ')' if self.depth > 0 => self.depth -= 1,
+            _ => {}
+        }
+    }
 }
 
 /// Convert $VAR to ${VAR} (add braces if missing)

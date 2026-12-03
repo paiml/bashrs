@@ -388,3 +388,42 @@ fn test_config_002_assignment_single_word_still_quoted() {
     // ASSERT
     assert_eq!(result, r#"DIR="${HOME}/projects""#);
 }
+
+#[test]
+fn test_config_002_assignment_separator_inside_substitution_is_wrapped() {
+    // A `;` or `&` inside `$(...)` or `$((...))` is not a command separator, so the
+    // value is wrapped as it was before #955: the expected strings are what the
+    // pre-#955 quote_assignment_line produced for these lines (#767 follow-up).
+    assert_eq!(
+        quote_assignment_line("OUT=$(cd $DIR; ls)"),
+        r#"OUT="$(cd ${DIR}; ls)""#
+    );
+    assert_eq!(quote_assignment_line("A=$((x & 1))"), r#"A="$((x & 1))""#);
+}
+
+#[test]
+fn test_config_002_assignment_separator_inside_backticks_is_wrapped() {
+    // A `;` inside a backtick substitution is part of the substitution.
+    assert_eq!(
+        quote_assignment_line("A=`echo $X; ls`"),
+        r#"A="`echo ${X}; ls`""#
+    );
+}
+
+#[test]
+fn test_config_002_assignment_separator_after_closed_substitution_is_kept() {
+    // A `;` after a closed `$(...)` is at depth 0, so the line is left unchanged.
+    assert_eq!(quote_assignment_line("A=$(f); B=$C"), "A=$(f); B=$C");
+}
+
+#[test]
+fn test_config_002_assignment_unquoted_pipe_is_kept() {
+    // An unquoted pipe at depth 0 is a separator, like `;`: the line is left unchanged.
+    assert_eq!(quote_assignment_line("A=$B | cat"), "A=$B | cat");
+}
+
+#[test]
+fn test_config_002_assignment_hash_at_value_start_is_not_a_comment() {
+    // `#` right after `=` is part of the word, not a trailing comment (unchanged behaviour).
+    assert_eq!(quote_assignment_line("A=#$B"), r##"A="#${B}""##);
+}
