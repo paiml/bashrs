@@ -251,7 +251,17 @@ fn parse(file: &str, text: &str, defects: &mut Vec<String>) -> Option<Node> {
         }
     }
     defects.append(&mut b.defects);
+    // An empty or comment-only document is no workflow. It is a defect for any workflow file,
+    // so it can never be skipped as if it were checked.
+    match &b.root {
+        None => defects.push(format!("{file}: empty YAML document (no workflow)")),
+        Some(Node::Scalar { text, .. }) if text.is_empty() => {
+            defects.push(format!("{file}: empty YAML document (no workflow)"))
+        }
+        _ => {}
+    }
     b.root
+        .filter(|r| !matches!(r, Node::Scalar { text, .. } if text.is_empty()))
 }
 
 impl Node {
@@ -321,6 +331,12 @@ fn labels_of(node: &Node, ctx: &str, strict: bool, d: &mut Vec<String>) -> Vec<S
 
 /// A scalar item of a runs-on list; anything else cannot be checked.
 fn scalar_item<'a>(item: &'a Node, ctx: &str, d: &mut Vec<String>) -> Option<&'a str> {
+    if item.props() {
+        d.push(format!(
+            "{ctx} runs-on carries an anchor, alias or tag on a label (refused)"
+        ));
+        return None;
+    }
     let text = item.text();
     if text.is_none() {
         d.push(format!(
@@ -363,6 +379,15 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
         d.push(no_tier2);
         return;
     };
+    if let Node::Map { entries, .. } = with {
+        if let Some(e) = entries.iter().find(|e| e.value.props()) {
+            d.push(format!(
+                "pull_request sovereign-ci with item carries an anchor, alias or tag (refused): {file} {key} {}",
+                e.key
+            ));
+            return;
+        }
+    }
     if ro.props() {
         d.push(format!("pull_request sovereign-ci runs_on carries an anchor, alias or tag (refused): {file} {key}"));
         return;
@@ -373,6 +398,13 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
         ));
         return;
     };
+    // An expression is evaluated by GitHub before sovereign-ci sees it, so its value is unknown.
+    if text.contains("${{") {
+        d.push(format!(
+            "pull_request sovereign-ci runs_on is an expression (cannot be checked): {file} {key}"
+        ));
+        return;
+    }
     let labels: Vec<String> = match serde_json::from_str::<Vec<String>>(text) {
         Ok(v) => v.iter().map(|s| lower(s)).collect(),
         Err(_) => {
@@ -390,6 +422,9 @@ fn check_sovereign(file: &str, key: &str, job: &Node, d: &mut Vec<String>) {
         d.push(no_tier2);
     }
 }
+
+/// The one sovereign-ci workflow, by exact path without `@ref`, lowercased.
+const SOVEREIGN_PATH: &str = "paiml/.github/.github/workflows/sovereign-ci.yml";
 
 /// Remote reusable workflows a pull_request job may call, by path without `@ref`, lowercased.
 /// Sovereign-ci has its own rule (runs_on tier2). Anything else remote fails closed; add a real
@@ -431,17 +466,31 @@ fn check_uses_job(
         ));
         return;
     };
+    if uses.props() {
+        d.push(format!(
+            "pull_request job {file} {key} uses carries an anchor, alias or tag (refused)"
+        ));
+        return;
+    }
+    if u.contains("${{") {
+        d.push(format!(
+            "pull_request job {file} {key} uses carries an expression (cannot be checked)"
+        ));
+        return;
+    }
     if lower(u).starts_with("./") {
         check_local_callee(file, key, u, all, visited, d);
-    } else if lower(u).contains("sovereign-ci.yml") {
+        return;
+    }
+    // Remote: compare the path without `@ref`, exactly. A substring of the whole string never
+    // decides a remote call.
+    let path = lower(u.split('@').next().unwrap_or_default());
+    if path == SOVEREIGN_PATH {
         check_sovereign(file, key, job, d);
-    } else {
-        let path = lower(u.split('@').next().unwrap_or_default());
-        if !REMOTE_REUSABLE_ALLOWLIST.contains(&path.as_str()) {
-            d.push(format!(
-                "pull_request job {file} {key} calls an unlisted remote reusable workflow: {path}"
-            ));
-        }
+    } else if !REMOTE_REUSABLE_ALLOWLIST.contains(&path.as_str()) {
+        d.push(format!(
+            "pull_request job {file} {key} calls an unlisted remote reusable workflow: {path}"
+        ));
     }
 }
 
@@ -517,12 +566,14 @@ fn check_workflow(file: &str, root: &Node, all: &[(String, Node)], d: &mut Vec<S
     let pr = triggers(root.get("on"))
         .iter()
         .any(|t| t == "pull_request" || t == "pull_request_target");
-    let Some(jobs) = root.get("jobs") else {
-        return;
-    };
-    let Node::Map { entries, .. } = jobs else {
-        d.push(format!("{file}: jobs is not a mapping"));
-        return;
+    // No `jobs:` means no jobs: the release-job presence check below still runs.
+    let entries: &[Entry] = match root.get("jobs") {
+        None => &[],
+        Some(Node::Map { entries, .. }) => entries,
+        Some(_) => {
+            d.push(format!("{file}: jobs is not a mapping"));
+            &[]
+        }
     };
     for e in entries {
         let job = &e.value;
@@ -565,9 +616,10 @@ pub fn check_files(files: &[(&str, &str)]) -> Vec<String> {
     for (file, root) in &parsed {
         check_workflow(file, root, &parsed, &mut d);
     }
+    // Release files are checked against what was parsed and checked, not what was supplied.
     for f in RELEASE_FILES {
-        if !files.iter().any(|(n, _)| n == f) {
-            d.push(format!("release workflow missing: {f}"));
+        if !parsed.iter().any(|(n, _)| n == f) {
+            d.push(format!("release workflow missing or unparsed: {f}"));
         }
     }
     d
@@ -1263,6 +1315,178 @@ fn directory_entry_error_is_a_defect_not_skipped() {
     assert!(
         d.iter().any(|x| x.contains("entry boom")),
         "want a defect naming the entry error, got {d:?}"
+    );
+}
+
+// --- lane 4 (agy, 38fd78d8): one test per example ---------------------------------------------
+
+const SOV_TIER2_WITH: &str = "    with:\n      runs_on: '[\"self-hosted\",\"tier2\"]'\n";
+
+#[test]
+fn lane4_other_org_sovereign_ci_path_with_tier2_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: other-org/repo/.github/workflows/sovereign-ci.yml@0123456789abcdef0123456789abcdef01234567\n{SOV_TIER2_WITH}"
+    );
+    assert_msg(
+        &put(good(), "pr.yml", &pr),
+        "unlisted remote reusable workflow: other-org/",
+    );
+}
+
+#[test]
+fn lane4_other_workflow_with_sovereign_ref_fails() {
+    let pr = format!(
+        "on:\n  pull_request:\njobs:\n  ci:\n    uses: other-org/tools/.github/workflows/other.yml@sovereign-ci.yml\n{SOV_TIER2_WITH}"
+    );
+    assert_msg(
+        &put(good(), "pr.yml", &pr),
+        "unlisted remote reusable workflow: other-org/",
+    );
+}
+
+#[test]
+fn lane4_sovereign_uses_with_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: "paiml/.github/.github/workflows/sovereign-ci.yml@${{ github.sha }}"
+    with:
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "uses carries an expression");
+}
+
+#[test]
+fn lane4_sovereign_uses_with_anchor_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: &u paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "uses carries an anchor");
+}
+
+#[test]
+fn lane4_sovereign_runs_on_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["self-hosted","tier2","${{ inputs.pool }}"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "runs_on is an expression");
+}
+
+#[test]
+fn lane4_sovereign_runs_on_ternary_expression_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      runs_on: '["tier2","${{ github.event_name == ''pull_request'' && ''clean-room'' || ''x64'' }}"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "runs_on is an expression");
+}
+
+#[test]
+fn lane4_sovereign_with_anchored_item_fails() {
+    let pr = r#"on:
+  pull_request:
+jobs:
+  ci:
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    with:
+      repo: &r fixture
+      runs_on: '["self-hosted","tier2"]'
+"#;
+    assert_msg(&put(good(), "pr.yml", pr), "with item carries an anchor");
+}
+
+#[test]
+fn lane4_empty_release_file_fails() {
+    assert_msg(
+        &put(good(), "release.yml", ""),
+        "release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_comment_only_release_file_fails() {
+    assert_msg(
+        &put(good(), "release.yml", "# release jobs were removed\n"),
+        "release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_empty_binary_release_file_fails() {
+    assert_msg(
+        &put(good(), "binary-release.yml", "# nothing\n"),
+        "binary-release.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_release_without_jobs_fails() {
+    assert_msg(
+        &put(good(), "release.yml", "on:\n  push:\n    tags: ['v*']\n"),
+        "release job missing: release.yml release",
+    );
+}
+
+#[test]
+fn lane4_binary_release_without_jobs_fails() {
+    assert_msg(
+        &put(good(), "binary-release.yml", "on:\n  workflow_call:\n"),
+        "release job missing: binary-release.yml build",
+    );
+}
+
+#[test]
+fn lane4_empty_non_release_workflow_fails() {
+    assert_msg(&put(good(), "pr.yml", ""), "pr.yml: empty YAML document");
+}
+
+#[test]
+fn lane4_comment_only_non_release_workflow_fails() {
+    assert_msg(
+        &put(good(), "ci.yml", "# placeholder\n"),
+        "ci.yml: empty YAML document",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_with_tag_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, !!str tier2]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_with_anchor_fails() {
+    let pr = "on:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, &t tier2]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
+    );
+}
+
+#[test]
+fn lane4_runs_on_item_alias_fails() {
+    let pr = "tier2: &t tier2\non:\n  pull_request:\njobs:\n  test:\n    runs-on: [self-hosted, *t]\n    steps:\n      - run: echo ok\n";
+    assert_msg(
+        &put(good(), "pr.yml", pr),
+        "runs-on carries an anchor, alias or tag on a label",
     );
 }
 
