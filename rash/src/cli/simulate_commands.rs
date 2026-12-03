@@ -146,15 +146,16 @@ pub(crate) fn simulate_trace(input: &Path, seed: u64, lines: &[&str], is_determi
     println!("# Script: {}", input.display());
     println!("# Seed: {}", seed);
     println!("# Timestamp: simulated");
+    println!("# Note: script not executed; lines were scanned for non-deterministic patterns");
     println!();
     for (i, line) in lines.iter().enumerate() {
         if !line.trim().is_empty() && !line.trim().starts_with('#') {
-            println!("[{:04}] EXEC: {}", i + 1, line.trim());
+            println!("[{:04}] SCAN: {}", i + 1, line.trim());
         }
     }
     println!();
     println!(
-        "# Result: {}",
+        "# Result: {} (scan only; script not executed)",
         if is_deterministic {
             "DETERMINISTIC"
         } else {
