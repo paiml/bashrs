@@ -161,8 +161,9 @@ fn test_playbook_command_run_human() {
     )
     .unwrap();
 
+    // bashrs#790: `--run` without `--dry-run` runs no step, so it is refused rather than reported as a run.
     let result = playbook_command(&input, true, PlaybookFormat::Human, true, false);
-    assert!(result.is_ok());
+    assert!(result.is_err());
 }
 
 #[test]
