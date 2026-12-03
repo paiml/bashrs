@@ -67,9 +67,13 @@ fn extract_path_addition(line: &str) -> Option<String> {
     let value = value.trim_matches('"').trim_matches('\'');
 
     // Extract every entry the line adds: everything before :$PATH or :${PATH}
-    let end = value.find(":$PATH").or_else(|| value.find(":${PATH}"));
-    end.or_else(|| value.find(':'))
-        .map(|colon_pos| value[..colon_pos].to_string())
+    // Without a $PATH reference, every colon-separated entry is an addition (#772).
+    // A bare value with no colon is not a PATH extension.
+    match value.find(":$PATH").or_else(|| value.find(":${PATH}")) {
+        Some(pos) => Some(value[..pos].to_string()),
+        None if value.contains(':') => Some(value.to_string()),
+        None => None,
+    }
 }
 
 /// Generate issues for duplicate PATH entries
@@ -262,6 +266,17 @@ export PATH="/usr/local/bin:$PATH"
         // A true duplicate (every entry already added) is still removed.
         let dup = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:$PATH\"";
         assert_eq!(deduplicate_path_entries(dup).lines().count(), 1);
+    }
+
+    #[test]
+    fn test_config_001_keeps_line_with_new_entry_without_path_ref() {
+        // A line with no $PATH reference that adds /opt/b must survive (paiml/bashrs#772).
+        let source = "export PATH=\"/opt/a:$PATH\"\nexport PATH=\"/opt/a:/opt/b\"";
+        let out = deduplicate_path_entries(source);
+        assert!(
+            out.contains("/opt/b"),
+            "line adding /opt/b without $PATH was removed, got:\n{out}"
+        );
     }
 
     #[test]
