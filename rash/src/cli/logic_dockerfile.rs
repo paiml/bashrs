@@ -27,9 +27,9 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
         return line.to_string();
     }
 
-    // Extract the source path (first argument after ADD)
+    // Extract the source path: the first argument after ADD that is not a --flag (#750)
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let source = match parts.get(1) {
+    let source = match parts.iter().skip(1).find(|p| !p.starts_with("--")) {
         Some(s) => *s,
         None => return line.to_string(), // Malformed ADD directive
     };
@@ -316,7 +316,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let mut run_group: Option<String> = None;
 
     // Build purified Dockerfile
-    for (i, line) in lines.iter().enumerate() {
+    for i in 0..lines.len() {
         // Add a non-root USER before CMD/ENTRYPOINT
         if insert_user && Some(i) == cmd_pos {
             purified.extend(non_root_user_lines(&lines));
