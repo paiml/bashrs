@@ -347,7 +347,11 @@ fn parse_size_limit(max_size: Option<&str>) -> Result<Option<u64>> {
         return Err(size_limit_error(raw));
     };
     match number.trim().parse::<f64>() {
-        Ok(n) if n.is_finite() && n >= 0.0 => Ok(Some((n * scale) as u64)),
+        // A byte count at or above 2^64 would saturate `as u64` to u64::MAX and silently
+        // disable the limit, the same silent drop as #810, so it is refused too.
+        Ok(n) if n.is_finite() && n >= 0.0 && n * scale < u64::MAX as f64 => {
+            Ok(Some((n * scale) as u64))
+        }
         _ => Err(size_limit_error(raw)),
     }
 }

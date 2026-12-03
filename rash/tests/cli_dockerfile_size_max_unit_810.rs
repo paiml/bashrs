@@ -56,3 +56,13 @@ fn test_issue_810_size_check_accepts_valid_max_size() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn test_issue_810_size_check_rejects_limit_that_saturates_u64() {
+    let output = size_check_run("1e30GB", &["--strict"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("--max-size"),
+        "a --max-size beyond u64 bytes must be refused, not saturated, stderr: {stderr}"
+    );
+}
