@@ -117,7 +117,7 @@ fn in_single_quotes_or_comment(line: &str, pos: usize) -> bool {
         match c {
             '\'' if !double => single = !single,
             '"' if !single => double = !double,
-            '#' if !single && !double && prev.map_or(true, char::is_whitespace) => return true,
+            '#' if !single && !double && prev.is_none_or(char::is_whitespace) => return true,
             _ => {}
         }
         prev = Some(c);
