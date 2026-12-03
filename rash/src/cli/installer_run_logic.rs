@@ -25,7 +25,11 @@ pub(crate) fn installer_run_command(
 
     // #756: accept a path to installer.toml as well as the project directory
     let path = if path.is_file() {
-        path.parent().unwrap_or(Path::new(".")).to_path_buf()
+        // A bare file name ("installer.toml") has parent Some(""), not a usable directory.
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => Path::new(".").to_path_buf(),
+        }
     } else {
         path.to_path_buf()
     };
