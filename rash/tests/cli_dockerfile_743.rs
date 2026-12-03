@@ -49,3 +49,38 @@ fn test_743_dry_run_lists_the_added_user_line() {
         "dry-run must not print the fixed text, stdout:\n{stdout}"
     );
 }
+
+// #743 follow-up (bashrs#944): the dry run compared lines by text membership, so a changed line whose
+// text existed elsewhere in the file was not printed. The diff is positional now.
+#[test]
+fn test_743_dry_run_prints_a_change_whose_text_exists_elsewhere() {
+    // purify turns the ADD into a COPY; the file already holds `COPY a /a`, so text membership hid the change.
+    let stdout = dry_run_stdout("FROM debian:12-slim\nCOPY a /a\nADD a /a\nCMD [\"sh\"]\n");
+    assert!(
+        stdout.lines().any(|l| l == "- ADD a /a"),
+        "dry-run must print the removed ADD line, stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l == "+ COPY a /a"),
+        "dry-run must print the added COPY line even though its text exists elsewhere, stdout:\n{stdout}"
+    );
+}
+
+#[test]
+fn test_743_dry_run_prints_an_inserted_line_equal_to_an_existing_one() {
+    // purify inserts `RUN groupadd -r appuser && useradd -r -g appuser appuser` before CMD; the file already
+    // holds that exact line, so the inserted copy must still print with +.
+    let stdout = dry_run_stdout(
+        "FROM debian:12-slim\nRUN groupadd -r appuser && useradd -r -g appuser appuser\nCOPY a /a\nCMD [\"sh\"]\n",
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l == "+ RUN groupadd -r appuser && useradd -r -g appuser appuser"),
+        "dry-run must print the inserted duplicate RUN with +, stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.lines().any(|l| l.trim_end() == "+"),
+        "an added blank line must not print a row, stdout:\n{stdout}"
+    );
+}

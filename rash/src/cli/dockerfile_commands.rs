@@ -239,6 +239,8 @@ fn dockerfile_purify_command_impl(
 }
 
 /// #743: `--dry-run` prints the lines that differ between source and purified, or "No changes".
+/// The diff is by position (longest common subsequence), so a changed line whose text exists
+/// elsewhere in the file is still printed (bashrs#944). An added blank line prints no row.
 fn print_dry_run_changes(source: &str, purified: &str) {
     let before: Vec<&str> = source.lines().collect();
     let after: Vec<&str> = purified.lines().collect();
@@ -246,11 +248,56 @@ fn print_dry_run_changes(source: &str, purified: &str) {
         println!("No changes");
         return;
     }
-    for line in before.iter().filter(|l| !after.contains(l)) {
-        println!("- {line}");
+    let lcs = lcs_lengths(&before, &after);
+    let (mut i, mut j) = (0, 0);
+    while i < before.len() || j < after.len() {
+        match next_step(&before, &after, &lcs, i, j) {
+            DiffStep::Same => {
+                i += 1;
+                j += 1;
+            }
+            DiffStep::Added => {
+                if !after[j].trim().is_empty() {
+                    println!("+ {}", after[j]);
+                }
+                j += 1;
+            }
+            DiffStep::Removed => {
+                println!("- {}", before[i]);
+                i += 1;
+            }
+        }
     }
-    for line in after.iter().filter(|l| !before.contains(l)) {
-        println!("+ {line}");
+}
+
+enum DiffStep {
+    Same,
+    Added,
+    Removed,
+}
+
+/// lcs[i][j] is the length of the longest common subsequence of before[i..] and after[j..].
+fn lcs_lengths(before: &[&str], after: &[&str]) -> Vec<Vec<usize>> {
+    let mut lcs = vec![vec![0usize; after.len() + 1]; before.len() + 1];
+    for i in (0..before.len()).rev() {
+        for j in (0..after.len()).rev() {
+            lcs[i][j] = if before[i] == after[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    lcs
+}
+
+fn next_step(before: &[&str], after: &[&str], lcs: &[Vec<usize>], i: usize, j: usize) -> DiffStep {
+    if i < before.len() && j < after.len() && before[i] == after[j] {
+        DiffStep::Same
+    } else if j < after.len() && (i == before.len() || lcs[i][j + 1] >= lcs[i + 1][j]) {
+        DiffStep::Added
+    } else {
+        DiffStep::Removed
     }
 }
 
