@@ -484,3 +484,47 @@ fn test_format_size_comparison_exceeds() {
     assert!(result.contains("✗"));
     assert!(result.contains("EXCEEDS"));
 }
+
+// #750: a flag before a URL or tarball source must not turn the ADD into a COPY.
+#[test]
+fn add_with_chown_url_stays() {
+    let line = "ADD --chown=1000:1000 https://example.com/f /f";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
+
+#[test]
+fn add_with_chown_tarball_stays() {
+    let line = "ADD --chown=1000:1000 app.tar.gz /app/";
+    assert_eq!(convert_add_to_copy_if_local(line), line);
+}
+
+// #747: alpine images ship busybox addgroup/adduser, not groupadd/useradd.
+#[test]
+fn alpine_user_creation() {
+    let out = purify_dockerfile_source("FROM alpine:3.19\nCMD [\"sh\"]\n", false);
+    assert!(
+        out.contains("RUN addgroup -S appuser && adduser -S -G appuser appuser"),
+        "alpine must use addgroup/adduser: {out}"
+    );
+    assert!(!out.contains("groupadd"), "alpine has no groupadd: {out}");
+}
+
+#[test]
+fn debian_user_creation_keeps_groupadd() {
+    let out = purify_dockerfile_source("FROM debian:12-slim\nCMD [\"sh\"]\n", false);
+    assert!(out.contains("groupadd -r appuser && useradd -r -g appuser appuser"));
+}
+
+// #748: a FROM that names an earlier build stage is a reference, not an image to pin.
+#[test]
+fn stage_alias_not_pinned() {
+    let out = purify_dockerfile_source("FROM debian:12-slim AS python\nFROM python\n", false);
+    assert!(
+        out.lines().any(|l| l.trim() == "FROM python"),
+        "stage reference must stay literal: {out}"
+    );
+    assert!(
+        !out.contains("python:3.11-slim"),
+        "stage reference was pinned: {out}"
+    );
+}

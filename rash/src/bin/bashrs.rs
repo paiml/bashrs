@@ -1,6 +1,7 @@
+use bashrs::cli::args::command_with_paiml_help;
 use bashrs::cli::{execute_command, Cli};
 use bashrs::models::Diagnostic;
-use clap::Parser;
+use clap::FromArgMatches;
 use std::error::Error;
 use std::process;
 
@@ -21,7 +22,8 @@ fn main() {
     }
     sovereign_update::startup(&PRODUCT, &args);
 
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&command_with_paiml_help().get_matches())
+        .unwrap_or_else(|e| e.exit());
     let result = execute_command(cli);
     if let Err(error) = result {
         // CommandFailed errors already have fully formatted output (e.g. parse diagnostics)

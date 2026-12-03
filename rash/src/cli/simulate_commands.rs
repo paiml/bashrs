@@ -53,14 +53,56 @@ pub(crate) fn simulate_command(
 pub(crate) fn simulate_count_nondet(lines: &[&str]) -> usize {
     let patterns = ["$RANDOM", "$$", "$(date", "`date", "$PPID", "mktemp"];
     let mut count = 0;
+    // Quote state carries across lines: a quoted string may span several lines (#793).
+    let mut quotes = QuoteState::default();
     for line in lines {
+        let code = strip_shell_comment(line, &mut quotes);
         for pattern in &patterns {
-            if line.contains(pattern) {
+            if code.contains(pattern) {
                 count += 1;
             }
         }
     }
     count
+}
+
+/// Returns the part of a line that is shell code: a `#` starts a comment only at the
+/// beginning of a word (line start or after whitespace) and outside single or double quotes.
+/// Issue #793: patterns named only in a comment must not count as non-determinism.
+/// `quotes` is the quote state at the start of the line and is updated to the state at its end.
+fn strip_shell_comment<'a>(line: &'a str, quotes: &mut QuoteState) -> &'a str {
+    let mut prev_space = true;
+    let mut chars = line.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if quotes.in_single {
+            if ch == '\'' {
+                quotes.in_single = false;
+            }
+            prev_space = false;
+            continue;
+        }
+        match ch {
+            // A backslash escapes the next character outside single quotes (`\"` is literal).
+            '\\' => {
+                chars.next();
+                prev_space = false;
+                continue;
+            }
+            '\'' if !quotes.in_double => quotes.in_single = true,
+            '"' => quotes.in_double = !quotes.in_double,
+            '#' if !quotes.in_double && prev_space => return &line[..idx],
+            _ => {}
+        }
+        prev_space = ch.is_whitespace();
+    }
+    line
+}
+
+/// Quote state carried from one script line to the next.
+#[derive(Default)]
+struct QuoteState {
+    in_single: bool,
+    in_double: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,11 +131,11 @@ pub(crate) fn simulate_human(
         println!("║  External commands: MOCKED                                  ║");
     }
     if verify {
-        println!("║  Verification: ENABLED (comparing two runs)                 ║");
+        println!("║  Verification: static scan only (script not executed)       ║");
     }
     println!("╠══════════════════════════════════════════════════════════════╣");
     if is_deterministic {
-        println!("║  ✓ DETERMINISTIC: Script produces identical output          ║");
+        println!("║  ✓ DETERMINISTIC: no patterns found (script not executed)   ║");
     } else {
         println!(
             "║  ✗ NON-DETERMINISTIC: {} pattern(s) found              ║",
@@ -102,29 +144,19 @@ pub(crate) fn simulate_human(
     }
     println!("╚══════════════════════════════════════════════════════════════╝");
     if trace {
-        simulate_print_trace(seed, verify, is_deterministic);
+        simulate_print_trace(seed, verify);
     }
 }
 
-pub(crate) fn simulate_print_trace(seed: u64, verify: bool, is_deterministic: bool) {
-    println!("\nExecution Trace (seed={}):", seed);
-    println!("  1. Initialize environment");
-    println!("  2. Set RANDOM seed to {}", seed);
-    println!("  3. Execute script");
-    println!(
-        "  4. Capture output hash: 0x{:08x}",
-        seed.wrapping_mul(0x5DEECE66D)
-    );
+/// Issue #792: `simulate` never runs the script. The trace lists only what the static scan
+/// did, so it makes no claim about an execution, an output hash or a comparison.
+pub(crate) fn simulate_print_trace(seed: u64, verify: bool) {
+    println!("\nStatic Scan Trace (seed={}):", seed);
+    println!("  1. Initialize scanner");
+    println!("  2. Seed recorded as {}", seed);
+    println!("  3. Scan script lines for non-deterministic patterns (script not executed)");
     if verify {
-        println!("  5. Re-execute with same seed");
-        println!(
-            "  6. Compare output hashes: {}",
-            if is_deterministic {
-                "MATCH"
-            } else {
-                "MISMATCH"
-            }
-        );
+        println!("  4. --verify: no second run is performed by simulate");
     }
 }
 
@@ -156,15 +188,16 @@ pub(crate) fn simulate_trace(input: &Path, seed: u64, lines: &[&str], is_determi
     println!("# Script: {}", input.display());
     println!("# Seed: {}", seed);
     println!("# Timestamp: simulated");
+    println!("# Note: script not executed; lines were scanned for non-deterministic patterns");
     println!();
     for (i, line) in lines.iter().enumerate() {
         if !line.trim().is_empty() && !line.trim().starts_with('#') {
-            println!("[{:04}] EXEC: {}", i + 1, line.trim());
+            println!("[{:04}] SCAN: {}", i + 1, line.trim());
         }
     }
     println!();
     println!(
-        "# Result: {}",
+        "# Result: {} (scan only; script not executed)",
         if is_deterministic {
             "DETERMINISTIC"
         } else {

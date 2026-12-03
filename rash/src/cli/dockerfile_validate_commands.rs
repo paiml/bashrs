@@ -45,7 +45,13 @@ pub(crate) fn dockerfile_full_validate_command(
             strict,
         ),
         ReportFormat::Json => {
-            dockerfile_full_validate_json(input, &source, lint_profile, platform_profile);
+            dockerfile_full_validate_json(
+                input,
+                &source,
+                lint_profile,
+                platform_profile,
+                size_check,
+            );
             Ok(())
         }
         ReportFormat::Markdown => {
@@ -201,12 +207,22 @@ fn dockerfile_full_validate_json(
     source: &str,
     lint_profile: crate::linter::rules::LintProfile,
     platform_profile: crate::linter::docker_profiler::PlatformProfile,
+    size_check: bool,
 ) {
     use crate::linter::docker_profiler::estimate_size;
     use crate::linter::rules::lint_dockerfile_with_profile;
 
     let lint_result = lint_dockerfile_with_profile(source, lint_profile);
     let estimate = estimate_size(source);
+    let lint_errors = lint_result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::linter::Severity::Error)
+        .count();
+    let within_limit = estimate.total_estimated < platform_profile.max_size_bytes();
+    // #799: same verdict as the human and markdown reports. A size failure counts only
+    // when the size check was asked for.
+    let passed = lint_errors == 0 && (!size_check || within_limit);
 
     let json = serde_json::json!({
         "file": input.display().to_string(),
@@ -229,10 +245,10 @@ fn dockerfile_full_validate_json(
             "estimated_bytes": estimate.total_estimated,
             "estimated_gb": estimate.total_estimated as f64 / 1_000_000_000.0,
             "limit_bytes": platform_profile.max_size_bytes(),
-            "within_limit": estimate.total_estimated < platform_profile.max_size_bytes(),
+            "within_limit": within_limit,
             "bloat_patterns": estimate.bloat_patterns.len()
         },
-        "passed": true
+        "passed": passed
     });
     println!(
         "{}",

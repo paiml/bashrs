@@ -369,7 +369,8 @@ fn test_cov_comply_check_strict_empty_dir_is_no_verdict() {
     );
 }
 
-/// Without `--strict`, an empty directory keeps its existing behaviour.
+/// Without `--strict`, an empty directory is still "no verdict" (UG-11f, #846):
+/// the handler errors (exit 2), exactly as it does with `--strict`.
 #[test]
 fn test_cov_comply_check_empty_dir_non_strict_unchanged() {
     let dir = TempDir::new().unwrap();
@@ -382,7 +383,11 @@ fn test_cov_comply_check_empty_dir_non_strict_unchanged() {
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
         });
-    assert!(result.is_ok());
+    let err = result.expect_err("non-strict check over zero artifacts must be no verdict");
+    assert!(
+        err.to_string().contains("no verdict: 0 artifacts found"),
+        "unexpected error: {err}"
+    );
 }
 
 

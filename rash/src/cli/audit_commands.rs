@@ -378,6 +378,29 @@ pub(crate) fn print_sarif_audit_results(results: &AuditResults, input: &Path) {
         }));
     }
 
+    // Issue #783: a failing audit with no parse, lint or test result (for example only
+    // --min-grade failed) must still report its failure reason, not an empty results list.
+    if !results.overall_pass && sarif_results.is_empty() {
+        let reason = results
+            .failure_reason
+            .clone()
+            .unwrap_or_else(|| "audit failed".to_string());
+        sarif_results.push(json!({
+            "ruleId": "AUDIT-001",
+            "level": "error",
+            "message": {
+                "text": reason
+            },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {
+                        "uri": input.display().to_string()
+                    }
+                }
+            }]
+        }));
+    }
+
     let sarif = json!({
         "version": "2.1.0",
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
@@ -398,6 +421,34 @@ pub(crate) fn print_sarif_audit_results(results: &AuditResults, input: &Path) {
         Err(e) => {
             eprintln!("Error serializing JSON: {}", e);
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod min_grade_rank_tests {
+    use super::*;
+    use crate::bash_quality::linter::suppressions::FileType;
+    use crate::bash_quality::scoring_config::grade_thresholds;
+
+    // #781: `--min-grade` did not rank A-, B- or C-, so audit passed a script graded
+    // below the minimum. Every grade that grade_thresholds can return must be ranked.
+    #[test]
+    fn test_audit_min_grade_ranks_minus_grades() {
+        let rank = |g: &str| AUDIT_GRADES.iter().position(|&x| x == g);
+        assert!(rank("A-").is_some(), "A- must be ranked");
+        assert!(rank("B-").is_some(), "B- must be ranked");
+        assert!(rank("C-").is_some(), "C- must be ranked");
+        assert!(rank("C-") < rank("C"), "C- must rank below C");
+        assert!(rank("B-") < rank("B"), "B- must rank below B");
+        assert!(rank("A-") < rank("A"), "A- must rank below A");
+        for file_type in [FileType::Script, FileType::Config, FileType::Library] {
+            for (_, grade) in grade_thresholds(file_type) {
+                assert!(
+                    rank(grade).is_some(),
+                    "grade {grade} from grade_thresholds is not ranked by AUDIT_GRADES"
+                );
+            }
         }
     }
 }
