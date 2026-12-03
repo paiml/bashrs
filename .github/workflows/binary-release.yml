@@ -53,7 +53,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: [self-hosted, clean-room, "${{ matrix.arch }}"]
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -61,12 +61,16 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             arch: X64
+            runs_on: '["self-hosted","clean-room","X64","release"]'
           - target: x86_64-unknown-linux-gnu
             arch: X64
+            runs_on: '["self-hosted","clean-room","X64","release"]'
           - target: aarch64-unknown-linux-musl
             arch: ARM64
+            runs_on: '["self-hosted","clean-room","ARM64"]'
           - target: aarch64-unknown-linux-gnu
             arch: ARM64
+            runs_on: '["self-hosted","clean-room","ARM64"]'
     steps:
       - name: Resolve release tag
         id: tag
