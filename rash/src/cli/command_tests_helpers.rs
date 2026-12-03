@@ -493,3 +493,11 @@ fn test_parse_public_key_invalid_hex() {
         parse_public_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
     assert!(result.is_err());
 }
+
+#[test]
+fn test_parse_public_key_rejects_plus_sign() {
+    // #761: from_str_radix accepts a leading '+', so "+f" decoded as 0x0f. Only hex digits may pass.
+    let key = "+f".repeat(32);
+    assert_eq!(key.len(), 64);
+    assert!(parse_public_key(&key).is_err());
+}
