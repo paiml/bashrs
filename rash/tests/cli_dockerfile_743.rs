@@ -84,3 +84,72 @@ fn test_743_dry_run_prints_an_inserted_line_equal_to_an_existing_one() {
         "an added blank line must not print a row, stdout:\n{stdout}"
     );
 }
+
+// Review on bashrs#944: a dry run must never change the Dockerfile it reads.
+#[test]
+fn test_743_dry_run_leaves_the_source_bytes_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("Dockerfile");
+    let source = "FROM debian:12-slim\nCOPY a /a\nADD a /a\nCMD [\"sh\"]\n";
+    std::fs::write(&file, source).unwrap();
+    let out = assert_cmd::cargo_bin_cmd!("bashrs")
+        .args(["dockerfile", "purify"])
+        .arg(&file)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "dry-run must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        source.as_bytes(),
+        "dry-run must not change the Dockerfile"
+    );
+}
+
+// Review on bashrs#944: `--output <path> --dry-run` must not create the output file.
+#[test]
+fn test_743_dry_run_with_output_writes_no_output_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("Dockerfile");
+    let target = dir.path().join("purified.Dockerfile");
+    std::fs::write(
+        &file,
+        "FROM debian:12-slim\nCOPY a /a\nADD a /a\nCMD [\"sh\"]\n",
+    )
+    .unwrap();
+    let out = assert_cmd::cargo_bin_cmd!("bashrs")
+        .args(["dockerfile", "purify"])
+        .arg(&file)
+        .arg("--output")
+        .arg(&target)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "dry-run with --output must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !target.exists(),
+        "dry-run with --output must not write {}",
+        target.display()
+    );
+}
+
+// Review on bashrs#944 asked for a raw string compare. Not taken: purify joins lines with a newline
+// and never ends with one, so a raw compare would report a change for every clean file that ends in a
+// newline and print nothing. This pins the line compare: a clean file ending in a newline says "No changes".
+#[test]
+fn test_743_dry_run_clean_file_ending_in_newline_says_no_changes() {
+    let stdout = dry_run_stdout("FROM scratch\nUSER appuser\nCOPY a /a\n");
+    assert_eq!(
+        stdout.trim(),
+        "No changes",
+        "a clean file ending in a newline must report no changes, stdout:\n{stdout}"
+    );
+}
