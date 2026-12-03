@@ -25,6 +25,7 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
     with:
+      # Pull-request jobs run on the tier2 pool, off the clean-room default of sovereign-ci.
       runs_on: '["self-hosted","tier2"]'
       repo: ${{ github.event.repository.name }}
       # Phase 3 pilot (medium workload) — build-performance.md §7 Phase 3.
@@ -138,6 +139,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: gate-truth fixture test
         run: make gate-truth-test
+
+  # Runner-label rule: pull-request jobs never run on clean-room; release jobs keep it (scripts/ci/runner-labels-test.sh).
+  runner-labels:
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: runner-label fixtures and real tree
+        run: make runner-labels-test
 
   # P0 guard: a workflow that reintroduces the pull_request_target trigger fails here.
   # It lives in CI, not PR Gate, so it runs on every push to an open PR (synchronize)
