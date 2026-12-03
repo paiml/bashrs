@@ -484,3 +484,17 @@ fn test_format_size_comparison_exceeds() {
     assert!(result.contains("✗"));
     assert!(result.contains("EXCEEDS"));
 }
+
+// #748: a FROM that names an earlier build stage is a reference, not an image to pin.
+#[test]
+fn stage_alias_not_pinned() {
+    let out = purify_dockerfile_source("FROM debian:12-slim AS python\nFROM python\n", false);
+    assert!(
+        out.lines().any(|l| l.trim() == "FROM python"),
+        "stage reference must stay literal: {out}"
+    );
+    assert!(
+        !out.contains("python:3.11-slim"),
+        "stage reference was pinned: {out}"
+    );
+}
