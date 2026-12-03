@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# ORDER 146 checker: no job of a pull_request workflow runs on clean-room (by any
+# label set that can match it), every reusable sovereign-ci call in one passes
+# runs_on off clean-room, and the named release jobs keep clean-room.
+# Reads *.yml and *.yaml. Comment lines are ignored. Exit 0 PASS, 1 FAIL (one line per defect).
+set -u
+dir="${1:-.github/workflows}"
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+SOV="paiml/.github/.github/workflows/sovereign-ci.yml"
+shopt -s nullglob
+
+# Per workflow, one record per fact:
+#   PR file                       a trigger is pull_request (scalar, flow, list or block form)
+#   LB file job key labels        a runs-on / runs_on value, labels normalised to one space-separated list
+#                                 (flow and block sequences both read; key is runs-on or runs_on)
+#   RU file job                   the job calls sovereign-ci.yml (default runs_on = clean-room)
+for f in "$dir"/*.yml "$dir"/*.yaml; do
+  awk -v file="$(basename "$f")" -v sov="$SOV" '
+    function norm(s) {
+      gsub(/[][",\047]/, " ", s); gsub(/[ \t]+/, " ", s)
+      sub(/^ /, "", s); sub(/ $/, "", s); return s
+    }
+    function emit(k, labels) { print "LB", file, job, k, norm(labels) }
+    BEGIN { on = 0; rb = 0; injobs = 0; pr = 0 }
+    {
+      line = $0
+      sub(/^[ \t]*#.*$/, "", line)     # full-line comment
+      sub(/[ \t]+#.*$/, "", line)      # trailing comment
+      if (line ~ /^[ \t]*$/) next
+      ind = match(line, /[^ ]/) - 1
+      if (rb) {
+        if (line ~ /^[ \t]*-[ \t]/ && ind > rind) {
+          sub(/^[ \t]*-[ \t]*/, "", line); blabels = blabels " " line; next
+        }
+        emit(rkey, blabels); rb = 0
+      }
+      if (line ~ /^on:/) {
+        on = 1; rest = line; sub(/^on:/, "", rest)
+        if (rest ~ /(^|[^a-z_])pull_request([^a-z_]|$)/) pr = 1
+        next
+      }
+      if (line ~ /^[^ \t]/) on = 0
+      if (on && line ~ /^[ \t]+-?[ \t]*pull_request[ \t]*(:|$)/) pr = 1
+      if (line ~ /^jobs:/) { injobs = 1; next }
+      if (injobs && line ~ /^  [A-Za-z0-9_-]+:[ \t]*$/) {
+        job = line; sub(/^  /, "", job); sub(/:[ \t]*$/, "", job)
+      }
+      if (injobs && line ~ /^[ \t]+runs[-_]on:/) {
+        k = (line ~ /runs_on:/) ? "runs_on" : "runs-on"
+        v = line; sub(/^[ \t]+runs[-_]on:/, "", v)
+        if (v ~ /^[ \t]*$/) { rb = 1; rind = ind; rkey = k; blabels = "" }
+        else emit(k, v)
+      }
+      if (injobs && index(line, sov) && line ~ /uses:/) print "RU", file, job
+    }
+    END {
+      if (rb) emit(rkey, blabels)
+      if (pr) print "PR", file
+    }
+  ' "$f" >> "$tmp"
+done
+
+fails=0
+fail() { echo "FAIL $1"; fails=$((fails + 1)); }
+cr="$(mktemp)"; ro="$(mktemp)"
+trap 'rm -f "$tmp" "$cr" "$ro"' EXIT
+
+while read -r kind file job key labels; do
+  [ "$kind" = LB ] || continue
+  padded=" $labels "
+  if [[ "$padded" == *" clean-room "* ]]; then
+    echo "CR $file $job" >> "$cr"
+    if grep -qxF "PR $file" "$tmp"; then
+      fail "pull_request job on clean-room: $file $job"
+    fi
+  fi
+  if [ "$key" = runs_on ] && [[ "$padded" == *" tier2 "* ]]; then
+    echo "RO $file $job" >> "$ro"
+  fi
+  # A PR job whose runs-on names only generic self-hosted labels can be matched by clean-room
+  # runners (GitHub matches the runner label subset), so it has no pool label that excludes it.
+  if [ "$key" = runs-on ] && grep -qxF "PR $file" "$tmp" && [ -n "$labels" ]; then
+    generic=1
+    for t in $labels; do
+      case "${t,,}" in self-hosted|x64|arm64|linux) ;; *) generic=0 ;; esac
+    done
+    if [ "$generic" = 1 ]; then
+      fail "pull_request job runs on generic self-hosted labels only (clean-room matches): $file $job"
+    fi
+  fi
+done < "$tmp"
+
+while read -r kind file job; do
+  [ "$kind" = RU ] || continue
+  if grep -qxF "PR $file" "$tmp" && ! grep -qxF "RO $file $job" "$ro"; then
+    fail "pull_request sovereign-ci call without runs_on tier2: $file $job"
+  fi
+done < "$tmp"
+
+# Release jobs that must keep clean-room (ORDER 146, file:job).
+for pair in release.yml:release binary-release.yml:build binary-release.yml:summary; do
+  file="${pair%%:*}"; job="${pair#*:}"
+  if ! grep -qxF "CR $file $job" "$cr"; then
+    fail "release job lost clean-room: $file $job"
+  fi
+done
+
+if [ "$fails" -ne 0 ]; then exit 1; fi
+echo "runner-labels: PASS"
