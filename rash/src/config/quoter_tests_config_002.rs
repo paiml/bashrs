@@ -264,3 +264,42 @@ fn test_config_002_test_bracket_is_not_assignment() {
     // ASSERT: quoted as a command, the test stays valid shell
     assert_eq!(result, r#"[ "${a}" = b ] && echo yes"#);
 }
+
+#[test]
+fn test_config_002_reports_variable_after_arithmetic() {
+    // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
+    let line = "echo $((1+1)) $USER";
+
+    // ACT
+    let variables = analyze_unquoted_variables(line);
+
+    // ASSERT: #770 skipped every variable on a line containing "((", so $USER was lost
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].variable, "$USER");
+}
+
+#[test]
+fn test_config_002_skips_quoted_heredoc_body() {
+    // ARRANGE: a quoted delimiter means the body is literal text, not shell expansion (#766)
+    let source = "cat <<'XX'\n$literal here\nXX";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, source, "quoted heredoc body must stay literal");
+    assert!(analyze_unquoted_variables(source).is_empty());
+}
+
+#[test]
+fn test_config_002_unquoted_heredoc_body_is_still_checked() {
+    // ARRANGE: an unquoted delimiter expands variables, so the body line is still reported (#766)
+    let source = "cat <<XX\n$literal here\nXX";
+
+    // ACT
+    let variables = analyze_unquoted_variables(source);
+
+    // ASSERT
+    assert_eq!(variables.len(), 1);
+    assert_eq!(variables[0].line, 2);
+}

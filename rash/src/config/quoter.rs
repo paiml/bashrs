@@ -22,21 +22,54 @@ fn create_unquoted_var_pattern() -> Regex {
     Regex::new(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?").unwrap()
 }
 
+/// Delimiter of a heredoc opened with a quoted word (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
+/// Its body is literal text, so no expansion there needs quoting (#766).
+fn quoted_heredoc_delimiter(line: &str) -> Option<String> {
+    let rest = line.split_once("<<")?.1.trim_start_matches('-');
+    let word = if let Some(r) = rest.strip_prefix('\\') {
+        r
+    } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
+        &r[..r.find(['\'', '"'])?]
+    } else {
+        return None;
+    };
+    let word: String = word
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Tracks quoted heredoc bodies: true when `line` is body text to skip.
+/// The opener line is not a body line, so it is still analysed.
+fn in_quoted_heredoc(line: &str, end: &mut Option<String>) -> bool {
+    if let Some(delim) = end.as_deref() {
+        if line.trim_start_matches('\t') == delim {
+            *end = None;
+        }
+        return true;
+    }
+    if !line.trim().starts_with('#') {
+        *end = quoted_heredoc_delimiter(line);
+    }
+    false
+}
+
 /// Analyze source for unquoted variable expansions
 pub fn analyze_unquoted_variables(source: &str) -> Vec<UnquotedVariable> {
     let mut variables = Vec::new();
     let var_pattern = create_unquoted_var_pattern();
+    let mut heredoc_end: Option<String> = None;
 
     for (line_num, line) in source.lines().enumerate() {
         let line_num = line_num + 1;
 
-        // Skip comments
-        if line.trim().starts_with('#') {
+        if in_quoted_heredoc(line, &mut heredoc_end) {
             continue;
         }
 
-        // Check if line has variable expansions
-        if !line.contains('$') {
+        // Skip comments and lines without variable expansions
+        if line.trim().starts_with('#') || !line.contains('$') {
             continue;
         }
 
@@ -93,11 +126,36 @@ fn is_already_quoted(line: &str, pos: usize) -> bool {
 }
 
 /// Check if variable is in a special context where quoting is not needed
+/// True when byte `pos` lies inside a `$(( ... ))` or `(( ... ))` span on `line` (#770).
+/// An unterminated span runs to the end of the line.
+fn in_arithmetic_span(line: &str, pos: usize) -> bool {
+    let mut search = 0;
+    while let Some(rel) = line[search..].find("((") {
+        let open = search + rel;
+        let start = if open > 0 && line.as_bytes()[open - 1] == b'$' {
+            open - 1
+        } else {
+            open
+        };
+        match line[open + 2..].find("))") {
+            Some(rel_close) => {
+                let end = open + 2 + rel_close + 2;
+                if pos >= start && pos < end {
+                    return true;
+                }
+                search = end;
+            }
+            None => return pos >= start,
+        }
+    }
+    false
+}
+
 fn is_special_context(line: &str, pos: usize) -> bool {
     let line_trimmed = line.trim();
 
-    // In arithmetic context: $(( )) or (( ))
-    if line_trimmed.contains("$((") || line_trimmed.contains("((") {
+    // In arithmetic context: inside a $(( )) or (( )) span only (#770), not anywhere on the line
+    if in_arithmetic_span(line, pos) {
         return true;
     }
 

@@ -315,16 +315,24 @@ pub fn run_tests(source: &str, tests: &[BashTest]) -> Result<TestReport, String>
     Ok(report)
 }
 
+/// Unique temp path for one test run. Pid plus a process-wide counter, because
+/// nanosecond timestamps can repeat on coarse clocks and two same-named tests
+/// would then overwrite each other's script (#786).
+fn test_script_path(test_name: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "bashrs_test_{}_{}_{}.sh",
+        test_name,
+        std::process::id(),
+        seq
+    ))
+}
+
 /// Execute a single test function
 fn execute_test(source: &str, test_name: &str) -> Result<TestResult, String> {
-    // Create temporary script file with unique name
-    let temp_dir = std::env::temp_dir();
-    #[allow(clippy::expect_used)] // Safe: system time is always after UNIX_EPOCH
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time is after UNIX_EPOCH")
-        .as_nanos();
-    let script_path = temp_dir.join(format!("bashrs_test_{}_{}.sh", test_name, timestamp));
+    let script_path = test_script_path(test_name);
 
     // Write script with test execution
     let test_script = format!(
