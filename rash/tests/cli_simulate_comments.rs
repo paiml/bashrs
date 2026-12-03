@@ -51,3 +51,17 @@ fn test_793_simulate_hash_inside_quotes_is_not_a_comment() {
     let json = simulate_json("#!/bin/sh\necho \"# $RANDOM\"\n");
     assert_eq!(json["nondeterministic_patterns"], 1, "got: {json}");
 }
+
+#[test]
+fn test_793_simulate_escaped_quote_does_not_close_string() {
+    // `\"` inside double quotes is a literal quote, so `# $RANDOM` is still inside the string
+    let json = simulate_json("#!/bin/sh\necho \"a\\\" # $RANDOM\"\n");
+    assert_eq!(json["nondeterministic_patterns"], 1, "got: {json}");
+}
+
+#[test]
+fn test_793_simulate_hash_line_inside_multiline_string_is_not_a_comment() {
+    // a line starting with `#` inside a quoted string that spans lines is string text
+    let json = simulate_json("#!/bin/sh\necho \"start\n# $RANDOM\nend\"\n");
+    assert_eq!(json["nondeterministic_patterns"], 1, "got: {json}");
+}
