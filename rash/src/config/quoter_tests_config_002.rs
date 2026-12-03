@@ -554,3 +554,34 @@ fn test_974_unclosed_param_inside_substitution_recovers_at_paren() {
     let line = "A=$V$(echo $${); echo RAN";
     assert_eq!(quote_variables(line), line);
 }
+
+// #962 regression coverage: separators inside $(...), $((...)) and backticks are not top-level.
+#[test]
+fn test_962_separator_inside_command_substitution_is_quoted() {
+    let source = "OUT=$(cd $DIR; ls)";
+    assert_eq!(quote_variables(source), r#"OUT="$(cd ${DIR}; ls)""#);
+}
+
+#[test]
+fn test_962_separator_inside_backticks_is_quoted() {
+    let source = "OUT=`cd $DIR; ls`";
+    assert_eq!(quote_variables(source), r#"OUT="`cd ${DIR}; ls`""#);
+}
+
+#[test]
+fn test_962_ampersand_inside_arithmetic_is_not_a_separator() {
+    let source = "A=$B$((x & 1))";
+    assert_eq!(quote_variables(source), r#"A="${B}$((x & 1))""#);
+}
+
+#[test]
+fn test_962_top_level_semicolon_after_arithmetic_still_separates() {
+    let source = "A=$((x & 1)); B=$C";
+    assert_eq!(quote_variables(source), source);
+}
+
+#[test]
+fn test_962_top_level_pipe_still_separates() {
+    let source = "A=$B | cat";
+    assert_eq!(quote_variables(source), source);
+}
