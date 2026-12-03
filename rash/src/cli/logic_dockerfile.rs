@@ -34,25 +34,40 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
         None => return line.to_string(), // Malformed ADD directive
     };
 
-    // Check if source is a URL
-    if source.starts_with("http://") || source.starts_with("https://") {
-        return line.to_string(); // Keep ADD for URLs
-    }
-
-    // Check if source is a tarball (which ADD auto-extracts)
-    let is_tarball = source.ends_with(".tar")
-        || source.ends_with(".tar.gz")
-        || source.ends_with(".tgz")
-        || source.ends_with(".tar.bz2")
-        || source.ends_with(".tar.xz")
-        || source.ends_with(".tar.Z");
-
-    if is_tarball {
-        return line.to_string(); // Keep ADD for tarballs
+    // Keep ADD for URLs and for tarballs (which ADD auto-extracts)
+    if is_remote_or_tarball_source(source) {
+        return line.to_string();
     }
 
     // It's a local file - convert ADD to COPY
     line.replacen("ADD ", "COPY ", 1)
+}
+
+/// Tarball suffixes that `ADD` auto-extracts (kept as `ADD`, DOCKER006).
+const ADD_AUTO_EXTRACT_SUFFIXES: [&str; 6] =
+    [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.Z"];
+
+/// True when an `ADD` source is a URL or an auto-extracted tarball (DOCKER006).
+fn is_remote_or_tarball_source(source: &str) -> bool {
+    source.starts_with("http://")
+        || source.starts_with("https://")
+        || ADD_AUTO_EXTRACT_SUFFIXES
+            .iter()
+            .any(|suffix| source.ends_with(suffix))
+}
+
+/// True when `lines[i]` is a RUN line or a line continued from one (#746).
+fn in_run_instruction(lines: &[&str], i: usize) -> bool {
+    let mut j = i;
+    loop {
+        if lines[j].trim().starts_with("RUN ") {
+            return true;
+        }
+        if j == 0 || !lines[j - 1].trim_end().ends_with('\\') {
+            return false;
+        }
+        j -= 1;
+    }
 }
 
 /// Add --no-install-recommends flag to apt-get install commands (DOCKER005)
@@ -108,22 +123,34 @@ pub fn add_package_manager_cleanup(line: &str) -> String {
         return line.to_string();
     }
 
+    add_cleanup_to_run_group(line, line)
+}
+
+/// Cleanup command for the package manager a RUN instruction uses, or `None` when
+/// there is none to add or cleanup is already present.
+fn package_manager_cleanup_suffix(group_text: &str) -> Option<&'static str> {
     // Check if cleanup already present
-    if line.contains("/var/lib/apt/lists") || line.contains("/var/cache/apk") {
-        return line.to_string();
+    if group_text.contains("/var/lib/apt/lists") || group_text.contains("/var/cache/apk") {
+        return None;
     }
-
     // Detect apt/apt-get commands
-    if line.contains("apt-get install") || line.contains("apt install") {
-        return format!("{} && rm -rf /var/lib/apt/lists/*", line.trim_end());
+    if group_text.contains("apt-get install") || group_text.contains("apt install") {
+        return Some("rm -rf /var/lib/apt/lists/*");
     }
-
     // Detect apk commands
-    if line.contains("apk add") {
-        return format!("{} && rm -rf /var/cache/apk/*", line.trim_end());
+    if group_text.contains("apk add") {
+        return Some("rm -rf /var/cache/apk/*");
     }
+    None
+}
 
-    line.to_string()
+/// Append the package-manager cleanup to the last physical line of a RUN
+/// instruction. `group_text` is the raw text of every line of that instruction (#745).
+fn add_cleanup_to_run_group(last_line: &str, group_text: &str) -> String {
+    match package_manager_cleanup_suffix(group_text) {
+        Some(suffix) => format!("{} && {suffix}", last_line.trim_end()),
+        None => last_line.to_string(),
+    }
 }
 
 /// Pin unpinned base images to stable versions (DOCKER002)
@@ -137,63 +164,86 @@ pub fn pin_base_image_version(line: &str) -> String {
 
     // Parse FROM line
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    // Leading `--flag` words (e.g. `--platform=...`) are not the image: skip them and keep them.
-    let image_idx = match parts.iter().skip(1).position(|p| !p.starts_with("--")) {
-        Some(i) => i + 1,
-        None => return line.to_string(), // Malformed FROM line
+    let Some(image_idx) = from_image_index(&parts) else {
+        return line.to_string(); // Malformed FROM line
     };
     let image_part = parts[image_idx];
 
-    // Parse registry prefix
-    let (registry_prefix, image_with_tag) = if let Some(slash_pos) = image_part.find('/') {
-        let prefix_part = &image_part[..slash_pos];
-        if prefix_part.contains('.') || prefix_part == "localhost" {
-            (Some(prefix_part), &image_part[slash_pos + 1..])
-        } else {
-            (None, image_part)
-        }
-    } else {
-        (None, image_part)
-    };
+    let (registry_prefix, image_with_tag) = split_registry_prefix(image_part);
+    let (image_name, tag) = split_image_tag(image_with_tag);
 
-    // Split image into name and tag
-    let (image_name, tag) = if let Some(colon_pos) = image_with_tag.find(':') {
-        let name = &image_with_tag[..colon_pos];
-        let tag = &image_with_tag[colon_pos + 1..];
-        (name, Some(tag))
-    } else {
-        (image_with_tag, None)
-    };
-
-    // Determine if pinning is needed
-    let needs_pinning = tag.is_none() || tag == Some("latest");
-
-    if !needs_pinning {
-        return line.to_string(); // Already has specific version
+    // Already pinned to a specific version: keep the line as-is.
+    if tag.is_some() && tag != Some("latest") {
+        return line.to_string();
     }
 
-    // Map common images to stable versions
-    let pinned_tag = match image_name {
-        "ubuntu" => "22.04",
-        "debian" => "12-slim",
-        "alpine" => "3.19",
-        "node" => "20-alpine",
-        "python" => "3.11-slim",
-        "rust" => "1.75-alpine",
-        "nginx" => "1.25-alpine",
-        "postgres" => "16-alpine",
-        "redis" => "7-alpine",
-        _ => return line.to_string(), // Unknown image
+    let Some(pinned_tag) = stable_tag_for_image(image_name) else {
+        return line.to_string(); // Unknown image
     };
 
     // Reconstruct FROM line with pinned version
-    let pinned_image = if let Some(prefix) = registry_prefix {
-        format!("{}/{}:{}", prefix, image_name, pinned_tag)
-    } else {
-        format!("{}:{}", image_name, pinned_tag)
+    let pinned_image = match registry_prefix {
+        Some(prefix) => format!("{}/{}:{}", prefix, image_name, pinned_tag),
+        None => format!("{}:{}", image_name, pinned_tag),
     };
 
-    // Keep any `--flag` words before the image, and preserve "AS <name>" if present.
+    rebuild_from_line(&parts, image_idx, &pinned_image)
+}
+
+/// Index of the image word in a FROM line: the first word after `FROM` that is not a
+/// leading `--flag` (e.g. `--platform=...`), which are kept, not treated as the image.
+fn from_image_index(parts: &[&str]) -> Option<usize> {
+    parts
+        .iter()
+        .skip(1)
+        .position(|p| !p.starts_with("--"))
+        .map(|i| i + 1)
+}
+
+/// Split a registry prefix (`host/` with a dot or `localhost`) off the image word.
+fn split_registry_prefix(image_part: &str) -> (Option<&str>, &str) {
+    match image_part.find('/') {
+        Some(slash_pos) => {
+            let prefix_part = &image_part[..slash_pos];
+            if prefix_part.contains('.') || prefix_part == "localhost" {
+                (Some(prefix_part), &image_part[slash_pos + 1..])
+            } else {
+                (None, image_part)
+            }
+        }
+        None => (None, image_part),
+    }
+}
+
+/// Split `name:tag` into the name and an optional tag.
+fn split_image_tag(image_with_tag: &str) -> (&str, Option<&str>) {
+    match image_with_tag.find(':') {
+        Some(colon_pos) => (
+            &image_with_tag[..colon_pos],
+            Some(&image_with_tag[colon_pos + 1..]),
+        ),
+        None => (image_with_tag, None),
+    }
+}
+
+/// Stable tag for common base images (DOCKER002).
+fn stable_tag_for_image(image_name: &str) -> Option<&'static str> {
+    match image_name {
+        "ubuntu" => Some("22.04"),
+        "debian" => Some("12-slim"),
+        "alpine" => Some("3.19"),
+        "node" => Some("20-alpine"),
+        "python" => Some("3.11-slim"),
+        "rust" => Some("1.75-alpine"),
+        "nginx" => Some("1.25-alpine"),
+        "postgres" => Some("16-alpine"),
+        "redis" => Some("7-alpine"),
+        _ => None,
+    }
+}
+
+/// Rebuild a FROM line: keep `--flag` words before the image and any `AS <name>` after it.
+fn rebuild_from_line(parts: &[&str], image_idx: usize, pinned_image: &str) -> String {
     let flags = parts[1..image_idx].join(" ");
     let rest = parts[image_idx + 1..].join(" ");
     let mut out = String::from("FROM ");
@@ -201,12 +251,28 @@ pub fn pin_base_image_version(line: &str) -> String {
         out.push_str(&flags);
         out.push(' ');
     }
-    out.push_str(&pinned_image);
+    out.push_str(pinned_image);
     if !rest.is_empty() {
         out.push(' ');
         out.push_str(&rest);
     }
     out
+}
+
+/// The alias from `FROM image AS name`, lowercased (#748).
+fn stage_alias(line: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let as_idx = parts.iter().position(|p| p.eq_ignore_ascii_case("AS"))?;
+    parts.get(as_idx + 1).map(|s| s.to_ascii_lowercase())
+}
+
+/// True when a FROM's image is an earlier stage's alias, not a registry image (#748).
+fn names_earlier_stage(line: &str, stages: &[String]) -> bool {
+    let image = line
+        .split_whitespace()
+        .skip(1)
+        .find(|p| !p.starts_with("--"));
+    image.is_some_and(|img| stages.contains(&img.to_ascii_lowercase()))
 }
 
 /// Purify a Dockerfile source (pure function - no I/O)
@@ -220,12 +286,14 @@ pub fn pin_base_image_version(line: &str) -> String {
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
+    let mut stages: Vec<String> = Vec::new();
 
     // Check if USER directive already exists
     let has_user = lines.iter().any(|line| line.trim().starts_with("USER "));
     let is_scratch = lines
         .iter()
         .any(|line| line.trim().starts_with("FROM scratch"));
+    let insert_user = !skip_user && !has_user && !is_scratch;
 
     // Find CMD/ENTRYPOINT position
     let cmd_pos = lines.iter().position(|line| {
@@ -233,43 +301,85 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
         trimmed.starts_with("CMD ") || trimmed.starts_with("ENTRYPOINT ")
     });
 
+    // Raw text of a RUN instruction whose lines are still open (#745).
+    let mut run_group: Option<String> = None;
+
     // Build purified Dockerfile
     for (i, line) in lines.iter().enumerate() {
-        // Check if we should add USER before CMD/ENTRYPOINT
-        if !skip_user && !has_user && !is_scratch && Some(i) == cmd_pos {
-            purified.push(String::new());
-            purified.push("# Security: Run as non-root user".to_string());
-            purified.push("RUN groupadd -r appuser && useradd -r -g appuser appuser".to_string());
-            purified.push("USER appuser".to_string());
-            purified.push(String::new());
+        // Add a non-root USER before CMD/ENTRYPOINT
+        if insert_user && Some(i) == cmd_pos {
+            purified.extend(non_root_user_lines());
         }
 
-        // DOCKER002: Pin unpinned base images
-        let mut processed_line = if line.trim().starts_with("FROM ") {
-            pin_base_image_version(line)
-        } else {
-            line.to_string()
-        };
-
-        // DOCKER006: Convert ADD to COPY for local files
-        if line.trim().starts_with("ADD ") {
-            processed_line = convert_add_to_copy_if_local(&processed_line);
-        }
-
-        // DOCKER005: Add --no-install-recommends to apt-get install
-        if line.trim().starts_with("RUN ") && processed_line.contains("apt-get install") {
-            processed_line = add_no_install_recommends(&processed_line);
-        }
-
-        // DOCKER003: Add apt/apk cleanup
-        if line.trim().starts_with("RUN ") {
-            processed_line = add_package_manager_cleanup(&processed_line);
-        }
-
-        purified.push(processed_line);
+        purified.push(purify_line(&lines, i, line, &mut stages, &mut run_group));
     }
 
     purified.join("\n")
+}
+
+/// The non-root user block inserted before CMD/ENTRYPOINT.
+fn non_root_user_lines() -> [String; 5] {
+    [
+        String::new(),
+        "# Security: Run as non-root user".to_string(),
+        "RUN groupadd -r appuser && useradd -r -g appuser appuser".to_string(),
+        "USER appuser".to_string(),
+        String::new(),
+    ]
+}
+
+/// Apply every per-line transformation to `lines[i]`, updating the stage and RUN-group state.
+fn purify_line(
+    lines: &[&str],
+    i: usize,
+    line: &str,
+    stages: &mut Vec<String>,
+    run_group: &mut Option<String>,
+) -> String {
+    // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
+    let mut processed_line = pin_or_keep_from_line(line, stages);
+    if let Some(alias) = stage_alias(line) {
+        stages.push(alias);
+    }
+
+    // DOCKER006: Convert ADD to COPY for local files
+    if line.trim().starts_with("ADD ") {
+        processed_line = convert_add_to_copy_if_local(&processed_line);
+    }
+
+    // DOCKER005: Add --no-install-recommends to apt-get install, on the RUN line or on
+    // a continuation line of it (#746)
+    if in_run_instruction(lines, i) && processed_line.contains("apt-get install") {
+        processed_line = add_no_install_recommends(&processed_line);
+    }
+
+    // DOCKER003: Add apt/apk cleanup (#745)
+    apply_run_cleanup(line, processed_line, run_group)
+}
+
+/// DOCKER002 on a FROM line, unless it names an earlier stage (#748). Other lines are kept.
+fn pin_or_keep_from_line(line: &str, stages: &[String]) -> String {
+    if line.trim().starts_with("FROM ") && !names_earlier_stage(line, stages) {
+        pin_base_image_version(line)
+    } else {
+        line.to_string()
+    }
+}
+
+/// DOCKER003 on a RUN instruction. A RUN continued with a backslash gets its cleanup after
+/// its last physical line, never after a backslash (#745).
+fn apply_run_cleanup(line: &str, processed_line: String, run_group: &mut Option<String>) -> String {
+    if !(line.trim().starts_with("RUN ") || run_group.is_some()) {
+        return processed_line;
+    }
+    let group = run_group.get_or_insert_with(String::new);
+    group.push_str(line);
+    group.push('\n');
+    if line.trim_end().ends_with('\\') {
+        return processed_line;
+    }
+    let text = run_group.take().unwrap_or_default();
+    add_cleanup_to_run_group(&processed_line, &text)
 }
 
 /// Check if Dockerfile has USER directive

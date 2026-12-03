@@ -3,7 +3,12 @@ fn truncate_path(path: &str, max_len: usize) -> String {
     if path.len() <= max_len {
         path.to_string()
     } else {
-        format!("...{}", &path[path.len() - (max_len - 3)..])
+        // #752: a byte cut can fall inside a multibyte character; move to the next boundary
+        let mut start = path.len() - (max_len - 3);
+        while !path.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("...{}", &path[start..])
     }
 }
 

@@ -8,6 +8,14 @@ pub(crate) fn format_command(
     dry_run: bool,
     output: Option<&Path>,
 ) -> Result<()> {
+    // Refuse before reading any input: every input would write the same output
+    // path, so the last file overwrites the others (paiml/bashrs#777).
+    if output.is_some() && inputs.len() > 1 {
+        return Err(Error::Validation(
+            "-o/--output supports a single input file; format each file separately".to_string(),
+        ));
+    }
+
     let mut all_formatted = true;
 
     for input_path in inputs {

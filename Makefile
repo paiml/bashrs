@@ -1452,3 +1452,7 @@ golden-clean: ## Remove all golden traces
 # ORDER 146: runner-label rule (PR jobs off clean-room, release jobs on it).
 runner-labels-test:
 	bash scripts/ci/runner-labels-test.sh
+# GATE-TRUTH-001 A: planted-fixture test of the gate aggregator (scripts/gate-truth.sh).
+gate-truth-test:
+	bash scripts/gate-truth-test.sh
+	bash scripts/gate-verdict-test.sh
