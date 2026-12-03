@@ -324,3 +324,27 @@ fn test_config_002_skips_single_quotes_and_comments() {
         "trailing comment must not be reported: {comment_vars:?}"
     );
 }
+
+#[test]
+fn test_config_002_assignment_keeps_comment_and_separator() {
+    // ARRANGE: a trailing comment or a second command must never move inside the new quotes (#767)
+    // ACT
+    let comment = quote_assignment_line("DIR=$HOME # keep");
+    let separator = quote_assignment_line("A=$B; C=$D");
+    let amp = quote_assignment_line("A=$B & C=$D");
+
+    // ASSERT: the line is returned unchanged, so nothing is wrapped in quotes
+    assert_eq!(comment, "DIR=$HOME # keep");
+    assert_eq!(separator, "A=$B; C=$D");
+    assert_eq!(amp, "A=$B & C=$D");
+}
+
+#[test]
+fn test_config_002_assignment_single_word_still_quoted() {
+    // ARRANGE: a single-word value keeps the quoting it had before (#767 control)
+    // ACT
+    let result = quote_assignment_line("DIR=$HOME/projects");
+
+    // ASSERT
+    assert_eq!(result, r#"DIR="${HOME}/projects""#);
+}
