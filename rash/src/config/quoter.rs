@@ -477,7 +477,8 @@ impl SubstSpan {
         let last = self.stack.last().copied();
         match c {
             '`' => self.backtick = !self.backtick,
-            '{' if prev == Some('$') || last == Some(Open::Param) => self.stack.push(Open::Param),
+            // Only `${` opens a parameter expansion; a bare `{` inside one is text.
+            '{' if prev == Some('$') => self.stack.push(Open::Param),
             '}' if last == Some(Open::Param) => {
                 self.stack.pop();
             }
@@ -485,6 +486,15 @@ impl SubstSpan {
             '(' if matches!(last, Some(Open::Sub | Open::Paren)) => self.stack.push(Open::Paren),
             ')' if matches!(last, Some(Open::Sub | Open::Paren)) => {
                 self.stack.pop();
+            }
+            // A `)` inside an unclosed `${` cannot close the expansion; recover by popping
+            // back to the enclosing substitution so it still ends the `$(`.
+            ')' if last == Some(Open::Param) && self.stack.contains(&Open::Sub) => {
+                while let Some(o) = self.stack.pop() {
+                    if o == Open::Sub {
+                        break;
+                    }
+                }
             }
             _ => {}
         }

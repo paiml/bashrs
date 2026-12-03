@@ -539,3 +539,18 @@ fn test_974_brace_parens_do_not_open_substitution_span() {
     let line = "A=$V$(echo ${x%(}); echo RAN";
     assert_eq!(quote_variables(line), line);
 }
+
+#[test]
+fn test_974_bare_brace_inside_param_does_not_nest() {
+    // A bare `{` inside `${...}` is text: `}` closes the parameter, so `)` closes `$(`
+    // and `; echo RAN` stays top level. The line is left unchanged.
+    let line = "A=$V$(echo ${x:-{}); echo RAN";
+    assert_eq!(quote_variables(line), line);
+}
+
+#[test]
+fn test_974_unclosed_param_inside_substitution_recovers_at_paren() {
+    // An unclosed `${` inside `$(` must not hide the `)` that closes the substitution.
+    let line = "A=$V$(echo $${); echo RAN";
+    assert_eq!(quote_variables(line), line);
+}
