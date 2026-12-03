@@ -290,44 +290,57 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             purified.push(String::new());
         }
 
-        // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
-        let mut processed_line =
-            if line.trim().starts_with("FROM ") && !names_earlier_stage(line, &stages) {
-                pin_base_image_version(line)
-            } else {
-                line.to_string()
-            };
-        if let Some(alias) = stage_alias(line) {
-            stages.push(alias);
-        }
-
-        // DOCKER006: Convert ADD to COPY for local files
-        if line.trim().starts_with("ADD ") {
-            processed_line = convert_add_to_copy_if_local(&processed_line);
-        }
-
-        // DOCKER005: Add --no-install-recommends to apt-get install, on the RUN line or on
-        // a continuation line of it (#746)
-        if in_run_instruction(&lines, i) && processed_line.contains("apt-get install") {
-            processed_line = add_no_install_recommends(&processed_line);
-        }
-
-        // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
-        // its last physical line, never after a backslash (#745).
-        if line.trim().starts_with("RUN ") || run_group.is_some() {
-            let group = run_group.get_or_insert_with(String::new);
-            group.push_str(line);
-            group.push('\n');
-            if !line.trim_end().ends_with('\\') {
-                let text = run_group.take().unwrap_or_default();
-                processed_line = add_cleanup_to_run_group(&processed_line, &text);
-            }
-        }
-
+        let processed_line = purify_dockerfile_line(&lines, i, &mut stages, &mut run_group);
         purified.push(processed_line);
     }
 
     purified.join("\n")
+}
+
+/// Applies the per-line DOCKER rules to `lines[i]`. `stages` and `run_group` carry
+/// state between lines: earlier stage aliases and a RUN whose lines are still open.
+fn purify_dockerfile_line(
+    lines: &[&str],
+    i: usize,
+    stages: &mut Vec<String>,
+    run_group: &mut Option<String>,
+) -> String {
+    let line = lines[i];
+    // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
+    let mut processed_line =
+        if line.trim().starts_with("FROM ") && !names_earlier_stage(line, stages) {
+            pin_base_image_version(line)
+        } else {
+            line.to_string()
+        };
+    if let Some(alias) = stage_alias(line) {
+        stages.push(alias);
+    }
+
+    // DOCKER006: Convert ADD to COPY for local files
+    if line.trim().starts_with("ADD ") {
+        processed_line = convert_add_to_copy_if_local(&processed_line);
+    }
+
+    // DOCKER005: Add --no-install-recommends to apt-get install, on the RUN line or on
+    // a continuation line of it (#746)
+    if in_run_instruction(lines, i) && processed_line.contains("apt-get install") {
+        processed_line = add_no_install_recommends(&processed_line);
+    }
+
+    // DOCKER003: Add apt/apk cleanup. A RUN continued with a backslash gets it after
+    // its last physical line, never after a backslash (#745).
+    if line.trim().starts_with("RUN ") || run_group.is_some() {
+        let group = run_group.get_or_insert_with(String::new);
+        group.push_str(line);
+        group.push('\n');
+        if !line.trim_end().ends_with('\\') {
+            let text = run_group.take().unwrap_or_default();
+            processed_line = add_cleanup_to_run_group(&processed_line, &text);
+        }
+    }
+
+    processed_line
 }
 
 /// Check if Dockerfile has USER directive
