@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 checker="$here/runner-labels.sh"
 root="$(cd "$here/../.." && pwd)"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap '[ -n "$work" ] && [ "$work" != / ] && rm -rf "${work:?}"' EXIT
 fails=0
 
 fixture_good() { # $1 = dir
@@ -79,6 +79,65 @@ check pr-sovereign-ci-on-clean-room-fails 1 "$work/caller-on-clean"
 fixture_good "$work/release-lost"
 sed -i '0,/runs-on: \[self-hosted, clean-room, X64\]/s//runs-on: [self-hosted, tier2]/' "$work/release-lost/release.yml"
 check release-job-lost-clean-room-fails 1 "$work/release-lost"
+
+# Review findings on paiml/bashrs#842 (quorum, 2026-12-02T21:14:16Z): each gets a
+# planted fixture that must go red, then the checker is fixed until all pass.
+fixture_good "$work/yaml-ext-pr-on-clean"
+cat > "$work/yaml-ext-pr-on-clean/pr.yaml" <<'Y'
+on:
+  pull_request:
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo ok
+Y
+mv "$work/yaml-ext-pr-on-clean/pr.yml" "$work/yaml-ext-pr-on-clean/pr.yml.bak"
+check yaml-workflow-pr-on-clean-room-fails 1 "$work/yaml-ext-pr-on-clean"
+
+for form in inline-scalar inline-flow list-form; do
+  fixture_good "$work/on-$form"
+  case "$form" in
+    inline-scalar) on_block='on: pull_request' ;;
+    inline-flow) on_block='on: [push, pull_request]' ;;
+    list-form) on_block=$'on:\n  - push\n  - pull_request' ;;
+  esac
+  { printf '%s\n' "$on_block"
+    cat <<'Y'
+jobs:
+  test:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo ok
+Y
+  } > "$work/on-$form/pr.yml"
+  check on-$form-pr-on-clean-room-fails 1 "$work/on-$form"
+done
+
+fixture_good "$work/bare-self-hosted"
+sed -i 's/runs-on: \[self-hosted, tier2\]/runs-on: self-hosted/' "$work/bare-self-hosted/pr.yml"
+check pr-job-bare-self-hosted-fails 1 "$work/bare-self-hosted"
+
+fixture_good "$work/x64-only"
+sed -i 's/runs-on: \[self-hosted, tier2\]/runs-on: [self-hosted, X64]/' "$work/x64-only/pr.yml"
+check pr-job-self-hosted-x64-only-fails 1 "$work/x64-only"
+
+fixture_good "$work/block-clean"
+sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on:\n      - self-hosted\n      - clean-room/' "$work/block-clean/pr.yml"
+check pr-job-block-runs-on-clean-room-fails 1 "$work/block-clean"
+
+fixture_good "$work/comment-masks-caller"
+sed -i '/runs_on:/d' "$work/comment-masks-caller/pr.yml"
+printf '%s\n' "      # runs_on: '[\"self-hosted\",\"tier2\"]'" >> "$work/comment-masks-caller/pr.yml"
+check commented-runs-on-does-not-satisfy-caller-fails 1 "$work/comment-masks-caller"
+
+fixture_good "$work/comment-masks-release"
+sed -i '0,/runs-on: \[self-hosted, clean-room, X64\]/s//runs-on: [self-hosted, tier2]\n    # runs-on: [self-hosted, clean-room, X64]/' "$work/comment-masks-release/release.yml"
+check commented-clean-room-does-not-keep-release-fails 1 "$work/comment-masks-release"
+
+fixture_good "$work/comment-on-pr-passes"
+sed -i 's/    runs-on: \[self-hosted, tier2\]/    runs-on: [self-hosted, tier2]\n    # runs-on: [self-hosted, clean-room, X64]/' "$work/comment-on-pr-passes/pr.yml"
+check commented-clean-room-on-pr-passes 0 "$work/comment-on-pr-passes"
 
 check real-tree-passes 0 "$root/.github/workflows"
 
