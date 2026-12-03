@@ -493,3 +493,39 @@ mod tests_extracted;
 #[cfg(test)]
 #[path = "explain_command_tests_sec003_sec008.rs"]
 mod tests_sec003_sec008;
+
+#[cfg(test)]
+mod sec004_to_sec006_text_tests {
+    use super::*;
+
+    #[test]
+    fn test_SEC005_006_explain_text_matches_rule() {
+        assert!(
+            explain_why("SEC004").to_lowercase().contains("tls"),
+            "SEC004 is wget/curl without TLS verification, got: {}",
+            explain_why("SEC004")
+        );
+        assert!(
+            explain_why("SEC005").to_lowercase().contains("secret"),
+            "SEC005 is hardcoded secrets, got: {}",
+            explain_why("SEC005")
+        );
+        assert!(
+            explain_why("SEC006")
+                .to_lowercase()
+                .contains("temporary file"),
+            "SEC006 is unsafe temporary file creation, got: {}",
+            explain_why("SEC006")
+        );
+        assert!(
+            !explain_why("SEC006").contains("chmod 777"),
+            "SEC006 must not be explained as chmod 777, got: {}",
+            explain_why("SEC006")
+        );
+        assert!(
+            explain_fix("SEC006").contains("mktemp"),
+            "SEC006 fix must use mktemp, got: {}",
+            explain_fix("SEC006")
+        );
+    }
+}
