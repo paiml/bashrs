@@ -58,7 +58,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: [self-hosted, clean-room, X64]
+    runs-on: [self-hosted, clean-room, X64, release]
     timeout-minutes: 120
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
