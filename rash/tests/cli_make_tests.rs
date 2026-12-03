@@ -250,7 +250,8 @@ fn test_CLI_MAKE_005_purify_report() {
         .arg(makefile)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Transformations Applied"))
+        // #764: the report goes to stderr; stdout carries the purified Makefile.
+        .stderr(predicate::str::contains("Transformations Applied"))
         .stdout(predicate::str::contains("wildcard"));
 
     cleanup(makefile);
