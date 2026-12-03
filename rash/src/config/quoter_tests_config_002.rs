@@ -266,6 +266,18 @@ fn test_config_002_test_bracket_is_not_assignment() {
 }
 
 #[test]
+fn test_config_002_keeps_default_expansion() {
+    // ARRANGE: a ${NAME:-word} operator form must not be split by a quote (#769)
+    let source = "echo ${NAME:-world}";
+
+    // ACT
+    let result = quote_variables(source);
+
+    // ASSERT
+    assert_eq!(result, source, "default expansion must be left unchanged");
+}
+
+#[test]
 fn test_config_002_reports_variable_after_arithmetic() {
     // ARRANGE: the arithmetic span is $((1+1)); $USER is outside it and unquoted
     let line = "echo $((1+1)) $USER";
@@ -302,4 +314,28 @@ fn test_config_002_unquoted_heredoc_body_is_still_checked() {
     // ASSERT
     assert_eq!(variables.len(), 1);
     assert_eq!(variables[0].line, 2);
+}
+
+#[test]
+fn test_config_002_assignment_keeps_comment_and_separator() {
+    // ARRANGE: a trailing comment or a second command must never move inside the new quotes (#767)
+    // ACT
+    let comment = quote_assignment_line("DIR=$HOME # keep");
+    let separator = quote_assignment_line("A=$B; C=$D");
+    let amp = quote_assignment_line("A=$B & C=$D");
+
+    // ASSERT: the line is returned unchanged, so nothing is wrapped in quotes
+    assert_eq!(comment, "DIR=$HOME # keep");
+    assert_eq!(separator, "A=$B; C=$D");
+    assert_eq!(amp, "A=$B & C=$D");
+}
+
+#[test]
+fn test_config_002_assignment_single_word_still_quoted() {
+    // ARRANGE: a single-word value keeps the quoting it had before (#767 control)
+    // ACT
+    let result = quote_assignment_line("DIR=$HOME/projects");
+
+    // ASSERT
+    assert_eq!(result, r#"DIR="${HOME}/projects""#);
 }

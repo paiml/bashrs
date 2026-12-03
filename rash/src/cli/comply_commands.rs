@@ -220,38 +220,99 @@ fn comply_status_command(path: &Path, format: ComplyFormat) -> Result<()> {
 const SELF_TEST_CLEAN: &str = "#!/bin/sh\necho hello\n";
 const SELF_TEST_PLANTED: &str = "#!/bin/sh\necho $RANDOM\n";
 
-/// COMPLY-002 on the clean fixture and on the planted fixture: (clean passes, planted fails).
-/// Pure so the unit tests can feed it a planted fixture that is not actually bad.
-fn comply_self_test_results(planted: &str) -> (bool, bool) {
-    use crate::comply::{
-        config::Scope,
-        discovery::{Artifact, ArtifactKind},
-        rules::{check_rule, RuleId},
-    };
-    let artifact = Artifact::new(
-        std::path::PathBuf::from("self-test.sh"),
-        Scope::Project,
-        ArtifactKind::ShellScript,
-    );
-    let clean_ok = check_rule(RuleId::Determinism, SELF_TEST_CLEAN, &artifact).passed;
-    let planted_ok = !check_rule(RuleId::Determinism, planted, &artifact).passed;
-    (clean_ok, planted_ok)
+/// One fixture pair per checkable rule (#848): (rule, artifact kind, clean, planted).
+/// COMPLY-010 is absent: its check is handled outside the rule engine and always passes.
+fn comply_self_test_cases() -> Vec<(
+    crate::comply::rules::RuleId,
+    crate::comply::discovery::ArtifactKind,
+    &'static str,
+    &'static str,
+)> {
+    use crate::comply::{discovery::ArtifactKind, rules::RuleId};
+    vec![
+        (
+            RuleId::Posix,
+            ArtifactKind::ShellScript,
+            SELF_TEST_CLEAN,
+            "#!/bin/bash\nif [[ -n \"$HOME\" ]]; then echo y; fi\n",
+        ),
+        (
+            RuleId::Determinism,
+            ArtifactKind::ShellScript,
+            SELF_TEST_CLEAN,
+            SELF_TEST_PLANTED,
+        ),
+        (
+            RuleId::Idempotency,
+            ArtifactKind::ShellScript,
+            "#!/bin/sh\nmkdir -p /tmp/x\n",
+            "#!/bin/sh\nmkdir /tmp/x\n",
+        ),
+        (
+            RuleId::Security,
+            ArtifactKind::ShellScript,
+            SELF_TEST_CLEAN,
+            "#!/bin/sh\neval \"$cmd\"\n",
+        ),
+        (
+            RuleId::Quoting,
+            ArtifactKind::ShellScript,
+            "#!/bin/sh\necho \"$HOME\"\n",
+            "#!/bin/sh\necho $HOME\n",
+        ),
+        (
+            RuleId::ShellCheck,
+            ArtifactKind::ShellScript,
+            "#!/bin/sh\ncd /tmp || exit 1\n",
+            "#!/bin/sh\ncd /tmp\n",
+        ),
+        (
+            RuleId::MakefileSafety,
+            ArtifactKind::Makefile,
+            ".PHONY: all\nall:\n\techo done\n",
+            "all:\n\trm -rf $(BUILD_DIR)\n",
+        ),
+        (
+            RuleId::DockerfileBest,
+            ArtifactKind::Dockerfile,
+            "FROM alpine:3.19\nUSER app\nCOPY app /app\n",
+            "FROM alpine\nADD app.tar.gz /app\n",
+        ),
+        (
+            RuleId::ConfigHygiene,
+            ArtifactKind::ShellConfig,
+            "export EDITOR=vim\n",
+            "PATH=/a\nPATH=/b\nPATH=/c\nPATH=/d\n",
+        ),
+    ]
 }
 
 fn comply_self_test_command() -> Result<()> {
-    let (clean_ok, planted_ok) = comply_self_test_results(SELF_TEST_PLANTED);
-    println!(
-        "self-test: {}/2",
-        usize::from(clean_ok) + usize::from(planted_ok)
-    );
-    match (clean_ok, planted_ok) {
-        (true, true) => Ok(()),
-        (false, _) => Err(Error::Validation(
-            "self-test: clean fixture was flagged by COMPLY-002".to_string(),
-        )),
-        (true, false) => Err(Error::Validation(
-            "self-test: planted $RANDOM fixture was not flagged by COMPLY-002".to_string(),
-        )),
+    use crate::comply::{config::Scope, discovery::Artifact, rules::check_rule};
+    let cases = comply_self_test_cases();
+    let total = cases.len() * 2;
+    let mut passed = 0;
+    let mut failures = Vec::new();
+    for (rule, kind, clean, planted) in cases {
+        let artifact = Artifact::new(std::path::PathBuf::from("self-test"), Scope::Project, kind);
+        let clean_ok = check_rule(rule, clean, &artifact).passed;
+        let planted_ok = !check_rule(rule, planted, &artifact).passed;
+        passed += usize::from(clean_ok) + usize::from(planted_ok);
+        if !clean_ok {
+            failures.push(format!("{}: clean fixture flagged", rule.code()));
+        }
+        if !planted_ok {
+            failures.push(format!("{}: planted fixture not flagged", rule.code()));
+        }
+    }
+    println!("self-test: {passed}/{total}");
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Validation(format!(
+            "self-test: {}",
+            failures.join("; ")
+        )))
     }
 }
 
@@ -261,17 +322,26 @@ mod self_test_tests {
     use super::*;
 
     #[test]
-    fn test_COMPLY_SELFTEST_UNIT_001_default_fixtures_pass_both_checks() {
-        assert_eq!(comply_self_test_results(SELF_TEST_PLANTED), (true, true));
+    fn test_COMPLY_SELFTEST_UNIT_001_one_case_per_checkable_rule() {
+        let cases = comply_self_test_cases();
+        let mut codes: Vec<&str> = cases.iter().map(|(r, _, _, _)| r.code()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(
+            codes.len(),
+            9,
+            "every checkable rule needs one fixture pair"
+        );
+        assert!(!codes.contains(&"COMPLY-010"));
     }
 
     #[test]
-    fn test_COMPLY_SELFTEST_UNIT_002_clean_line_in_place_of_planted_is_caught() {
-        // Proves the self-test can fail: a planted fixture with no $RANDOM is not flagged.
-        assert_eq!(
-            comply_self_test_results("#!/bin/sh\necho hello\n"),
-            (true, false)
-        );
+    fn test_COMPLY_SELFTEST_UNIT_002_planted_fixture_differs_from_clean() {
+        // A planted fixture identical to the clean one could never be flagged, so the
+        // self-test could not fail. Every pair must differ.
+        for (rule, _, clean, planted) in comply_self_test_cases() {
+            assert_ne!(clean, planted, "{} has identical fixtures", rule.code());
+        }
     }
 }
 

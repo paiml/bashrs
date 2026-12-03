@@ -94,41 +94,38 @@ pub fn detect_duplicate_aliases(aliases: &[AliasDefinition]) -> Vec<ConfigIssue>
 
 /// Consolidate duplicate aliases, keeping only the last definition
 pub fn consolidate_aliases(source: &str) -> String {
-    let aliases = analyze_aliases(source);
-
-    if aliases.is_empty() {
+    if analyze_aliases(source).is_empty() {
         return source.to_string();
     }
 
-    // Build map of alias names to their last definition line
-    let mut last_definition: HashMap<String, usize> = HashMap::new();
-    for alias in &aliases {
-        last_definition.insert(alias.name.clone(), alias.line);
-    }
+    // Every name each line defines, not only the first one after `alias` (#775).
+    let parts_per_line: Vec<(Vec<String>, bool)> = source.lines().map(alias_line_parts).collect();
 
-    // Build set of lines to skip (duplicates)
-    // An indented alias may sit in an if, case or function branch: never skip it (#774)
-    let source_lines: Vec<&str> = source.lines().collect();
-    let mut lines_to_skip = Vec::new();
-    for alias in &aliases {
-        let indented = source_lines
-            .get(alias.line - 1)
-            .is_some_and(|l| l.starts_with(char::is_whitespace));
-        if let Some(&last_line) = last_definition.get(&alias.name) {
-            if alias.line != last_line && !indented {
-                // This is not the last definition - skip it
-                lines_to_skip.push(alias.line);
-            }
+    // Last line that defines each name
+    let mut last_definition: HashMap<&str, usize> = HashMap::new();
+    for (idx, (names, _)) in parts_per_line.iter().enumerate() {
+        for name in names {
+            last_definition.insert(name.as_str(), idx + 1);
         }
     }
 
-    // Reconstruct source, skipping duplicate lines
+    // A line is a duplicate only when it holds nothing but alias definitions and every name
+    // it defines is redefined on a later line. A line that also runs a command is kept whole.
+    // An indented alias may sit in an if, case or function branch: never skip it (#774).
     let mut result = Vec::new();
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
+    for (idx, line) in source.lines().enumerate() {
+        let line_num = idx + 1;
+        let (names, only_definitions) = &parts_per_line[idx];
+        let indented = line.starts_with(char::is_whitespace);
+        let all_redefined = !names.is_empty()
+            && names.iter().all(|name| {
+                last_definition
+                    .get(name.as_str())
+                    .is_some_and(|&l| l > line_num)
+            });
 
-        if lines_to_skip.contains(&line_num) {
-            continue; // Skip this duplicate
+        if all_redefined && *only_definitions && !indented {
+            continue;
         }
 
         result.push(line.to_string());
@@ -400,5 +397,171 @@ mod tests_774_branch_aliases {
 
         // ASSERT
         assert_eq!(result, "alias a='3'");
+    }
+}
+
+/// `alias ...` line prefix; capture 1 is the text after `alias`. Compiled once.
+fn alias_prefix_pattern() -> &'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"^\s*alias\s+(.*)$").expect("valid alias prefix pattern"))
+}
+
+/// One `name=value` pair that starts a word (start of the text or after whitespace);
+/// capture 1 is the name. A name that is only the tail of a longer word (`ll-a=`) is not
+/// matched. An unquoted value stops at a command separator, so `alias a=1;echo` is not
+/// read as definitions only. Compiled once.
+fn alias_pair_pattern() -> &'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r#"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|[^\s;&|()<>'"]+)"#)
+            .expect("valid alias pair pattern")
+    })
+}
+
+/// The part of `body` before an unquoted `#` that starts a word (a shell comment).
+fn before_comment(body: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut word_start = true;
+    for (idx, ch) in body.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '#' if word_start => return &body[..idx],
+                _ => {}
+            },
+        }
+        word_start = quote.is_none() && ch.is_whitespace();
+    }
+    body
+}
+
+/// Names defined by one `alias name=value ...` line, and whether the line is definitions
+/// only. A line gives names only when its whole body (after the trailing comment is cut)
+/// is `name=value` pairs. If anything is left once the pairs are taken out, this code
+/// cannot read the line: it gives no names and is not definitions-only, so it is kept
+/// whole and never makes another line a duplicate. Any line that is not an alias gives
+/// no names and `false`.
+fn alias_line_parts(line: &str) -> (Vec<String>, bool) {
+    let Some(body) = alias_prefix_pattern()
+        .captures(line)
+        .and_then(|cap| cap.get(1).map(|m| m.as_str()))
+    else {
+        return (Vec::new(), false);
+    };
+    let body = before_comment(body);
+    let pair = alias_pair_pattern();
+    // Only a line whose whole body is pairs gives names. Anything left after the pairs
+    // are taken out means this code cannot read the line: no names, and kept whole.
+    if !pair.replace_all(body, "").trim().is_empty() {
+        return (Vec::new(), false);
+    }
+    let names = pair
+        .captures_iter(body)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+        .collect();
+    (names, true)
+}
+
+#[cfg(test)]
+mod consolidate_keeps_second_alias_tests {
+    use super::*;
+
+    // bashrs#775: a line defining several aliases was dropped when only its first
+    // alias was redefined later, so the second alias was lost.
+    #[test]
+    fn test_config_003_keeps_second_alias_on_line() {
+        let out = consolidate_aliases("alias a='1' b='2'\nalias a='3'");
+        assert!(
+            out.contains("b='2'"),
+            "b must survive: line defines b, which is never redefined. got:\n{out}"
+        );
+        assert!(
+            out.contains("alias a='3'"),
+            "last definition of a must stay. got:\n{out}"
+        );
+    }
+
+    // A name=value after an unquoted # is a comment, not a definition.
+    #[test]
+    fn test_config_003_comment_pair_is_not_a_definition() {
+        let out = consolidate_aliases("alias a='1' # b=2\nalias a='3'");
+        assert_eq!(out, "alias a='3'", "got:\n{out}");
+
+        let out = consolidate_aliases("alias b='0'\nalias a='1' # b=2\nalias a='3'");
+        assert!(
+            out.contains("alias b='0'"),
+            "b is never defined. got:\n{out}"
+        );
+    }
+
+    // A name must start a word: the tail of `ll-a` is not the name `a`.
+    #[test]
+    fn test_config_003_partial_name_is_not_a_definition() {
+        let source = "alias a='0'\nalias ll-a='1'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // `apt-get` is a name this code does not read, so `a` stays defined.
+    #[test]
+    fn test_config_003_hyphenated_name_keeps_earlier_alias() {
+        let source = "alias a='0'\nalias apt-get='x'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // A name with a dot is not read, so the line is kept as it is.
+    #[test]
+    fn test_config_003_dotted_name_is_left_as_is() {
+        let source = "alias cd..='cd ..'\nalias cd..='cd ..'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // A line with a word this code cannot read gives no names, so it never makes another
+    // line a duplicate: the `y=2` inside the quoted value is not the name y.
+    #[test]
+    fn test_config_003_unreadable_line_defines_no_name_quoted_value() {
+        let source = "alias y='0'\nalias ll-a='x y=2'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    #[test]
+    fn test_config_003_unreadable_line_defines_no_name_command_arg() {
+        let source = "alias a='0'\nalias ll-a='env a=1 cmd'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    #[test]
+    fn test_config_003_unreadable_word_gives_line_no_names() {
+        let source = "alias a='0'\nalias a='1' ll-a='2'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // A quoted value may hold = and spaces: the only names on the line are a and b.
+    #[test]
+    fn test_config_003_quoted_value_with_equals_and_space() {
+        let out = consolidate_aliases("alias a='x=1 y' b='2'\nalias a='3' b='4'");
+        assert_eq!(out, "alias a='3' b='4'", "x is not a name. got:\n{out}");
+    }
+
+    // A # inside quotes is not a comment, so the pair before it still counts.
+    #[test]
+    fn test_config_003_quoted_hash_is_not_a_comment() {
+        let out = consolidate_aliases("alias a='#1' b='2'\nalias a='3' b='4'");
+        assert_eq!(out, "alias a='3' b='4'", "got:\n{out}");
+    }
+
+    // A line that also runs a command is kept whole, even when its alias is redefined.
+    #[test]
+    fn test_config_003_keeps_line_that_also_runs_a_command() {
+        let out = consolidate_aliases("alias a='1'; echo hi\nalias a='3'");
+        assert!(out.contains("echo hi"), "echo must survive. got:\n{out}");
+    }
+
+    #[test]
+    fn test_config_003_drops_line_when_every_alias_is_redefined() {
+        let out = consolidate_aliases("alias a='1' b='2'\nalias a='3' b='4'");
+        assert!(!out.contains("a='1'"), "got:\n{out}");
+        assert!(!out.contains("b='2'"), "got:\n{out}");
     }
 }
