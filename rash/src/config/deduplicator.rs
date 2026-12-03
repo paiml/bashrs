@@ -55,12 +55,6 @@ fn extract_path_addition(line: &str) -> Option<String> {
         return None;
     }
 
-    // Only the assigned name PATH counts: MANPATH=, CDPATH= and friends are other variables (#771)
-    let assigned = line.strip_prefix("export ").unwrap_or(line).trim_start();
-    if assigned.split('=').next().map(str::trim) != Some("PATH") {
-        return None;
-    }
-
     // Extract the part after = and before :$PATH or :${PATH}
     let parts: Vec<&str> = line.split('=').collect();
     if parts.len() < 2 {
