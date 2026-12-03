@@ -383,9 +383,9 @@ fn explain_why(code: &str) -> String {
         "SEC001" => "eval() executes arbitrary strings as code, enabling command injection attacks.",
         "SEC002" => "Unquoted variables expand unsafely — spaces and glob characters can alter command behavior.",
         "SEC003" => "Embedding {} in a find -exec sh -c string lets a filename inject shell commands.",
-        "SEC004" => "Hardcoded credentials in scripts can be extracted from version control history.",
-        "SEC005" => "Temporary files with predictable names enable symlink attacks and race conditions.",
-        "SEC006" => "World-writable permissions (chmod 777) allow any user to modify files.",
+        "SEC004" => "wget or curl without TLS verification accepts a forged server certificate, so downloaded code or data can be tampered with.",
+        "SEC005" => "Hardcoded secrets in scripts can be extracted from version control history.",
+        "SEC006" => "Temporary files with predictable names enable symlink attacks and race conditions.",
         "SEC007" => "Running as root without checks risks destructive operations affecting the entire system.",
         "SEC008" => "Piping curl or wget into sh executes unreviewed remote code and bypasses all verification.",
         "SEC010" => "Externally-influenced paths in file operations let an attacker escape the intended directory with '..' or an absolute path.",
@@ -414,9 +414,9 @@ fn explain_fix(code: &str) -> String {
         "SEC001" => "Replace eval with direct command execution or a safer alternative like a case statement.",
         "SEC002" => "Quote all variable expansions: use \"$var\" instead of $var.",
         "SEC003" => "Pass {} as a positional parameter: find . -exec sh -c 'cmd \"$1\"' _ {} \\;",
-        "SEC004" => "Use environment variables or a secrets manager instead of hardcoded values.",
-        "SEC005" => "Use mktemp to create temporary files with unpredictable names.",
-        "SEC006" => "Use specific permissions (e.g., chmod 644 for files, 755 for executables).",
+        "SEC004" => "Enable TLS certificate verification: remove -k or --insecure and keep the default check.",
+        "SEC005" => "Use environment variables or a secrets manager instead of hardcoded values.",
+        "SEC006" => "Use mktemp to create temporary files with unpredictable names.",
         "SEC007" => "Add a root check: [ \"$(id -u)\" -eq 0 ] || exit 1",
         "SEC008" => "Download with curl to a file, inspect it, then run it; never pipe curl or wget into sh.",
         "SEC010" => "Reject paths containing '..' or a leading '/' before use, or canonicalize with realpath and check the result stays under the intended root.",
@@ -493,3 +493,7 @@ mod tests_extracted;
 #[cfg(test)]
 #[path = "explain_command_tests_sec003_sec008.rs"]
 mod tests_sec003_sec008;
+
+#[cfg(test)]
+#[path = "explain_command_tests_sec004_sec006.rs"]
+mod tests_sec004_sec006;
