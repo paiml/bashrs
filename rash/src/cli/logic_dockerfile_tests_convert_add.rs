@@ -502,6 +502,32 @@ fn debian_user_creation_keeps_groupadd() {
     assert!(out.contains("groupadd -r appuser && useradd -r -g appuser appuser"));
 }
 
+// #747 follow-up: the image decides, not the stage alias. `AS alpine` is only a name.
+#[test]
+fn test_747_stage_alias_named_alpine_keeps_groupadd() {
+    let out = purify_dockerfile_source("FROM debian:12-slim AS alpine\nCMD [\"sh\"]\n", false);
+    assert!(
+        out.contains("groupadd -r appuser && useradd -r -g appuser appuser"),
+        "debian image with stage alias alpine must keep groupadd: {out}"
+    );
+    assert!(
+        !out.contains("addgroup"),
+        "debian has no busybox addgroup: {out}"
+    );
+}
+
+#[test]
+fn test_747_platform_flag_alpine_image_uses_busybox() {
+    let out = purify_dockerfile_source(
+        "FROM --platform=linux/amd64 alpine:3.19\nCMD [\"sh\"]\n",
+        false,
+    );
+    assert!(
+        out.contains("RUN addgroup -S appuser && adduser -S -G appuser appuser"),
+        "alpine image after a --platform flag must use busybox: {out}"
+    );
+}
+
 // #748: a FROM that names an earlier build stage is a reference, not an image to pin.
 #[test]
 fn stage_alias_not_pinned() {

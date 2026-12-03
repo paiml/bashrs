@@ -238,8 +238,14 @@ pub fn pin_base_image_version(line: &str) -> String {
 /// The RUN line that creates the non-root user. Alpine ships busybox `addgroup`/`adduser`,
 /// not `groupadd`/`useradd`, so the final stage's image decides (#747).
 fn user_creation_line(lines: &[&str]) -> &'static str {
-    let final_from = lines.iter().rev().find(|l| l.trim().starts_with("FROM "));
-    if final_from.is_some_and(|l| l.contains("alpine")) {
+    // The image is the first argument after `FROM` that is not a `--flag`. A stage alias
+    // such as `AS alpine` names the stage, not the image, so it must not decide (#747).
+    let final_image = lines
+        .iter()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("FROM "))
+        .and_then(|args| args.split_whitespace().find(|t| !t.starts_with("--")));
+    if final_image.is_some_and(|image| image.contains("alpine")) {
         "RUN addgroup -S appuser && adduser -S -G appuser appuser"
     } else {
         "RUN groupadd -r appuser && useradd -r -g appuser appuser"
