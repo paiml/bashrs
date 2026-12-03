@@ -291,7 +291,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let mut run_group: Option<String> = None;
 
     // Build purified Dockerfile
-    for (i, line) in lines.iter().enumerate() {
+    for i in 0..lines.len() {
         // Check if we should add USER before CMD/ENTRYPOINT
         if !skip_user && !has_user && !is_scratch && Some(i) == cmd_pos {
             purified.push(String::new());
