@@ -59,12 +59,40 @@ for f in "$dir"/*.yml "$dir"/*.yaml; do
       if (pr) print "PR", file
     }
   ' "$f" >> "$tmp"
+  # DUP file key first second: a key repeated inside one with: mapping. GitHub refuses such a
+  # workflow, so it runs no jobs; the head shows no checks at all.
+  awk -v file="$(basename "$f")" '
+    BEGIN { inwith = 0; wind = 0; cind = -1 }
+    {
+      line = $0
+      sub(/^[ \t]*#.*$/, "", line)
+      sub(/[ \t]+#.*$/, "", line)
+      if (line ~ /^[ \t]*$/) next
+      ind = match(line, /[^ ]/) - 1
+      if (inwith && ind <= wind) { inwith = 0; split("", seen) }
+      if (!inwith && line ~ /^[ \t]*with:[ \t]*$/) {
+        inwith = 1; wind = ind; cind = -1; split("", seen); next
+      }
+      if (inwith) {
+        if (cind < 0 && ind > wind) cind = ind
+        if (ind == cind && line ~ /^[ \t]*[A-Za-z0-9_-]+:/) {
+          k = line; sub(/^[ \t]*/, "", k); sub(/:.*$/, "", k)
+          if (k in seen) printf "DUP %s %s %d %d\n", file, k, seen[k], NR
+          else seen[k] = NR
+        }
+      }
+    }' "$f" >> "$tmp"
 done
 
 fails=0
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 cr="$(mktemp)"; ro="$(mktemp)"
 trap 'rm -f "$tmp" "$cr" "$ro"' EXIT
+
+while read -r kind file key first second; do
+  [ "$kind" = DUP ] || continue
+  fail "repeated key $key in a with: block: $file lines $first and $second"
+done < "$tmp"
 
 while read -r kind file job key labels; do
   [ "$kind" = LB ] || continue
