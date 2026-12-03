@@ -11,12 +11,12 @@ fn bashrs_cmd() -> assert_cmd::Command {
     assert_cmd::cargo_bin_cmd!("bashrs")
 }
 
-/// A clean script passes COMPLY-002 and a planted $RANDOM script fails it: "self-test: 2/2", exit 0.
+/// Every rule with a self-test fixture pair passes: a clean script passes and a planted one fails, for each of the nine rules ("self-test: 18/18", exit 0). COMPLY-010 has no in-process check and is excluded.
 #[test]
 fn test_COMPLY_SELFTEST_001() {
     bashrs_cmd()
         .args(["comply", "self-test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("self-test: 2/2"));
+        .stdout(predicate::str::contains("self-test: 18/18"));
 }
