@@ -53,7 +53,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: [self-hosted, clean-room, "${{ matrix.arch }}"]
+    runs-on: [self-hosted, clean-room, "${{ matrix.arch }}", release]
     timeout-minutes: 120
     strategy:
       fail-fast: false
