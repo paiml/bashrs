@@ -6,10 +6,20 @@ use std::path::PathBuf;
 // Re-export types from split modules so `crate::cli::args::Foo` continues to work
 pub use super::args_corpus::*;
 pub use super::args_tools::*;
+
+/// The command tree with `paiml.com` as the last line of every command's `--help` (#718).
+/// Subcommands do not inherit `after_help`, so the tag is applied to each one recursively.
+pub fn command_with_paiml_help() -> clap::Command {
+    fn tag(cmd: clap::Command) -> clap::Command {
+        cmd.after_help("paiml.com").mut_subcommands(tag)
+    }
+    tag(<Cli as clap::CommandFactory>::command())
+}
+
 #[derive(Parser)]
 #[command(name = "bashrs")]
 #[command(about = "Rust-to-Shell transpiler for deterministic bootstrap scripts")]
-#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (commit: ", env!("BASHRS_GIT_COMMIT"), ")"))]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (commit: ", env!("BASHRS_GIT_COMMIT"), ")\npaiml.com"))]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
