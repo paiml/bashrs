@@ -437,9 +437,12 @@ fn before_comment(body: &str) -> &str {
     body
 }
 
-/// Names defined by one `alias name=value ...` line, and whether the line holds nothing
-/// else: once the pairs are taken out, only blanks and an optional trailing comment may
-/// remain. Any other line gives no names and `false`.
+/// Names defined by one `alias name=value ...` line, and whether the line is definitions
+/// only. A line gives names only when its whole body (after the trailing comment is cut)
+/// is `name=value` pairs. If anything is left once the pairs are taken out, this code
+/// cannot read the line: it gives no names and is not definitions-only, so it is kept
+/// whole and never makes another line a duplicate. Any line that is not an alias gives
+/// no names and `false`.
 fn alias_line_parts(line: &str) -> (Vec<String>, bool) {
     let Some(body) = alias_prefix_pattern()
         .captures(line)
@@ -449,13 +452,16 @@ fn alias_line_parts(line: &str) -> (Vec<String>, bool) {
     };
     let body = before_comment(body);
     let pair = alias_pair_pattern();
+    // Only a line whose whole body is pairs gives names. Anything left after the pairs
+    // are taken out means this code cannot read the line: no names, and kept whole.
+    if !pair.replace_all(body, "").trim().is_empty() {
+        return (Vec::new(), false);
+    }
     let names = pair
         .captures_iter(body)
         .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
         .collect();
-    let leftover = pair.replace_all(body, "");
-    let leftover = leftover.trim_start();
-    (names, leftover.is_empty() || leftover.starts_with('#'))
+    (names, true)
 }
 
 #[cfg(test)]
@@ -508,6 +514,26 @@ mod consolidate_keeps_second_alias_tests {
     #[test]
     fn test_config_003_dotted_name_is_left_as_is() {
         let source = "alias cd..='cd ..'\nalias cd..='cd ..'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    // A line with a word this code cannot read gives no names, so it never makes another
+    // line a duplicate: the `y=2` inside the quoted value is not the name y.
+    #[test]
+    fn test_config_003_unreadable_line_defines_no_name_quoted_value() {
+        let source = "alias y='0'\nalias ll-a='x y=2'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    #[test]
+    fn test_config_003_unreadable_line_defines_no_name_command_arg() {
+        let source = "alias a='0'\nalias ll-a='env a=1 cmd'";
+        assert_eq!(consolidate_aliases(source), source);
+    }
+
+    #[test]
+    fn test_config_003_unreadable_word_gives_line_no_names() {
+        let source = "alias a='0'\nalias a='1' ll-a='2'";
         assert_eq!(consolidate_aliases(source), source);
     }
 
