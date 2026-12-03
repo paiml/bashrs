@@ -316,6 +316,51 @@ fn test_config_002_unquoted_heredoc_apostrophe_does_not_hide_expansion() {
 }
 
 #[test]
+fn test_config_002_unquoted_heredoc_body_double_quoted_expansion_is_not_reported() {
+    // A quoted expansion in an unquoted heredoc body is already quoted, as it is in code (#766).
+    // Red before the fix: the body path reported every match (#957 review).
+    let source = "cat <<XX\nexport PATH=\"$HOME/bin\"\nXX";
+    assert!(analyze_unquoted_variables(source).is_empty());
+}
+
+#[test]
+fn test_config_002_unquoted_heredoc_body_apostrophe_and_double_quoted_is_not_reported() {
+    // An apostrophe is plain text on a body line, so the quoted $HOME after it is not reported.
+    // Red before the fix: every match was reported.
+    let source = "cat <<XX\ndon't \"$HOME\"\nXX";
+    assert!(analyze_unquoted_variables(source).is_empty());
+}
+
+#[test]
+fn test_config_002_unquoted_heredoc_body_apostrophe_bare_expansion_is_reported() {
+    // An apostrophe does not hide a bare expansion on a body line.
+    let source = "cat <<XX\ndon't $HOME\nXX";
+    let variables = analyze_unquoted_variables(source);
+    assert_eq!(variables.len(), 1, "{variables:?}");
+    assert_eq!(variables[0].line, 2);
+}
+
+#[test]
+fn test_config_002_unquoted_heredoc_body_arithmetic_is_not_reported() {
+    // `$((x))` on a body line is arithmetic, the same answer the code path gives (#770).
+    // Green by reading before and after: the variable pattern does not match `$(`.
+    let source = "cat <<XX\n$((x))\nXX";
+    assert!(analyze_unquoted_variables(source).is_empty());
+}
+
+#[test]
+fn test_config_002_heredoc_delimiter_with_dash_is_read_whole() {
+    // The delimiter is the whole word up to whitespace or an operator, so END-OF closes the
+    // body; line 4 is code again and its quoted $B is not reported. Red before the fix: the
+    // word was read as END, the end line never matched, and both $A and $B were reported.
+    let source = "cat <<END-OF\n$A\nEND-OF\necho \"$B\"";
+    let variables = analyze_unquoted_variables(source);
+    assert_eq!(variables.len(), 1, "{variables:?}");
+    assert_eq!(variables[0].line, 2);
+    assert_eq!(variables[0].variable, "$A");
+}
+
+#[test]
 fn test_config_002_shift_in_arithmetic_does_not_open_heredoc() {
     // `<<` inside `$((...))` is a shift, not a heredoc, so the next line is not a body
     // and its $HOME is reported as code.

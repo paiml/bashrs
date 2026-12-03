@@ -27,20 +27,26 @@ fn create_unquoted_var_pattern() -> Regex {
 /// makes it expand. A bare `<<` on a `((` line is a shift, not a heredoc.
 fn heredoc_delimiter(line: &str) -> Option<(String, bool)> {
     let rest = line.split_once("<<")?.1.trim_start_matches('-');
+    // A quoted quote-form word runs to its closing quote; any other word runs to whitespace
+    // or a shell operator character.
     let (word, quoted) = if let Some(r) = rest.strip_prefix('\\') {
-        (r, true)
+        (word_to_operator(r), true)
     } else if let Some(r) = rest.strip_prefix('\'').or_else(|| rest.strip_prefix('"')) {
-        (&r[..r.find(['\'', '"'])?], true)
+        (r[..r.find(['\'', '"'])?].to_string(), true)
     } else if line.contains("((") {
         return None;
     } else {
-        (rest, false)
+        (word_to_operator(rest), false)
     };
-    let word: String = word
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
     (!word.is_empty()).then_some((word, quoted))
+}
+
+/// The leading word of `text`, up to whitespace or one of `;&|<>()`.
+fn word_to_operator(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || ";&|<>()".contains(c))
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 /// How a line relates to a heredoc body.
@@ -71,7 +77,33 @@ fn heredoc_line(line: &str, end: &mut Option<(String, bool)>) -> HeredocLine {
     HeredocLine::Code
 }
 
-/// Records every expansion on an unquoted heredoc body line. Quote state does not apply here.
+/// True when byte `pos` on a heredoc body line is inside double quotes or right after one.
+/// Only double quotes count: an apostrophe and a `#` are plain text on a body line, and a
+/// backslash escapes the character after it.
+fn body_pos_double_quoted(line: &str, pos: usize) -> bool {
+    let mut double = false;
+    let mut after_quote = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if i >= pos {
+            break;
+        }
+        after_quote = false;
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            double = !double;
+            after_quote = true;
+        }
+    }
+    double || after_quote
+}
+
+/// Records the expansions on an unquoted heredoc body line. A match inside double quotes, or
+/// one that is arithmetic or special in code, is skipped as on a code line (#957 review).
+/// Quote state of the body is not otherwise tracked.
 fn unquoted_body_line(
     line: &str,
     line_num: usize,
@@ -79,6 +111,10 @@ fn unquoted_body_line(
     variables: &mut Vec<UnquotedVariable>,
 ) {
     for mat in var_pattern.find_iter(line) {
+        let start = mat.start();
+        if body_pos_double_quoted(line, start) || is_special_context(line, start) {
+            continue;
+        }
         variables.push(UnquotedVariable {
             line: line_num,
             column: mat.start(),
