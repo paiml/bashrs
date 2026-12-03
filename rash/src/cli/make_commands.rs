@@ -97,8 +97,10 @@ pub(crate) fn make_parse_command(input: &Path, format: MakeOutputFormat) -> Resu
             println!("{:#?}", ast);
         }
         MakeOutputFormat::Json => {
-            // Note: MakeAst doesn't derive Serialize yet, so we'll use Debug format
-            println!("{:#?}", ast);
+            // Issue #757: the AST derives Serialize, so JSON output is real JSON.
+            let json = serde_json::to_string_pretty(&ast)
+                .map_err(|e| Error::Validation(format!("Failed to serialize AST: {}", e)))?;
+            println!("{}", json);
         }
         MakeOutputFormat::Debug => {
             println!("{:?}", ast);
@@ -172,7 +174,10 @@ fn make_purify_write_output(
         fs::write(output_path, purified).map_err(Error::Io)?;
         info!("Purified Makefile written to {}", output_path.display());
     } else if fix {
-        let backup_path = input.with_extension("mk.bak");
+        // #759: append to the full name; with_extension would map Makefile.wasm onto Makefile.mk.bak
+        let mut backup_name = input.as_os_str().to_owned();
+        backup_name.push(".mk.bak");
+        let backup_path = std::path::PathBuf::from(backup_name);
         fs::copy(input, &backup_path).map_err(Error::Io)?;
         fs::write(input, purified).map_err(Error::Io)?;
         info!("Purified Makefile written to {}", input.display());
@@ -417,6 +422,14 @@ pub(crate) fn make_lint_command(
             apply_fixes_inplace(input, &result, format)?;
         }
     } else {
+        // Issue #763: with --fix -o and nothing fixable, FILE still gets the unchanged
+        // input, so the output path always exists. Written before the results are shown,
+        // because show_lint_results can exit the process.
+        if fix {
+            if let Some(output_path) = output {
+                fs::write(output_path, &source).map_err(Error::Io)?;
+            }
+        }
         // Just show lint results
         show_lint_results(&result, format, input)?;
     }
@@ -705,6 +718,24 @@ fn main() {
         let backup = input.with_extension("mk.bak");
         assert!(backup.exists(), "expected backup at {backup:?}");
         assert_eq!(fs::read_to_string(&backup).unwrap(), VALID_MAKEFILE);
+    }
+
+    #[test]
+    fn test_make_purify_fix_backup_keeps_full_name() {
+        // #759: the backup appends to the full file name, so Makefile.wasm does not share
+        // Makefile.mk.bak with Makefile
+        let dir = TempDir::new().unwrap();
+        let input = dir.path().join("Makefile.wasm");
+        fs::write(&input, VALID_MAKEFILE).unwrap();
+
+        let result = purify_opts(&input, None, true, false, ReportFormat::Human, false, false);
+        assert!(result.is_ok());
+        let backup = dir.path().join("Makefile.wasm.mk.bak");
+        assert!(backup.exists(), "expected backup at {backup:?}");
+        assert!(
+            !dir.path().join("Makefile.mk.bak").exists(),
+            "Makefile.wasm must not write Makefile.mk.bak"
+        );
     }
 
     #[test]

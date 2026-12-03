@@ -162,6 +162,10 @@ pub fn remove_nondeterminism(source: &str) -> String {
             // Comment out with explanation
             result.push("# RASH: Non-deterministic construct removed".to_string());
             result.push(format!("# {}", line));
+            // A commented-out line can be the only command in an if/while body;
+            // a no-op keeps the block valid bash (paiml/bashrs#773).
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            result.push(format!("{indent}:"));
         } else {
             result.push(line.to_string());
         }
@@ -173,6 +177,21 @@ pub fn remove_nondeterminism(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_config_004_if_body_not_empty() {
+        // ARRANGE: the only body line is non-deterministic and gets commented out
+        let source = "if true; then\n  stamp=$(date +%s)\nfi";
+
+        // ACT
+        let purified = remove_nondeterminism(source);
+
+        // ASSERT: the if block still has a command before `fi` (paiml/bashrs#773)
+        assert!(
+            purified.lines().any(|l| l == "  :"),
+            "purified if block needs a no-op body, got:\n{purified}"
+        );
+    }
 
     #[test]
     fn test_config_004_detect_random() {

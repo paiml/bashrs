@@ -7,7 +7,7 @@
 use std::fmt;
 
 /// Root AST node representing a complete Makefile
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct MakeAst {
     /// All items in the Makefile (targets, variables, conditionals, etc.)
     pub items: Vec<MakeItem>,
@@ -16,7 +16,7 @@ pub struct MakeAst {
 }
 
 /// Metadata about the parsed Makefile
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct MakeMetadata {
     /// Source file path (if available)
     pub source_file: Option<String>,
@@ -53,7 +53,7 @@ impl Default for MakeMetadata {
 }
 
 /// Metadata about recipe formatting (line continuations, etc.)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RecipeMetadata {
     /// Original line breaks in the recipe (indices where continuations occurred)
     /// Each entry contains:
@@ -83,7 +83,7 @@ impl Default for RecipeMetadata {
 }
 
 /// Makefile constructs (targets, variables, conditionals, etc.)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum MakeItem {
     /// A target with prerequisites and recipe
     ///
@@ -213,7 +213,7 @@ pub enum MakeItem {
 }
 
 /// Variable assignment flavors
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum VarFlavor {
     /// Recursive assignment (=) - expanded when used
     Recursive,
@@ -240,7 +240,7 @@ impl fmt::Display for VarFlavor {
 }
 
 /// Conditional types in Makefiles
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 /// Makefile conditional directives - names match Make syntax exactly
 #[allow(clippy::enum_variant_names)]
 pub enum MakeCondition {
@@ -255,7 +255,7 @@ pub enum MakeCondition {
 }
 
 /// Source location information
-#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq, Copy, serde::Serialize)]
 pub struct Span {
     /// Start byte offset
     pub start: usize,
