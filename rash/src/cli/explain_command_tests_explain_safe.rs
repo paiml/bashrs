@@ -131,3 +131,22 @@ fn test_detect_format_extensions() {
         ClassifyFormat::Dockerfile
     ));
 }
+
+#[test]
+fn test_DET003_explain_describes_wildcard_order() {
+    let why = explain_why("DET003");
+    assert!(
+        why.contains("wildcard"),
+        "why must name wildcard expansion, got: {why}"
+    );
+    assert!(
+        !why.contains("process ID"),
+        "DET003 is not the process ID rule, got: {why}"
+    );
+    let fix = explain_fix("DET003");
+    assert!(
+        fix.contains("sort"),
+        "fix must sort the expansion, got: {fix}"
+    );
+    assert!(!fix.contains("$$"), "fix must not name $$, got: {fix}");
+}

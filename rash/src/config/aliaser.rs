@@ -98,7 +98,7 @@ pub fn consolidate_aliases(source: &str) -> String {
         return source.to_string();
     }
 
-    // Every name each line defines, not only the first one after `alias`.
+    // Every name each line defines, not only the first one after `alias` (#775).
     let names_per_line: Vec<Vec<String>> = source.lines().map(alias_names_on_line).collect();
 
     // Last line that defines each name
@@ -110,11 +110,13 @@ pub fn consolidate_aliases(source: &str) -> String {
     }
 
     // A line is a duplicate only when every name it defines is redefined on a later line
-    // (bashrs#775: dropping the whole line lost the names that were never redefined).
+    // (#775: dropping the whole line lost the names that were never redefined).
+    // An indented alias may sit in an if, case or function branch: never skip it (#774).
     let mut result = Vec::new();
     for (idx, line) in source.lines().enumerate() {
         let line_num = idx + 1;
         let names = &names_per_line[idx];
+        let indented = line.starts_with(char::is_whitespace);
         let all_redefined = !names.is_empty()
             && names.iter().all(|name| {
                 last_definition
@@ -122,7 +124,7 @@ pub fn consolidate_aliases(source: &str) -> String {
                     .is_some_and(|&l| l > line_num)
             });
 
-        if all_redefined {
+        if all_redefined && !indented {
             continue;
         }
 
@@ -130,24 +132,6 @@ pub fn consolidate_aliases(source: &str) -> String {
     }
 
     result.join("\n")
-}
-
-/// Names defined by one `alias` line, in order. Each `name=value` pair after the word
-/// `alias` counts, including pairs after the first; quoted values may contain spaces.
-fn alias_names_on_line(line: &str) -> Vec<String> {
-    let Some(rest) = Regex::new(r"^\s*alias\s+(.*)$")
-        .ok()
-        .and_then(|re| re.captures(line))
-        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
-    else {
-        return Vec::new();
-    };
-    let Ok(pair) = Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|\S+)"#) else {
-        return Vec::new();
-    };
-    pair.captures_iter(&rest)
-        .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
-        .collect()
 }
 
 #[cfg(test)]
@@ -378,6 +362,59 @@ alias ll='ls -lAh'  # Final override"#;
         assert!(result.contains("alias ..='cd ..'"));
         assert!(result.contains("alias grep='grep --color=auto'"));
     }
+}
+
+#[cfg(test)]
+mod tests_774_branch_aliases {
+    use super::consolidate_aliases;
+
+    #[test]
+    fn test_config_003_keeps_alias_in_if_branch() {
+        // ARRANGE: the same alias in both branches of an if/else (#774)
+        let source = "if [ -t 1 ]; then\n  alias ll='ls -l'\nelse\n  alias ll='ls -G'\nfi";
+
+        // ACT
+        let result = consolidate_aliases(source);
+
+        // ASSERT: both branches keep their definition, so the if stays valid
+        assert!(
+            result.contains("alias ll='ls -l'"),
+            "if branch alias lost: {result}"
+        );
+        assert!(
+            result.contains("alias ll='ls -G'"),
+            "else branch alias lost: {result}"
+        );
+    }
+
+    #[test]
+    fn test_config_003_top_level_duplicate_still_removed() {
+        // ARRANGE: a top-level redefinition keeps only the last definition
+        let source = "alias a='1'\nalias a='3'";
+
+        // ACT
+        let result = consolidate_aliases(source);
+
+        // ASSERT
+        assert_eq!(result, "alias a='3'");
+    }
+}
+
+/// Names defined by one `alias name=value ...` line; empty for any other line.
+fn alias_names_on_line(line: &str) -> Vec<String> {
+    let Some(rest) = Regex::new(r"^\s*alias\s+(.*)$")
+        .ok()
+        .and_then(|re| re.captures(line))
+        .and_then(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+    else {
+        return Vec::new();
+    };
+    let Ok(pair) = Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)=('[^']*'|"[^"]*"|\S+)"#) else {
+        return Vec::new();
+    };
+    pair.captures_iter(&rest)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str().to_string()))
+        .collect()
 }
 
 #[cfg(test)]

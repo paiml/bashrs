@@ -9,3 +9,7 @@ Records what the pinned shellcheck says over `corpus/*.sh` and replays it, inste
 
 Run: `bash tests/shellcheck-parity/replay.sh` then `bash tests/shellcheck-parity/selftest.sh`.
 Not wired into CI (no CI or gate change in this PR).
+
+`known-diffs.tsv` rows are accepted differences, one ticket each (RA-3). `replay.sh` checks the line below against its own row count and fails when they differ.
+
+known-diffs: 0

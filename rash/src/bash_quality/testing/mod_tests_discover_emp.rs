@@ -235,3 +235,18 @@ return 0
     // Test passes if duration is recorded (duration_ms is u64, always >= 0)
     let _ = report.duration_ms;
 }
+
+// #786 race: two tests with the same name must never share a script path.
+// Nanosecond timestamps can repeat on coarse clocks, so the path needs a counter.
+#[test]
+fn test_script_path_is_unique_per_call() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..1000 {
+        let p = test_script_path("test_deploy");
+        assert!(
+            seen.insert(p.clone()),
+            "script path reused: {}",
+            p.display()
+        );
+    }
+}
