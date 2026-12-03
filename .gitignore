@@ -41,6 +41,8 @@ dependency-graph.mmd
 *.json
 # bashrs#513: the census the README's contract_count resolves against is tracked.
 !contracts/census.json
+# RA-2 (#850): per-ticket contract, tracked by its PR.
+!.pmat-work/*/contract.json
 *-analysis.json
 *-analysis-summary.md
 *-report.json
