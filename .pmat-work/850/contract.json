@@ -1,18 +1,19 @@
 {
   "ticket": "850",
   "contract": "RA-2 purify equivalence",
-  "note": "Schema is a draft chosen by bashrs-cop (no prior contract.json exists in the repo). Needs non-author sign-off before code.",
+  "note": "Draft schema. Needs a non-author sign-off before code lands.",
   "claim": "For each generated input, the original bash script and its purified output produce identical observable behaviour; any mismatch is a failing equivalence run.",
   "inputs": {
     "source": "committed script corpus plus generated inputs (argv and stdin)",
     "generation": "deterministic seed recorded in the run output"
   },
   "observables": ["stdout", "exit_code", "files_written"],
+  "out_of_scope": "stderr text (diagnostics may differ); a change in exit code is still a mismatch",
   "execution": {
     "sandbox": "each script runs in a fresh temporary directory, with HOME and PATH fixed",
     "both_sides": "original and purified run with identical inputs and sandbox"
   },
   "mismatch": "a mismatch fails the run and names the input, the observable and both values",
-  "done_test": "a planted purify change that alters stdout, exit code or files written makes the equivalence run fail",
-  "known_diffs": "accepted differences are listed in the known-diffs file with one ticket each (RA-3, #851)"
+  "done_test": "not yet built: a planted purify change that alters stdout, exit code or files written must make the equivalence run fail",
+  "known_diffs": "not yet built: accepted differences will be listed in the known-diffs file with one ticket each (RA-3, #851)"
 }
