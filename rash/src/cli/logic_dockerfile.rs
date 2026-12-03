@@ -55,6 +55,20 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
     line.replacen("ADD ", "COPY ", 1)
 }
 
+/// True when `lines[i]` is a RUN line or a line continued from one (#746).
+fn in_run_instruction(lines: &[&str], i: usize) -> bool {
+    let mut j = i;
+    loop {
+        if lines[j].trim().starts_with("RUN ") {
+            return true;
+        }
+        if j == 0 || !lines[j - 1].trim_end().ends_with('\\') {
+            return false;
+        }
+        j -= 1;
+    }
+}
+
 /// Add --no-install-recommends flag to apt-get install commands (DOCKER005)
 pub fn add_no_install_recommends(line: &str) -> String {
     let trimmed = line.trim();
@@ -292,8 +306,9 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             processed_line = convert_add_to_copy_if_local(&processed_line);
         }
 
-        // DOCKER005: Add --no-install-recommends to apt-get install
-        if line.trim().starts_with("RUN ") && processed_line.contains("apt-get install") {
+        // DOCKER005: Add --no-install-recommends to apt-get install, on the RUN line or on
+        // a continuation line of it (#746)
+        if in_run_instruction(&lines, i) && processed_line.contains("apt-get install") {
             processed_line = add_no_install_recommends(&processed_line);
         }
 
