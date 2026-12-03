@@ -31,9 +31,16 @@ bashrs = { path = "rash", version = "7.0.1" }
 [dev-dependencies]
 provable-contracts = "0.4"
 criterion.workspace = true
+# Runner-label check (tests/runner_labels.rs) parses workflow YAML. serde-saphyr is the
+# maintained parser already in Cargo.lock; serde_yaml is deprecated (RUSTSEC-2024-0449).
+serde-saphyr = "1.3.0"
+serde_json.workspace = true
 
 [[test]]
 name = "contract_traits"
+
+[[test]]
+name = "runner_labels"
 
 [[bench]]
 name = "workspace_bench"

@@ -34,25 +34,26 @@ pub fn convert_add_to_copy_if_local(line: &str) -> String {
         None => return line.to_string(), // Malformed ADD directive
     };
 
-    // Check if source is a URL
-    if source.starts_with("http://") || source.starts_with("https://") {
-        return line.to_string(); // Keep ADD for URLs
-    }
-
-    // Check if source is a tarball (which ADD auto-extracts)
-    let is_tarball = source.ends_with(".tar")
-        || source.ends_with(".tar.gz")
-        || source.ends_with(".tgz")
-        || source.ends_with(".tar.bz2")
-        || source.ends_with(".tar.xz")
-        || source.ends_with(".tar.Z");
-
-    if is_tarball {
-        return line.to_string(); // Keep ADD for tarballs
+    // Keep ADD for URLs and for tarballs (which ADD auto-extracts)
+    if is_remote_or_tarball_source(source) {
+        return line.to_string();
     }
 
     // It's a local file - convert ADD to COPY
     line.replacen("ADD ", "COPY ", 1)
+}
+
+/// Tarball suffixes that `ADD` auto-extracts (kept as `ADD`, DOCKER006).
+const ADD_AUTO_EXTRACT_SUFFIXES: [&str; 6] =
+    [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.Z"];
+
+/// True when an `ADD` source is a URL or an auto-extracted tarball (DOCKER006).
+fn is_remote_or_tarball_source(source: &str) -> bool {
+    source.starts_with("http://")
+        || source.starts_with("https://")
+        || ADD_AUTO_EXTRACT_SUFFIXES
+            .iter()
+            .any(|suffix| source.ends_with(suffix))
 }
 
 /// True when `lines[i]` is a RUN line or a line continued from one (#746).
@@ -163,63 +164,86 @@ pub fn pin_base_image_version(line: &str) -> String {
 
     // Parse FROM line
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    // Leading `--flag` words (e.g. `--platform=...`) are not the image: skip them and keep them.
-    let image_idx = match parts.iter().skip(1).position(|p| !p.starts_with("--")) {
-        Some(i) => i + 1,
-        None => return line.to_string(), // Malformed FROM line
+    let Some(image_idx) = from_image_index(&parts) else {
+        return line.to_string(); // Malformed FROM line
     };
     let image_part = parts[image_idx];
 
-    // Parse registry prefix
-    let (registry_prefix, image_with_tag) = if let Some(slash_pos) = image_part.find('/') {
-        let prefix_part = &image_part[..slash_pos];
-        if prefix_part.contains('.') || prefix_part == "localhost" {
-            (Some(prefix_part), &image_part[slash_pos + 1..])
-        } else {
-            (None, image_part)
-        }
-    } else {
-        (None, image_part)
-    };
+    let (registry_prefix, image_with_tag) = split_registry_prefix(image_part);
+    let (image_name, tag) = split_image_tag(image_with_tag);
 
-    // Split image into name and tag
-    let (image_name, tag) = if let Some(colon_pos) = image_with_tag.find(':') {
-        let name = &image_with_tag[..colon_pos];
-        let tag = &image_with_tag[colon_pos + 1..];
-        (name, Some(tag))
-    } else {
-        (image_with_tag, None)
-    };
-
-    // Determine if pinning is needed
-    let needs_pinning = tag.is_none() || tag == Some("latest");
-
-    if !needs_pinning {
-        return line.to_string(); // Already has specific version
+    // Already pinned to a specific version: keep the line as-is.
+    if tag.is_some() && tag != Some("latest") {
+        return line.to_string();
     }
 
-    // Map common images to stable versions
-    let pinned_tag = match image_name {
-        "ubuntu" => "22.04",
-        "debian" => "12-slim",
-        "alpine" => "3.19",
-        "node" => "20-alpine",
-        "python" => "3.11-slim",
-        "rust" => "1.75-alpine",
-        "nginx" => "1.25-alpine",
-        "postgres" => "16-alpine",
-        "redis" => "7-alpine",
-        _ => return line.to_string(), // Unknown image
+    let Some(pinned_tag) = stable_tag_for_image(image_name) else {
+        return line.to_string(); // Unknown image
     };
 
     // Reconstruct FROM line with pinned version
-    let pinned_image = if let Some(prefix) = registry_prefix {
-        format!("{}/{}:{}", prefix, image_name, pinned_tag)
-    } else {
-        format!("{}:{}", image_name, pinned_tag)
+    let pinned_image = match registry_prefix {
+        Some(prefix) => format!("{}/{}:{}", prefix, image_name, pinned_tag),
+        None => format!("{}:{}", image_name, pinned_tag),
     };
 
-    // Keep any `--flag` words before the image, and preserve "AS <name>" if present.
+    rebuild_from_line(&parts, image_idx, &pinned_image)
+}
+
+/// Index of the image word in a FROM line: the first word after `FROM` that is not a
+/// leading `--flag` (e.g. `--platform=...`), which are kept, not treated as the image.
+fn from_image_index(parts: &[&str]) -> Option<usize> {
+    parts
+        .iter()
+        .skip(1)
+        .position(|p| !p.starts_with("--"))
+        .map(|i| i + 1)
+}
+
+/// Split a registry prefix (`host/` with a dot or `localhost`) off the image word.
+fn split_registry_prefix(image_part: &str) -> (Option<&str>, &str) {
+    match image_part.find('/') {
+        Some(slash_pos) => {
+            let prefix_part = &image_part[..slash_pos];
+            if prefix_part.contains('.') || prefix_part == "localhost" {
+                (Some(prefix_part), &image_part[slash_pos + 1..])
+            } else {
+                (None, image_part)
+            }
+        }
+        None => (None, image_part),
+    }
+}
+
+/// Split `name:tag` into the name and an optional tag.
+fn split_image_tag(image_with_tag: &str) -> (&str, Option<&str>) {
+    match image_with_tag.find(':') {
+        Some(colon_pos) => (
+            &image_with_tag[..colon_pos],
+            Some(&image_with_tag[colon_pos + 1..]),
+        ),
+        None => (image_with_tag, None),
+    }
+}
+
+/// Stable tag for common base images (DOCKER002).
+fn stable_tag_for_image(image_name: &str) -> Option<&'static str> {
+    match image_name {
+        "ubuntu" => Some("22.04"),
+        "debian" => Some("12-slim"),
+        "alpine" => Some("3.19"),
+        "node" => Some("20-alpine"),
+        "python" => Some("3.11-slim"),
+        "rust" => Some("1.75-alpine"),
+        "nginx" => Some("1.25-alpine"),
+        "postgres" => Some("16-alpine"),
+        "redis" => Some("7-alpine"),
+        _ => None,
+    }
+}
+
+/// Rebuild a FROM line: keep `--flag` words before the image and any `AS <name>` after it.
+fn rebuild_from_line(parts: &[&str], image_idx: usize, pinned_image: &str) -> String {
     let flags = parts[1..image_idx].join(" ");
     let rest = parts[image_idx + 1..].join(" ");
     let mut out = String::from("FROM ");
@@ -227,7 +251,7 @@ pub fn pin_base_image_version(line: &str) -> String {
         out.push_str(&flags);
         out.push(' ');
     }
-    out.push_str(&pinned_image);
+    out.push_str(pinned_image);
     if !rest.is_empty() {
         out.push(' ');
         out.push_str(&rest);
@@ -280,6 +304,7 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let is_scratch = lines
         .iter()
         .any(|line| line.trim().starts_with("FROM scratch"));
+    let insert_user = !skip_user && !has_user && !is_scratch;
 
     // Find CMD/ENTRYPOINT position
     let cmd_pos = lines.iter().position(|line| {
@@ -292,13 +317,9 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
 
     // Build purified Dockerfile
     for i in 0..lines.len() {
-        // Check if we should add USER before CMD/ENTRYPOINT
-        if !skip_user && !has_user && !is_scratch && Some(i) == cmd_pos {
-            purified.push(String::new());
-            purified.push("# Security: Run as non-root user".to_string());
-            purified.push(user_creation_line(&lines).to_string());
-            purified.push("USER appuser".to_string());
-            purified.push(String::new());
+        // Add a non-root USER before CMD/ENTRYPOINT
+        if insert_user && Some(i) == cmd_pos {
+            purified.extend(non_root_user_lines(&lines));
         }
 
         let processed_line = purify_dockerfile_line(&lines, i, &mut stages, &mut run_group);
@@ -306,6 +327,17 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     }
 
     purified.join("\n")
+}
+
+/// The non-root user block inserted before CMD/ENTRYPOINT.
+fn non_root_user_lines(lines: &[&str]) -> [String; 5] {
+    [
+        String::new(),
+        "# Security: Run as non-root user".to_string(),
+        user_creation_line(lines).to_string(),
+        "USER appuser".to_string(),
+        String::new(),
+    ]
 }
 
 /// Applies the per-line DOCKER rules to `lines[i]`. `stages` and `run_group` carry
