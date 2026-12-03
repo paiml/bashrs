@@ -221,6 +221,22 @@ pub fn pin_base_image_version(line: &str) -> String {
     out
 }
 
+/// The alias from `FROM image AS name`, lowercased (#748).
+fn stage_alias(line: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let as_idx = parts.iter().position(|p| p.eq_ignore_ascii_case("AS"))?;
+    parts.get(as_idx + 1).map(|s| s.to_ascii_lowercase())
+}
+
+/// True when a FROM's image is an earlier stage's alias, not a registry image (#748).
+fn names_earlier_stage(line: &str, stages: &[String]) -> bool {
+    let image = line
+        .split_whitespace()
+        .skip(1)
+        .find(|p| !p.starts_with("--"));
+    image.is_some_and(|img| stages.contains(&img.to_ascii_lowercase()))
+}
+
 /// Purify a Dockerfile source (pure function - no I/O)
 ///
 /// Applies the following transformations:
@@ -232,6 +248,7 @@ pub fn pin_base_image_version(line: &str) -> String {
 pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut purified = Vec::new();
+    let mut stages: Vec<String> = Vec::new();
 
     // Check if USER directive already exists
     let has_user = lines.iter().any(|line| line.trim().starts_with("USER "));
@@ -259,12 +276,16 @@ pub fn purify_dockerfile_source(source: &str, skip_user: bool) -> String {
             purified.push(String::new());
         }
 
-        // DOCKER002: Pin unpinned base images
-        let mut processed_line = if line.trim().starts_with("FROM ") {
-            pin_base_image_version(line)
-        } else {
-            line.to_string()
-        };
+        // DOCKER002: Pin unpinned base images; a FROM naming an earlier stage is a reference (#748)
+        let mut processed_line =
+            if line.trim().starts_with("FROM ") && !names_earlier_stage(line, &stages) {
+                pin_base_image_version(line)
+            } else {
+                line.to_string()
+            };
+        if let Some(alias) = stage_alias(line) {
+            stages.push(alias);
+        }
 
         // DOCKER006: Convert ADD to COPY for local files
         if line.trim().starts_with("ADD ") {
