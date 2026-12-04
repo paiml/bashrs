@@ -1345,7 +1345,7 @@ dogfood-selflint: dogfood-build ## Gate S: bashrs on its own scripts, per-file r
 dogfood-quick: ## Quick dogfood check (Makefile + key scripts only)
 	@echo "🐕 Quick Dogfood Check"
 	@./target/release/bashrs make lint Makefile --format human 2>&1 | grep "^Summary:" || true
-	@./target/release/bashrs lint install.sh --format human 2>&1 | grep "^Summary:" || true
+	@./target/release/bashrs lint scripts/check-book-updated.sh --format human 2>&1 | grep "^Summary:" || true
 	@./target/release/bashrs lint scripts/validate-book.sh --format human 2>&1 | grep "^Summary:" || true
 	@echo "✅ Quick dogfood check complete"
 
