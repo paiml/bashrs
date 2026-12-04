@@ -227,6 +227,7 @@ mod tests {
                     0 => word_len,
                     1 => pos_len,
                     2 => token_len,
+                    3..=4 => HIDDEN_SIZE,
                     _ => 1,
                 };
                 (n, vec![1u8; len])
@@ -268,7 +269,6 @@ mod tests {
     }
 
     /// #984: a short token_type table must be an Err at load, not a panic in forward.
-    /// The helper builds it at 1 value, so the word and position tables are full size.
     #[test]
     fn test_984_short_token_type_embeddings_rejected() {
         let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE, 1);
