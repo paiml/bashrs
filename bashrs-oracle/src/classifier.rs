@@ -370,4 +370,22 @@ mod tests {
             "Expected default confidence 0.5, got {conf}"
         );
     }
+
+    #[test]
+    fn test_confidence_bounded_for_every_keyword() {
+        // Invariant: confidence is always within [0.5, 0.95], for every
+        // category, whether the message is one of its own keywords or not.
+        let classifier = ErrorClassifier::new();
+        for (keywords, category) in &classifier.keyword_map {
+            for keyword in keywords {
+                let conf = classifier.confidence(keyword, *category);
+                assert!(
+                    (0.5..=0.95).contains(&conf),
+                    "confidence({keyword:?}, {category:?}) = {conf} out of bounds"
+                );
+                let other = classifier.confidence("zzz no match zzz", *category);
+                assert!((0.5..=0.95).contains(&other));
+            }
+        }
+    }
 }
