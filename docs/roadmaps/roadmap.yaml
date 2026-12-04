@@ -3453,3 +3453,25 @@ roadmap:
   estimated_effort: null
   labels: []
   notes: null
+- id: PMAT-1026
+  github_issue: 1026
+  item_type: task
+  title: 'equivalence: collect_files reads a run directory into sorted (path, bytes)'
+  status: inprogress
+  priority: medium
+  assigned_to: null
+  created: 2026-12-04T09:55:09Z
+  updated: 2026-12-04T09:55:16.635443260+00:00
+  spec: null
+  acceptance_criteria:
+  - '[ ] `collect_files` on a directory with nested files returns sorted relative paths and their bytes (`test_ra2_collect_files_nested_sorted`)'
+  - '[ ] an empty directory returns an empty vec (`test_ra2_collect_files_empty`)'
+  - '[ ] `collect_files` on a missing path returns an error (`test_ra2_collect_files_missing_is_error`)'
+  - '[ ] the function lives in `rash/src/equivalence_verdict.rs`; no sandbox, no CI or gate change'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 635
