@@ -861,7 +861,7 @@ update-deps-aggressive:
 	@echo "Step 1: Updating within semver-compatible ranges..."
 	@cargo update --aggressive --workspace
 	@echo "Step 2: Upgrading to latest incompatible versions (major bumps)..."
-	@for dir in . rash rash-runtime rash-tests; do \
+	@for dir in . rash rash-runtime; do \
 		if [ -f $$dir/Cargo.toml ]; then \
 			echo "Upgrading $$dir..."; \
 			cd $$dir && cargo upgrade --incompatible && cd ..; \
@@ -892,8 +892,8 @@ update-deps-check:
 	@echo "📋 Outdated dependencies in rash-runtime:"
 	@cd rash-runtime && cargo outdated --root-deps-only || true
 	@echo ""
-	@echo "📋 Outdated dependencies in rash-tests:"
-	@cd rash-tests && cargo outdated --root-deps-only || true
+	@:
+	@:
 	@echo ""
 	@echo "🔍 Security advisories check:"
 	@make audit || true
@@ -904,7 +904,7 @@ update-deps-workspace:
 	@cp Cargo.lock Cargo.lock.backup 2>/dev/null || true
 	@cp rash/Cargo.lock rash/Cargo.lock.backup 2>/dev/null || true
 	@cp rash-runtime/Cargo.lock rash-runtime/Cargo.lock.backup 2>/dev/null || true
-	@cp rash-tests/Cargo.lock rash-tests/Cargo.lock.backup 2>/dev/null || true
+	@:
 	@echo "Step 2: Updating workspace dependencies..."
 	@cargo update --workspace
 	@echo "Step 3: Building to check for breaking changes..."
@@ -913,7 +913,7 @@ update-deps-workspace:
 		cp Cargo.lock.backup Cargo.lock 2>/dev/null || true; \
 		cp rash/Cargo.lock.backup rash/Cargo.lock 2>/dev/null || true; \
 		cp rash-runtime/Cargo.lock.backup rash-runtime/Cargo.lock 2>/dev/null || true; \
-		cp rash-tests/Cargo.lock.backup rash-tests/Cargo.lock 2>/dev/null || true; \
+		: ; \
 		exit 1; \
 	fi
 	@echo "Step 4: Running tests..."
@@ -922,11 +922,11 @@ update-deps-workspace:
 		cp Cargo.lock.backup Cargo.lock 2>/dev/null || true; \
 		cp rash/Cargo.lock.backup rash/Cargo.lock 2>/dev/null || true; \
 		cp rash-runtime/Cargo.lock.backup rash-runtime/Cargo.lock 2>/dev/null || true; \
-		cp rash-tests/Cargo.lock.backup rash-tests/Cargo.lock 2>/dev/null || true; \
+		: ; \
 		exit 1; \
 	fi
 	@echo "Step 5: Cleanup backup files..."
-	@rm -f Cargo.lock.backup rash/Cargo.lock.backup rash-runtime/Cargo.lock.backup rash-tests/Cargo.lock.backup
+	@rm -f Cargo.lock.backup rash/Cargo.lock.backup rash-runtime/Cargo.lock.backup
 	@echo "✅ Workspace dependencies updated and validated!"
 	@echo ""
 	@echo "📊 Dependency tree summary:"
