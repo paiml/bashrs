@@ -300,4 +300,93 @@ mod tests {
             "embedding tables must pass the #979 checks, got: {err}"
         );
     }
+
+    /// Builds a SafeTensors blob from (name, value count) pairs, each with a 4-byte `__scale`.
+    fn sized_blob(tensors: &[(String, usize)]) -> Vec<u8> {
+        let mut data: Vec<u8> = Vec::new();
+        let mut entries: Vec<String> = Vec::new();
+        for (name, len) in tensors {
+            let len = *len;
+            let start = data.len();
+            data.resize(start + len, 1u8);
+            entries.push(format!(
+                r#""{name}":{{"dtype":"I8","shape":[{len}],"data_offsets":[{start},{}]}}"#,
+                data.len()
+            ));
+            let scale_start = data.len();
+            data.extend_from_slice(&1.0_f32.to_le_bytes());
+            entries.push(format!(
+                r#""{name}.__scale":{{"dtype":"U8","shape":[4],"data_offsets":[{scale_start},{}]}}"#,
+                data.len()
+            ));
+        }
+        let header = format!("{{{}}}", entries.join(","));
+        let mut blob = (header.len() as u64).to_le_bytes().to_vec();
+        blob.extend_from_slice(header.as_bytes());
+        blob.extend_from_slice(&data);
+        blob
+    }
+
+    /// #982: every layer tensor is length-checked at load. The loader stops at the first wrong
+    /// tensor, so for each tensor of layer 0 the blob holds full-size embeddings and every
+    /// layer-0 tensor before the target at its full size, with the target one value short.
+    /// The error must name the target.
+    #[test]
+    fn test_982_each_layer_tensor_length_checked_at_load() {
+        let attn_w = HIDDEN_SIZE * HIDDEN_SIZE;
+        let ffn_w = HIDDEN_SIZE * INTERMEDIATE_SIZE;
+        let layer0: [(&str, usize); 16] = [
+            ("attention.self.query.weight", attn_w),
+            ("attention.self.query.bias", HIDDEN_SIZE),
+            ("attention.self.key.weight", attn_w),
+            ("attention.self.key.bias", HIDDEN_SIZE),
+            ("attention.self.value.weight", attn_w),
+            ("attention.self.value.bias", HIDDEN_SIZE),
+            ("attention.output.dense.weight", attn_w),
+            ("attention.output.dense.bias", HIDDEN_SIZE),
+            ("attention.output.LayerNorm.weight", HIDDEN_SIZE),
+            ("attention.output.LayerNorm.bias", HIDDEN_SIZE),
+            ("intermediate.dense.weight", ffn_w),
+            ("intermediate.dense.bias", INTERMEDIATE_SIZE),
+            ("output.dense.weight", ffn_w),
+            ("output.dense.bias", HIDDEN_SIZE),
+            ("output.LayerNorm.weight", HIDDEN_SIZE),
+            ("output.LayerNorm.bias", HIDDEN_SIZE),
+        ];
+        for (target, _) in layer0 {
+            let mut tensors: Vec<(String, usize)> = vec![
+                (
+                    "embeddings.word_embeddings.weight".to_string(),
+                    VOCAB_SIZE * HIDDEN_SIZE,
+                ),
+                (
+                    "embeddings.position_embeddings.weight".to_string(),
+                    MAX_POSITION * HIDDEN_SIZE,
+                ),
+                (
+                    "embeddings.token_type_embeddings.weight".to_string(),
+                    HIDDEN_SIZE,
+                ),
+                ("embeddings.LayerNorm.weight".to_string(), HIDDEN_SIZE),
+                ("embeddings.LayerNorm.bias".to_string(), HIDDEN_SIZE),
+            ];
+            for (suffix, len) in layer0 {
+                let name = format!("encoder.layer.0.{suffix}");
+                if suffix == target {
+                    tensors.push((name, len - 1));
+                    break;
+                }
+                tensors.push((name, len));
+            }
+            let blob = sized_blob(&tensors);
+            let expected_name = format!("encoder.layer.0.{target}");
+            let err = WasmEncoder::from_safetensors_bytes(&blob)
+                .err()
+                .expect("a short layer tensor must be an error");
+            assert!(
+                err.contains(&expected_name),
+                "short {expected_name} must be named in the error, got: {err}"
+            );
+        }
+    }
 }
