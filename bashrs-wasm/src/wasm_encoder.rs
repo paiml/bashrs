@@ -227,13 +227,13 @@ impl WasmEncoder {
             let scale_tensor = tensors
                 .tensor(&scale_name)
                 .map_err(|e| format!("Missing scale {scale_name}: {e}"))?;
-            let scale_bytes = scale_tensor.data();
-            let scale = f32::from_le_bytes([
-                scale_bytes[0],
-                scale_bytes[1],
-                scale_bytes[2],
-                scale_bytes[3],
-            ]);
+            let scale_bytes: [u8; 4] = scale_tensor.data().try_into().map_err(|_| {
+                format!(
+                    "Scale {scale_name} must be 4 bytes (f32), got {}",
+                    scale_tensor.data().len()
+                )
+            })?;
+            let scale = f32::from_le_bytes(scale_bytes);
             Ok(dequantize_i8(tensor.data(), scale))
         };
 

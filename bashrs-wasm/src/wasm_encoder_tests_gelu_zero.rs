@@ -110,6 +110,19 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// #977: a `__scale` tensor shorter than 4 bytes must be an Err, not a panic.
+    /// Builds a minimal SafeTensors blob: an 8-byte LE header length, a JSON header,
+    /// then the data. The word embedding is one i8 byte; its scale has only 2 bytes.
+    #[test]
+    fn test_977_short_scale_returns_err() {
+        let header = r#"{"embeddings.word_embeddings.weight":{"dtype":"I8","shape":[1],"data_offsets":[0,1]},"embeddings.word_embeddings.weight.__scale":{"dtype":"U8","shape":[2],"data_offsets":[1,3]}}"#;
+        let mut blob = (header.len() as u64).to_le_bytes().to_vec();
+        blob.extend_from_slice(header.as_bytes());
+        blob.extend_from_slice(&[0x01, 0x00, 0x00]);
+        let result = WasmEncoder::from_safetensors_bytes(&blob);
+        assert!(result.is_err(), "short __scale must be an error");
+    }
+
     #[test]
     fn test_encoder_from_safetensors_real() {
         // Only runs if the int8 model exists
