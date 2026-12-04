@@ -12,13 +12,6 @@ use crate::models::{Error, Result};
 use std::fs;
 use std::path::Path;
 
-/// File-name rule for a Dockerfile, the same one `safety-check` applies:
-/// `Dockerfile`, `Dockerfile.<suffix>` (e.g. `Dockerfile.dev`) or `*.dockerfile`.
-fn is_dockerfile_name(filename: &str) -> bool {
-    let lower = filename.to_lowercase();
-    lower == "dockerfile" || lower.starts_with("dockerfile.") || lower.ends_with(".dockerfile")
-}
-
 /// Score a bash script for quality
 pub(crate) fn score_command(
     input: &Path,
@@ -44,7 +37,9 @@ pub(crate) fn score_command(
 
     // Detect if file is a Dockerfile
     let filename = input.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let is_dockerfile = dockerfile || is_dockerfile_name(filename);
+    let is_dockerfile = dockerfile
+        || filename.eq_ignore_ascii_case("dockerfile")
+        || filename.to_lowercase().ends_with(".dockerfile");
 
     if is_dockerfile {
         // Use Dockerfile-specific scoring with optional runtime analysis

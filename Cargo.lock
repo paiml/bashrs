@@ -603,8 +603,6 @@ dependencies = [
  "bashrs",
  "criterion",
  "provable-contracts",
- "serde-saphyr",
- "serde_json",
 ]
 
 [[package]]

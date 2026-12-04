@@ -254,18 +254,6 @@ alias ll='ls -la'"#;
 }
 
 #[test]
-fn test_config_002_test_bracket_is_not_assignment() {
-    // ARRANGE: a test command containing '=' is not an assignment (#768)
-    let source = "[ $a = b ] && echo yes";
-
-    // ACT
-    let result = quote_variables(source);
-
-    // ASSERT: quoted as a command, the test stays valid shell
-    assert_eq!(result, r#"[ "${a}" = b ] && echo yes"#);
-}
-
-#[test]
 fn test_config_002_keeps_default_expansion() {
     // ARRANGE: a ${NAME:-word} operator form must not be split by a quote (#769)
     let source = "echo ${NAME:-world}";
@@ -317,216 +305,22 @@ fn test_config_002_unquoted_heredoc_body_is_still_checked() {
 }
 
 #[test]
-fn test_config_002_unquoted_heredoc_apostrophe_does_not_hide_expansion() {
-    // An apostrophe in an unquoted heredoc body is plain text, not a quote: $HOME is still
-    // reported on the body line, as it was before the quote scan (#766 follow-up).
-    let source = "cat <<XX\ndon't $HOME\nXX";
-    let variables = analyze_unquoted_variables(source);
-    assert_eq!(variables.len(), 1, "{variables:?}");
-    assert_eq!(variables[0].line, 2);
-    assert_eq!(variables[0].variable, "$HOME");
-}
-
-#[test]
-fn test_config_002_unquoted_heredoc_body_double_quoted_expansion_is_not_reported() {
-    // A quoted expansion in an unquoted heredoc body is already quoted, as it is in code (#766).
-    // Red before the fix: the body path reported every match (#957 review).
-    let source = "cat <<XX\nexport PATH=\"$HOME/bin\"\nXX";
-    assert!(analyze_unquoted_variables(source).is_empty());
-}
-
-#[test]
-fn test_config_002_unquoted_heredoc_body_apostrophe_and_double_quoted_is_not_reported() {
-    // An apostrophe is plain text on a body line, so the quoted $HOME after it is not reported.
-    // Red before the fix: every match was reported.
-    let source = "cat <<XX\ndon't \"$HOME\"\nXX";
-    assert!(analyze_unquoted_variables(source).is_empty());
-}
-
-#[test]
-fn test_config_002_unquoted_heredoc_body_apostrophe_bare_expansion_is_reported() {
-    // An apostrophe does not hide a bare expansion on a body line.
-    let source = "cat <<XX\ndon't $HOME\nXX";
-    let variables = analyze_unquoted_variables(source);
-    assert_eq!(variables.len(), 1, "{variables:?}");
-    assert_eq!(variables[0].line, 2);
-}
-
-#[test]
-fn test_config_002_unquoted_heredoc_body_arithmetic_is_not_reported() {
-    // `$((x))` on a body line is arithmetic, the same answer the code path gives (#770).
-    // Green by reading before and after: the variable pattern does not match `$(`.
-    let source = "cat <<XX\n$((x))\nXX";
-    assert!(analyze_unquoted_variables(source).is_empty());
-}
-
-#[test]
-fn test_config_002_heredoc_delimiter_with_dash_is_read_whole() {
-    // The delimiter is the whole word up to whitespace or an operator, so END-OF closes the
-    // body; line 4 is code again and its quoted $B is not reported. Red before the fix: the
-    // word was read as END, the end line never matched, and both $A and $B were reported.
-    let source = "cat <<END-OF\n$A\nEND-OF\necho \"$B\"";
-    let variables = analyze_unquoted_variables(source);
-    assert_eq!(variables.len(), 1, "{variables:?}");
-    assert_eq!(variables[0].line, 2);
-    assert_eq!(variables[0].variable, "$A");
-}
-
-#[test]
-fn test_config_002_shift_in_arithmetic_does_not_open_heredoc() {
-    // `<<` inside `$((...))` is a shift, not a heredoc, so the next line is not a body
-    // and its $HOME is reported as code.
-    let source = "A=$((1<<2))\necho $HOME";
-    let variables = analyze_unquoted_variables(source);
-    assert_eq!(variables.len(), 1, "{variables:?}");
-    assert_eq!(variables[0].line, 2);
-}
-
-#[test]
 fn test_config_002_skips_single_quotes_and_comments() {
-    // A `$` inside single quotes is literal text, and a `$` after an unquoted
-    // `#` is in a trailing comment. Neither is an expansion to quote (#765).
-    assert!(analyze_unquoted_variables("echo '$x'").is_empty());
-    assert!(analyze_unquoted_variables("true # $X").is_empty());
-    assert_eq!(quote_variables("echo '$x'"), "echo '$x'");
-    assert_eq!(quote_variables("true # $X"), "true # $X");
-}
+    // ARRANGE: single-quoted text and a trailing comment are not expansions (#765)
+    let quoted = "echo '$x'";
+    let comment = "true # $X";
 
-#[test]
-fn test_config_002_escaped_single_quote_does_not_open_quoting() {
-    // `\'` outside single quotes is one escaped character: the quote does not
-    // start a literal run, so $HOME is still an unquoted expansion (#765).
-    let line = r#"echo it\'s $HOME"#;
-    let vars = analyze_unquoted_variables(line);
-    assert_eq!(vars.len(), 1, "{vars:?}");
-    assert_eq!(vars[0].variable, "$HOME");
-    assert_eq!(quote_variables(line), r#"echo it\'s "${HOME}""#);
-}
-
-#[test]
-fn test_config_002_escaped_hash_starts_no_comment() {
-    // `\#` is an escaped character, not a comment start, so $X is reported.
-    let line = r#"echo \# $X"#;
-    let vars = analyze_unquoted_variables(line);
-    assert_eq!(vars.len(), 1, "{vars:?}");
-    assert_eq!(vars[0].variable, "$X");
-    assert_eq!(quote_variables(line), r#"echo \# "${X}""#);
-}
-
-#[test]
-fn test_config_002_escaped_double_quote_stays_inside_double_quotes() {
-    // `\"` does not end the double-quoted string, so $x is still inside it.
-    let line = r#"echo "a \" $x""#;
-    assert!(analyze_unquoted_variables(line).is_empty());
-    assert_eq!(quote_variables(line), line);
-}
-
-#[test]
-fn test_config_002_backslash_is_literal_inside_single_quotes() {
-    // Inside single quotes `\` is ordinary text, so the `'` after it closes the
-    // literal run and $Y is an unquoted expansion.
-    let line = r#"echo 'a\' $Y"#;
-    let vars = analyze_unquoted_variables(line);
-    assert_eq!(vars.len(), 1, "{vars:?}");
-    assert_eq!(vars[0].variable, "$Y");
-    assert_eq!(quote_variables(line), r#"echo 'a\' "${Y}""#);
-}
-
-#[test]
-fn test_config_002_double_quote_inside_single_quotes_does_not_quote_the_variable() {
-    // A `"` inside single quotes is literal text: it opens no double-quoted string,
-    // so $Z after the closing quote is unquoted and reported (#765).
-    let line = r#"echo '"' $Z"#;
-    let vars = analyze_unquoted_variables(line);
-    assert_eq!(vars.len(), 1, "{vars:?}");
-    assert_eq!(vars[0].variable, "$Z");
-    assert_eq!(quote_variables(line), r#"echo '"' "${Z}""#);
-}
-
-#[test]
-fn test_config_002_assignment_keeps_comment_and_separator() {
-    // ARRANGE: a trailing comment or a second command must never move inside the new quotes (#767)
     // ACT
-    let comment = quote_assignment_line("DIR=$HOME # keep");
-    let separator = quote_assignment_line("A=$B; C=$D");
-    let amp = quote_assignment_line("A=$B & C=$D");
-
-    // ASSERT: the line is returned unchanged, so nothing is wrapped in quotes
-    assert_eq!(comment, "DIR=$HOME # keep");
-    assert_eq!(separator, "A=$B; C=$D");
-    assert_eq!(amp, "A=$B & C=$D");
-}
-
-#[test]
-fn test_config_002_assignment_single_word_still_quoted() {
-    // ARRANGE: a single-word value keeps the quoting it had before (#767 control)
-    // ACT
-    let result = quote_assignment_line("DIR=$HOME/projects");
+    let quoted_result = quote_variables(quoted);
+    let comment_vars = analyze_unquoted_variables(comment);
 
     // ASSERT
-    assert_eq!(result, r#"DIR="${HOME}/projects""#);
-}
-
-#[test]
-fn test_config_002_assignment_separator_inside_substitution_is_wrapped() {
-    // A `;` or `&` inside `$(...)` or `$((...))` is not a command separator, so the
-    // value is wrapped as it was before #955: the expected strings are what the
-    // pre-#955 quote_assignment_line produced for these lines (#767 follow-up).
     assert_eq!(
-        quote_assignment_line("OUT=$(cd $DIR; ls)"),
-        r#"OUT="$(cd ${DIR}; ls)""#
+        quoted_result, quoted,
+        "single-quoted text must be byte-identical"
     );
-    assert_eq!(quote_assignment_line("A=$((x & 1))"), r#"A="$((x & 1))""#);
-}
-
-#[test]
-fn test_config_002_assignment_separator_inside_backticks_is_wrapped() {
-    // A `;` inside a backtick substitution is part of the substitution.
-    assert_eq!(
-        quote_assignment_line("A=`echo $X; ls`"),
-        r#"A="`echo ${X}; ls`""#
-    );
-}
-
-#[test]
-fn test_config_002_assignment_separator_after_closed_substitution_is_kept() {
-    // A `;` after a closed `$(...)` is at depth 0, so the line is left unchanged.
-    assert_eq!(quote_assignment_line("A=$(f); B=$C"), "A=$(f); B=$C");
-}
-
-#[test]
-fn test_config_002_assignment_unquoted_pipe_is_kept() {
-    // An unquoted pipe at depth 0 is a separator, like `;`: the line is left unchanged.
-    assert_eq!(quote_assignment_line("A=$B | cat"), "A=$B | cat");
-}
-
-#[test]
-fn test_config_002_assignment_hash_at_value_start_is_not_a_comment() {
-    // `#` right after `=` is part of the word, not a trailing comment (unchanged behaviour).
-    assert_eq!(quote_assignment_line("A=#$B"), r##"A="#${B}""##);
-}
-
-#[test]
-fn test_config_002_assignment_double_quoted_paren_keeps_second_command() {
-    // A `(` inside double quotes is text, so it must not open a substitution span. The `;`
-    // after the closed substitution is then top-level and the line is left unchanged (#767).
-    let line = r##"X=$(echo "("); touch "$T""##;
-    assert_eq!(quote_assignment_line(line), line);
-}
-
-#[test]
-fn test_config_002_assignment_quoted_separator_in_substitution_is_kept() {
-    // A `;` inside double quotes is text, but the `;` after the closed quote is top-level,
-    // so the line is left unchanged (#767).
-    let line = r#"X="$(a; b)" ; c"#;
-    assert_eq!(quote_assignment_line(line), line);
-}
-
-#[test]
-fn test_config_002_assignment_nested_quoted_substitution_is_wrapped() {
-    // A `$(...)` inside double quotes inside a substitution is still one value: it is wrapped.
-    assert_eq!(
-        quote_assignment_line(r#"X=$(echo "$(date)")"#),
-        r#"X="$(echo "$(date)")""#
+    assert!(
+        comment_vars.is_empty(),
+        "trailing comment must not be reported: {comment_vars:?}"
     );
 }

@@ -1449,10 +1449,6 @@ golden-clean: ## Remove all golden traces
 	@rm -rf /tmp/bashrs-golden-compare
 	@echo "✅ Golden traces removed"
 
-# Runner-label rule: pull-request jobs never run on clean-room; release jobs keep it.
-runner-labels-test:
-	bash scripts/ci/runner-labels-test.sh
-
 # GATE-TRUTH-001 A: planted-fixture test of the gate aggregator (scripts/gate-truth.sh).
 gate-truth-test:
 	bash scripts/gate-truth-test.sh

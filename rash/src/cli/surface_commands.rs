@@ -13,7 +13,7 @@ pub enum SurfaceFormat {
     /// One command per line, verbs after a colon
     #[default]
     Text,
-    /// `{"commands":[{"name":"...","verbs":["..."],"intent":"..."}],"nodes":[{"path":["..."],"flags":["--..."]}]}`
+    /// `{"commands":[{"name":"...","verbs":["..."]}],"nodes":[{"path":["..."],"flags":["--..."]}]}`
     Json,
 }
 
@@ -35,8 +35,7 @@ fn collect_nodes(cmd: &clap::Command, path: &mut Vec<String>, out: &mut Vec<serd
 /// Print every top-level command with its subcommand names.
 pub(crate) fn handle_surface_command(format: SurfaceFormat) -> Result<()> {
     let root = Cli::command();
-    // (name, verbs, intent): intent is the command's own one-line `about` text (#849).
-    let commands: Vec<(String, Vec<String>, String)> = root
+    let commands: Vec<(String, Vec<String>)> = root
         .get_subcommands()
         .map(|c| {
             (
@@ -44,14 +43,13 @@ pub(crate) fn handle_surface_command(format: SurfaceFormat) -> Result<()> {
                 c.get_subcommands()
                     .map(|s| s.get_name().to_string())
                     .collect(),
-                c.get_about().map(|a| a.to_string()).unwrap_or_default(),
             )
         })
         .collect();
 
     match format {
         SurfaceFormat::Text => {
-            for (name, verbs, _) in &commands {
+            for (name, verbs) in &commands {
                 if verbs.is_empty() {
                     println!("{name}");
                 } else {
@@ -62,9 +60,7 @@ pub(crate) fn handle_surface_command(format: SurfaceFormat) -> Result<()> {
         SurfaceFormat::Json => {
             let items: Vec<serde_json::Value> = commands
                 .iter()
-                .map(|(name, verbs, intent)| {
-                    serde_json::json!({ "name": name, "verbs": verbs, "intent": intent })
-                })
+                .map(|(name, verbs)| serde_json::json!({ "name": name, "verbs": verbs }))
                 .collect();
             // Built copy, so clap adds --help/--version and propagates global flags.
             // The unbuilt `root` above keeps `commands` unchanged.

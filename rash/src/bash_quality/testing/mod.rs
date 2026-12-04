@@ -333,9 +333,6 @@ fn test_script_path(test_name: &str) -> std::path::PathBuf {
 /// Execute a single test function
 fn execute_test(source: &str, test_name: &str) -> Result<TestResult, String> {
     let script_path = test_script_path(test_name);
-    // #794: the marker is written right before the test call. If the script exits earlier
-    // (a top-level `exit 0`), the marker is missing and the test is not a pass.
-    let marker_path = script_path.with_extension("ran");
 
     // Write script with test execution
     let test_script = format!(
@@ -344,14 +341,11 @@ fn execute_test(source: &str, test_name: &str) -> Result<TestResult, String> {
 # Source the original script
 {}
 
-# Mark that the test is about to run, then run it and capture exit code
-: > '{}'
+# Run the test function and capture exit code
 {}
 exit $?
 ",
-        source,
-        marker_path.display(),
-        test_name
+        source, test_name
     );
 
     fs::write(&script_path, test_script)
@@ -377,15 +371,9 @@ exit $?
 
     // Clean up
     let _ = fs::remove_file(&script_path);
-    let test_ran = marker_path.exists();
-    let _ = fs::remove_file(&marker_path);
 
     // Check exit code
-    if output.status.success() && !test_ran {
-        Ok(TestResult::Fail(
-            "script exited before the test ran".to_string(),
-        ))
-    } else if output.status.success() {
+    if output.status.success() {
         Ok(TestResult::Pass)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);

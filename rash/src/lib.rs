@@ -99,7 +99,6 @@ pub mod container;
 /// Corpus-driven transpilation quality measurement (Popperian falsification)
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corpus;
-pub mod drift_verdict;
 /// Shell script code emission
 pub mod emitter;
 /// Formal verification and proof generation
