@@ -110,14 +110,14 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@echo "=== STEP 9: Improvement Recommendations ==="
 	@echo "Analysis complete. Key metrics:"
 	@echo "  - Binary size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')"
-	@echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo 'not measured')"
+	@echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 | grep . || echo 'not measured')"
 	@echo "  - Clippy warnings: not measured"
 	@echo "  - Performance: not measured"
 	@echo ""
 	@echo "=== STEP 10: Continuous Improvement Log ==="
 	@date '+%Y-%m-%d %H:%M:%S' > /tmp/kaizen/timestamp.txt
 	@echo "Session: $$(cat /tmp/kaizen/timestamp.txt)" >> .kaizen/improvement.log
-	@echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo 'not measured')" >> .kaizen/improvement.log
+	@echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 | grep . || echo 'not measured')" >> .kaizen/improvement.log
 	@echo "Binary Size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')" >> .kaizen/improvement.log
 	@rm -rf /tmp/kaizen
 	@echo ""
