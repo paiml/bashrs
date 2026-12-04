@@ -102,6 +102,7 @@ pub mod corpus;
 pub mod drift_verdict;
 /// Shell script code emission
 pub mod emitter;
+pub mod equivalence_verdict;
 /// Formal verification and proof generation
 #[cfg(not(target_arch = "wasm32"))]
 pub mod formal;
