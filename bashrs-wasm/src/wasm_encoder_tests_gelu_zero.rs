@@ -184,7 +184,7 @@ mod tests {
     /// Builds a SafeTensors blob holding every tensor the loader reads, each with a
     /// 4-byte `__scale`. `word_len` and `pos_len` are the embedding table lengths in
     /// values; every other tensor is 1 value.
-    fn encoder_blob(word_len: usize, pos_len: usize) -> Vec<u8> {
+    fn encoder_blob(word_len: usize, pos_len: usize, token_len: usize) -> Vec<u8> {
         let mut names: Vec<String> = [
             "embeddings.word_embeddings.weight",
             "embeddings.position_embeddings.weight",
@@ -226,6 +226,7 @@ mod tests {
                 let len = match k {
                     0 => word_len,
                     1 => pos_len,
+                    2 => token_len,
                     _ => 1,
                 };
                 (n, vec![1u8; len])
@@ -259,7 +260,7 @@ mod tests {
     /// #979: a short word embedding table must be an Err at load, not a later panic in forward.
     #[test]
     fn test_979_short_word_embeddings_rejected() {
-        let blob = encoder_blob(1, VOCAB_SIZE * HIDDEN_SIZE);
+        let blob = encoder_blob(1, VOCAB_SIZE * HIDDEN_SIZE, HIDDEN_SIZE);
         let err = WasmEncoder::from_safetensors_bytes(&blob)
             .err()
             .expect("short word_embeddings must be an error");
@@ -269,7 +270,22 @@ mod tests {
     /// #979: full-size embedding tables still load.
     #[test]
     fn test_979_full_size_embeddings_accepted() {
-        let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE);
+        let blob = encoder_blob(
+            VOCAB_SIZE * HIDDEN_SIZE,
+            MAX_POSITION * HIDDEN_SIZE,
+            HIDDEN_SIZE,
+        );
         assert!(WasmEncoder::from_safetensors_bytes(&blob).is_ok());
+    }
+
+    /// #984: a short token_type table must be an Err at load, not a panic in forward.
+    /// The helper builds it at 1 value, so the word and position tables are full size.
+    #[test]
+    fn test_984_short_token_type_embeddings_rejected() {
+        let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE, 1);
+        let err = WasmEncoder::from_safetensors_bytes(&blob)
+            .err()
+            .expect("short token_type_embeddings must be an error");
+        assert!(err.contains("token_type_embeddings"), "got: {err}");
     }
 }
