@@ -79,3 +79,28 @@ fn test_cat_with_two_files_and_pipe_stays_quiet() {
         result.diagnostics
     );
 }
+
+#[test]
+fn test_sc2002_pipe_to_dot_slash_script() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file | ./process.sh\n");
+}
+
+#[test]
+fn test_sc2002_pipe_to_unquoted_variable_command() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file | $cmd\n");
+}
+
+#[test]
+fn test_sc2002_pipe_to_tilde_path_command() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file | ~/bin/x\n");
+}
+
+#[test]
+fn test_logical_or_after_cat_stays_quiet() {
+    let result = lint_shell("#!/bin/bash\ncat file || echo missing\n");
+    assert!(
+        result.diagnostics.iter().all(|d| d.code != "SC2002"),
+        "SC2002 must not fire for a logical or: {:?}",
+        result.diagnostics
+    );
+}

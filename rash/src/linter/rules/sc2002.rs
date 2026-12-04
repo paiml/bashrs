@@ -28,9 +28,9 @@ use regex::Regex;
 
 /// Check for useless use of cat
 static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // The pipe is followed by a command word, or by a line end, a line
-    // continuation, a quote or a path: the rule fires on any of them.
-    Regex::new(r#"cat\s+([^\s|]+)\s*\|(?:\s*(\w+)|\s*(?:[\\"'/]|$))"#).unwrap()
+    // The rule fires whatever follows the pipe, except a second pipe (a
+    // logical or). A command word is captured as group 2 when present.
+    Regex::new(r"cat\s+([^\s|]+)\s*\|(?:\s*(\w+)|[^|]|$)").unwrap()
 });
 
 pub fn check(source: &str) -> LintResult {
