@@ -36,6 +36,24 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     a == b
 }
 
+/// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from a fixed PATH,
+/// and observe its stdout and exit code. Files written are not captured yet (RA-2 second slice),
+/// so `files` is empty. A signal death reports exit code -1.
+pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .current_dir(workdir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()?;
+    Ok(Observed {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        exit_code: out.status.code().unwrap_or(-1),
+        files: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +67,31 @@ mod tests {
                 .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
                 .collect(),
         }
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ra2a_{}_{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn test_ra2_observe_captures_stdout_and_exit_code() {
+        let dir = scratch_dir("stdout_exit");
+        let seen = observe_script("echo hi; exit 3", &dir).expect("run script");
+        assert_eq!(seen.stdout, "hi\n");
+        assert_eq!(seen.exit_code, 3);
+    }
+
+    #[test]
+    fn test_ra2_planted_stdout_change_is_a_finding() {
+        let dir = scratch_dir("planted");
+        let original = observe_script("echo a", &dir).expect("run original");
+        let purified = observe_script("echo b", &dir).expect("run purified");
+        assert_eq!(
+            equivalence_findings(&original, &purified),
+            vec!["stdout differs"]
+        );
     }
 
     #[test]
