@@ -1208,7 +1208,7 @@ mutants-quick: ## Run mutation testing on recently changed files only
 	@echo "🧬 Running quick mutation testing (recently changed files)..."
 	@cp Cargo.toml Cargo.toml.mutants-backup
 	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
-	@cargo mutants --test-package bashrs --no-times --in-diff HEAD~5..HEAD || true
+	@d=$$(mktemp) && git diff HEAD~5..HEAD > $$d && cargo mutants --test-package bashrs --no-times --in-diff $$d || true; rm -f $$d
 	@mv Cargo.toml.mutants-backup Cargo.toml
 	@echo "📊 Quick mutation testing complete."
 
