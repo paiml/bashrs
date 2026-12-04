@@ -27,8 +27,11 @@ use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
 use regex::Regex;
 
 /// Check for useless use of cat
-static PATTERN: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"cat\s+([^\s|]+)\s*\|\s*(\w+)").unwrap());
+static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    // The rule fires whatever follows the pipe, except a second pipe (a
+    // logical or). A command word is captured as group 2 when present.
+    Regex::new(r"cat\s+([^\s|]+)\s*\|(?:\s*(\w+)|[^|]|$)").unwrap()
+});
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
@@ -46,20 +49,22 @@ pub fn check(source: &str) -> LintResult {
         for cap in pattern.captures_iter(line) {
             let full_match = cap.get(0).unwrap();
             let filename = cap.get(1).unwrap().as_str();
-            let command = cap.get(2).unwrap().as_str();
+            let command = cap.get(2).map(|m| m.as_str());
 
             let start_col = full_match.start() + 1;
             let end_col = full_match.end() + 1;
-
-            let fix_text = format!("{} {}", command, filename);
 
             let diagnostic = Diagnostic::new(
                 "SC2002",
                 Severity::Info,
                 "Useless use of cat. Consider using command directly on the file.",
                 Span::new(line_num, start_col, line_num, end_col),
-            )
-            .with_fix(Fix::new(fix_text));
+            );
+            // No command word after the pipe: no automatic fix is offered.
+            let diagnostic = match command {
+                Some(command) => diagnostic.with_fix(Fix::new(format!("{} {}", command, filename))),
+                None => diagnostic,
+            };
 
             result.add(diagnostic);
         }
