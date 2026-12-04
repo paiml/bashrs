@@ -299,7 +299,7 @@ pub fn lint_shell(source: &str) -> LintResult {
     apply!(sc2158);
     apply!(sc2159);
     apply!(sc2160);
-    apply!(sc2161);
+    // SC2161 removed: a plain cd is reported as SC2164 only (parity #699)
     apply!(sc2162);
     apply!(sc2163);
     apply!(sc2164);
