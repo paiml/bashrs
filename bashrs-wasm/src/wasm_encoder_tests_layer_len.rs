@@ -4,8 +4,9 @@ mod tests {
     use super::super::*;
 
     /// Builds a SafeTensors blob with every tensor the loader reads, each one value long
-    /// with a 4-byte `__scale`, except the tensors named in `overrides`, which get the given
-    /// length in values. The loader reads embeddings before layers, so a short layer tensor
+    /// with a 4-byte `__scale`, except the word and position tables, which get their full
+    /// size (the #979 checks run before the layers), and the tensors named in `overrides`,
+    /// which get the given length in values. The loader reads embeddings before layers, so a short layer tensor
     /// is the first size mismatch it meets.
     fn blob_with_lengths(overrides: &[(&str, usize)]) -> Vec<u8> {
         let mut names: Vec<String> = [
@@ -45,10 +46,15 @@ mod tests {
         let mut data: Vec<u8> = Vec::new();
         let mut entries: Vec<String> = Vec::new();
         for name in &names {
+            let default_len = match name.as_str() {
+                "embeddings.word_embeddings.weight" => VOCAB_SIZE * HIDDEN_SIZE,
+                "embeddings.position_embeddings.weight" => MAX_POSITION * HIDDEN_SIZE,
+                _ => 1,
+            };
             let len = overrides
                 .iter()
                 .find(|(n, _)| *n == name.as_str())
-                .map_or(1, |(_, l)| *l);
+                .map_or(default_len, |(_, l)| *l);
             let start = data.len();
             data.extend_from_slice(&vec![1u8; len]);
             entries.push(format!(

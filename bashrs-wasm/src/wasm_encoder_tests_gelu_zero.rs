@@ -266,10 +266,22 @@ mod tests {
         assert!(err.contains("word_embeddings"), "got: {err}");
     }
 
-    /// #979: full-size embedding tables still load.
+    /// #979: full-size embedding tables pass the embedding checks. The per-layer tensors in
+    /// this blob are 1 value each, so the load still fails, but only at a layer tensor (#981);
+    /// full-size layers would need about 85 MB per blob.
     #[test]
     fn test_979_full_size_embeddings_accepted() {
         let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE);
-        assert!(WasmEncoder::from_safetensors_bytes(&blob).is_ok());
+        let err = WasmEncoder::from_safetensors_bytes(&blob)
+            .err()
+            .expect("1-value per-layer tensors must be an error (#981)");
+        assert!(
+            err.contains("encoder.layer.0."),
+            "failure must be at a layer tensor, got: {err}"
+        );
+        assert!(
+            !err.contains("embeddings."),
+            "embedding tables must pass the #979 checks, got: {err}"
+        );
     }
 }
