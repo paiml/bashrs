@@ -551,12 +551,12 @@ quality-report:
 FUZZ_DURATION ?= 3600
 FUZZ_JOBS ?= $(shell nproc)
 
-fuzz: fuzz-ast fuzz-ir fuzz-emitter fuzz-verifier
+fuzz: fuzz-ast fuzz-ir
 
 fuzz-ast:
 	@echo "🔥 Fuzzing AST parser..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run ast_parser -- \
+		cargo +nightly fuzz run transpile_robustness -- \
 			-jobs=$(FUZZ_JOBS) \
 			-max_total_time=$(FUZZ_DURATION) \
 			-seed_inputs=fuzz/seeds/ast/ || true; \
@@ -567,40 +567,40 @@ fuzz-ast:
 fuzz-ir:
 	@echo "🔥 Fuzzing IR generation..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run ir_generator -- \
+		cargo +nightly fuzz run injection_detection -- \
 			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION) || true; \
+			-max_total_time=$(FUZZ_DURATION); \
 	fi
 
 fuzz-emitter:
 	@echo "🔥 Fuzzing shell emitter..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run shell_emitter -- \
+		cargo +nightly fuzz run transpile_robustness -- \
 			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION) || true; \
+			-max_total_time=$(FUZZ_DURATION); \
 	fi
 
 fuzz-verifier:
 	@echo "🔥 Fuzzing verifier..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run verifier -- \
+		cargo +nightly fuzz run injection_detection -- \
 			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION) || true; \
+			-max_total_time=$(FUZZ_DURATION); \
 	fi
 
 fuzz-differential:
 	@echo "🔄 Differential fuzzing (optimization levels)..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run differential_optimization -- \
+		cargo +nightly fuzz run transpile_robustness -- \
 			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION) || true; \
+			-max_total_time=$(FUZZ_DURATION); \
 	fi
 
 fuzz-coverage:
 	@echo "📊 Generating fuzzing coverage..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz coverage ast_parser || true; \
-		cargo +nightly fuzz coverage differential_optimization || true; \
+		cargo +nightly fuzz coverage transpile_robustness; \
+		cargo +nightly fuzz coverage injection_detection; \
 	fi
 
 fuzz-trophies:
