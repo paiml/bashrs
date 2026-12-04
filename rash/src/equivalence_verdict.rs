@@ -37,16 +37,22 @@ pub fn collect_files(root: &std::path::Path) -> std::io::Result<Vec<(String, Vec
     Ok(out)
 }
 
+/// Symbolic links are skipped, never followed, so a link cannot pull in files from outside `root`.
 fn collect_into(
     root: &std::path::Path,
     dir: &std::path::Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
             collect_into(root, &path, out)?;
-        } else {
+        } else if file_type.is_file() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(std::io::Error::other)?
@@ -97,6 +103,35 @@ mod tests {
     fn test_ra2_collect_files_missing_is_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(collect_files(&dir.path().join("absent")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_outside_root_is_not_walked() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let root = base.path().join("root");
+        let outside = base.path().join("outside");
+        std::fs::create_dir(&root).expect("mkdir root");
+        std::fs::create_dir(&outside).expect("mkdir outside");
+        std::fs::write(root.join("a.txt"), b"one").expect("write a");
+        std::fs::write(outside.join("secret.txt"), b"secret").expect("write secret");
+        std::os::unix::fs::symlink(&outside, root.join("out")).expect("symlink");
+
+        let files = collect_files(&root).expect("collect");
+        assert!(files.iter().all(|(p, _)| !p.ends_with("secret.txt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_does_not_fail_the_collection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), b"one").expect("write a");
+        std::os::unix::fs::symlink(root.join("no-such-target"), root.join("link"))
+            .expect("symlink");
+
+        let files = collect_files(root).expect("collect");
+        assert!(files.iter().any(|(p, _)| p == "a.txt"));
     }
 
     fn run(stdout: &str, exit_code: i32, files: &[(&str, &str)]) -> Observed {
