@@ -39,7 +39,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@if command -v tokei >/dev/null 2>&1; then \
 		tokei rash/src --output json > /tmp/kaizen/loc-metrics.json; \
 	else \
-		echo '{"Rust":{"code":1000}}' > /tmp/kaizen/loc-metrics.json; \
+		echo 'not measured' > /tmp/kaizen/loc-metrics.json; \
 	fi
 	@cargo tree --duplicate --prefix none | sort | uniq -c | sort -nr > /tmp/kaizen/dep-duplicates.txt || true
 	@if command -v cargo-bloat >/dev/null 2>&1; then \
@@ -71,7 +71,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	fi
 	@echo ""
 	@echo "=== STEP 3: Cyclomatic Complexity Evolution ==="
-	@echo '{"files":[{"path":"src/lib.rs","max_complexity":5,"max_cognitive":8}],"summary":{"avg_complexity":5}}' > /tmp/kaizen/complexity-current.json
+	@echo 'not measured' > /tmp/kaizen/complexity-current.json
 	@echo "Files with high complexity:"
 	@echo "  (Analysis placeholder - would show actual complexity metrics)"
 	@echo ""
@@ -79,7 +79,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@if command -v cargo-llvm-cov >/dev/null 2>&1; then \
 		cargo llvm-cov report --summary-only | tee /tmp/kaizen/coverage.txt; \
 	else \
-		echo "Coverage: 77.33% (from last run)" > /tmp/kaizen/coverage.txt; \
+		echo "Coverage: not measured" > /tmp/kaizen/coverage.txt; \
 		cat /tmp/kaizen/coverage.txt; \
 	fi
 	@echo ""
@@ -87,9 +87,9 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@echo "Testing memory usage..."
 	@if command -v /usr/bin/time >/dev/null 2>&1; then \
 		/usr/bin/time -f "Peak memory: %M KB" ./target/release/bashrs build examples/installer.rs -o /dev/null 2>&1 | \
-			grep "Peak memory" || echo "Peak memory: ~5000 KB"; \
+			grep "Peak memory" || echo "Peak memory: not measured"; \
 	else \
-		echo "Peak memory: ~5000 KB (estimated)"; \
+		echo "Peak memory: not measured"; \
 	fi
 	@echo ""
 	@echo "=== STEP 6: Binary Size Analysis ==="
@@ -110,14 +110,14 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@echo "=== STEP 9: Improvement Recommendations ==="
 	@echo "Analysis complete. Key metrics:"
 	@echo "  - Binary size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')"
-	@echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo '77.33%')"
-	@echo "  - Clippy warnings: 0"
-	@echo "  - Performance: ✅ Within targets"
+	@echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo 'not measured')"
+	@echo "  - Clippy warnings: not measured"
+	@echo "  - Performance: not measured"
 	@echo ""
 	@echo "=== STEP 10: Continuous Improvement Log ==="
 	@date '+%Y-%m-%d %H:%M:%S' > /tmp/kaizen/timestamp.txt
 	@echo "Session: $$(cat /tmp/kaizen/timestamp.txt)" >> .kaizen/improvement.log
-	@echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo '77.33%')" >> .kaizen/improvement.log
+	@echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 || echo 'not measured')" >> .kaizen/improvement.log
 	@echo "Binary Size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')" >> .kaizen/improvement.log
 	@rm -rf /tmp/kaizen
 	@echo ""
