@@ -3475,3 +3475,40 @@ roadmap:
   - kind:code
   notes: null
   epic: 635
+- id: GH-1032
+  github_issue: 1032
+  item_type: task
+  title: 'Issue #1032'
+  status: inprogress
+  priority: medium
+  assigned_to: null
+  created: 2026-12-04T13:26:14.962403546+00:00
+  updated: 2026-12-04T13:26:14.962403546+00:00
+  spec: null
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels: []
+  notes: null
+- id: PMAT-1032
+  github_issue: 1032
+  item_type: task
+  title: Add equivalence_run comparing two scripts end to end
+  status: planned
+  priority: medium
+  assigned_to: null
+  created: 2026-12-04T13:26:09Z
+  updated: 2026-12-04T13:26:09Z
+  spec: null
+  acceptance_criteria:
+  - '[ ] `cargo test -p bashrs --lib test_ra2_run_` passes.'
+  - '[ ] A planted purified script that writes a different file makes the result `["files written differ"]` (falsifier: `echo x > f` vs `echo x > g`).'
+  - '[ ] Identical scripts give an empty result.'
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 635
