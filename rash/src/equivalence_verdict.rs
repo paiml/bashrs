@@ -242,4 +242,22 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn test_ra2_run_identical_scripts_have_no_findings() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let script = "echo hi > out.txt";
+        let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn test_ra2_run_planted_file_change_is_a_finding() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings =
+            equivalence_run("echo x > f", "echo x > g", a.path(), b.path()).expect("run");
+        assert_eq!(findings, vec!["files written differ"]);
+    }
 }
