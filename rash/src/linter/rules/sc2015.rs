@@ -458,7 +458,7 @@ pub fn check(source: &str) -> LintResult {
             masked.push_str(next);
             last += 1;
         }
-        check_line(i + 1, &raw, &mask_test_and_arith(&masked), &mut result);
+        scan_groups(i + 1, &raw, &mask_test_and_arith(&masked), 0, &mut result);
         i = last + 1;
     }
 
@@ -492,7 +492,69 @@ fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<S
 }
 
 /// Scans one masked line for `&& ... || ...` chains that are not exempt.
-fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+/// Index of the `}` that closes the `{` at `open`, counting nested groups.
+fn close_brace(chars: &[(usize, char)], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (j, &(_, c)) in chars.iter().enumerate().skip(open) {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Byte ranges `(open, close)` of the outermost `{ ... }` groups in a masked line.
+/// A group opens at a `{` that starts a word and is followed by whitespace, so a
+/// parameter expansion `${` and a brace expansion `{a,b}` are not groups.
+fn brace_groups(masked: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<(usize, char)> = masked.char_indices().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let prev = if i == 0 { '\0' } else { chars[i - 1].1 };
+        let spaced = chars.get(i + 1).is_some_and(|&(_, n)| n.is_whitespace());
+        if chars[i].1 == '{' && starts_word(prev) && spaced {
+            if let Some(j) = close_brace(&chars, i) {
+                out.push((chars[i].0, chars[j].0));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Scans a masked line for chains. A `{ ... }` group is one command for the outer
+/// chain (#716): its contents are masked there and scanned on their own. `base` is
+/// the byte offset of `raw` within the physical line, for the diagnostic columns.
+fn scan_groups(line_num: usize, raw: &str, masked: &str, base: usize, result: &mut LintResult) {
+    let groups = brace_groups(masked);
+    let mut outer = masked.to_string();
+    for &(open, close) in &groups {
+        outer.replace_range(open + 1..close, &"_".repeat(close - open - 1));
+    }
+    check_line(line_num, raw, &outer, base, result);
+    for &(open, close) in &groups {
+        let inner = open + 1..close;
+        scan_groups(
+            line_num,
+            &raw[inner.clone()],
+            &masked[inner],
+            base + open + 1,
+            result,
+        );
+    }
+}
+
+fn check_line(line_num: usize, line: &str, masked: &str, base: usize, result: &mut LintResult) {
     let trimmed = line.trim_start();
     // Comments, and proper control flow (if/elif/while), are never chains.
     if trimmed.starts_with('#')
@@ -514,7 +576,7 @@ fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult
         if !ends_and_then_or(&masked[start..]) {
             pos = end;
         } else if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
-            result.add(diagnostic_for(line_num, start, end));
+            result.add(diagnostic_for(line_num, base + start, base + end));
             pos = end;
         } else {
             // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
