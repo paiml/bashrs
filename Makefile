@@ -48,7 +48,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 		echo "cargo-bloat not installed" > /tmp/kaizen/binary-bloat.txt; \
 	fi
 	@if command -v cargo-llvm-lines >/dev/null 2>&1; then \
-		cargo llvm-lines -p rash --release | head -50 > /tmp/kaizen/llvm-lines.txt; \
+		cargo llvm-lines -p bashrs --release | head -50 > /tmp/kaizen/llvm-lines.txt; \
 	else \
 		echo "cargo-llvm-lines not installed" > /tmp/kaizen/llvm-lines.txt; \
 	fi
