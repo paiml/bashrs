@@ -107,4 +107,28 @@ mod tests {
             assert!(err.contains(name), "{name}: got: {err}");
         }
     }
+
+    /// A non-finite `__scale` turns every dequantized weight into NaN or inf. On main the
+    /// loader accepts it and classification returns NaN with no error. It must be rejected at load.
+    #[test]
+    fn test_scale_nonfinite_rejected_at_load() {
+        let good = blob_with_lengths(&[]);
+        let one = 1.0_f32.to_le_bytes();
+        let nan = f32::NAN.to_le_bytes();
+        // Every scale is the same 4-byte f32 (1.0); no weight byte (all 1u8) can collide with it.
+        let mut blob = good.clone();
+        let mut hits = 0;
+        for i in 0..blob.len().saturating_sub(3) {
+            if blob[i..i + 4] == one {
+                blob[i..i + 4].copy_from_slice(&nan);
+                hits += 1;
+            }
+        }
+        assert!(hits > 0, "fixture must contain scale bytes");
+        let err = WasmEncoder::from_safetensors_bytes(&blob)
+            .err()
+            .expect("NaN scale must be an error");
+        assert!(err.contains("__scale"), "got: {err}");
+        assert!(err.contains("finite"), "got: {err}");
+    }
 }

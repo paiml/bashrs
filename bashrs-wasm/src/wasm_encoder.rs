@@ -234,6 +234,9 @@ impl WasmEncoder {
                 )
             })?;
             let scale = f32::from_le_bytes(scale_bytes);
+            if !scale.is_finite() {
+                return Err(format!("Scale {scale_name} must be finite, got {scale}"));
+            }
             Ok(dequantize_i8(tensor.data(), scale))
         };
         // A tensor whose length is not the shape its layer uses would be indexed past its
