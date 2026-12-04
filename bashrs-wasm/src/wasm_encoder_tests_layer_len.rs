@@ -109,7 +109,8 @@ mod tests {
     }
 
     /// A non-finite `__scale` turns every dequantized weight into NaN or inf. On main the
-    /// loader accepts it and classification returns NaN with no error. It must be rejected at load.
+    /// NaN scale is not rejected: the load fails later, on this fixture's short layer tensors,
+    /// with an error that names neither `__scale` nor `finite`. It must be rejected at the scale.
     #[test]
     fn test_scale_nonfinite_rejected_at_load() {
         let good = blob_with_lengths(&[]);
