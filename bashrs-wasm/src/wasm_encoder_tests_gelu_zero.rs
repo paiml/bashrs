@@ -180,4 +180,96 @@ mod tests {
         // WASM is typically 3-5x slower than native
         // Kill criterion: >2000ms in browser
     }
+
+    /// Builds a SafeTensors blob holding every tensor the loader reads, each with a
+    /// 4-byte `__scale`. `word_len` and `pos_len` are the embedding table lengths in
+    /// values; every other tensor is 1 value.
+    fn encoder_blob(word_len: usize, pos_len: usize) -> Vec<u8> {
+        let mut names: Vec<String> = [
+            "embeddings.word_embeddings.weight",
+            "embeddings.position_embeddings.weight",
+            "embeddings.token_type_embeddings.weight",
+            "embeddings.LayerNorm.weight",
+            "embeddings.LayerNorm.bias",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let layer_suffixes = [
+            "attention.self.query.weight",
+            "attention.self.query.bias",
+            "attention.self.key.weight",
+            "attention.self.key.bias",
+            "attention.self.value.weight",
+            "attention.self.value.bias",
+            "attention.output.dense.weight",
+            "attention.output.dense.bias",
+            "attention.output.LayerNorm.weight",
+            "attention.output.LayerNorm.bias",
+            "intermediate.dense.weight",
+            "intermediate.dense.bias",
+            "output.dense.weight",
+            "output.dense.bias",
+            "output.LayerNorm.weight",
+            "output.LayerNorm.bias",
+        ];
+        for i in 0..NUM_LAYERS {
+            for s in layer_suffixes {
+                names.push(format!("encoder.layer.{i}.{s}"));
+            }
+        }
+
+        let tensors: Vec<(String, Vec<u8>)> = names
+            .into_iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let len = match k {
+                    0 => word_len,
+                    1 => pos_len,
+                    _ => 1,
+                };
+                (n, vec![1u8; len])
+            })
+            .collect();
+
+        let mut data: Vec<u8> = Vec::new();
+        let mut entries: Vec<String> = Vec::new();
+        for (name, bytes) in &tensors {
+            let start = data.len();
+            data.extend_from_slice(bytes);
+            entries.push(format!(
+                r#""{name}":{{"dtype":"I8","shape":[{}],"data_offsets":[{start},{}]}}"#,
+                bytes.len(),
+                data.len()
+            ));
+            let scale_start = data.len();
+            data.extend_from_slice(&1.0_f32.to_le_bytes());
+            entries.push(format!(
+                r#""{name}.__scale":{{"dtype":"U8","shape":[4],"data_offsets":[{scale_start},{}]}}"#,
+                data.len()
+            ));
+        }
+        let header = format!("{{{}}}", entries.join(","));
+        let mut blob = (header.len() as u64).to_le_bytes().to_vec();
+        blob.extend_from_slice(header.as_bytes());
+        blob.extend_from_slice(&data);
+        blob
+    }
+
+    /// #979: a short word embedding table must be an Err at load, not a later panic in forward.
+    #[test]
+    fn test_979_short_word_embeddings_rejected() {
+        let blob = encoder_blob(1, VOCAB_SIZE * HIDDEN_SIZE);
+        let err = WasmEncoder::from_safetensors_bytes(&blob)
+            .err()
+            .expect("short word_embeddings must be an error");
+        assert!(err.contains("word_embeddings"), "got: {err}");
+    }
+
+    /// #979: full-size embedding tables still load.
+    #[test]
+    fn test_979_full_size_embeddings_accepted() {
+        let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE);
+        assert!(WasmEncoder::from_safetensors_bytes(&blob).is_ok());
+    }
 }

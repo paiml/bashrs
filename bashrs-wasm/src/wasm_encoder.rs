@@ -238,7 +238,21 @@ impl WasmEncoder {
         };
 
         let word_embeddings = load("embeddings.word_embeddings.weight")?;
+        if word_embeddings.len() != VOCAB_SIZE * HIDDEN_SIZE {
+            return Err(format!(
+                "embeddings.word_embeddings.weight has {} values, expected {}",
+                word_embeddings.len(),
+                VOCAB_SIZE * HIDDEN_SIZE
+            ));
+        }
         let position_embeddings = load("embeddings.position_embeddings.weight")?;
+        if position_embeddings.len() != MAX_POSITION * HIDDEN_SIZE {
+            return Err(format!(
+                "embeddings.position_embeddings.weight has {} values, expected {}",
+                position_embeddings.len(),
+                MAX_POSITION * HIDDEN_SIZE
+            ));
+        }
         let token_type_embeddings = load("embeddings.token_type_embeddings.weight")?;
         let embed_ln = LayerNormParams {
             gamma: load("embeddings.LayerNorm.weight")?,
