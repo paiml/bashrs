@@ -240,6 +240,7 @@ fn mask_line(mask: &mut Mask, line: &str) -> String {
     mask.comment = false;
     mask.escaped = false;
     mask.prev = '\0';
+    mask.open.clear();
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
         mask.step(&mut out, c);
@@ -268,6 +269,10 @@ struct Mask {
     escaped: bool,
     /// Raw previous input char (`\0` at line start, `\\` after an escaped char).
     prev: char,
+    /// Start offsets of the `$( )` bodies open on this line, innermost last.
+    open: Vec<usize>,
+    /// Byte spans `(start, end)` of the outermost `$( )` bodies closed on this line.
+    subst_spans: Vec<(usize, usize)>,
 }
 
 /// `#` starts a comment only where a word starts: after whitespace, a shell metacharacter,
@@ -339,6 +344,10 @@ impl Mask {
             return;
         }
         if let Some(ctx) = opener(c, prev) {
+            if ctx == Ctx::Subst(0) {
+                // `(` is one byte, so the body starts right after it.
+                self.open.push(out.len() + 1);
+            }
             self.stack.push(ctx);
         }
         out.push(c);
@@ -348,14 +357,28 @@ impl Mask {
     fn subst(&mut self, out: &mut String, c: char, prev: char, depth: usize) {
         if c == ')' && depth == 0 {
             self.stack.pop();
+            let end = out.len();
             out.push(c);
+            self.close_body(end);
             return;
         }
         push_mask(out, c);
         if let Some(ctx) = opener(c, prev) {
+            if ctx == Ctx::Subst(0) {
+                self.open.push(out.len());
+            }
             self.stack.push(ctx);
         } else {
             self.subst_paren(c, prev, depth);
+        }
+    }
+
+    /// Records the body that closes at `end` when it is the outermost `$( )` on this line.
+    fn close_body(&mut self, end: usize) {
+        if let Some(start) = self.open.pop() {
+            if self.open.is_empty() {
+                self.subst_spans.push((start, end));
+            }
         }
     }
 
@@ -377,8 +400,9 @@ impl Mask {
                 out.push(c);
             }
             '(' if prev == '$' => {
-                self.stack.push(Ctx::Subst(0));
                 push_mask(out, c);
+                self.open.push(out.len());
+                self.stack.push(Ctx::Subst(0));
             }
             '`' => {
                 self.stack.push(Ctx::Bt);
@@ -426,11 +450,7 @@ pub fn check(source: &str) -> LintResult {
     let mut mask = Mask::default();
 
     let lines: Vec<&str> = source.lines().collect();
-    let masks: Vec<Option<String>> = lines
-        .iter()
-        .enumerate()
-        .map(|(idx, line)| masked_line(&mut mask, line, carry, bodies.contains(&(idx + 1))))
-        .collect();
+    let (masks, subst_spans) = mask_lines(&lines, &bodies, carry, &mut mask);
 
     // A chain continued over lines (`a &&` / `b || c`, or a trailing backslash) is one chain (#709).
     // Each logical line is the physical lines joined, so the chain is checked once, on its first line.
@@ -458,11 +478,46 @@ pub fn check(source: &str) -> LintResult {
             masked.push_str(next);
             last += 1;
         }
-        check_line(i + 1, &raw, &mask_test_and_arith(&masked), &mut result);
+        check_line(i + 1, &raw, &mask_test_and_arith(&masked), 0, &mut result);
         i = last + 1;
     }
 
+    check_substitutions(&lines, &subst_spans, &mut result);
+
     result
+}
+
+/// Masks every line in order. Also returns, per line, the `$( )` body spans the masker
+/// recorded (#717); a heredoc body yields no masked text and no spans.
+fn mask_lines(
+    lines: &[&str],
+    bodies: &std::collections::HashSet<usize>,
+    carry: bool,
+    mask: &mut Mask,
+) -> (Vec<Option<String>>, Vec<Vec<(usize, usize)>>) {
+    let mut masks = Vec::with_capacity(lines.len());
+    let mut spans = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.iter().enumerate() {
+        masks.push(masked_line(mask, line, carry, bodies.contains(&(idx + 1))));
+        spans.push(std::mem::take(&mut mask.subst_spans));
+    }
+    (masks, spans)
+}
+
+/// The outer scan sees `$( )` bodies only as masked text, so each body is a command list
+/// of its own and is scanned here, with its columns offset into the line (#717).
+fn check_substitutions(lines: &[&str], spans: &[Vec<(usize, usize)>], result: &mut LintResult) {
+    for (idx, line_spans) in spans.iter().enumerate() {
+        for &(start, end) in line_spans {
+            let body = &lines[idx][start..end];
+            // `$(( ))` is arithmetic, not a command list.
+            if body.starts_with('(') {
+                continue;
+            }
+            let masked_body = mask_test_and_arith(&mask_quoted(body));
+            check_line(idx + 1, body, &masked_body, start, result);
+        }
+    }
 }
 
 /// True when a masked line ends in an operator or an unquoted backslash, so the chain goes on.
@@ -492,7 +547,8 @@ fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<S
 }
 
 /// Scans one masked line for `&& ... || ...` chains that are not exempt.
-fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult) {
+/// `base` is the byte offset of `line` within its physical line, for diagnostic columns.
+fn check_line(line_num: usize, line: &str, masked: &str, base: usize, result: &mut LintResult) {
     let trimmed = line.trim_start();
     // Comments, and proper control flow (if/elif/while), are never chains.
     if trimmed.starts_with('#')
@@ -514,7 +570,7 @@ fn check_line(line_num: usize, line: &str, masked: &str, result: &mut LintResult
         if !ends_and_then_or(&masked[start..]) {
             pos = end;
         } else if !fallback_is_exempt(&masked[fallback..], &line[fallback..]) {
-            result.add(diagnostic_for(line_num, start, end));
+            result.add(diagnostic_for(line_num, base + start, base + end));
             pos = end;
         } else {
             // Resume at the last `||`, so a following `&& ... || ...` chain is still examined.
