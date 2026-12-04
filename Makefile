@@ -1194,54 +1194,54 @@ clean-coverage: coverage-clean ## Alias for coverage-clean (ruchy pattern)
 # Mutation Testing Targets (Toyota Way: Automated Workaround)
 mutants: ## Run full mutation testing analysis (automated workspace fix)
 	@echo "🧬 Running full mutation testing analysis..."
-	@echo "⚙️  Temporarily removing rash-mcp from workspace (has external deps)..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@echo "⚙️  rash-mcp is already excluded in Cargo.toml; no manifest rewrite"
+	@: # Cargo.toml is not rewritten: rash-mcp is excluded, not a member (#722)
+	@:
 	@echo "🧪 Running mutation tests on bashrs package..."
 	@cargo mutants --test-package bashrs --no-times || true
-	@echo "⚙️  Restoring workspace configuration..."
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@echo "⚙️  Workspace configuration unchanged."
+	@:
 	@echo ""
 	@echo "📊 Mutation testing complete. Review mutants.out/ for detailed results."
 
 mutants-quick: ## Run mutation testing on recently changed files only
 	@echo "🧬 Running quick mutation testing (recently changed files)..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@cargo mutants --test-package bashrs --no-times --in-diff HEAD~5..HEAD || true
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@:
 	@echo "📊 Quick mutation testing complete."
 
 mutants-parser: ## Run mutation testing on parser module only
 	@echo "🧬 Running mutation testing on parser module..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@cargo mutants --file 'rash/src/services/parser.rs' --test-package bashrs --no-times || true
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@:
 	@echo "📊 Parser mutation testing complete."
 
 mutants-ir: ## Run mutation testing on IR converter module
 	@echo "🧬 Running mutation testing on IR converter..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@trap 'mv Cargo.toml.mutants-backup Cargo.toml 2>/dev/null || true' EXIT; \
-	sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak; \
+	@: # Cargo.toml is not rewritten (#722)
+	@: ; \
+	: ; \
 	cargo mutants --file 'rash/src/ir/mod.rs' --test-package bashrs --no-times
 	@echo "📊 IR mutation testing complete."
 
 mutants-emitter: ## Run mutation testing on emitter module
 	@echo "🧬 Running mutation testing on emitter..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@cargo mutants --file 'rash/src/emitter/posix.rs' --test-package bashrs --no-times || true
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@:
 	@echo "📊 Emitter mutation testing complete."
 
 mutants-validation: ## Run mutation testing on validation module
 	@echo "🧬 Running mutation testing on validation..."
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@cargo mutants --file 'rash/src/validation/pipeline.rs' --test-package bashrs --no-times || true
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@:
 	@echo "📊 Validation mutation testing complete."
 
 mutants-report: ## Generate mutation testing report
@@ -1273,10 +1273,10 @@ mutation-file: ## Run mutation testing on a single file (FILE=path/to/file.rs)
 		exit 1; \
 	fi
 	@echo "  Target: $(FILE)"
-	@cp Cargo.toml Cargo.toml.mutants-backup
-	@sed -i.bak 's/"rash-mcp",//' Cargo.toml && rm -f Cargo.toml.bak
+	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@cargo mutants --file '$(FILE)' --test-package bashrs --no-times || true
-	@mv Cargo.toml.mutants-backup Cargo.toml
+	@:
 	@echo "📊 Mutation testing complete for $(FILE)"
 	@echo "💡 View results: mutants.out/mutants.json"
 
