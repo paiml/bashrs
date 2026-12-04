@@ -265,10 +265,12 @@ impl WasmEncoder {
                 MAX_POSITION * HIDDEN_SIZE
             ));
         }
-        let token_type_embeddings = load("embeddings.token_type_embeddings.weight")?;
+        // `forward` adds token_type row 0 and applies the embedding LN over HIDDEN_SIZE (#985).
+        let token_type_embeddings =
+            load_sized("embeddings.token_type_embeddings.weight", HIDDEN_SIZE)?;
         let embed_ln = LayerNormParams {
-            gamma: load("embeddings.LayerNorm.weight")?,
-            beta: load("embeddings.LayerNorm.bias")?,
+            gamma: load_sized("embeddings.LayerNorm.weight", HIDDEN_SIZE)?,
+            beta: load_sized("embeddings.LayerNorm.bias", HIDDEN_SIZE)?,
         };
 
         let mut layers = Vec::with_capacity(NUM_LAYERS);
