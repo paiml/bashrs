@@ -51,6 +51,31 @@ mod tests {
         }
     }
 
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ra2a_{}_{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn test_ra2_observe_captures_stdout_and_exit_code() {
+        let dir = scratch_dir("stdout_exit");
+        let seen = observe_script("echo hi; exit 3", &dir).expect("run script");
+        assert_eq!(seen.stdout, "hi\n");
+        assert_eq!(seen.exit_code, 3);
+    }
+
+    #[test]
+    fn test_ra2_planted_stdout_change_is_a_finding() {
+        let dir = scratch_dir("planted");
+        let original = observe_script("echo a", &dir).expect("run original");
+        let purified = observe_script("echo b", &dir).expect("run purified");
+        assert_eq!(
+            equivalence_findings(&original, &purified),
+            vec!["stdout differs"]
+        );
+    }
+
     #[test]
     fn test_850_identical_runs_have_no_findings() {
         let a = run("hello\n", 0, &[("out.txt", "x")]);
