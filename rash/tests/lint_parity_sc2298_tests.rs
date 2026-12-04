@@ -20,3 +20,62 @@ fn test_useless_cat_reports_sc2002_not_sc2298() {
         result.diagnostics
     );
 }
+
+fn assert_one_sc2002_no_sc2298(source: &str) {
+    let result = lint_shell(source);
+    let sc2002 = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SC2002")
+        .count();
+    assert_eq!(
+        sc2002, 1,
+        "exactly one SC2002 for {source:?}: {:?}",
+        result.diagnostics
+    );
+    assert!(
+        result.diagnostics.iter().all(|d| d.code != "SC2298"),
+        "SC2298 must not fire for {source:?}: {:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn test_sc2002_pipe_with_command_on_next_line() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file.txt |\n  grep pattern\n");
+}
+
+#[test]
+fn test_sc2002_pipe_with_line_continuation() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file.txt | \\\n  grep pattern\n");
+}
+
+#[test]
+fn test_sc2002_pipe_to_quoted_variable_command() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file.txt | \"$cmd\"\n");
+}
+
+#[test]
+fn test_sc2002_pipe_to_absolute_path_command() {
+    assert_one_sc2002_no_sc2298("#!/bin/bash\ncat file.txt | /usr/bin/grep x\n");
+}
+
+#[test]
+fn test_cat_with_option_and_pipe_stays_quiet() {
+    let result = lint_shell("#!/bin/bash\ncat -n file | grep x\n");
+    assert!(
+        result.diagnostics.iter().all(|d| d.code != "SC2002"),
+        "SC2002 must not fire for cat -n: {:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn test_cat_with_two_files_and_pipe_stays_quiet() {
+    let result = lint_shell("#!/bin/bash\ncat a b | grep x\n");
+    assert!(
+        result.diagnostics.iter().all(|d| d.code != "SC2002"),
+        "SC2002 must not fire for two files: {:?}",
+        result.diagnostics
+    );
+}
