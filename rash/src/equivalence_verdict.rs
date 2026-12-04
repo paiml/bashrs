@@ -36,6 +36,24 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     a == b
 }
 
+/// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from a fixed PATH,
+/// and observe its stdout and exit code. Files written are not captured yet (RA-2 second slice),
+/// so `files` is empty. A signal death reports exit code -1.
+pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .current_dir(workdir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()?;
+    Ok(Observed {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        exit_code: out.status.code().unwrap_or(-1),
+        files: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
