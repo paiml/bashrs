@@ -435,7 +435,7 @@ pub fn lint_shell(source: &str) -> LintResult {
     apply!(sc2295);
     apply!(sc2296);
     apply!(sc2297);
-    apply!(sc2298);
+    // SC2298 removed: a useless cat is reported as SC2002 only (parity #700)
     apply!(sc2299);
     apply!(sc2300);
     apply!(sc2301);
