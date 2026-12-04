@@ -1207,6 +1207,7 @@ mutants: ## Run full mutation testing analysis (automated workspace fix)
 mutants-quick: ## Run mutation testing on recently changed files only
 	@echo "🧬 Running quick mutation testing (recently changed files)..."
 	@: # Cargo.toml is not rewritten (#722)
+	@:
 	@d=$$(mktemp) && git diff HEAD~5..HEAD > $$d && cargo mutants --test-package bashrs --no-times --in-diff $$d || true; rm -f $$d
 	@:
 	@echo "📊 Quick mutation testing complete."
