@@ -491,7 +491,6 @@ fn masked_line(mask: &mut Mask, line: &str, carry: bool, body: bool) -> Option<S
     Some(mask_line(mask, line))
 }
 
-/// Scans one masked line for `&& ... || ...` chains that are not exempt.
 /// Index of the `}` that closes the `{` at `open`, counting nested groups.
 fn close_brace(chars: &[(usize, char)], open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -541,7 +540,7 @@ fn scan_groups(line_num: usize, raw: &str, masked: &str, base: usize, result: &m
     for &(open, close) in &groups {
         outer.replace_range(open + 1..close, &"_".repeat(close - open - 1));
     }
-    check_line(line_num, raw, &outer, base, result);
+    check_line(line_num, raw, &outer, base == 0, base, result);
     for &(open, close) in &groups {
         let inner = open + 1..close;
         scan_groups(
@@ -554,13 +553,24 @@ fn scan_groups(line_num: usize, raw: &str, masked: &str, base: usize, result: &m
     }
 }
 
-fn check_line(line_num: usize, line: &str, masked: &str, base: usize, result: &mut LintResult) {
+/// Scans one masked line for `&& ... || ...` chains that are not exempt.
+/// `top` is true only for the physical line: a brace group's contents start
+/// with their own keyword, so the control-flow early return does not apply there.
+fn check_line(
+    line_num: usize,
+    line: &str,
+    masked: &str,
+    top: bool,
+    base: usize,
+    result: &mut LintResult,
+) {
     let trimmed = line.trim_start();
     // Comments, and proper control flow (if/elif/while), are never chains.
-    if trimmed.starts_with('#')
-        || trimmed.starts_with("if ")
-        || trimmed.starts_with("elif ")
-        || trimmed.starts_with("while ")
+    if top
+        && (trimmed.starts_with('#')
+            || trimmed.starts_with("if ")
+            || trimmed.starts_with("elif ")
+            || trimmed.starts_with("while "))
     {
         return;
     }
