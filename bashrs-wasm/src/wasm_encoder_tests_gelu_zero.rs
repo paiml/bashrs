@@ -226,6 +226,7 @@ mod tests {
                 let len = match k {
                     0 => word_len,
                     1 => pos_len,
+                    2..=4 => HIDDEN_SIZE,
                     _ => 1,
                 };
                 (n, vec![1u8; len])

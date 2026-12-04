@@ -4,8 +4,8 @@ mod tests {
     use super::super::*;
 
     /// Builds a SafeTensors blob with every tensor the loader reads, each one value long
-    /// with a 4-byte `__scale`, except the word and position tables, which get their full
-    /// size (the #979 checks run before the layers), and the tensors named in `overrides`,
+    /// with a 4-byte `__scale`, except the five embedding tensors, which get their full
+    /// size (the #979 and #985 checks run before the layers), and the tensors named in `overrides`,
     /// which get the given length in values. The loader reads embeddings before layers, so a short layer tensor
     /// is the first size mismatch it meets.
     fn blob_with_lengths(overrides: &[(&str, usize)]) -> Vec<u8> {
@@ -49,6 +49,9 @@ mod tests {
             let default_len = match name.as_str() {
                 "embeddings.word_embeddings.weight" => VOCAB_SIZE * HIDDEN_SIZE,
                 "embeddings.position_embeddings.weight" => MAX_POSITION * HIDDEN_SIZE,
+                "embeddings.token_type_embeddings.weight"
+                | "embeddings.LayerNorm.weight"
+                | "embeddings.LayerNorm.bias" => HIDDEN_SIZE,
                 _ => 1,
             };
             let len = overrides
@@ -86,5 +89,22 @@ mod tests {
             err.contains("encoder.layer.0.attention.self.query.weight"),
             "got: {err}"
         );
+    }
+
+    /// #985: each embedding tensor `forward` indexes over HIDDEN_SIZE must be an Err at load
+    /// when short. On main they load and `forward` panics at the token-type add or the LN.
+    #[test]
+    fn test_985_short_embedding_vectors_rejected() {
+        for name in [
+            "embeddings.token_type_embeddings.weight",
+            "embeddings.LayerNorm.weight",
+            "embeddings.LayerNorm.bias",
+        ] {
+            let blob = blob_with_lengths(&[(name, HIDDEN_SIZE - 1)]);
+            let err = WasmEncoder::from_safetensors_bytes(&blob)
+                .err()
+                .expect("short embedding vector must be an error");
+            assert!(err.contains(name), "{name}: got: {err}");
+        }
     }
 }
