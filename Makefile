@@ -975,25 +975,25 @@ publish-from-tag:
 # Memory profiling
 profile-memory:
 	@echo "🧠 Profiling memory usage..."
-	@cargo build --release --features profiling
+	@cargo build --release
 	@if command -v valgrind >/dev/null 2>&1; then \
 		valgrind --tool=massif \
 			--massif-out-file=massif.out \
-			./target/release/bashrs transpile examples/complex.rs || true; \
+			./target/release/bashrs build examples/hello.rs; \
 		ms_print massif.out > memory-profile.txt || true; \
 		echo "Memory profile saved to memory-profile.txt"; \
 	fi
 
 profile-heap:
 	@echo "📊 Generating heap profile..."
-	@cargo run --release --features "profiling jemalloc" -- \
-		transpile examples/large.rs \
-		--heap-profile heap-profile.pb || true
+	@cargo build --release
+	@if command -v valgrind >/dev/null 2>&1; then valgrind --tool=dhat --dhat-out-file=heap-profile.pb ./target/release/bashrs build examples/hello.rs; fi
+	@echo "Heap profile written to heap-profile.pb when valgrind is installed"
 
 profile-flamegraph:
 	@echo "🔥 Generating CPU flamegraph..."
 	@if command -v cargo-flamegraph >/dev/null 2>&1; then \
-		cargo flamegraph --root -- transpile examples/complex.rs || true; \
+		cargo flamegraph --root -- build examples/hello.rs; \
 		echo "Flamegraph saved to flamegraph.svg"; \
 	else \
 		echo "⚠️  cargo-flamegraph not installed"; \
