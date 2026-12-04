@@ -5,7 +5,7 @@ mod tests {
 
     /// Builds a SafeTensors blob with every tensor the loader reads, each one value long
     /// with a 4-byte `__scale`, except the word and position tables, which get their full
-    /// size (the #979 checks run before the layers), and the tensors named in `overrides`,
+    /// size (the #979 and #984 checks run before the layers), and the tensors named in `overrides`,
     /// which get the given length in values. The loader reads embeddings before layers, so a short layer tensor
     /// is the first size mismatch it meets.
     fn blob_with_lengths(overrides: &[(&str, usize)]) -> Vec<u8> {
@@ -49,6 +49,7 @@ mod tests {
             let default_len = match name.as_str() {
                 "embeddings.word_embeddings.weight" => VOCAB_SIZE * HIDDEN_SIZE,
                 "embeddings.position_embeddings.weight" => MAX_POSITION * HIDDEN_SIZE,
+                "embeddings.token_type_embeddings.weight" => HIDDEN_SIZE,
                 _ => 1,
             };
             let len = overrides
