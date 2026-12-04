@@ -36,3 +36,24 @@ fn make_mutants_quick_passes_a_diff_file() {
         "--in-diff takes a diff file, not a git range"
     );
 }
+
+#[test]
+fn make_mutants_quick_fails_on_a_failed_diff_or_a_cargo_mutants_error() {
+    let mk = makefile();
+    let recipe = mutants_quick_recipe(&mk).join("\n");
+    assert!(
+        !recipe.contains("|| true"),
+        "mutants-quick must not hide a failure with `|| true`"
+    );
+    let diff_at = recipe
+        .find("git diff HEAD~5..HEAD")
+        .expect("the recipe runs git diff");
+    assert!(
+        recipe[diff_at..].contains("exit 1"),
+        "a failed git diff must exit non-zero after the diff step"
+    );
+    assert!(
+        recipe.contains("1|4)"),
+        "cargo mutants exit codes 1 (usage) and 4 (baseline tests fail) must end the recipe"
+    );
+}
