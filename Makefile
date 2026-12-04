@@ -211,9 +211,9 @@ demo-mode: ## Launch interactive RASH demonstration with live transpilation
 	@echo "=== STEP 8: Summary ==="
 	@echo "📊 Demo Statistics:"
 	@echo "  Files transpiled: $$(ls -1 /tmp/rash-demo/shell/*.sh 2>/dev/null | wc -l)"
-	@echo "  Average transpilation time: <25ms ✅"
-	@echo "  POSIX compliance: 100% ✅"
-	@echo "  Deterministic output: Yes ✅"
+	@:
+	@:
+	@:
 	@rm -rf /tmp/rash-demo
 	@echo ""
 	@echo "✅ Demo complete - RASH transpiler capabilities demonstrated"
