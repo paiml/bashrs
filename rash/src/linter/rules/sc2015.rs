@@ -518,7 +518,8 @@ fn check_substitutions(lines: &[&str], spans: &[Vec<(usize, usize)>], result: &m
                 continue;
             }
             let masked_body = mask_test_and_arith(&mask_quoted(body));
-            check_line(idx + 1, body, &masked_body, start, result);
+            // `top` keeps #1011's behaviour: the early return applies to a body (#717).
+            check_line(idx + 1, body, &masked_body, true, start, result);
         }
     }
 }
@@ -598,7 +599,7 @@ fn scan_groups(line_num: usize, raw: &str, masked: &str, base: usize, result: &m
     for &(open, close) in &groups {
         outer.replace_range(open + 1..close, &"_".repeat(close - open - 1));
     }
-    check_line(line_num, raw, &outer, base, result);
+    check_line(line_num, raw, &outer, base == 0, base, result);
     for &(open, close) in &groups {
         let inner = open + 1..close;
         scan_groups(
@@ -613,13 +614,23 @@ fn scan_groups(line_num: usize, raw: &str, masked: &str, base: usize, result: &m
 
 /// Scans one masked line for `&& ... || ...` chains that are not exempt.
 /// `base` is the byte offset of `line` within its physical line, for diagnostic columns.
-fn check_line(line_num: usize, line: &str, masked: &str, base: usize, result: &mut LintResult) {
+/// `top` is true only for the physical line: a brace group's contents start
+/// with their own keyword, so the control-flow early return does not apply there.
+fn check_line(
+    line_num: usize,
+    line: &str,
+    masked: &str,
+    top: bool,
+    base: usize,
+    result: &mut LintResult,
+) {
     let trimmed = line.trim_start();
     // Comments, and proper control flow (if/elif/while), are never chains.
-    if trimmed.starts_with('#')
-        || trimmed.starts_with("if ")
-        || trimmed.starts_with("elif ")
-        || trimmed.starts_with("while ")
+    if top
+        && (trimmed.starts_with('#')
+            || trimmed.starts_with("if ")
+            || trimmed.starts_with("elif ")
+            || trimmed.starts_with("while "))
     {
         return;
     }

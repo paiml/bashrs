@@ -31,3 +31,15 @@ fn test_sc2015_still_reports_chain_before_brace_fallback() {
     let src = "a && b || { c; }\n";
     assert_eq!(sc2015_count(src), 1, "one SC2015 expected for {src:?}");
 }
+
+#[test]
+fn test_sc2015_reports_chain_in_brace_group_starting_with_if() {
+    let src = "f() { if x; then a && b || c; fi; }\n";
+    assert_eq!(sc2015_count(src), 1, "one SC2015 expected for {src:?}");
+}
+
+#[test]
+fn test_sc2015_reports_chain_in_brace_group_starting_with_while() {
+    let src = "{ while x; do a && b || c; done; }\n";
+    assert_eq!(sc2015_count(src), 1, "one SC2015 expected for {src:?}");
+}
