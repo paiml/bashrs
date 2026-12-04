@@ -236,6 +236,18 @@ impl WasmEncoder {
             let scale = f32::from_le_bytes(scale_bytes);
             Ok(dequantize_i8(tensor.data(), scale))
         };
+        // A tensor whose length is not the shape its layer uses would be indexed past its
+        // end by `forward`, so it is rejected here, at load (#979 pattern, per-layer tensors).
+        let load_sized = |name: &str, expected: usize| -> Result<Vec<f32>, String> {
+            let values = load(name)?;
+            if values.len() != expected {
+                return Err(format!(
+                    "{name} has {} values, expected {expected}",
+                    values.len()
+                ));
+            }
+            Ok(values)
+        };
 
         let word_embeddings = load("embeddings.word_embeddings.weight")?;
         if word_embeddings.len() != VOCAB_SIZE * HIDDEN_SIZE {
@@ -268,50 +280,55 @@ impl WasmEncoder {
         let mut layers = Vec::with_capacity(NUM_LAYERS);
         for i in 0..NUM_LAYERS {
             let p = format!("encoder.layer.{i}");
+            let attn_w = HIDDEN_SIZE * HIDDEN_SIZE;
+            let ffn_w = INTERMEDIATE_SIZE * HIDDEN_SIZE;
             let layer = EncoderLayer {
                 q_proj: Linear {
-                    weight: load(&format!("{p}.attention.self.query.weight"))?,
-                    bias: load(&format!("{p}.attention.self.query.bias"))?,
+                    weight: load_sized(&format!("{p}.attention.self.query.weight"), attn_w)?,
+                    bias: load_sized(&format!("{p}.attention.self.query.bias"), HIDDEN_SIZE)?,
                     out_features: HIDDEN_SIZE,
                     in_features: HIDDEN_SIZE,
                 },
                 k_proj: Linear {
-                    weight: load(&format!("{p}.attention.self.key.weight"))?,
-                    bias: load(&format!("{p}.attention.self.key.bias"))?,
+                    weight: load_sized(&format!("{p}.attention.self.key.weight"), attn_w)?,
+                    bias: load_sized(&format!("{p}.attention.self.key.bias"), HIDDEN_SIZE)?,
                     out_features: HIDDEN_SIZE,
                     in_features: HIDDEN_SIZE,
                 },
                 v_proj: Linear {
-                    weight: load(&format!("{p}.attention.self.value.weight"))?,
-                    bias: load(&format!("{p}.attention.self.value.bias"))?,
+                    weight: load_sized(&format!("{p}.attention.self.value.weight"), attn_w)?,
+                    bias: load_sized(&format!("{p}.attention.self.value.bias"), HIDDEN_SIZE)?,
                     out_features: HIDDEN_SIZE,
                     in_features: HIDDEN_SIZE,
                 },
                 o_proj: Linear {
-                    weight: load(&format!("{p}.attention.output.dense.weight"))?,
-                    bias: load(&format!("{p}.attention.output.dense.bias"))?,
+                    weight: load_sized(&format!("{p}.attention.output.dense.weight"), attn_w)?,
+                    bias: load_sized(&format!("{p}.attention.output.dense.bias"), HIDDEN_SIZE)?,
                     out_features: HIDDEN_SIZE,
                     in_features: HIDDEN_SIZE,
                 },
                 attn_ln: LayerNormParams {
-                    gamma: load(&format!("{p}.attention.output.LayerNorm.weight"))?,
-                    beta: load(&format!("{p}.attention.output.LayerNorm.bias"))?,
+                    gamma: load_sized(
+                        &format!("{p}.attention.output.LayerNorm.weight"),
+                        HIDDEN_SIZE,
+                    )?,
+                    beta: load_sized(&format!("{p}.attention.output.LayerNorm.bias"), HIDDEN_SIZE)?,
                 },
                 ffn_up: Linear {
-                    weight: load(&format!("{p}.intermediate.dense.weight"))?,
-                    bias: load(&format!("{p}.intermediate.dense.bias"))?,
+                    weight: load_sized(&format!("{p}.intermediate.dense.weight"), ffn_w)?,
+                    bias: load_sized(&format!("{p}.intermediate.dense.bias"), INTERMEDIATE_SIZE)?,
                     out_features: INTERMEDIATE_SIZE,
                     in_features: HIDDEN_SIZE,
                 },
                 ffn_down: Linear {
-                    weight: load(&format!("{p}.output.dense.weight"))?,
-                    bias: load(&format!("{p}.output.dense.bias"))?,
+                    weight: load_sized(&format!("{p}.output.dense.weight"), ffn_w)?,
+                    bias: load_sized(&format!("{p}.output.dense.bias"), HIDDEN_SIZE)?,
                     out_features: HIDDEN_SIZE,
                     in_features: INTERMEDIATE_SIZE,
                 },
                 ffn_ln: LayerNormParams {
-                    gamma: load(&format!("{p}.output.LayerNorm.weight"))?,
-                    beta: load(&format!("{p}.output.LayerNorm.bias"))?,
+                    gamma: load_sized(&format!("{p}.output.LayerNorm.weight"), HIDDEN_SIZE)?,
+                    beta: load_sized(&format!("{p}.output.LayerNorm.bias"), HIDDEN_SIZE)?,
                 },
             };
             layers.push(layer);
@@ -507,3 +524,7 @@ pub fn classify_with_codebert(
 #[cfg(test)]
 #[path = "wasm_encoder_tests_gelu_zero.rs"]
 mod tests_ext;
+
+#[cfg(test)]
+#[path = "wasm_encoder_tests_layer_len.rs"]
+mod tests_layer_len;
