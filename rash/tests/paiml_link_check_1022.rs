@@ -28,9 +28,10 @@ fn test_1022_paiml_link_non_200_fails() {
         .arg("http://127.0.0.1:9/")
         .output()
         .expect("run check-paiml-link.sh");
-    assert!(
-        !out.status.success(),
-        "a non-200 URL must fail the check; stdout: {}",
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a non-200 URL must exit 1; stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
 }
