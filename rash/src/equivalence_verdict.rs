@@ -75,8 +75,8 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
 }
 
 /// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from a fixed PATH,
-/// and observe its stdout and exit code. Files written are not captured yet (RA-2 second slice),
-/// so `files` is empty. A signal death reports exit code -1.
+/// and observe its stdout, exit code and the files under `workdir` afterwards. A signal death
+/// reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let out = std::process::Command::new("sh")
         .arg("-c")
@@ -88,13 +88,24 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
     Ok(Observed {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         exit_code: out.status.code().unwrap_or(-1),
-        files: Vec::new(),
+        files: collect_files(workdir)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ra2_observe_script_captures_files_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let obs = observe_script("echo hi > out.txt; mkdir d; echo x > d/n.txt", dir.path())
+            .expect("observe");
+        assert_eq!(obs.exit_code, 0);
+        let paths: Vec<&str> = obs.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, vec!["d/n.txt", "out.txt"]);
+        assert_eq!(obs.files[1].1, b"hi\n".to_vec());
+    }
 
     #[test]
     fn test_ra2_collect_files_nested_sorted() {
