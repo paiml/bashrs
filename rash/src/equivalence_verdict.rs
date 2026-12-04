@@ -74,6 +74,21 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     a == b
 }
 
+/// Run the original and the purified script, each in its own directory, and return the
+/// equivalence findings for the pair. Files written are read from each directory after its run.
+pub fn equivalence_run(
+    original: &str,
+    purified: &str,
+    dir_a: &std::path::Path,
+    dir_b: &std::path::Path,
+) -> std::io::Result<Vec<&'static str>> {
+    let mut a = observe_script(original, dir_a)?;
+    a.files = collect_files(dir_a)?;
+    let mut b = observe_script(purified, dir_b)?;
+    b.files = collect_files(dir_b)?;
+    Ok(equivalence_findings(&a, &b))
+}
+
 /// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from a fixed PATH,
 /// and observe its stdout and exit code. Files written are not captured yet (RA-2 second slice),
 /// so `files` is empty. A signal death reports exit code -1.
