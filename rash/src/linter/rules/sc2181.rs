@@ -39,7 +39,7 @@ static PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     // `-eq`/`-ne` plus the operators shellcheck 0.8.0 also flags against 0
     // (`-gt`, `-ge`, `=`, `==`, `!=`), in either operand order.
     let pattern = format!(
-        r"(?:if|while)\s+\[\s*{}\s*\]",
+        r"(?:if|while)\s+{LEAD}\[\s*{}\s*\]",
         status_vs_zero(r"(?:-eq|-ne|-gt|-ge|==|!=|=)")
     );
     Regex::new(&pattern).unwrap()
@@ -52,6 +52,10 @@ const STATUS: &str = r#"(?:"\$\?"|"\$\{\?\}"|\$\?|\$\{\?\})"#;
 const ZERO: &str = r#"(?:"0"|0)"#;
 const TEST_OPS: &str = r"(?:==|=|!=|-eq|-ne|-gt|-lt|-ge|-le)";
 const ARITH_OPS: &str = r"(?:==|!=|>=|<=|>|<)";
+/// Optional command before a `&&` or `||` that joins the test to an `if` or
+/// `while`: `if grep -q x f && [ $? -eq 0 ]`. It stops at `;` and `|` so it
+/// never spans into a different command.
+const LEAD: &str = r"(?:[^;|]*?(?:&&|\|\|)\s*)?";
 
 /// One `$?`-vs-0 test over `lhs OP rhs`, in either operand order.
 fn status_vs_zero(ops: &str) -> String {
@@ -66,7 +70,7 @@ static DBL_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     let test = status_vs_zero(TEST_OPS);
     let arith = status_vs_zero(ARITH_OPS);
     let pattern = format!(
-        r"(?:if|while|until)\s+(?:!\s*)?(?:\[\[\s*{test}\s*\]\]|\(\(\s*(?:{arith}|(?:!\s*)?{STATUS})\s*\)\))"
+        r"(?:if|while|until)\s+{LEAD}(?:!\s*)?(?:\[\[\s*{test}\s*\]\]|\(\(\s*(?:{arith}|(?:!\s*)?{STATUS})\s*\)\))"
     );
     Regex::new(&pattern).unwrap()
 });
