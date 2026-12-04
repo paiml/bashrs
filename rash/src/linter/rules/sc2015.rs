@@ -487,6 +487,9 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
+/// Per line: the masked text (`None` for a heredoc body) and its `$( )` body spans.
+type MaskedLines = (Vec<Option<String>>, Vec<Vec<(usize, usize)>>);
+
 /// Masks every line in order. Also returns, per line, the `$( )` body spans the masker
 /// recorded (#717); a heredoc body yields no masked text and no spans.
 fn mask_lines(
@@ -494,7 +497,7 @@ fn mask_lines(
     bodies: &std::collections::HashSet<usize>,
     carry: bool,
     mask: &mut Mask,
-) -> (Vec<Option<String>>, Vec<Vec<(usize, usize)>>) {
+) -> MaskedLines {
     let mut masks = Vec::with_capacity(lines.len());
     let mut spans = Vec::with_capacity(lines.len());
     for (idx, line) in lines.iter().enumerate() {
