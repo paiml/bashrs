@@ -7,10 +7,16 @@ static REDIRECT_TO_COMMAND: std::sync::LazyLock<Regex> = std::sync::LazyLock::ne
     Regex::new(r"([^>]>|<)\s*([a-z_][a-z0-9_-]*)\s*($|;|\||&)").unwrap()
 });
 
-/// Command names ShellCheck 0.8.0 reports as a redirect target (SC2238). A
-/// bare word outside this list is taken as a file name and stays silent.
-const COMMAND_NAMES: [&str; 11] = [
-    "grep", "sed", "awk", "cat", "ls", "sort", "find", "cut", "head", "wc", "xargs",
+/// Command names ShellCheck 0.8.0 reports as a redirect target (SC2238), found by
+/// probing each name against 0.8.0. A bare word outside this list is taken as a
+/// file name and stays silent. Names it does not flag (tar, git, less, ...) stay out.
+const COMMAND_NAMES: &[&str] = &[
+    "awk", "basename", "bc", "cat", "cd", "chgrp", "chmod", "chown", "cmp", "command", "comm",
+    "cp", "cut", "date", "df", "diff", "dirname", "du", "echo", "env", "eval", "exec", "expand",
+    "export", "expr", "fold", "find", "grep", "head", "join", "kill", "ln", "ls", "make", "mkdir",
+    "more", "mv", "nice", "nl", "nohup", "od", "patch", "paste", "printf", "ps", "pwd", "read",
+    "rm", "sed", "set", "sh", "sleep", "sort", "split", "tail", "tee", "test", "time", "touch",
+    "tr", "trap", "type", "ulimit", "umask", "uname", "uniq", "unexpand", "unset", "wc", "xargs",
 ];
 
 pub fn check(source: &str) -> LintResult {
