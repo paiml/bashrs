@@ -28,6 +28,38 @@ pub fn equivalence_findings(original: &Observed, purified: &Observed) -> Vec<&'s
     findings
 }
 
+/// Reads every regular file under `root`, recursively, as (relative path with `/`
+/// separators, bytes), sorted by path so two runs compare deterministically.
+pub fn collect_files(root: &std::path::Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    collect_into(root, root, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn collect_into(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_into(root, &path, out)?;
+        } else {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(std::io::Error::other)?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((rel, std::fs::read(&path)?));
+        }
+    }
+    Ok(())
+}
+
 fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     let mut a: Vec<&(String, Vec<u8>)> = a.iter().collect();
     let mut b: Vec<&(String, Vec<u8>)> = b.iter().collect();
@@ -39,6 +71,33 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ra2_collect_files_nested_sorted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(root.join("b.txt"), b"two").expect("write b");
+        std::fs::create_dir(root.join("sub")).expect("mkdir");
+        std::fs::write(root.join("sub").join("a.txt"), b"one").expect("write a");
+        std::fs::write(root.join("0.txt"), b"zero").expect("write 0");
+
+        let files = collect_files(root).expect("collect");
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, vec!["0.txt", "b.txt", "sub/a.txt"]);
+        assert_eq!(files[2].1, b"one".to_vec());
+    }
+
+    #[test]
+    fn test_ra2_collect_files_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(collect_files(dir.path()).expect("collect").is_empty());
+    }
+
+    #[test]
+    fn test_ra2_collect_files_missing_is_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(collect_files(&dir.path().join("absent")).is_err());
+    }
 
     fn run(stdout: &str, exit_code: i32, files: &[(&str, &str)]) -> Observed {
         Observed {
