@@ -79,6 +79,13 @@ mod tests {
     }
 
     #[test]
+    fn test_850_reordered_identical_files_have_no_findings() {
+        let a = run("", 0, &[("a.txt", "1"), ("b.txt", "2")]);
+        let b = run("", 0, &[("b.txt", "2"), ("a.txt", "1")]);
+        assert!(equivalence_findings(&a, &b).is_empty());
+    }
+
+    #[test]
     fn test_850_extra_file_is_reported_regardless_of_order() {
         let a = run("", 0, &[("a.txt", "1"), ("b.txt", "2")]);
         let b = run("", 0, &[("b.txt", "2"), ("a.txt", "1"), ("c.txt", "3")]);
