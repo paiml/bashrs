@@ -182,9 +182,8 @@ mod tests {
     }
 
     /// Builds a SafeTensors blob holding every tensor the loader reads, each with a
-    /// 4-byte `__scale`. `word_len`, `pos_len` and `token_len` are the embedding table
-    /// lengths in values; the embedding LayerNorm vectors are HIDDEN_SIZE (#985); every
-    /// other tensor is 1 value.
+    /// 4-byte `__scale`. `word_len` and `pos_len` are the embedding table lengths in
+    /// values; every other tensor is 1 value.
     fn encoder_blob(word_len: usize, pos_len: usize, token_len: usize) -> Vec<u8> {
         let mut names: Vec<String> = [
             "embeddings.word_embeddings.weight",
@@ -270,7 +269,6 @@ mod tests {
     }
 
     /// #984: a short token_type table must be an Err at load, not a panic in forward.
-    /// The helper builds it at 1 value, so the word and position tables are full size.
     #[test]
     fn test_984_short_token_type_embeddings_rejected() {
         let blob = encoder_blob(VOCAB_SIZE * HIDDEN_SIZE, MAX_POSITION * HIDDEN_SIZE, 1);
