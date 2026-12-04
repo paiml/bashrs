@@ -936,7 +936,7 @@ update-deps-workspace:
 docs:
 	@echo "📚 Building documentation..."
 	@cargo doc --all-features --workspace --no-deps
-	@echo "Documentation available at target/doc/rash/index.html"
+	@echo "Documentation available at target/doc/bashrs/index.html"
 
 # Build
 build:
