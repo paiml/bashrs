@@ -112,7 +112,9 @@ build:
         .arg("--report")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Transformation").or(predicate::str::contains("Issues")));
+        // #764: with the Makefile on stdout, the report goes to stderr; stdout stays pure Makefile.
+        .stderr(predicate::str::contains("Transformation").or(predicate::str::contains("Issues")))
+        .stdout(predicate::str::contains("Purification Report").not());
 }
 
 #[test]
