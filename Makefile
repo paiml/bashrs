@@ -1208,7 +1208,7 @@ mutants-quick: ## Run mutation testing on recently changed files only
 	@echo "🧬 Running quick mutation testing (recently changed files)..."
 	@: # Cargo.toml is not rewritten (#722)
 	@:
-	@cargo mutants --test-package bashrs --no-times --in-diff HEAD~5..HEAD || true
+	@d=$$(mktemp) && git diff HEAD~5..HEAD > $$d || { rm -f "$${d:?}"; echo "mutants-quick: git diff HEAD~5..HEAD failed"; exit 1; }; rc=0; cargo mutants --test-package bashrs --no-times --in-diff $$d || rc=$$?; rm -f "$${d:?}"; case $$rc in 1|4) echo "mutants-quick: cargo mutants failed (rc $$rc)"; exit $$rc;; esac
 	@:
 	@echo "📊 Quick mutation testing complete."
 
