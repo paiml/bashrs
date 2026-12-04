@@ -218,10 +218,36 @@ fn has_readonly_flag(keyword: &str, flags: &[(usize, &str)]) -> bool {
             .any(|(_, w)| w.starts_with('-') && w.contains('r'))
 }
 
-/// Keyword word of a statement (skipping `then`/`do`/`{` prefixes) and the
-/// words after it.
+/// A bare function name followed by `()`, e.g. `f()` (not `x=$()`).
+fn is_function_header(w: &str) -> bool {
+    w.strip_suffix("()").is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    })
+}
+
+/// Index of the first command word: skips prefix words, a `f()` function
+/// header, and `function NAME` (the keyword and its name).
+fn first_command_word(words: &[Word<'_>]) -> Option<usize> {
+    let mut idx = 0;
+    while let Some((_, w)) = words.get(idx) {
+        if PREFIX_WORDS.contains(w) || is_function_header(w) {
+            idx += 1;
+        } else if *w == "function" {
+            idx += 2;
+        } else {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Keyword word of a statement (skipping `then`/`do`/`{` prefixes and a
+/// function header) and the words after it.
 fn declaration_of<'a>(words: &'a [Word<'a>]) -> Option<Decl<'a>> {
-    let idx = words.iter().position(|(_, w)| !PREFIX_WORDS.contains(w))?;
+    let idx = first_command_word(words)?;
     let (off, kw) = words[idx];
     DECL_KEYWORDS
         .contains(&kw)
