@@ -16,11 +16,11 @@ scripts/hooks/pre-commit.sh:21	text	hint string
 Makefile:498	text	hint string
 Makefile:510	text	hint string
 Makefile:527	text	hint string
-Makefile:746	local	make audit target, developer machine; CI uses the advisory-andon reusable workflow
-Makefile:756	local	make deny target, developer machine
-Makefile:857	local	make target, developer machine
-Makefile:883	local	make target, developer machine
-Makefile:1123	local	make coverage helper, developer machine
-Makefile:1157	local	make coverage helper, developer machine
-Makefile:1374	text	echo string
-Makefile:1390	local	make renacer helper, developer machine
+Makefile:721	local	make audit target, developer machine; CI uses the advisory-andon reusable workflow
+Makefile:731	local	make deny target, developer machine
+Makefile:832	local	make target, developer machine
+Makefile:858	local	make target, developer machine
+Makefile:1098	local	make coverage helper, developer machine
+Makefile:1132	local	make coverage helper, developer machine
+Makefile:1349	text	echo string
+Makefile:1365	local	make renacer helper, developer machine

@@ -18,7 +18,7 @@ export RUST_TEST_THREADS=$(TEST_THREADS)
 .PHONY: all validate quick-validate release clean help
 .PHONY: format format-check lint lint-check check test test-fast test-quick test-comprehensive test-shells test-determinism test-doc test-property test-property-comprehensive test-all
 .PHONY: quality-gate quality-baseline quality-report analyze-complexity
-.PHONY: fuzz fuzz-all fuzz-coverage fuzz-trophies fuzz-differential
+.PHONY: fuzz fuzz-transpile fuzz-injection fuzz-coverage fuzz-trophies
 .PHONY: verify verify-smt verify-model verify-specs verify-properties
 .PHONY: shellcheck-install shellcheck-validate shellcheck-test-all
 .PHONY: audit docs build bench install profile-memory profile-heap profile-flamegraph
@@ -551,47 +551,22 @@ quality-report:
 FUZZ_DURATION ?= 3600
 FUZZ_JOBS ?= $(shell nproc)
 
-fuzz: fuzz-ast fuzz-ir
+fuzz: fuzz-transpile fuzz-injection
 
-fuzz-ast:
-	@echo "🔥 Fuzzing AST parser..."
+fuzz-transpile:
+	@echo "🔥 Fuzzing transpile_robustness..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
 		cargo +nightly fuzz run transpile_robustness -- \
 			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION) \
-			-seed_inputs=fuzz/seeds/ast/ || true; \
+			-max_total_time=$(FUZZ_DURATION); \
 	else \
 		echo "⚠️  Nightly toolchain not available for fuzzing"; \
 	fi
 
-fuzz-ir:
-	@echo "🔥 Fuzzing IR generation..."
+fuzz-injection:
+	@echo "🔥 Fuzzing injection_detection..."
 	@if cargo +nightly --version >/dev/null 2>&1; then \
 		cargo +nightly fuzz run injection_detection -- \
-			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION); \
-	fi
-
-fuzz-emitter:
-	@echo "🔥 Fuzzing shell emitter..."
-	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run transpile_robustness -- \
-			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION); \
-	fi
-
-fuzz-verifier:
-	@echo "🔥 Fuzzing verifier..."
-	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run injection_detection -- \
-			-jobs=$(FUZZ_JOBS) \
-			-max_total_time=$(FUZZ_DURATION); \
-	fi
-
-fuzz-differential:
-	@echo "🔄 Differential fuzzing (optimization levels)..."
-	@if cargo +nightly --version >/dev/null 2>&1; then \
-		cargo +nightly fuzz run transpile_robustness -- \
 			-jobs=$(FUZZ_JOBS) \
 			-max_total_time=$(FUZZ_DURATION); \
 	fi
