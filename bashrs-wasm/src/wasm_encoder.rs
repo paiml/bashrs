@@ -266,6 +266,12 @@ impl WasmEncoder {
             ));
         }
         let token_type_embeddings = load("embeddings.token_type_embeddings.weight")?;
+        if token_type_embeddings.len() != HIDDEN_SIZE {
+            return Err(format!(
+                "embeddings.token_type_embeddings.weight has {} values, expected {HIDDEN_SIZE}",
+                token_type_embeddings.len()
+            ));
+        }
         let embed_ln = LayerNormParams {
             gamma: load("embeddings.LayerNorm.weight")?,
             beta: load("embeddings.LayerNorm.bias")?,
