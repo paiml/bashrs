@@ -6,6 +6,8 @@
 
 #[path = "build_support/binding_yaml.rs"]
 mod binding_yaml;
+#[path = "build_support/rerun_paths.rs"]
+mod rerun_paths;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -13,6 +15,9 @@ use std::path::Path;
 fn main() {
     // Allow kani cfg for verification
     println!("cargo::rustc-check-cfg=cfg(kani)");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support/binding_yaml.rs");
+    println!("cargo:rerun-if-changed=build_support/rerun_paths.rs");
 
     emit_git_commit();
 
@@ -24,7 +29,9 @@ fn main() {
         .unwrap_or(Path::new("."))
         .join("provable-contracts/contracts/bashrs/binding.yaml");
 
-    println!("cargo:rerun-if-changed={}", binding_path.display());
+    for path in rerun_paths::binding_rerun_paths(&binding_path) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     if !binding_path.exists() {
         return;
@@ -138,8 +145,10 @@ fn emit_git_commit() {
     println!("cargo:rerun-if-env-changed=GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=BASHRS_REQUIRE_COMMIT");
     let manifest = env!("CARGO_MANIFEST_DIR");
-    for rel in ["../.git/HEAD", "../.git/refs/heads"] {
-        println!("cargo:rerun-if-changed={manifest}/{rel}");
+    if let Some(repo_root) = Path::new(manifest).parent() {
+        for path in rerun_paths::git_rerun_paths(repo_root) {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
     }
     let from_env = std::env::var("GIT_COMMIT").ok();
     let from_git = || {

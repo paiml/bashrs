@@ -210,12 +210,11 @@ opt-level = 1
 incremental = true
 codegen-units = 16
 
-# Coverage testing profile (CRITICAL for LLVM coverage)
-# Following: docs/specifications/COVERAGE.md
+# Test profile inherits dev so `cargo build` and `cargo test` share compiled
+# dependencies and LLVM codegen runs in parallel across cores.
+# `cargo-llvm-cov` sets CARGO_INCREMENTAL=0 and uses its own target dir, and
+# CI sccache sets CARGO_INCREMENTAL=0 (yielding Cargo's default 16 CGUs).
 [profile.test]
 inherits = "dev"
-incremental = false  # CRITICAL: Prevents stale coverage data
-opt-level = 0
-codegen-units = 1
 
 
