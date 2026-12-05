@@ -9,8 +9,41 @@
 //!    `../.git/HEAD` inside a git worktree where `.git` is a file), which
 //!    invalidates Cargo's fingerprint on every warm no-op build.
 
+#[path = "../rash/build_support/rerun_paths.rs"]
+mod rerun_paths;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 const WORKSPACE_CARGO_TOML: &str = include_str!("../Cargo.toml");
 const RASH_BUILD_RS: &str = include_str!("../rash/build.rs");
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "bashrs-build-speed-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir for build_speed_tests");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Extract the body of a TOML table `[header]` up to the next `[...]` header.
 fn toml_section<'a>(src: &'a str, header: &str) -> &'a str {
@@ -51,4 +84,74 @@ fn test_speed_002_build_rs_never_emits_unconditional_nonexistent_rerun_paths() {
         !RASH_BUILD_RS.contains("println!(\"cargo:rerun-if-changed={}\", binding_path.display());\n\n    if !binding_path.exists()"),
         "rash/build.rs must not emit cargo:rerun-if-changed for binding_path before checking existence"
     );
+}
+
+#[test]
+fn test_speed_003_binding_rerun_paths_only_returns_existing() {
+    let tmp = TempDirGuard::new("binding");
+    let missing_all = tmp.path().join("no-such-dir/contracts/bashrs/binding.yaml");
+    assert!(
+        rerun_paths::binding_rerun_paths(&missing_all).is_empty(),
+        "missing parent and file must yield no rerun paths"
+    );
+
+    let parent = tmp.path().join("contracts/bashrs");
+    fs::create_dir_all(&parent).expect("create parent");
+    let missing_file = parent.join("binding.yaml");
+    assert_eq!(
+        rerun_paths::binding_rerun_paths(&missing_file),
+        vec![parent.clone()],
+        "existing parent with missing binding.yaml should watch parent dir"
+    );
+
+    fs::write(&missing_file, "version: 1\nbindings: []\n").expect("write binding.yaml");
+    assert_eq!(
+        rerun_paths::binding_rerun_paths(&missing_file),
+        vec![missing_file],
+        "existing binding.yaml should watch the file itself"
+    );
+}
+
+#[test]
+fn test_speed_004_git_rerun_paths_standard_repo_and_worktree() {
+    // 1. No .git at all
+    let empty = TempDirGuard::new("no-git");
+    assert!(rerun_paths::git_rerun_paths(empty.path()).is_empty());
+
+    // 2. Standard .git directory
+    let std_repo = TempDirGuard::new("std-git");
+    let dot_git = std_repo.path().join(".git");
+    let refs_heads = dot_git.join("refs/heads");
+    fs::create_dir_all(&refs_heads).expect("create refs/heads");
+    fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+    fs::write(refs_heads.join("main"), "0123456789abcdef\n").expect("write main ref");
+
+    let std_paths = rerun_paths::git_rerun_paths(std_repo.path());
+    assert!(!std_paths.is_empty());
+    assert!(std_paths.iter().all(|p| p.exists()));
+    assert!(std_paths.contains(&dot_git.join("HEAD")));
+    assert!(std_paths.contains(&refs_heads.join("main")));
+
+    // 3. Git worktree (.git file pointing to worktree gitdir + commondir)
+    let wt_parent = TempDirGuard::new("worktree");
+    let common = wt_parent.path().join("main/.git");
+    let wt_gitdir = common.join("worktrees/feat");
+    let wt_repo = wt_parent.path().join("wt-feat");
+    fs::create_dir_all(common.join("refs/heads")).expect("create common refs/heads");
+    fs::create_dir_all(&wt_gitdir).expect("create worktree gitdir");
+    fs::create_dir_all(&wt_repo).expect("create worktree dir");
+    fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat\n").expect("write wt HEAD");
+    fs::write(wt_gitdir.join("commondir"), "../..\n").expect("write commondir");
+    fs::write(common.join("refs/heads/feat"), "fedcba9876543210\n").expect("write feat ref");
+    fs::write(
+        wt_repo.join(".git"),
+        format!("gitdir: {}\n", wt_gitdir.display()),
+    )
+    .expect("write .git file");
+
+    let wt_paths = rerun_paths::git_rerun_paths(&wt_repo);
+    assert!(!wt_paths.is_empty());
+    assert!(wt_paths.iter().all(|p| p.exists()));
+    assert!(wt_paths.contains(&wt_repo.join(".git")));
+    assert!(wt_paths.contains(&wt_gitdir.join("HEAD")));
 }
