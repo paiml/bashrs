@@ -164,3 +164,99 @@ fn test_PMAT263_selflint_missing_linter_is_unmeasured_not_a_pass() {
                 .and(predicates::str::contains("GATE S PASS").not()),
         );
 }
+
+#[test]
+fn test_PMAT263_selflint_empty_tree_is_unmeasured_not_a_pass() {
+    // Anti-vacuity: 0 *.sh files under SELFLINT_ROOT must fail as UNMEASURED,
+    // never report GATE S PASS.
+    let tmp = fixture_root(&[], &[]);
+
+    Command::new("bash")
+        .arg(selflint_script())
+        .env("SELFLINT_ROOT", tmp.path())
+        .env("BASHRS_BIN", env!("CARGO_BIN_EXE_bashrs"))
+        .assert()
+        .failure()
+        .stdout(
+            predicates::str::contains("GATE S FAIL")
+                .and(predicates::str::contains("UNMEASURED"))
+                .and(predicates::str::contains("GATE S PASS").not()),
+        );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_PMAT263_selflint_malformed_json_without_diagnostics_is_unmeasured() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A linter stub that exits 0 with `{}` (valid JSON, no `.diagnostics` array)
+    // must be treated as UNMEASURED, never coerced to 0 errors.
+    let tmp = fixture_root(&[], &[("ok.sh", 0)]);
+    let stub = tmp.path().join("fake-bashrs");
+    fs::write(&stub, "#!/bin/sh\nprintf '{}\\n'\n").expect("write stub");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+
+    Command::new("bash")
+        .arg(selflint_script())
+        .env("SELFLINT_ROOT", tmp.path())
+        .env("BASHRS_BIN", &stub)
+        .assert()
+        .failure()
+        .stdout(
+            predicates::str::contains("GATE S FAIL")
+                .and(predicates::str::contains("UNMEASURED"))
+                .and(predicates::str::contains("GATE S PASS").not()),
+        );
+}
+
+#[test]
+fn test_PMAT263_selflint_missing_ratchet_file_is_unmeasured() {
+    // Missing ratchet file must fail loudly as UNMEASURED rather than silently
+    // running with an empty ratchet table.
+    let tmp = fixture_root(&[], &[("clean.sh", 0)]);
+    fs::remove_file(
+        tmp.path()
+            .join("scripts")
+            .join("dogfood")
+            .join("selflint-ratchet.tsv"),
+    )
+    .expect("remove ratchet");
+
+    Command::new("bash")
+        .arg(selflint_script())
+        .env("SELFLINT_ROOT", tmp.path())
+        .env("BASHRS_BIN", env!("CARGO_BIN_EXE_bashrs"))
+        .assert()
+        .failure()
+        .stdout(
+            predicates::str::contains("GATE S FAIL")
+                .and(predicates::str::contains("UNMEASURED"))
+                .and(predicates::str::contains("GATE S PASS").not()),
+        );
+}
+
+#[test]
+fn test_PMAT263_selflint_malformed_ratchet_row_fails_loudly() {
+    // A non-numeric error count in selflint-ratchet.tsv must emit a clean
+    // GATE S FAIL verdict instead of dying with a raw shell syntax error.
+    let tmp = fixture_root(&[], &[("ok.sh", 0)]);
+    fs::write(
+        tmp.path()
+            .join("scripts")
+            .join("dogfood")
+            .join("selflint-ratchet.tsv"),
+        "not-a-number\tok.sh\n",
+    )
+    .expect("write malformed ratchet");
+
+    Command::new("bash")
+        .arg(selflint_script())
+        .env("SELFLINT_ROOT", tmp.path())
+        .env("BASHRS_BIN", env!("CARGO_BIN_EXE_bashrs"))
+        .assert()
+        .failure()
+        .stdout(
+            predicates::str::contains("GATE S FAIL")
+                .and(predicates::str::contains("GATE S PASS").not()),
+        );
+}
