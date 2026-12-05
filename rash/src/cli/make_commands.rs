@@ -177,7 +177,7 @@ fn make_purify_write_output(
         fs::write(output_path, purified).map_err(Error::Io)?;
         info!("Purified Makefile written to {}", output_path.display());
     } else if fix {
-        // #759: append to the full name; with_extension would map Makefile.wasm onto Makefile.mk.bak.
+        // #759: append to the full name; with_extension("mk.bak") would map Makefile.wasm onto Makefile.mk.bak.
         let mut backup_name = input.as_os_str().to_owned();
         backup_name.push(".bak");
         let backup_path = std::path::PathBuf::from(backup_name);
