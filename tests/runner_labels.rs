@@ -711,23 +711,31 @@ fn matrix_runs_on_key(text: &str) -> Option<&str> {
     plain.then_some(key)
 }
 
-/// A JSON-ish label list such as `["self-hosted","clean-room","X64"]`, lowercased, one per entry.
+/// A JSON array of strings such as `["self-hosted","clean-room","X64"]`, lowercased, one per entry.
+/// Anything else (an object, a bare string, single quotes, invalid JSON) yields no labels, so the
+/// caller counts it as lacking clean-room.
 fn json_labels(text: &str) -> Vec<String> {
-    text.trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .map(|s| lower(s.trim().trim_matches(['"', '\''])))
+    serde_json::from_str::<Vec<String>>(text.trim())
+        .unwrap_or_default()
+        .iter()
+        .map(|s| lower(s))
         .collect()
 }
 
-/// A release job whose runs-on is a matrix expression keeps clean-room only when it has at
-/// least one `matrix.include` entry and every entry that supplies the key names clean-room.
+/// A release job whose runs-on is a matrix expression keeps clean-room only when its `matrix`
+/// holds nothing but `include`, and that list has at least one entry and every entry supplies
+/// the key and names clean-room. Any other matrix key adds jobs the include list does not name.
 /// Without this, a real matrix build reads as "lost clean-room".
 fn matrix_keeps_clean_room(job: &Node, runs_on: &Node) -> bool {
     let Some(key) = runs_on.text().and_then(matrix_runs_on_key) else {
         return false;
     };
+    let Some(Node::Map { entries, .. }) = job.get("strategy").and_then(|s| s.get("matrix")) else {
+        return false;
+    };
+    if entries.iter().any(|e| e.key != "include") {
+        return false;
+    }
     let Some(Node::Seq { items, .. }) = job
         .get("strategy")
         .and_then(|s| s.get("matrix"))
@@ -1088,6 +1096,87 @@ fn release_matrix_expression_without_include_fails() {
         "on:\n  workflow_call:\njobs:\n  build:\n    strategy:\n      matrix:\n        arch: [x64]\n    runs-on: ${{ fromJSON(matrix.runs_on) }}\n    steps:\n      - run: echo\n  summary:\n    runs-on: [self-hosted, clean-room, X64]\n    steps:\n      - run: echo done\n",
     );
     assert_msg(&f, "release job lost clean-room: binary-release.yml build");
+}
+
+/// Matrix build whose include list is the only label source: `include` entries are the only
+/// rows that carry a runs-on, so a sibling axis may add rows the guard never reads. `RUNS_ON`
+/// stands for the single include entry's runs-on value (a YAML single-quoted scalar).
+const MATRIX_ONE_INCLUDE: &str = r#"on:
+  workflow_call:
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runs_on: 'RUNS_ON'
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    steps:
+      - run: upload-assets "$TAG"
+  summary:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo done
+"#;
+
+#[test]
+fn release_matrix_sibling_axis_next_to_include_fails() {
+    // A top-level `runs_on` axis adds jobs the include list does not name: the build can run on
+    // tier2 even though the one include entry names clean-room.
+    let text = r#"on:
+  workflow_call:
+jobs:
+  build:
+    strategy:
+      matrix:
+        runs_on:
+          - '["self-hosted","tier2","X64"]'
+        include:
+          - target: x86_64-unknown-linux-musl
+            runs_on: '["self-hosted","clean-room","X64","release"]'
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    steps:
+      - run: upload-assets "$TAG"
+  summary:
+    runs-on: [self-hosted, clean-room, X64]
+    steps:
+      - run: echo done
+"#;
+    assert_msg(
+        &put(good(), "binary-release.yml", text),
+        "release job lost clean-room: binary-release.yml build",
+    );
+}
+
+#[test]
+fn release_matrix_object_runs_on_with_clean_room_text_fails() {
+    // A runner-group object is not a label list: the words inside it are not labels.
+    let text =
+        MATRIX_ONE_INCLUDE.replace("RUNS_ON", r#"{"group":"a,clean-room,b","labels":"tier2"}"#);
+    assert_msg(
+        &put(good(), "binary-release.yml", &text),
+        "release job lost clean-room: binary-release.yml build",
+    );
+}
+
+#[test]
+fn release_matrix_label_with_embedded_comma_fails() {
+    // A comma inside a JSON string is part of the label, not a separator: "tier2,clean-room" is not clean-room.
+    let text = MATRIX_ONE_INCLUDE.replace("RUNS_ON", r#"["self-hosted","tier2,clean-room"]"#);
+    assert_msg(
+        &put(good(), "binary-release.yml", &text),
+        "release job lost clean-room: binary-release.yml build",
+    );
+}
+
+#[test]
+fn release_matrix_single_quoted_label_fails() {
+    // The JSON string is "'clean-room'" (single quotes are not JSON string delimiters): not clean-room.
+    let text = MATRIX_ONE_INCLUDE.replace("RUNS_ON", r#"["self-hosted",''clean-room'']"#);
+    assert_msg(
+        &put(good(), "binary-release.yml", &text),
+        "release job lost clean-room: binary-release.yml build",
+    );
 }
 
 #[test]
