@@ -177,9 +177,9 @@ fn make_purify_write_output(
         fs::write(output_path, purified).map_err(Error::Io)?;
         info!("Purified Makefile written to {}", output_path.display());
     } else if fix {
-        // #759: append to the full name; with_extension would map Makefile.wasm onto Makefile.mk.bak
+        // #759: append to the full name; with_extension("mk.bak") would map Makefile.wasm onto Makefile.mk.bak.
         let mut backup_name = input.as_os_str().to_owned();
-        backup_name.push(".mk.bak");
+        backup_name.push(".bak");
         let backup_path = std::path::PathBuf::from(backup_name);
         fs::copy(input, &backup_path).map_err(Error::Io)?;
         fs::write(input, purified).map_err(Error::Io)?;
@@ -726,7 +726,7 @@ fn main() {
 
         let result = purify_opts(&input, None, true, false, ReportFormat::Human, false, false);
         assert!(result.is_ok());
-        let backup = input.with_extension("mk.bak");
+        let backup = input.with_extension("bak");
         assert!(backup.exists(), "expected backup at {backup:?}");
         assert_eq!(fs::read_to_string(&backup).unwrap(), VALID_MAKEFILE);
     }
@@ -734,18 +734,18 @@ fn main() {
     #[test]
     fn test_make_purify_fix_backup_keeps_full_name() {
         // #759: the backup appends to the full file name, so Makefile.wasm does not share
-        // Makefile.mk.bak with Makefile
+        // Makefile.bak with Makefile
         let dir = TempDir::new().unwrap();
         let input = dir.path().join("Makefile.wasm");
         fs::write(&input, VALID_MAKEFILE).unwrap();
 
         let result = purify_opts(&input, None, true, false, ReportFormat::Human, false, false);
         assert!(result.is_ok());
-        let backup = dir.path().join("Makefile.wasm.mk.bak");
+        let backup = dir.path().join("Makefile.wasm.bak");
         assert!(backup.exists(), "expected backup at {backup:?}");
         assert!(
-            !dir.path().join("Makefile.mk.bak").exists(),
-            "Makefile.wasm must not write Makefile.mk.bak"
+            !dir.path().join("Makefile.bak").exists(),
+            "Makefile.wasm must not write Makefile.bak"
         );
     }
 
