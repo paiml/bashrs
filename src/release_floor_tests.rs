@@ -131,7 +131,7 @@ fn workflow_code() -> Vec<(String, String)> {
 fn logical_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut flush = |cur: &mut String, out: &mut Vec<String>| {
+    let flush = |cur: &mut String, out: &mut Vec<String>| {
         out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
         cur.clear();
     };
