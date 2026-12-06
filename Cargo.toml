@@ -42,6 +42,9 @@ name = "contract_traits"
 [[test]]
 name = "runner_labels"
 
+[[test]]
+name = "profile_ci"
+
 [[bench]]
 name = "workspace_bench"
 harness = false
@@ -217,5 +220,14 @@ inherits = "dev"
 incremental = false  # CRITICAL: Prevents stale coverage data
 opt-level = 0
 codegen-units = 1
+
+# Unified CI build/test profile (DEVOPS-001 rev 3 PR 7).
+# Line-table debuginfo + unpacked split-debuginfo avoids full-DWARF linker OOMs
+# (exit 137) and keeps T1/T2/T3 sccache keys unified.
+[profile.ci]
+inherits = "test"
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+incremental = false
 
 
