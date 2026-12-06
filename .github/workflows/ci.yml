@@ -153,6 +153,19 @@ jobs:
       - name: guard and its fixture test
         run: sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
 
+  # DP-1 / DP-5 guard: no nightly*/build-* release spam (R297/R298a), zero tag-time test
+  # ceremony (DP-1/R311a), verified main CI (R283), and full --latest GitHub Release (DP-5).
+  dp1-dp5-release-guard:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: DP-1 / DP-5 release guard and self-test
+        run: bash scripts/lint-dp1-dp5-release.sh --self-test && bash scripts/lint-dp1-dp5-release.sh
+
   # Runner smells (paiml/infra#3828): ratchet against .github/runner-smells.baseline.
   runner-smells:
     uses: paiml/.github/.github/workflows/runner-smells.yml@d768b8ac5abfa7d0038470fd38023a15323ac0aa

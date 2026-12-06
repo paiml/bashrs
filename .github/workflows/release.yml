@@ -1,4 +1,4 @@
-# Per-repo release workflow — tagged releases only
+# Per-repo release workflow — tagged stable releases only (DP-1 / DP-5)
 #
 # Self-contained replacement for the prior `paiml/infra/clean-room-gate.yml`
 # reusable-workflow variant (which referenced a non-existent file at its
@@ -21,12 +21,15 @@
 #     any `cargo publish` step here MUST pass `-p bashrs` explicitly.
 #
 # What this workflow DOES do:
+#   - Rejects nightly* / build-* tags loudly and enforces stable vX.Y.Z tags (R297/R298a, DP-5)
+#   - Verifies the tagged SHA is an ancestor of origin/main and passed clean-room CI on main
+#     without re-running test/lint ceremony at tag time (R283, DP-1/R311a)
 #   - Verifies the tag matches the bashrs Cargo.toml version
-#   - Builds the bashrs package tarball (`cargo package -p bashrs`)
-#   - Ensures a GitHub Release exists for the tag
+#   - Builds the bashrs package tarball (`cargo package -p bashrs --locked`)
+#   - Publishes or updates a FULL GitHub Release with `--latest` (DP-5)
 #
-# Tag format: vX.Y.Z (single-crate). Workspace-style tags like
-# `v-bashrs-X.Y.Z` are intentionally not supported.
+# Tag format: vX.Y.Z (stable single-crate). Workspace-style tags like
+# `v-bashrs-X.Y.Z` and ephemeral tags (`nightly*`, `build-*`) are refused.
 #
 # Triggered by:
 #   - `push: tags: ['v*']` — fires on any version tag
@@ -43,12 +46,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to publish (e.g. v6.66.1)'
+        description: 'Stable tag to publish (e.g. v7.6.0)'
         required: true
         type: string
 
 permissions:
-  contents: write    # create GitHub Release
+  contents: write    # create/edit GitHub Release
+  checks: read       # verify gate check-run on main (R283)
+  actions: read      # verify CI workflow run on main (R283)
   id-token: write    # reserved for future OIDC trusted-publishing migration
 
 # One release at a time per repo
@@ -63,11 +68,15 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - name: Resolve release tag
+      - name: Resolve and validate release tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -75,29 +84,74 @@ jobs:
             echo "::error::No tag resolved"
             exit 1
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Releasing $TAG"
+          case "$TAG" in
+            nightly*|build-*)
+              echo "::error::Refusing prohibited tag '$TAG' (R297/R298a: nightly* and build-* releases are disabled)"
+              exit 1
+              ;;
+          esac
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            TAG_VER="${BASH_REMATCH[1]}"
+          else
+            echo "::error::Tag '$TAG' must be stable vX.Y.Z format (single-crate, non-prerelease)"
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$TAG_VER"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing stable tag $TAG ($TAG_VER)"
 
       - name: Checkout at tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Verify tagged SHA is on main and passed clean-room CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          TAG_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main; then
+            echo "::error::Tag $TAG ($TAG_SHA) is not an ancestor of origin/main (R283)"
+            exit 1
+          fi
+          echo "Verified $TAG ($TAG_SHA) is an ancestor of origin/main"
+
+          PASSED_CI_RUNS="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${TAG_SHA}&branch=main&per_page=100" \
+            | jq -s --arg sha "$TAG_SHA" \
+              '[.[].workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .head_sha == $sha and .head_branch == "main" and .event != "pull_request" and .status == "completed" and .conclusion == "success")] | length')"
+          if [ "$PASSED_CI_RUNS" -lt 1 ]; then
+            echo "::error::No successful .github/workflows/ci.yml run on main for $TAG ($TAG_SHA) (R283)"
+            exit 1
+          fi
+
+          PASSED_GATE_CHECKS="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/commits/${TAG_SHA}/check-runs?check_name=gate&per_page=100" \
+            | jq -s --arg sha "$TAG_SHA" \
+              '[.[].check_runs[] | select(.name == "gate" and .head_sha == $sha and .app.slug == "github-actions" and .status == "completed" and .conclusion == "success")] | length')"
+          if [ "$PASSED_GATE_CHECKS" -lt 1 ]; then
+            echo "::error::Required 'gate' check-run has not concluded success for $TAG ($TAG_SHA) (R283)"
+            exit 1
+          fi
+          echo "Verified clean-room CI on main passed for $TAG ($TAG_SHA): ci_runs=$PASSED_CI_RUNS gate_checks=$PASSED_GATE_CHECKS"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Verify tag matches bashrs version
         id: verify
+        env:
+          TAG_VER: ${{ steps.tag.outputs.version }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
-            TAG_VER="${BASH_REMATCH[1]}"
-          else
-            echo "::error::Tag '$TAG' must be vX.Y.Z (single-crate format)"
-            exit 1
-          fi
-          CARGO_VER=$(cargo metadata --format-version 1 --no-deps \
-            | jq -r '.packages[] | select(.name == "bashrs") | .version')
+          set -euo pipefail
+          CARGO_VER="$(cargo metadata --format-version 1 --no-deps \
+            | jq -r '.packages[] | select(.name == "bashrs") | .version')"
           if [ -z "$CARGO_VER" ] || [ "$CARGO_VER" = "null" ]; then
             echo "::error::Crate 'bashrs' not found in workspace"
             exit 1
@@ -117,12 +171,15 @@ jobs:
         # by path+version, and packaging bashrs resolves that dependency
         # from the registry, not the path. Bounded poll (10 x 30s = 5m),
         # never a single fixed sleep.
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
         run: |
-          VERSION="${{ steps.verify.outputs.version }}"
+          set -euo pipefail
           for i in $(seq 1 10); do
             # The sparse index cargo resolves against, not the web API (which answers first).
-            if curl -fsS -A "bashrs-release-workflow (https://github.com/paiml/bashrs)" \
-              "https://index.crates.io/ba/sh/bashrs-oracle" | grep -q "\"vers\":\"$VERSION\""; then
+            INDEX_BODY="$(curl -fsS -A "bashrs-release-workflow (https://github.com/paiml/bashrs)" \
+              "https://index.crates.io/ba/sh/bashrs-oracle")"
+            if printf '%s\n' "$INDEX_BODY" | grep -qF "\"vers\":\"$VERSION\""; then
               echo "bashrs-oracle $VERSION is on the crates.io index"
               exit 0
             fi
@@ -135,16 +192,18 @@ jobs:
       - name: Verify bashrs package tarball
         run: cargo package -p bashrs --locked
 
-      - name: Ensure GitHub Release exists
+      - name: Ensure GitHub Release exists and is Latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "GitHub Release $TAG already exists; skipping create"
+            gh release edit "$TAG" --draft=false --latest --prerelease=false
+            echo "Updated existing GitHub Release $TAG as Latest full release"
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes
-            echo "Created GitHub Release $TAG"
+            gh release create "$TAG" --latest --title "$TAG" --generate-notes
+            echo "Created full GitHub Release $TAG (--latest)"
           fi
 
   # The release above is created with the default GITHUB_TOKEN, and GitHub
