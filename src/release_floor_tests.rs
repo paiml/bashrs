@@ -101,66 +101,116 @@ fn tool_step_names_each_required_tool_and_is_gnu_gated() {
 const RELEASE_WF: &str = include_str!("../.github/workflows/release.yml");
 
 /// FS-1540 E: a tagged release is a FULL, published release marked Latest, and
-/// no workflow publishes a rolling `nightly` release or any prerelease (R298a).
-/// Every workflow file is scanned, comments excluded.
+/// no workflow publishes a rolling `nightly` release, a draft or any prerelease
+/// (R298a). Every `.yml` AND `.yaml` workflow is scanned, comments excluded,
+/// quotes dropped and `\`-continued lines joined, so spacing, quoting and flag
+/// position cannot hide a variant.
 fn workflow_code() -> Vec<(String, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows");
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).expect("read .github/workflows") {
         let p = e.expect("dir entry").path();
-        if p.extension().is_some_and(|x| x == "yml") {
+        if p.extension().is_some_and(|x| x == "yml" || x == "yaml") {
             let text = std::fs::read_to_string(&p).expect("read workflow");
             let code: Vec<&str> = text
                 .lines()
                 .filter(|l| !l.trim_start().starts_with('#'))
                 .collect();
-            out.push((p.display().to_string(), code.join("\n")));
+            out.push((p.display().to_string(), normalize(&code.join("\n"))));
         }
     }
     assert!(out.len() >= 8, "scanned only {} workflows", out.len());
     out
 }
 
+fn normalize(code: &str) -> String {
+    code.replace("\\\n", " ").replace(['"', '\''], "")
+}
+
+/// The flags of every `gh release create|edit` command in `text`.
+fn release_commands(text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for l in text.lines() {
+        for verb in ["gh release create", "gh release edit"] {
+            if let Some(i) = l.find(verb) {
+                out.push(
+                    l[i..]
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn has_flag(cmd: &[String], full: &str, short: &str) -> bool {
+    cmd.iter().any(|t| {
+        t == short
+            || (t.starts_with(full)
+                && t.as_str() != format!("{full}=false")
+                && !t[full.len()..].starts_with(|c: char| c.is_alphanumeric()))
+    })
+}
+
 #[test]
 fn release_create_is_full_and_marked_latest() {
-    let l = line_with(RELEASE_WF, "gh release create");
+    let wf = normalize(RELEASE_WF);
+    let create = release_commands(&wf)
+        .into_iter()
+        .find(|c| c[2] == "create")
+        .expect("release.yml has no `gh release create`");
     assert!(
-        l.split_whitespace().any(|t| t == "--latest"),
-        "release not marked Latest: {l}"
+        create.iter().any(|t| t == "--latest"),
+        "not Latest: {create:?}"
     );
-    let e = line_with(RELEASE_WF, "gh release edit");
+    assert!(
+        !has_flag(&create, "--draft", "-d"),
+        "create is a draft: {create:?}"
+    );
+    assert!(
+        !has_flag(&create, "--prerelease", "-p"),
+        "create is a prerelease: {create:?}"
+    );
+    let edit = release_commands(&wf)
+        .into_iter()
+        .find(|c| c[2] == "edit")
+        .expect("release.yml has no `gh release edit` for an existing release");
     for t in ["--draft=false", "--prerelease=false", "--latest"] {
         assert!(
-            e.split_whitespace().any(|x| x == t),
-            "existing-release edit lacks {t}: {e}"
-        );
-    }
-    for t in ["--draft", "--prerelease"] {
-        assert!(
-            !l.split_whitespace().any(|x| x == t),
-            "create carries {t}: {l}"
+            edit.iter().any(|x| x == t),
+            "existing-release edit lacks {t}: {edit:?}"
         );
     }
 }
 
 #[test]
-fn no_workflow_makes_a_prerelease_or_a_nightly_release() {
+fn no_workflow_makes_a_prerelease_a_draft_or_a_nightly_release() {
     for (name, text) in workflow_code() {
-        for bad in [
-            "prerelease: true",
-            "tag_name: nightly",
-            "tag_name: 'nightly'",
-            "tag_name: \"nightly\"",
-            "release create nightly",
-            "release edit nightly",
-        ] {
-            assert!(!text.contains(bad), "{name} contains `{bad}`");
+        for cmd in release_commands(&text) {
+            assert!(
+                !has_flag(&cmd, "--prerelease", "-p"),
+                "{name} prerelease: {cmd:?}"
+            );
+            assert!(
+                !has_flag(&cmd, "--draft", "-d")
+                    || cmd[2] == "edit" && cmd.iter().any(|t| t == "--draft=false"),
+                "{name} draft: {cmd:?}"
+            );
+            assert!(
+                !cmd.iter().any(|t| t == "nightly"),
+                "{name} nightly release: {cmd:?}"
+            );
         }
-        assert!(
-            !text
-                .split_whitespace()
-                .any(|t| t == "--prerelease" || t == "--prerelease\\"),
-            "{name} makes a prerelease"
-        );
+        let squashed: String = text.split_whitespace().collect();
+        for bad in [
+            "prerelease:true",
+            "draft:true",
+            "tag_name:nightly",
+            "release_name:nightly",
+        ] {
+            assert!(!squashed.contains(bad), "{name} contains `{bad}`");
+        }
     }
 }
