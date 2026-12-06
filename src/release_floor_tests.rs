@@ -131,6 +131,10 @@ fn workflow_code() -> Vec<(String, String)> {
 fn logical_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut flush = |cur: &mut String, out: &mut Vec<String>| {
+        out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
+        cur.clear();
+    };
     for raw in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
         let t = raw.trim_end();
         match t.strip_suffix('\\') {
@@ -140,48 +144,64 @@ fn logical_lines(text: &str) -> Vec<String> {
             }
             None => {
                 cur.push_str(t);
-                out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
-                cur.clear();
+                flush(&mut cur, &mut out);
             }
         }
+    }
+    if !cur.trim().is_empty() {
+        flush(&mut cur, &mut out); // an unterminated trailing `\` is still a line
     }
     out
 }
 
-/// Could this line create, edit or publish a release? Deliberately broad: it
-/// is only ever used to demand an exact `ALLOWED` match.
+/// Read-only release commands that never change a release's state.
+fn is_read_only(l: &str) -> bool {
+    let l = l.strip_prefix("if ").unwrap_or(l);
+    let l = l.strip_suffix("; then").unwrap_or(l);
+    let one_gh = l.matches("gh ").count() == 1;
+    let verbs = [
+        "gh release view ",
+        "gh release download ",
+        "gh release list ",
+        "gh release upload ",
+    ];
+    let write_words = [
+        "create", "edit", "delete", "-x", "--method", "--input", "-f",
+    ];
+    let gh_read = one_gh
+        && verbs.iter().any(|v| l.starts_with(v))
+        && !l.split_whitespace().any(|t| write_words.contains(&t));
+    let curl_read = l.starts_with("curl ")
+        && ![
+            "-x",
+            "--request",
+            " -d",
+            "--data",
+            " -f ",
+            "--form",
+            "--json",
+            " -t ",
+            "--upload",
+        ]
+        .iter()
+        .any(|w| l.contains(w));
+    gh_read || curl_read
+}
+
+/// Could this line create, edit or publish a release? Fail-closed and broad:
+/// any line that names a release AND runs gh, curl, an API call or an action
+/// touches it, unless it is a plain read; it must then equal an `ALLOWED` line.
 fn touches_release(line: &str) -> bool {
     let l = line.to_lowercase();
-    let word = |w: &str| {
-        l.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
-            .any(|t| t == w)
-    };
-    let cli =
-        l.contains("gh") && word("release") && (word("create") || word("edit") || word("delete"));
-    let api = l.contains("gh api")
-        && l.contains("release")
-        && [
-            "-x",
-            "--method",
-            "-f ",
-            "-ff",
-            "--field",
-            "--raw-field",
-            "--input",
-        ]
-        .iter()
-        .any(|f| l.contains(f));
-    let action = l.contains("uses:")
-        && [
-            "action-gh-release",
-            "create-release",
-            "upload-release",
-            "release-action",
-            "gh-release",
-        ]
-        .iter()
-        .any(|a| l.contains(a));
-    cli || api || action
+    if !l.contains("release") || is_read_only(&l) {
+        return false;
+    }
+    let runs_gh = l
+        .split(|c: char| c.is_whitespace() || "();&|`{}=".contains(c))
+        .any(|t| t == "gh" || t.ends_with("/gh"));
+    let api = l.contains("api") || l.contains("curl") || l.contains("github-script");
+    let action = l.contains("uses:") && !l.contains("uses: ./") && !l.contains("actions/checkout");
+    runs_gh || api || action
 }
 
 /// `None` = fine; `Some(why)` = violation.
@@ -189,19 +209,81 @@ fn line_violation(line: &str) -> Option<&'static str> {
     if touches_release(line) && !ALLOWED.contains(&line) {
         return Some("release command is not one of the two allowed lines");
     }
-    let squashed: String = line.to_lowercase().split_whitespace().collect();
+    // Quotes carry no meaning here: `"draft": true`, `prerelease: 'true'`.
+    let squashed: String = line
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+        .collect();
     for bad in [
         "prerelease:true",
         "prerelease=true",
         "draft:true",
         "draft=true",
-        "make_latest:false",
-        "make_latest=false",
-        "tag_name:nightly",
-        "release_name:nightly",
     ] {
         if squashed.contains(bad) {
-            return Some("prerelease/draft/non-latest/nightly setting");
+            return Some("prerelease/draft setting");
+        }
+    }
+    if squashed.contains("make_latest")
+        && !squashed.contains("make_latest:true")
+        && !squashed.contains("make_latest=true")
+    {
+        return Some("make_latest is not true");
+    }
+    let key = squashed.trim_start_matches('-');
+    if ["tag_name", "release_name", "tag"]
+        .iter()
+        .any(|k| key.starts_with(&format!("{k}:")) || key.starts_with(&format!("{k}=")))
+        && squashed.contains("nightly")
+    {
+        return Some("nightly release name");
+    }
+    None
+}
+
+/// Whole-file pass over the comment-free text: quotes and line breaks are
+/// folded away, so a flag split across YAML folded-scalar lines still counts.
+fn file_violation(text: &str) -> Option<&'static str> {
+    let body: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['"', '\''], "");
+    let toks: Vec<&str> = body.split_whitespace().collect();
+    let boundary = |t: &str| {
+        t.ends_with(';') || matches!(t, "&&" | "||" | "|" | "then" | "do" | "fi" | "else")
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let t = t.trim_end_matches(';');
+        let bad_flag = [
+            "--draft",
+            "--prerelease",
+            "--draft=true",
+            "--prerelease=true",
+            "-d",
+            "-p",
+            "-dp",
+            "-pd",
+            "--latest=false",
+            "--latest=f",
+        ]
+        .contains(&t);
+        // Walk back to the start of this command: it is a release write when it
+        // reads `release create|edit` before reaching a command boundary.
+        let mut in_release_write = false;
+        for j in (1..i).rev() {
+            if boundary(toks[j]) {
+                break;
+            }
+            if toks[j - 1] == "release" && matches!(toks[j], "create" | "edit") {
+                in_release_write = true;
+                break;
+            }
+        }
+        if bad_flag && in_release_write {
+            return Some("draft/prerelease/non-latest flag on a release command");
         }
     }
     None
@@ -209,7 +291,23 @@ fn line_violation(line: &str) -> Option<&'static str> {
 
 /// (logical line, is it a violation). Every row is a spelling that once passed
 /// a weaker matcher, or a valid line that must keep passing.
-const CASES: [(&str, bool); 26] = [
+const CASES: [(&str, bool); 36] = [
+    ("gh -R o/r api -X POST repos/o/r/releases", true),
+    (
+        "gh api repos/o/r/releases -ftag_name=v1 -Fmake_latest=legacy",
+        true,
+    ),
+    ("prerelease: 'true'", true),
+    ("\"draft\": true", true),
+    ("tag_name: v1-nightly", true),
+    ("tag_name=nightly", true),
+    (
+        "curl -X POST https://api.github.com/repos/o/r/releases -d x",
+        true,
+    ),
+    ("uses: actions/github-script # release", true),
+    ("if curl -fsS -A bashrs-release-workflow https://x", false),
+    ("gh release view \"$TAG\" >/dev/null 2>&1", false),
     ("prerelease: true", true),
     ("make_latest: false", true),
     (
@@ -298,5 +396,21 @@ fn no_workflow_makes_a_prerelease_a_draft_or_a_nightly_release() {
             let l = l.trim();
             assert_eq!(line_violation(l), None, "{name}: {l}");
         }
+        assert_eq!(file_violation(&text), None, "{name}");
     }
+}
+
+#[test]
+fn file_level_folds_scalars_and_quotes() {
+    assert!(
+        file_violation("run: >-\n  gh release\n  create \"$TAG\" --latest\n  --draft\n").is_some()
+    );
+    assert!(file_violation("run: |\n  gh release create v1 --latest -p \\\n").is_some());
+    assert!(file_violation("run: |\n  gh release create v1 \\\n").is_none());
+    assert!(file_violation("run: |\n  gh release create v1 --latest -d\n").is_some());
+    assert!(file_violation("run: |\n  gh release edit v1 --latest --latest=false\n").is_some());
+    assert!(
+        file_violation("run: |\n  cargo build -p x\n  gh release create v1 --latest\n").is_none()
+    );
+    assert_eq!(logical_lines("gh release create v1 \\").len(), 1);
 }
