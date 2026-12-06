@@ -141,7 +141,8 @@ jobs:
         run: |
           TAG="${{ steps.tag.outputs.tag }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "GitHub Release $TAG already exists; skipping create"
+            echo "GitHub Release $TAG already exists; making it a full published release marked Latest"
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
           else
             gh release create "$TAG" --title "$TAG" --generate-notes --latest
             echo "Created GitHub Release $TAG"

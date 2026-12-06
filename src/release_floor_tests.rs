@@ -100,22 +100,67 @@ fn tool_step_names_each_required_tool_and_is_gnu_gated() {
 
 const RELEASE_WF: &str = include_str!("../.github/workflows/release.yml");
 
-/// FS-1540 E: a tagged release is a FULL release marked Latest, never a
-/// prerelease, and no workflow publishes a rolling `nightly` release (R298a).
-#[test]
-fn release_create_is_full_and_marked_latest() {
-    let l = line_with(RELEASE_WF, "gh release create");
-    assert!(l.contains("--latest"), "release not marked Latest: {l}");
-    assert!(!l.contains("--prerelease"), "release is a prerelease: {l}");
+/// FS-1540 E: a tagged release is a FULL, published release marked Latest, and
+/// no workflow publishes a rolling `nightly` release or any prerelease (R298a).
+/// Every workflow file is scanned, comments excluded.
+fn workflow_code() -> Vec<(String, String)> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).expect("read .github/workflows") {
+        let p = e.expect("dir entry").path();
+        if p.extension().is_some_and(|x| x == "yml") {
+            let text = std::fs::read_to_string(&p).expect("read workflow");
+            let code: Vec<&str> = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .collect();
+            out.push((p.display().to_string(), code.join("\n")));
+        }
+    }
+    assert!(out.len() >= 8, "scanned only {} workflows", out.len());
+    out
 }
 
 #[test]
-fn no_workflow_creates_a_nightly_release() {
-    for (name, text) in [("release.yml", RELEASE_WF), ("binary-release.yml", WF)] {
+fn release_create_is_full_and_marked_latest() {
+    let l = line_with(RELEASE_WF, "gh release create");
+    assert!(
+        l.split_whitespace().any(|t| t == "--latest"),
+        "release not marked Latest: {l}"
+    );
+    let e = line_with(RELEASE_WF, "gh release edit");
+    for t in ["--draft=false", "--prerelease=false", "--latest"] {
         assert!(
-            !text.contains("tag_name: nightly"),
-            "{name} publishes nightly"
+            e.split_whitespace().any(|x| x == t),
+            "existing-release edit lacks {t}: {e}"
         );
-        assert!(!text.contains("--prerelease"), "{name} makes a prerelease");
+    }
+    for t in ["--draft", "--prerelease"] {
+        assert!(
+            !l.split_whitespace().any(|x| x == t),
+            "create carries {t}: {l}"
+        );
+    }
+}
+
+#[test]
+fn no_workflow_makes_a_prerelease_or_a_nightly_release() {
+    for (name, text) in workflow_code() {
+        for bad in [
+            "prerelease: true",
+            "tag_name: nightly",
+            "tag_name: 'nightly'",
+            "tag_name: \"nightly\"",
+            "release create nightly",
+            "release edit nightly",
+        ] {
+            assert!(!text.contains(bad), "{name} contains `{bad}`");
+        }
+        assert!(
+            !text
+                .split_whitespace()
+                .any(|t| t == "--prerelease" || t == "--prerelease\\"),
+            "{name} makes a prerelease"
+        );
     }
 }
