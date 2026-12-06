@@ -1,0 +1,29 @@
+# Nightly validation checks (daily 04:00 UTC + manual workflow_dispatch).
+# Stale nightly binary builds and "nightly" prerelease publishing (including the
+# self-hosted macOS `mini` legs) were retired under Noah R297/R298; release
+# binaries are published on tagged releases via `.github/workflows/binary-release.yml`.
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ── paiml.com help-line target must return 200 (#1022, C8 of #718) ──
+  # Nightly only: a third-party site outage must not block PR merges.
+  paiml-link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check https://paiml.com returns 200
+        run: sh scripts/check-paiml-link.sh https://paiml.com

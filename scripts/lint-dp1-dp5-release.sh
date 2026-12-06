@@ -62,11 +62,21 @@ lint_repo() {
   fi
 
   # 1. Anti-vacuity + R297/R298a scan across every workflow file.
-  if [ -e "$wf_dir/nightly.yml" ] || [ -L "$wf_dir/nightly.yml" ] || \
-     [ -e "$wf_dir/nightly.yaml" ] || [ -L "$wf_dir/nightly.yaml" ]; then
-    echo "FAIL [R297/R298a]: retired nightly release workflow still exists (.github/workflows/nightly.yml)" >&2
-    violations=$((violations + 1))
-  fi
+  # 1. R297 / R298a: nightly.yml (if kept for non-binary link/validation checks per #1042)
+  # must NEVER request contents: write, build release binaries, or touch GitHub releases.
+  for wf in "$wf_dir/nightly.yml" "$wf_dir/nightly.yaml"; do
+    if [ -e "$wf" ] || [ -L "$wf" ]; then
+      if [ ! -f "$wf" ] || [ ! -r "$wf" ]; then
+        echo "FAIL [ANTI-VAC]: unreadable or non-regular nightly workflow entry: $wf" >&2
+        return 2
+      fi
+      ban_text="$(norm_ban "$wf")"
+      if printf '%s\n' "$ban_text" | grep -Eiq 'contents:[[:space:]]*write|gh[[:space:]]+release|action-gh-release|cargo[[:space:]]+(build|zigbuild)[[:space:]].*--release'; then
+        echo "FAIL [R297/R298a]: $(basename "$wf") carries retired nightly binary/release write path" >&2
+        violations=$((violations + 1))
+      fi
+    fi
+  done
 
   shopt -s nullglob
   local wf_files=("$wf_dir"/*.yml "$wf_dir"/*.yaml)
@@ -297,10 +307,16 @@ run_self_test() {
   printf 'name: CI\non: push\n' > "$tmp/no-rel/.github/workflows/ci.yml"
   assert_case "anti-vac-missing-release-yml" 2 "$tmp/no-rel" "[ANTI-VAC]"
 
-  # 2. One-line revert falsifier: restore nightly.yml (R297/R298a)
+  # 2. One-line revert falsifier: restore nightly release write/binary path in nightly.yml (R297/R298a)
+  cp -a "$tmp/green" "$tmp/f-nightly-ro"
+  printf 'name: Nightly\non:\n  schedule:\n    - cron: "0 4 * * *"\npermissions:\n  contents: read\njobs:\n  link:\n    runs-on: [self-hosted, gate-light]\n    steps:\n      - run: sh scripts/check-paiml-link.sh https://paiml.com\n' \
+    > "$tmp/f-nightly-ro/.github/workflows/nightly.yml"
+  assert_case "green-readonly-nightly-link-check" 0 "$tmp/f-nightly-ro" "lint-dp1-dp5-release: OK"
+
   cp -a "$tmp/green" "$tmp/f-nightly"
-  touch "$tmp/f-nightly/.github/workflows/nightly.yml"
-  assert_case "falsifier-restore-nightly-yml" 1 "$tmp/f-nightly" "[R297/R298a]"
+  printf 'name: Nightly\non:\n  schedule:\n    - cron: "0 4 * * *"\npermissions:\n  contents: write\njobs:\n  build:\n    steps:\n      - run: cargo build --release --bin bashrs\n' \
+    > "$tmp/f-nightly/.github/workflows/nightly.yml"
+  assert_case "falsifier-restore-nightly-binary-yml" 1 "$tmp/f-nightly" "[R297/R298a]"
 
   # 3. Sneaky workflow publishing nightly or build-* release (R297/R298a)
   cp -a "$tmp/green" "$tmp/f-sneaky-nightly"
