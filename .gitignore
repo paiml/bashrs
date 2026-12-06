@@ -115,6 +115,8 @@ test-*.sh
 # committed guard fixture tests (CI runs them; the scratch rule above hid one, PR #491)
 !scripts/guards/test-*.sh
 *-binary.sh
+# committed CI falsifier (R297/R298; the scratch rule above would hide it)
+!scripts/lint-no-nightly-binary.sh
 *-out.sh
 *-portable.sh
 Dockerfile
