@@ -42,6 +42,9 @@ name = "contract_traits"
 [[test]]
 name = "runner_labels"
 
+[[test]]
+name = "profile_ci"
+
 [[bench]]
 name = "workspace_bench"
 harness = false
@@ -216,5 +219,14 @@ codegen-units = 16
 # CI sccache sets CARGO_INCREMENTAL=0 (yielding Cargo's default 16 CGUs).
 [profile.test]
 inherits = "dev"
+
+# Unified CI build/test profile (DEVOPS-001 rev 3 PR 7).
+# Line-table debuginfo + unpacked split-debuginfo avoids full-DWARF linker OOMs
+# (exit 137) and keeps T1/T2/T3 sccache keys unified.
+[profile.ci]
+inherits = "test"
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+incremental = false
 
 
