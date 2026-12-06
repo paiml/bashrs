@@ -97,3 +97,25 @@ fn tool_step_names_each_required_tool_and_is_gnu_gated() {
     }
     assert!(s.contains("exit 1"), "tool step has no `exit 1`");
 }
+
+const RELEASE_WF: &str = include_str!("../.github/workflows/release.yml");
+
+/// FS-1540 E: a tagged release is a FULL release marked Latest, never a
+/// prerelease, and no workflow publishes a rolling `nightly` release (R298a).
+#[test]
+fn release_create_is_full_and_marked_latest() {
+    let l = line_with(RELEASE_WF, "gh release create");
+    assert!(l.contains("--latest"), "release not marked Latest: {l}");
+    assert!(!l.contains("--prerelease"), "release is a prerelease: {l}");
+}
+
+#[test]
+fn no_workflow_creates_a_nightly_release() {
+    for (name, text) in [("release.yml", RELEASE_WF), ("binary-release.yml", WF)] {
+        assert!(
+            !text.contains("tag_name: nightly"),
+            "{name} publishes nightly"
+        );
+        assert!(!text.contains("--prerelease"), "{name} makes a prerelease");
+    }
+}
