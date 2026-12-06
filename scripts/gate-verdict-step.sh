@@ -3,14 +3,15 @@
 # the INFRA re-run artifact and the step summary, then exits with the verdict's code. A red
 # verdict exits 1 by design; errexit and pipefail (the GitHub default) must not end the step
 # before the verdict is kept, so the exit code is captured, not propagated early.
-# Usage: gate-verdict-step.sh --ci <r> --gt <r> --draft <b> --log <f> --diff <f> --out <dir> --summary <file>
+# Usage: gate-verdict-step.sh --ci <r> --gt <r> [--dp1-dp5 <r>] --draft <b> --log <f> --diff <f> --out <dir> --summary <file>
 set -eo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-ci="" gt="" draft="false" log="" diff="" out="" summary=""
+ci="" gt="" dp1_dp5="success" draft="false" log="" diff="" out="" summary=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --ci) ci="$2"; shift 2 ;;
     --gt) gt="$2"; shift 2 ;;
+    --dp1-dp5) dp1_dp5="$2"; shift 2 ;;
     --draft) draft="$2"; shift 2 ;;
     --log) log="$2"; shift 2 ;;
     --diff) diff="$2"; shift 2 ;;
@@ -24,7 +25,7 @@ if [ -z "$out" ] || [ -z "$summary" ]; then
 fi
 
 rc=0
-verdict="$(bash "$here/gate-verdict.sh" --ci "$ci" --gt "$gt" --draft "$draft" --log "$log" --diff "$diff")" || rc=$?
+verdict="$(bash "$here/gate-verdict.sh" --ci "$ci" --gt "$gt" --dp1-dp5 "$dp1_dp5" --draft "$draft" --log "$log" --diff "$diff")" || rc=$?
 printf '%s\n' "$verdict" > "$out/gate-verdict.txt"
 printf '%s\n' "$verdict" >> "$summary"
 printf '%s\n' "$verdict"

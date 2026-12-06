@@ -77,7 +77,7 @@ jobs:
   # The reusable workflow produces "ci / gate" which doesn't satisfy the ruleset.
   gate:
     runs-on: [self-hosted, gate-light]
-    needs: [ci, gate-truth]
+    needs: [ci, gate-truth, dp1-dp5-release-guard]
     if: always()
     timeout-minutes: 10
     permissions:
@@ -94,12 +94,14 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           CI_RESULT: ${{ needs.ci.result }}
+          DP1_DP5_RESULT: ${{ needs.dp1-dp5-release-guard.result }}
         run: |
           : > "$RUNNER_TEMP/gt.log"
           : > "$RUNNER_TEMP/gt-diff.txt"
           # The run is still in progress, so the run-level log is not readable. Each ci
-          # lane job has completed by now (gate needs ci), and its job log is readable.
-          if [ "$CI_RESULT" = failure ]; then
+          # lane job has completed by now (gate needs ci and dp1-dp5-release-guard), and
+          # its job log is readable.
+          if [ "$CI_RESULT" = failure ] || [ "$DP1_DP5_RESULT" = failure ]; then
             gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure" and .name != "gate" and .name != "gate-truth") | .id' > "$RUNNER_TEMP/failed-jobs.txt" 2>/dev/null || : > "$RUNNER_TEMP/failed-jobs.txt"
             while read -r job_id; do
               [ -n "$job_id" ] || continue
@@ -114,11 +116,12 @@ jobs:
         env:
           CI_RESULT: ${{ needs.ci.result }}
           GT_RESULT: ${{ needs.gate-truth.result }}
+          DP1_DP5_RESULT: ${{ needs.dp1-dp5-release-guard.result }}
           IS_DRAFT: ${{ github.event.pull_request.draft == true }}
         run: |
           # The wrapper captures the verdict's exit code itself (GATE-TRUTH-001 A): a red
           # verdict must still be kept for the INFRA re-run before the step exits.
-          scripts/gate-verdict-step.sh --ci "$CI_RESULT" --gt "$GT_RESULT" --draft "$IS_DRAFT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt" --out "$RUNNER_TEMP" --summary "$GITHUB_STEP_SUMMARY"
+          scripts/gate-verdict-step.sh --ci "$CI_RESULT" --gt "$GT_RESULT" --dp1-dp5 "$DP1_DP5_RESULT" --draft "$IS_DRAFT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt" --out "$RUNNER_TEMP" --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the verdict for the one-time INFRA re-run
         if: always()
