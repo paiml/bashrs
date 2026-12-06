@@ -10,4 +10,6 @@ mod generated_contracts;
 pub mod verification_specs;
 
 #[cfg(test)]
+mod build_speed_tests;
+#[cfg(test)]
 mod release_floor_tests;
