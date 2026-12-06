@@ -38,5 +38,6 @@ check infra-panic-outside-diff INFRA failure "thread 'main' panicked at other/x.
 boom" "src/lib.rs"
 
 check defect-gh-prefixed-log "DEFECT scripts/lib.sh:12" failure "lint	Run shellcheck	2026-12-02T10:00:00Z	scripts/lib.sh:12: SC2086 double quote" "scripts/lib.sh"
+check defect-gh-space-after-timestamp "DEFECT scripts/lib.sh:12" failure "ci / lint	Run shellcheck	2026-12-05T12:12:00.1234567Z scripts/lib.sh:12: SC2086 double quote" "scripts/lib.sh"
 if [ "$fails" -ne 0 ]; then echo "gate-truth-test: $fails FAILED"; exit 1; fi
 echo "gate-truth-test: all states PASS"

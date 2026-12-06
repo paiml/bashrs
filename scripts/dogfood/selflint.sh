@@ -50,6 +50,9 @@ BASHRS="${BASHRS_BIN:-bashrs}"
 if ! command -v "$BASHRS" >/dev/null 2>&1; then
   fail "${BASHRS} is not an executable — this gate lints every tracked *.sh file with it, and that is UNMEASURED, never a pass"
 fi
+if ! command -v jq >/dev/null 2>&1; then
+  fail "jq is not on PATH — cannot parse bashrs lint --format json output, UNMEASURED"
+fi
 
 RATCHET="scripts/dogfood/selflint-ratchet.tsv"
 
@@ -90,7 +93,7 @@ list_sh_files() {
 count_errors() {
   local file="$1" json n
   json="$("$BASHRS" lint --format json "$file" 2>/dev/null || true)"
-  n="$(printf '%s' "$json" | jq '[.diagnostics[]? | select(.severity == "error")] | length' 2>/dev/null || true)"
+  n="$(printf '%s' "$json" | jq -e 'if (type == "object") and (.diagnostics | type == "array") then [.diagnostics[] | select(.severity == "error")] | length else error("missing diagnostics array") end' 2>/dev/null || true)"
   case "$n" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -105,23 +108,34 @@ mapfile -t all_files < <(list_sh_files)
 if [ "${1:-}" = "--write-ratchet" ]; then
   tmp="$(mktemp)"
   trap 'rm -f "$tmp"' EXIT
+  written_checked=0
   for f in "${all_files[@]}"; do
     is_excluded "$f" && continue
+    written_checked=$((written_checked + 1))
     n="$(count_errors "$f")" || fail "bashrs lint --format json ${f} produced no parseable diagnostics while writing the ratchet — UNMEASURED, refusing to write"
     [ "$n" -gt 0 ] && printf '%s\t%s\n' "$n" "$f" >> "$tmp"
   done
+  if [ "$written_checked" -eq 0 ]; then
+    fail "0 *.sh file(s) found under ${ROOT} while writing the ratchet — UNMEASURED, refusing to write"
+  fi
   LC_ALL=C sort -k2,2 -t "$(printf '\t')" "$tmp" > "$RATCHET"
   echo "wrote $(wc -l < "$RATCHET") row(s) to ${RATCHET}"
   exit 0
 fi
 
-declare -A ratchet
-if [ -f "$RATCHET" ]; then
-  while IFS=$'\t' read -r errs path; do
-    [ -n "$path" ] || continue
-    ratchet["$path"]="$errs"
-  done < "$RATCHET"
+if [ ! -f "$RATCHET" ]; then
+  fail "${RATCHET} is missing — UNMEASURED, cannot verify per-file selflint ratchet"
 fi
+
+declare -A ratchet
+while IFS=$'\t' read -r errs path; do
+  [ -n "$path" ] || [ -n "$errs" ] || continue
+  case "$errs" in
+    ''|*[!0-9]*) fail "malformed ratchet row in ${RATCHET}: non-numeric error count '${errs}' for '${path}'" ;;
+  esac
+  [ -n "$path" ] || fail "malformed ratchet row in ${RATCHET}: empty path for count '${errs}'"
+  ratchet["$path"]="$errs"
+done < "$RATCHET"
 
 files_checked=0
 files_at_ratchet=0
@@ -168,6 +182,10 @@ for line in "${failures[@]}"; do
 done
 
 echo "checked ${files_checked} file(s); ${files_at_ratchet} at ratchet; ${files_improved} improved; ${total_errors} error(s) total"
+
+if [ "$files_checked" -eq 0 ]; then
+  fail "0 *.sh file(s) checked under ${ROOT} — UNMEASURED, an empty scan is never a pass"
+fi
 
 if [ "${#failures[@]}" -gt 0 ]; then
   fail "${#failures[@]} of ${files_checked} file(s) exceed the selflint ratchet: $(IFS='; '; echo "${failures[*]}")"
