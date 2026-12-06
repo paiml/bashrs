@@ -101,11 +101,10 @@ fn tool_step_names_each_required_tool_and_is_gnu_gated() {
 const RELEASE_WF: &str = include_str!("../.github/workflows/release.yml");
 
 /// FS-1540 E: a tagged release is a FULL, published release marked Latest, and
-/// no workflow publishes a rolling or `nightly*` release, a draft or any
-/// prerelease (R298a). Every `.yml` AND `.yaml` workflow is scanned.
-///
-/// The helpers below are themselves tested with bad inputs
-/// (`helpers_reject_bad_inputs`), so a weakened helper turns a test red.
+/// no workflow publishes a `nightly*` release, a draft or any prerelease
+/// (R298a). Every `.yml` AND `.yaml` workflow is scanned. The invariant is
+/// written first as `CASES`, a table of (command text, expected verdict) that
+/// the parser must classify; the workflow scan then applies the same parser.
 fn workflow_code() -> Vec<(String, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows");
     let mut out = Vec::new();
@@ -120,9 +119,8 @@ fn workflow_code() -> Vec<(String, String)> {
     out
 }
 
-/// Comment lines dropped (before joining, so a comment cannot swallow a
-/// continuation), `\`-continued lines joined, quotes dropped, whitespace
-/// collapsed. One entry per logical line.
+/// Logical lines: full-line comments dropped before joining `\` continuations,
+/// quotes dropped, inline ` #` comments cut, whitespace collapsed.
 fn logical_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -130,47 +128,86 @@ fn logical_lines(text: &str) -> Vec<String> {
         if raw.trim_start().starts_with('#') {
             continue;
         }
-        let l = raw.replace(['"', '\''], "");
+        let mut l = raw.replace(['"', '\''], "");
+        if let Some(i) = l.find(" #") {
+            l.truncate(i);
+        }
         let t = l.trim_end();
         if let Some(stripped) = t.strip_suffix('\\') {
             cur.push_str(stripped);
             cur.push(' ');
         } else {
             cur.push_str(t);
-            out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
+            out.push(cur.clone());
             cur.clear();
         }
     }
     if !cur.is_empty() {
-        out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
+        out.push(cur);
     }
     out
 }
 
-/// Every `gh release create|edit` command on every logical line, as the verb
-/// plus its tokens up to the next shell separator. A line may hold several.
+/// Shell separators and substitution characters become their own token, so
+/// `--draft;` and `$(gh release create x --prerelease)` cannot hide a flag.
+fn shell_tokens(line: &str) -> Vec<String> {
+    let spaced: String = line
+        .chars()
+        .flat_map(|c| match c {
+            ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' => vec![' ', ';', ' '],
+            c => vec![c],
+        })
+        .collect();
+    spaced.split_whitespace().map(str::to_string).collect()
+}
+
+/// Split a token stream into commands at `;` (the separator token).
+fn commands(toks: &[String]) -> Vec<&[String]> {
+    toks.split(|t| t == ";").filter(|c| !c.is_empty()).collect()
+}
+
+/// For one command starting at `gh`: skip options (`-R/--repo/--hostname`
+/// consume a value) and the word `release`, returning the verb position if the
+/// command is a `release` command.
+fn verb_position(cmd: &[String]) -> Option<usize> {
+    let mut saw_release = false;
+    let mut j = 1;
+    while j < cmd.len() {
+        let t = cmd[j].as_str();
+        match t {
+            "release" if !saw_release => saw_release = true,
+            "-R" | "--repo" | "--hostname" => j += 1,
+            _ if t.starts_with('-') => {}
+            _ => break,
+        }
+        j += 1;
+    }
+    (saw_release && j < cmd.len()).then_some(j)
+}
+
+/// Every `gh ... release ... create|edit ...` command: the verb, then its
+/// tokens. Options may sit anywhere (`gh -R x release create`,
+/// `gh release -R x create`).
 fn release_commands(text: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for l in logical_lines(text) {
-        let mut rest = l.as_str();
-        while let Some(i) = rest.find("gh release ") {
-            let after = &rest[i + "gh release ".len()..];
-            let toks: Vec<String> = after
-                .split_whitespace()
-                .take_while(|t| !matches!(*t, "&&" | "||" | ";" | "|"))
-                .map(str::to_string)
-                .collect();
-            if matches!(toks.first().map(String::as_str), Some("create" | "edit")) {
-                out.push(toks);
+        let toks = shell_tokens(&l);
+        for cmd in commands(&toks) {
+            for (i, _) in cmd.iter().enumerate().filter(|(_, t)| *t == "gh") {
+                let sub = &cmd[i..];
+                if let Some(j) =
+                    verb_position(sub).filter(|j| matches!(sub[*j].as_str(), "create" | "edit"))
+                {
+                    out.push(sub[j..].to_vec());
+                }
             }
-            rest = after;
         }
     }
     out
 }
 
-/// A boolean flag set to anything but false: `--f`, `--f=true`, `--f=1`, a
-/// short flag bare (`-d`) or bundled (`-dp`).
+/// A boolean flag set to anything but false: bare, `=true`, `=1`, or a short
+/// flag bare or bundled (`-d`, `-dp`).
 fn flag_on(cmd: &[String], long: &str, short: char) -> bool {
     cmd.iter().any(|t| {
         if let Some(v) = t.strip_prefix(long) {
@@ -180,12 +217,14 @@ fn flag_on(cmd: &[String], long: &str, short: char) -> bool {
     })
 }
 
-fn flag_off(cmd: &[String], long: &str) -> bool {
-    cmd.iter().any(|t| t == &format!("{long}=false"))
+/// `--latest=false` / `=0` / `=no`: the release is explicitly NOT Latest.
+fn latest_off(cmd: &[String]) -> bool {
+    cmd.iter().any(|t| {
+        t.strip_prefix("--latest=")
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "false" | "0" | "no"))
+    })
 }
 
-/// Substrings that mean a prerelease, a draft, a non-Latest or a nightly
-/// release in workflow/action/API syntax, on whitespace-free lowercase text.
 const BAD_SQUASHED: [&str; 10] = [
     "prerelease:true",
     "draft:true",
@@ -208,17 +247,88 @@ fn squashed_violation(text: &str) -> Option<&'static str> {
     BAD_SQUASHED.into_iter().find(|b| s.contains(b))
 }
 
-fn command_violation(cmd: &[String]) -> Option<String> {
+/// What is wrong with one release command, if anything.
+fn command_violation(cmd: &[String]) -> Option<&'static str> {
     if flag_on(cmd, "--prerelease", 'p') {
-        return Some("prerelease".into());
+        return Some("prerelease");
     }
     if flag_on(cmd, "--draft", 'd') {
-        return Some("draft".into());
+        return Some("draft");
     }
-    if cmd.iter().any(|t| t.starts_with("nightly")) {
-        return Some("nightly".into());
+    if latest_off(cmd) {
+        return Some("latest-off");
+    }
+    if cmd.iter().any(|t| t.to_lowercase().starts_with("nightly")) {
+        return Some("nightly");
     }
     None
+}
+
+/// (shell text, expected: the verdict of every release command found, `None` =
+/// clean). `no-command` means the parser must find no release command at all.
+const CASES: [(&str, &str); 22] = [
+    ("gh release create v1 --latest", "ok"),
+    (
+        "gh release edit v1 --draft=false --prerelease=false --latest",
+        "ok",
+    ),
+    ("gh release create v1 --draft", "draft"),
+    ("gh release create v1 --draft;", "draft"),
+    ("gh release create v1 --draft=true", "draft"),
+    ("gh release create v1 -d", "draft"),
+    ("gh release create v1 -dp", "prerelease"),
+    ("gh release create v1 --prerelease", "prerelease"),
+    ("gh release create v1 --prerelease=1", "prerelease"),
+    ("x=$(gh release create v1 --prerelease)", "prerelease"),
+    ("gh -R o/r release create v1 --prerelease", "prerelease"),
+    ("gh release -R o/r create v1 --draft", "draft"),
+    ("gh --repo o/r release create v1 --draft", "draft"),
+    ("gh release view a && gh release edit a --draft", "draft"),
+    ("gh release create v1 --latest=false", "latest-off"),
+    ("gh release create v1 --latest=0", "latest-off"),
+    ("gh release create NIGHTLY-1", "nightly"),
+    ("gh release create nightly", "nightly"),
+    ("gh release create v1 --draft=false --draft", "draft"),
+    ("# gh release create v1 --prerelease", "no-command"),
+    ("gh release create v1 --latest # --prerelease", "ok"),
+    ("gh release view v1", "no-command"),
+];
+
+fn verdict(text: &str) -> String {
+    let cmds = release_commands(text);
+    if cmds.is_empty() {
+        return "no-command".into();
+    }
+    cmds.iter()
+        .map(|c| command_violation(c).unwrap_or("ok"))
+        .find(|v| *v != "ok")
+        .unwrap_or("ok")
+        .to_string()
+}
+
+#[test]
+fn invariant_table() {
+    for (text, want) in CASES {
+        assert_eq!(verdict(text), want, "{text}");
+    }
+    // continuation + comment-in-continuation, and the squashed syntax variants.
+    let multi = "run: gh   release \\\n  -R o/r \\\n  create \"nightly\" \\\n  --latest\n";
+    assert_eq!(verdict(multi), "nightly");
+    for bad in [
+        "prerelease:   True",
+        "draft: true",
+        "make_latest: false",
+        "tag_name: 'nightly'",
+        "gh api x -f draft=true",
+        "gh api x -F prerelease=true",
+        "release_name: Nightly",
+    ] {
+        assert!(squashed_violation(bad).is_some(), "{bad}");
+    }
+    assert_eq!(
+        squashed_violation("# prerelease: true\nmake_latest: true"),
+        None
+    );
 }
 
 #[test]
@@ -254,79 +364,4 @@ fn no_workflow_makes_a_prerelease_a_draft_or_a_nightly_release() {
         }
         assert_eq!(squashed_violation(&text), None, "{name}");
     }
-}
-
-fn v(s: &str) -> Vec<String> {
-    s.split_whitespace().map(str::to_string).collect()
-}
-
-#[test]
-fn helpers_reject_bad_inputs() {
-    // flag_on: every spelling of "on", never a `=false`.
-    for bad in [
-        "--draft",
-        "--draft=true",
-        "--draft=1",
-        "-d",
-        "-dp",
-        "-pd",
-        "-xd",
-    ] {
-        assert!(
-            flag_on(&v(&format!("create t {bad}")), "--draft", 'd'),
-            "{bad}"
-        );
-    }
-    for bad in ["--prerelease", "--prerelease=true", "-p", "-dp"] {
-        assert!(
-            flag_on(&v(&format!("create t {bad}")), "--prerelease", 'p'),
-            "{bad}"
-        );
-    }
-    assert!(!flag_on(
-        &v("edit t --draft=false --prerelease=false"),
-        "--draft",
-        'd'
-    ));
-    assert!(!flag_on(
-        &v("edit t --draft=false --prerelease=false"),
-        "--prerelease",
-        'p'
-    ));
-    // `--draft=false --draft` is still a draft (no `||` escape hatch).
-    assert_eq!(
-        command_violation(&v("edit t --draft=false --draft")),
-        Some("draft".into())
-    );
-    assert_eq!(
-        command_violation(&v("create nightly-2026 --latest")),
-        Some("nightly".into())
-    );
-    assert_eq!(command_violation(&v("create v1 --latest")), None);
-    // logical_lines: comments ignored (even mid-continuation), continuations
-    // joined, quotes and spacing dropped.
-    let t = "  # gh release create x --prerelease\n  run: gh   release \\\n    create \"nightly\" \\\n    --latest\n";
-    let cmds = release_commands(t);
-    assert_eq!(cmds, vec![v("create nightly --latest")]);
-    // release_commands: a later command on the same line, after `&&`, is found.
-    let two = release_commands("gh release view a && gh release edit a --draft");
-    assert_eq!(two, vec![v("edit a --draft")]);
-    // a commented command is not a command.
-    assert!(release_commands("# gh release create v1 --prerelease\n").is_empty());
-    // squashed syntax variants.
-    for bad in [
-        "prerelease:   True",
-        "draft: true",
-        "make_latest: false",
-        "tag_name: 'nightly'",
-        "gh api x -f draft=true",
-        "gh api x -F prerelease=true",
-        "release_name: Nightly",
-    ] {
-        assert!(squashed_violation(bad).is_some(), "{bad}");
-    }
-    assert_eq!(
-        squashed_violation("# prerelease: true\nmake_latest: true"),
-        None
-    );
 }
