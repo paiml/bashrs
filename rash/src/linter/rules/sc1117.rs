@@ -1,4 +1,5 @@
-//! SC1117: Backslash is literal in double quotes for unknown escape sequences
+//! BRS0038 (module keeps its old name, SC1117, which is a deprecated alias; #1013):
+//! Backslash is literal in double quotes for unknown escape sequences
 //!
 //! In double-quoted strings, only `\\`, `\$`, `\"`, `` \` ``, and `\!` are
 //! special escapes. Other sequences like `\a`, `\b`, `\v`, `\f` are literal
@@ -27,50 +28,41 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
+fn maybe_report_unknown_escape(next: u8, line_num: usize, col: usize, result: &mut LintResult) {
+    if !next.is_ascii_alphabetic() || VALID_DOUBLE_QUOTE_ESCAPES.contains(&next) {
+        return;
+    }
+    let esc_char = next as char;
+    let diagnostic = Diagnostic::new(
+        "SC1117",
+        Severity::Info,
+        format!(
+            "Backslash is literal in \"\\{}\". Escape sequences like \\{} are not recognized in double quotes",
+            esc_char, esc_char
+        ),
+        Span::new(line_num, col, line_num, col + 2),
+    );
+    result.add(diagnostic);
+}
+
 fn check_line(line: &str, line_num: usize, result: &mut LintResult) {
     let bytes = line.as_bytes();
-    let len = bytes.len();
     let mut in_double_quote = false;
     let mut in_single_quote = false;
-
     let mut i = 0;
-    while i < len {
-        if bytes[i] == b'\'' && !in_double_quote {
-            in_single_quote = !in_single_quote;
-            i += 1;
-            continue;
-        }
 
-        if in_single_quote {
-            i += 1;
-            continue;
-        }
-
-        if bytes[i] == b'"' {
-            in_double_quote = !in_double_quote;
-            i += 1;
-            continue;
-        }
-
-        if in_double_quote && bytes[i] == b'\\' && i + 1 < len {
-            let next = bytes[i + 1];
-            if next.is_ascii_alphabetic() && !VALID_DOUBLE_QUOTE_ESCAPES.contains(&next) {
-                let esc_char = next as char;
-                let diagnostic = Diagnostic::new(
-                    "SC1117",
-                    Severity::Info,
-                    format!(
-                        "Backslash is literal in \"\\{}\". Escape sequences like \\{} are not recognized in double quotes",
-                        esc_char, esc_char
-                    ),
-                    Span::new(line_num, i + 1, line_num, i + 3),
-                );
-                result.add(diagnostic);
+    while i < bytes.len() {
+        match (in_single_quote, in_double_quote, bytes[i]) {
+            (true, _, b'\'') => in_single_quote = false,
+            (true, _, _) => {}
+            (false, false, b'\'') => in_single_quote = true,
+            (false, _, b'"') => in_double_quote = !in_double_quote,
+            (false, true, b'\\') if i + 1 < bytes.len() => {
+                maybe_report_unknown_escape(bytes[i + 1], line_num, i + 1, result);
+                i += 1;
             }
-            i += 2;
-            continue;
+            _ => {}
         }
-
         i += 1;
     }
 }
@@ -129,5 +121,19 @@ mod tests {
         let script = r"echo 'hello\aworld'";
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc1117_lint_shell_emits_brs0038() {
+        for script in [
+            "#!/bin/bash\necho \"hello\\aworld\"\n",
+            "#!/bin/bash\necho \"a\\tb\"\n",
+            "#!/bin/bash\nx=\"\\d\"\n",
+        ] {
+            let result = crate::linter::lint_shell(script);
+            let codes: Vec<&str> = result.diagnostics.iter().map(|d| d.code.as_str()).collect();
+            assert!(codes.contains(&"BRS0038"), "{script}: {codes:?}");
+            assert!(!codes.contains(&"SC1117"), "{script}: {codes:?}");
+        }
     }
 }
