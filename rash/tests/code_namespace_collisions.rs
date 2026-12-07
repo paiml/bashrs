@@ -389,3 +389,76 @@ fn sc2156_stays_an_alias_in_ignore_file_and_cli_ignores() {
     std::fs::write(dir.path().join(".bashrsignore"), "SC2156\n").expect("write");
     assert!(!lint(&[]).contains("BRS0037"));
 }
+
+// ---------------------------------------------------------------------------
+// #1013: the unknown double-quote backslash-escape check moves from SC1117 to BRS0038
+// ---------------------------------------------------------------------------
+
+const ESCAPE_ECHO: &str = r#"echo "hello\aworld""#;
+
+#[test]
+fn sc1117_check_is_reported_as_brs0038() {
+    for body in [ESCAPE_ECHO, r#"echo "a\tb""#, r#"x="\d""#] {
+        let found = codes(&format!("#!/bin/bash\n{body}\n"));
+        assert!(found.iter().any(|c| c == "BRS0038"), "{body}: {found:?}");
+        assert!(!found.iter().any(|c| c == "SC1117"), "{body}: {found:?}");
+    }
+}
+
+/// Unlike the earlier migrations, `# shellcheck disable=SC1117` keeps
+/// suppressing too: the #1013 decision keeps every existing pragma working.
+#[test]
+fn every_existing_sc1117_pragma_still_suppresses_brs0038() {
+    let sources = [
+        format!("#!/bin/bash\n# bashrs disable=SC1117\n{ESCAPE_ECHO}\n"),
+        format!("#!/bin/bash\n# bashrs disable-next-line=SC1117\n{ESCAPE_ECHO}\n"),
+        format!("#!/bin/bash\n{ESCAPE_ECHO}  # bashrs disable-line=SC1117\n"),
+        format!("#!/bin/bash\necho a\n# bashrs disable-file=SC1117\necho b\n{ESCAPE_ECHO}\n"),
+        format!("#!/bin/bash\n# shellcheck disable=SC1117\n\necho a\n{ESCAPE_ECHO}\n"),
+        format!("#!/bin/bash\necho a\n# shellcheck disable=SC1117\n{ESCAPE_ECHO}\n"),
+        format!("#!/bin/bash\n# bashrs disable=BRS0038\n{ESCAPE_ECHO}\n"),
+    ];
+    for src in &sources {
+        let found = codes(src);
+        assert!(!found.iter().any(|c| c == "BRS0038"), "{src}\n{found:?}");
+        assert!(!found.iter().any(|c| c == "SC1117"), "{src}\n{found:?}");
+    }
+}
+
+#[test]
+fn sc1117_stays_an_alias_in_ignore_file_and_cli_ignores() {
+    use bashrs::linter::IgnoreFile;
+
+    let ignore = IgnoreFile::parse("SC1117\n").expect("valid ignore file");
+    assert!(ignore.should_ignore_rule("BRS0038"));
+    let ignore_new = IgnoreFile::parse("BRS0038\n").expect("valid ignore file");
+    assert!(ignore_new.should_ignore_rule("BRS0038"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("a.sh");
+    std::fs::write(&script, format!("#!/bin/bash\n{ESCAPE_ECHO}\n")).expect("write");
+    let lint = |args: &[&str]| {
+        let out = assert_cmd::Command::cargo_bin("bashrs")
+            .expect("bashrs binary")
+            .current_dir(dir.path())
+            .arg("lint")
+            .arg(&script)
+            .args(args)
+            .output()
+            .expect("run");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let baseline = lint(&[]);
+    assert!(baseline.contains("BRS0038"), "baseline: {baseline}");
+    assert!(!baseline.contains("SC1117"), "baseline: {baseline}");
+    for args in [
+        ["--ignore", "SC1117"],
+        ["-e", "SC1117"],
+        ["--ignore", "BRS0038"],
+        ["-e", "BRS0038"],
+    ] {
+        assert!(!lint(&args).contains("BRS0038"), "{args:?}");
+    }
+    std::fs::write(dir.path().join(".bashrsignore"), "SC1117\n").expect("write");
+    assert!(!lint(&[]).contains("BRS0038"));
+}

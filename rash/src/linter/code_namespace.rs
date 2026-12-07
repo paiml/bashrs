@@ -111,13 +111,17 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     // (about `find -exec sh -c`; bashrs' check is about `for x in $(..)` and
     // `rm $(find ..)`, which ShellCheck reports as SC2045 and SC2046. #1013)
     ("SC2156", "BRS0037"),
+    // SC1117: retired in ShellCheck 0.6.0 (ShellCheck 0.8.0 is silent on
+    // `echo "hello\aworld"`, `echo "a\tb"`, `x="\d"`). bashrs' unknown
+    // double-quote backslash-escape check leaves the SC namespace (#1013).
+    ("SC1117", "BRS0038"),
 ];
 
 /// Migrated codes whose old spelling also stays valid in `# shellcheck disable=`.
 ///
-/// The exception, not the rule: #1013 decided that every existing SC2156 pragma
-/// keeps suppressing the renamed check, as a deprecated alias.
-pub const SHELLCHECK_PRAGMA_ALIASES: &[&str] = &["SC2156"];
+/// The exception, not the rule: #1013 decided that every existing SC2156 and
+/// SC1117 pragma keeps suppressing the renamed check, as a deprecated alias.
+pub const SHELLCHECK_PRAGMA_ALIASES: &[&str] = &["SC2156", "SC1117"];
 
 /// Checks withdrawn rather than renamed, with the reason.
 ///
@@ -215,6 +219,8 @@ mod tests {
     #[test]
     fn canonical_maps_measured_collisions_out_of_the_sc_namespace() {
         assert_eq!(canonical("SC2311"), "BRS0026");
+        assert_eq!(canonical("SC2156"), "BRS0037");
+        assert_eq!(canonical("SC1117"), "BRS0038");
         assert_eq!(canonical("SC2032"), "SC2032"); // retired, not renamed
         assert_eq!(canonical("SC2086"), "SC2086"); // parity, untouched
     }

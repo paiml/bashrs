@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The unknown double-quote backslash-escape check is now `BRS0038`, not `SC1117`** (Closes #1013). ShellCheck retired `SC1117` in 0.6.0 and is silent on inputs such as `echo "a\tb"` and `x="\d"`. What the rule detects is unchanged. `SC1117` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0038`.
+
 ## [7.6.0] - 2026-12-07
 
 A minor release (197 commits since v7.5.0). Adds uniform CLI grammar (`bashrs script comply|score`, `bashrs surface` with command intents), `sovereign-update` dispatch, purify equivalence harness (`observe_script`, `equivalence_run`, drift verdicts), ShellCheck 0.8.0 parity linter fixes, WASM load-time tensor validation, and DP-1/DP-5 stable-only release workflow hardening.
