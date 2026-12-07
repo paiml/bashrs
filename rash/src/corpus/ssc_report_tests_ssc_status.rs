@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -117,8 +116,8 @@ fn test_wasm_section_has_kill5_result() {
 
 #[test]
 fn test_conversation_section_has_type_breakdown() {
-    let registry = crate::corpus::registry::CorpusRegistry::load_full();
-    let section = conversation_section_from(&registry);
+    let registry = crate::corpus::registry::CorpusRegistry::shared_full();
+    let section = conversation_section_from(registry);
     assert_eq!(section.name, "Conversations (S6)");
     let names: Vec<&str> = section.metrics.iter().map(|m| m.name.as_str()).collect();
     assert!(
@@ -279,7 +278,8 @@ fn test_overall_ready_true_when_no_fail() {
 
 #[test]
 fn test_overall_ready_false_when_fail_present() {
-    let sections = [SscSection {
+    let sections = [
+        SscSection {
             name: "Good".to_string(),
             spec_ref: "S1".to_string(),
             status: SscStatus::Pass,
@@ -290,7 +290,8 @@ fn test_overall_ready_false_when_fail_present() {
             spec_ref: "S2".to_string(),
             status: SscStatus::Fail,
             metrics: vec![],
-        }];
+        },
+    ];
     let overall_ready = sections.iter().all(|s| s.status != SscStatus::Fail);
     assert!(!overall_ready);
 }
@@ -408,7 +409,8 @@ fn test_has_unsafe_keyword_false_negative_safe_code() {
 #[test]
 fn test_data_pipeline_section_structure() {
     // F-CDG-002 (corpus-derived-generators-v1): tier-1, never the full corpus.
-    let section = data_pipeline_section_from(&crate::corpus::registry::CorpusRegistry::load_tier1());
+    let section =
+        data_pipeline_section_from(&crate::corpus::registry::CorpusRegistry::load_tier1());
     assert_eq!(section.name, "Data Pipeline (S9)");
     assert_eq!(section.spec_ref, "S9");
     // Should have 4 metrics: model card YAML, honesty, class weights, training entries

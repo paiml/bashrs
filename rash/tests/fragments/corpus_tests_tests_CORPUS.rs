@@ -62,7 +62,7 @@ fn test_CORPUS_030_tier4_aggregate_score() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_031_tier5_loads_full_corpus() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     assert!(
         registry.len() > 110,
         "Full corpus should have more than 110 entries"
@@ -71,10 +71,10 @@ fn test_CORPUS_031_tier5_loads_full_corpus() {
 
 #[test]
 fn test_CORPUS_032_tier5_bash_transpilation() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(&registry, bashrs::corpus::CorpusFormat::Bash);
+    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Bash);
 
     for result in &score.results {
         if !result.transpiled {
@@ -98,10 +98,10 @@ fn test_CORPUS_032_tier5_bash_transpilation() {
 
 #[test]
 fn test_CORPUS_033_tier5_makefile_transpilation() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(&registry, bashrs::corpus::CorpusFormat::Makefile);
+    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Makefile);
 
     for result in &score.results {
         if !result.transpiled {
@@ -125,10 +125,10 @@ fn test_CORPUS_033_tier5_makefile_transpilation() {
 
 #[test]
 fn test_CORPUS_034_tier5_dockerfile_transpilation() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(&registry, bashrs::corpus::CorpusFormat::Dockerfile);
+    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Dockerfile);
 
     for result in &score.results {
         if !result.transpiled {
@@ -153,10 +153,10 @@ fn test_CORPUS_034_tier5_dockerfile_transpilation() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_035_tier5_full_aggregate_score() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run(&registry);
+    let score = runner.run(registry);
 
     eprintln!("\n=== FULL CORPUS QUALITY REPORT (Tiers 1-5) ===");
     eprintln!("Total entries: {}", score.total);
@@ -189,10 +189,10 @@ fn test_CORPUS_035_tier5_full_aggregate_score() {
 
 #[test]
 fn test_CORPUS_036_v2_component_breakdown() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run(&registry);
+    let score = runner.run(registry);
 
     let total = score.results.len();
     let transpiled = score.results.iter().filter(|r| r.transpiled).count();

@@ -18,6 +18,13 @@ fn bashrs_cmd() -> Command {
     assert_cmd::cargo_bin_cmd!("bashrs")
 }
 
+/// Shared read-only full corpus for integration tests, avoiding repeated ~15 MiB
+/// deep clones of all corpus entries across parallel `#[test]` threads.
+fn shared_full() -> &'static bashrs::corpus::CorpusRegistry {
+    static FULL: std::sync::OnceLock<bashrs::corpus::CorpusRegistry> = std::sync::OnceLock::new();
+    FULL.get_or_init(bashrs::corpus::CorpusRegistry::load_full)
+}
+
 // =============================================================================
 // Registry Tests
 // =============================================================================

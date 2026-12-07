@@ -121,6 +121,13 @@ impl CorpusRegistry {
         }
     }
 
+    /// Shared read-only full corpus for unit tests, avoiding repeated ~15 MiB
+    /// deep clones of all corpus entries across parallel `#[test]` threads.
+    #[cfg(test)]
+    pub(crate) fn shared_full() -> &'static Self {
+        static FULL: std::sync::OnceLock<CorpusRegistry> = std::sync::OnceLock::new();
+        FULL.get_or_init(Self::load_full)
+    }
 }
 
 // Corpus data loading methods (split for repository hygiene)

@@ -99,10 +99,15 @@ fn test_cov_collect_trace_coverage() {
     use crate::corpus::runner::CorpusRunner;
     use crate::models::Config;
 
-    let registry = CorpusRegistry::load_full();
+    let small_registry = CorpusRegistry {
+        entries: CorpusRegistry::shared_full()
+            .entries
+            .iter()
+            .take(5)
+            .cloned()
+            .collect(),
+    };
     let runner = CorpusRunner::new(Config::default());
-    let mut small_registry = registry;
-    small_registry.entries.truncate(5);
     let _ = super::corpus_metrics_commands::collect_trace_coverage(&small_registry, &runner);
 }
 

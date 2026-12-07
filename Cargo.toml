@@ -203,8 +203,15 @@ strip = true              # Strip all symbols
 # #295: no `panic = "abort"` here. Built in one invocation, `cargo build --workspace --all-targets`
 # unifies dev-dependencies (base64 via jugar-probar) across the lib, compiled with abort, and
 # bashrs-wasm's probar test harness, which needs unwind, and refuses to compile. Release keeps abort.
-debug = true
+# Dev/test RAM diet (CB-2130..CB-2132): drop full DWARF (`debug = true`) in favor of
+# `line-tables-only` (matching the CI profile for readable file:line backtraces) and
+# `incremental = false`, inherited by the test profile so dev/test artifacts stay shared.
+debug = "line-tables-only"
 opt-level = 0
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
 
 # Fast compilation for development
 [profile.dev-fast]
@@ -213,10 +220,9 @@ opt-level = 1
 incremental = true
 codegen-units = 16
 
-# Test profile inherits dev so `cargo build` and `cargo test` share compiled
-# dependencies and LLVM codegen runs in parallel across cores.
-# `cargo-llvm-cov` sets CARGO_INCREMENTAL=0 and uses its own target dir, and
-# CI sccache sets CARGO_INCREMENTAL=0 (yielding Cargo's default 16 CGUs).
+# Test profile inherits dev (`debug = "line-tables-only"`, `opt-level = 0`,
+# `incremental = false`) so `cargo build` and `cargo test` share compiled
+# dependencies and LLVM codegen runs in parallel across cores (no `codegen-units = 1`).
 [profile.test]
 inherits = "dev"
 

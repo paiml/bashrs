@@ -8,7 +8,7 @@ use crate::corpus::registry::{CorpusFormat, CorpusRegistry};
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_coverage_load_full_all_formats() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
 
     assert!(
         registry.entries.len() > 10000,
@@ -48,7 +48,7 @@ fn test_coverage_load_full_all_formats() {
 
 #[test]
 fn test_coverage_load_full_ids_valid() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     for entry in &registry.entries {
         assert!(!entry.id.is_empty(), "Entry should have non-empty id");
         assert!(
@@ -67,7 +67,7 @@ fn test_coverage_load_full_ids_valid() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_coverage_load_full_by_format() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     let bash_entries = registry.by_format(CorpusFormat::Bash);
     let make_entries = registry.by_format(CorpusFormat::Makefile);
     let docker_entries = registry.by_format(CorpusFormat::Dockerfile);
@@ -90,7 +90,7 @@ fn test_coverage_load_full_by_format() {
 /// it fail.
 #[test]
 fn test_PMAT245_corpus_registry_not_empty() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     let n = registry.len();
     assert!(
         n >= 17_000,

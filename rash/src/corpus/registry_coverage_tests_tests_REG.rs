@@ -1,7 +1,7 @@
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_047_tier5_bash_via_full() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let t5: Vec<_> = r
         .entries
         .iter()
@@ -15,7 +15,7 @@ fn test_REG_COV_047_tier5_bash_via_full() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_048_tier5_makefile_via_full() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let t5m: Vec<_> = r
         .entries
         .iter()
@@ -33,7 +33,7 @@ fn test_REG_COV_048_tier5_makefile_via_full() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_049_tier5_dockerfile_via_full() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let t5d: Vec<_> = r
         .entries
         .iter()
@@ -51,12 +51,12 @@ fn test_REG_COV_049_tier5_dockerfile_via_full() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_050_load_full_all_entries_valid() {
-    assert_entries_valid(&CorpusRegistry::load_full().entries, "load_full");
+    assert_entries_valid(&CorpusRegistry::shared_full().entries, "load_full");
 }
 
 #[test]
 fn test_REG_COV_051_load_full_no_duplicate_ids() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let mut ids: Vec<&str> = r.entries.iter().map(|e| e.id.as_str()).collect();
     let total = ids.len();
     ids.sort();
@@ -68,7 +68,7 @@ fn test_REG_COV_051_load_full_no_duplicate_ids() {
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_052_expansion_entries_over_1000() {
     let adv_len = CorpusRegistry::load_all_with_adversarial().len();
-    let full_len = CorpusRegistry::load_full().len();
+    let full_len = CorpusRegistry::shared_full().len();
     assert!(
         full_len - adv_len > 1000,
         "expansion: {}",
@@ -78,7 +78,7 @@ fn test_REG_COV_052_expansion_entries_over_1000() {
 
 #[test]
 fn test_REG_COV_053_bash_shellcheck_consistency() {
-    for e in &CorpusRegistry::load_full().entries {
+    for e in &CorpusRegistry::shared_full().entries {
         match e.format {
             CorpusFormat::Bash => assert!(e.shellcheck, "{} missing shellcheck", e.id),
             _ => assert!(!e.shellcheck, "{} has unexpected shellcheck", e.id),
@@ -88,7 +88,7 @@ fn test_REG_COV_053_bash_shellcheck_consistency() {
 
 #[test]
 fn test_REG_COV_054_deterministic_flag_always_true() {
-    for e in &CorpusRegistry::load_full().entries {
+    for e in &CorpusRegistry::shared_full().entries {
         assert!(e.deterministic, "{} not deterministic", e.id);
     }
 }
@@ -96,7 +96,7 @@ fn test_REG_COV_054_deterministic_flag_always_true() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_055_expansion_makefile_count() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let mfp = r
         .entries
         .iter()
@@ -108,7 +108,7 @@ fn test_REG_COV_055_expansion_makefile_count() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_056_expansion_dockerfile_count() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let dfp = r
         .entries
         .iter()
@@ -119,7 +119,7 @@ fn test_REG_COV_056_expansion_dockerfile_count() {
 
 #[test]
 fn test_REG_COV_057_idempotent_flag_always_true() {
-    for e in &CorpusRegistry::load_full().entries {
+    for e in &CorpusRegistry::shared_full().entries {
         assert!(e.idempotent, "{} not idempotent", e.id);
     }
 }

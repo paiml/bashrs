@@ -460,7 +460,7 @@ done
 
     #[test]
     fn test_PMAT257_cov_classify_difficulty_single_entry_both_formats() {
-        let registry = crate::corpus::registry::CorpusRegistry::load_full();
+        let registry = crate::corpus::registry::CorpusRegistry::shared_full();
         let some_id = registry
             .entries
             .first()
