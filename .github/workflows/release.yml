@@ -108,6 +108,12 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           fetch-depth: 0
 
+      - name: DP-1 / DP-5 release hygiene guard
+        run: |
+          set -euo pipefail
+          bash scripts/lint-dp1-dp5-release.sh --self-test
+          bash scripts/lint-dp1-dp5-release.sh
+
       - name: Verify tagged SHA is on main and passed clean-room CI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
