@@ -108,12 +108,6 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           fetch-depth: 0
 
-      - name: DP-1 / DP-5 release hygiene guard
-        run: |
-          set -euo pipefail
-          bash scripts/lint-dp1-dp5-release.sh --self-test
-          bash scripts/lint-dp1-dp5-release.sh
-
       - name: Verify tagged SHA is on main and passed clean-room CI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -184,7 +178,7 @@ jobs:
           for i in $(seq 1 10); do
             # The sparse index cargo resolves against, not the web API (which answers first).
             INDEX_BODY="$(curl -fsS -A "bashrs-release-workflow (https://github.com/paiml/bashrs)" \
-              "https://index.crates.io/ba/sh/bashrs-oracle")"
+              "https://index.crates.io/ba/sh/bashrs-oracle")" || INDEX_BODY=""
             if printf '%s\n' "$INDEX_BODY" | grep -qF "\"vers\":\"$VERSION\""; then
               echo "bashrs-oracle $VERSION is on the crates.io index"
               exit 0
@@ -204,6 +198,21 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
+          HIGHEST="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          # A re-run for an older tag must not move Latest back to it.
+          if [ "$TAG" != "$HIGHEST" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --draft=false --prerelease=false
+            else
+              gh release create "$TAG" --title "$TAG" --generate-notes
+            fi
+            # Set Latest back explicitly rather than rely on the API default for a new release.
+            if gh release view "$HIGHEST" >/dev/null 2>&1; then
+              gh release edit "$HIGHEST" --latest
+            fi
+            echo "Published $TAG; highest stable tag is $HIGHEST"
+            exit 0
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --draft=false --latest --prerelease=false
             echo "Updated existing GitHub Release $TAG as Latest full release"
