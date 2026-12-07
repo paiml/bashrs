@@ -302,7 +302,7 @@ fn parse_suppression(line: &str, line_num: usize) -> Option<Suppression> {
         // shellcheck for the rest of the file while bashrs stays quiet. Only
         // SC-numbered codes are honoured; non-SC codes are reported instead
         // (see `native_codes_in_shellcheck_directives` / `report_unrecognised_directives`).
-        let rules = only_shellcheck_codes(parse_rule_list(rules_str));
+        let rules = expand_shellcheck_aliases(only_shellcheck_codes(parse_rule_list(rules_str)));
         return Some(Suppression {
             suppression_type: SuppressionType::NextLine,
             line: line_num,
@@ -324,6 +324,7 @@ fn parse_suppression(line: &str, line_num: usize) -> Option<Suppression> {
 /// ShellCheck check, and the whole point of the migration is that
 /// `# shellcheck disable=SC2311` must silence ShellCheck's SC2311 and nothing
 /// of ours. Expanding it here would re-create the interop bug one level down.
+/// The listed exceptions go through `expand_shellcheck_aliases` instead.
 fn expand_legacy_aliases(rules: HashSet<String>) -> HashSet<String> {
     use crate::linter::code_namespace::canonical;
     let mut out = HashSet::with_capacity(rules.len());
@@ -335,6 +336,18 @@ fn expand_legacy_aliases(rules: HashSet<String>) -> HashSet<String> {
         out.insert(rule);
     }
     out
+}
+
+/// `# shellcheck disable=` expands only the codes named in
+/// `code_namespace::SHELLCHECK_PRAGMA_ALIASES`.
+fn expand_shellcheck_aliases(mut rules: HashSet<String>) -> HashSet<String> {
+    use crate::linter::code_namespace::{canonical, SHELLCHECK_PRAGMA_ALIASES};
+    for legacy in SHELLCHECK_PRAGMA_ALIASES {
+        if rules.contains(*legacy) {
+            rules.insert(canonical(legacy).to_string());
+        }
+    }
+    rules
 }
 
 /// Parse comma-separated rule list

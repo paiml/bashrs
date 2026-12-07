@@ -1,4 +1,5 @@
-// SC2156: Injecting filenames is fragile and insecure. Use * or ${array[@]}.
+// BRS0037 (module keeps its old name, SC2156, which is a deprecated alias; #1013):
+// Injecting filenames is fragile and insecure. Use * or ${array[@]}.
 //
 // Dynamically constructing filenames from command substitution is unsafe.
 // Use glob patterns or arrays instead.
