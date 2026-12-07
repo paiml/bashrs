@@ -456,6 +456,7 @@ test-contracts: ## Run all provable contract falsification tests
 .PHONY: contracts
 contracts: ## Validate provable contracts via pv lint and pv obligations
 	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli)" >&2; exit 1; }
+	@pv --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: pv must be provable-contracts-cli (not pipe viewer)" >&2; exit 1; }
 	pv lint contracts
 	pv obligations --gate .
 
