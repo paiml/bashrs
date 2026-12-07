@@ -4,6 +4,10 @@ One section per release. `release-lint` rule R5 reads the headings: every tag th
 
 Sections for releases before v7.1.0 carry the tag's own annotated message, which is the record that exists for them. From v7.1.0 the full notes live in `CHANGELOG.md` and the section here points at it.
 
+## v7.6.0
+
+A minor (197 commits since v7.5.0): uniform CLI grammar (`bashrs script comply|score`, `bashrs surface` with intents, `comply --self-test`), `sovereign-update` dispatch (#647), purify equivalence & ShellCheck drift harness (#850, #852), `SC2156 -> BRS0037` rename (#1048), ShellCheck 0.8.0 parity & config/make/dockerfile/bench fixes, WASM load-time tensor validation, unified `[profile.ci]` (#1043), and DP-1/DP-5 stable-only release workflow (#1045). Full notes in `CHANGELOG.md`.
+
 ## v7.5.0
 
 A minor: `bashrs parse --format json` (#548), the build commit in `--version` (#557), `bashrs update --check` and the once-per-day update notice (#377, #567, #570); shellcheck-parity fixes for SC2086, SC2046 and ten more rules (#236, #526); DET001/DET002/SEC010 fixes; `jugar-probar` dropped for RUSTSEC-2026-0543 (#563). Full notes in `CHANGELOG.md`. The forjar-parity phases (PMAT-253) and the remaining #236 gaps (SC2154 on a sourced variable, SC1004 across a multi-line quoted argument) are carried to the next release.
