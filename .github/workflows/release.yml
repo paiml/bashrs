@@ -26,7 +26,7 @@
 #     without re-running test/lint ceremony at tag time (R283, DP-1/R311a)
 #   - Verifies the tag matches the bashrs Cargo.toml version
 #   - Builds the bashrs package tarball (`cargo package -p bashrs --locked`)
-#   - Publishes or updates a FULL GitHub Release with `--latest` (DP-5)
+#   - Publishes or updates a FULL GitHub Release; Latest stays on the highest version (DP-5)
 #
 # Tag format: vX.Y.Z (stable single-crate). Workspace-style tags like
 # `v-bashrs-X.Y.Z` and ephemeral tags (`nightly*`, `build-*`) are refused.
@@ -198,27 +198,21 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          HIGHEST="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-          # A re-run for an older tag must not move Latest back to it.
-          if [ "$TAG" != "$HIGHEST" ]; then
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --draft=false --prerelease=false
-            else
-              gh release create "$TAG" --title "$TAG" --generate-notes
-            fi
-            # Set Latest back explicitly rather than rely on the API default for a new release.
-            if gh release view "$HIGHEST" >/dev/null 2>&1; then
-              gh release edit "$HIGHEST" --latest
-            fi
-            echo "Published $TAG; highest stable tag is $HIGHEST"
-            exit 0
+          # Latest goes to this tag only if no published release has a higher stable version,
+          # so a re-run for an older tag cannot take it. --latest is always explicit: the API
+          # would otherwise make a new release Latest.
+          RELEASED="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')"
+          HIGHEST="$(printf '%s\n%s\n' "$RELEASED" "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          LATEST=false
+          if [ "$TAG" = "$HIGHEST" ]; then
+            LATEST=true
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --draft=false --latest --prerelease=false
-            echo "Updated existing GitHub Release $TAG as Latest full release"
+            gh release edit "$TAG" --draft=false --latest="$LATEST" --prerelease=false
+            echo "Updated GitHub Release $TAG (latest=$LATEST)"
           else
-            gh release create "$TAG" --latest --title "$TAG" --generate-notes
-            echo "Created full GitHub Release $TAG (--latest)"
+            gh release create "$TAG" --latest="$LATEST" --title "$TAG" --generate-notes
+            echo "Created GitHub Release $TAG (latest=$LATEST)"
           fi
 
   # The release above is created with the default GITHUB_TOKEN, and GitHub
