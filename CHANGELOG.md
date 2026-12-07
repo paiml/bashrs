@@ -7,12 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.6.0] - 2026-12-07
+
+A minor release (197 commits since v7.5.0). Adds uniform CLI grammar (`bashrs script comply|score`, `bashrs surface` with command intents), `sovereign-update` dispatch, purify equivalence harness (`observe_script`, `equivalence_run`, drift verdicts), ShellCheck 0.8.0 parity linter fixes, WASM load-time tensor validation, and DP-1/DP-5 stable-only release workflow hardening.
+
+### Added
+
+- **Uniform CLI grammar (`bashrs script comply|score`, `bashrs surface`)** with intent metadata in JSON surface output and deprecation alias notice on `bashrs comply` (#681, #685, #707, #719, #732, #849, #961).
+- **`bashrs comply --self-test`** verifying pass/fail fixture pairs across checkable rules (#686, #731, #848, #959).
+- **`sovereign-update` dispatch** in `bashrs update` (#377, #647).
+- **Purify equivalence & ShellCheck drift classification** (`observe_script`, `equivalence_run`, file capture, drift labels) (#850, #852, #963, #989, #1027, #1029, #1032, #1035, #1036).
+- **Bare `paiml.com` line on every subcommand `--help`** with offline network-call test and nightly link check (#718, #912, #1022, #1024, #1025).
+- **`SC2184` lint rule** for unquoted `unset` arguments containing `[` (#704, #819).
+- **GATE-TRUTH-001** verdict aggregator with planted fixtures (#841, #1040).
+
 ### Changed
 
-- **The filename-injection check is now `BRS0037`, not `SC2156`** (Refs #1013). ShellCheck's `SC2156` is a different check (`find -exec sh -c` with `{}`). What the rule detects is unchanged. `SC2156` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0037`.
+- **The filename-injection check is now `BRS0037`, not `SC2156`** (Refs #1013, #1048). ShellCheck's `SC2156` is a different check (`find -exec sh -c` with `{}`). What the rule detects is unchanged. `SC2156` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0037`.
+- **Release workflow hardened (DP-1/DP-5)**: rejects `nightly*`/`build-*` tags, verifies tagged SHA is an ancestor of `origin/main` with passing main CI + `gate`, and keeps GitHub Latest on the highest published stable version (#1045). Stale nightly binary publishing retired from `nightly.yml` per R297 (#1042).
+- **Build & CI profiles**: adopted unified `[profile.ci]` (#1043) and parallel `[profile.test]` codegen with fixed `rash/build.rs` rerun paths (#1041).
 
 ### Fixed
 
+- **ShellCheck 0.8.0 parity & config/make/dockerfile/bench fixes**: SC2002/SC2298, SC2015 brace/cmdsub chains, SC2155, SC2164, SC2181, SC2238 (#526, #636, #1004-#1011); CONFIG-002 quoting and `${...}` handling (#765, #767, #768, #769, #775, #955, #957, #975); `make purify` backup naming, JSON escaping, and stderr `--report` (#760, #764, #1039); Dockerfile/bench/installer/test exit-code fixes (#743, #750, #751, #756, #794, #797, #883).
+- **WASM load-time tensor validation**: reject short `__scale`, non-finite scales, and wrong-length embedding/layer tensors at load instead of panicking in forward (#978, #980, #983, #986, #987, #990, #992).
 - **The paiml.com help-line target is checked nightly.** `scripts/check-paiml-link.sh` fails unless `https://paiml.com` returns HTTP 200; the nightly workflow runs it as the `paiml-link` job. It is not a PR gate, so a third-party outage cannot block merges. Covered by `rash/tests/paiml_link_check_1022.rs` (RED then GREEN, Refs #1022, C8 of #718).
 - **The scheduled advisory lane runs again.** `cargo-deny-daily.yml` called a reusable workflow in a private repository, which a public repository cannot do: 18 of 18 scheduled runs (2026-11-06 to 2026-11-23) ended as a startup failure with zero jobs, so no advisory scan of `main` ran. It is replaced by `advisory-andon.yml`, a caller of the public `paiml/.github` advisory andon (one issue per advisory found on `main`), with `workflow_dispatch` so the lane can be measured on demand.
 
