@@ -319,14 +319,14 @@ fn test_REG_COV_046_tier4_bash_entries_valid() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_021_load_full_at_least_15000() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     assert!(r.len() >= 15_000, "got {}", r.len());
 }
 
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_022_load_full_all_formats() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     assert!(r.count_by_format(CorpusFormat::Bash) > 0);
     assert!(r.count_by_format(CorpusFormat::Makefile) > 0);
     assert!(r.count_by_format(CorpusFormat::Dockerfile) > 0);
@@ -335,7 +335,7 @@ fn test_REG_COV_022_load_full_all_formats() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_023_load_full_all_tiers() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     assert!(!r.by_tier(CorpusTier::Trivial).is_empty());
     assert!(!r.by_tier(CorpusTier::Standard).is_empty());
     assert!(!r.by_tier(CorpusTier::Complex).is_empty());
@@ -346,7 +346,7 @@ fn test_REG_COV_023_load_full_all_tiers() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_024_load_full_bash_dominates() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let b = r.count_by_format(CorpusFormat::Bash);
     assert!(b > r.count_by_format(CorpusFormat::Makefile));
     assert!(b > r.count_by_format(CorpusFormat::Dockerfile));
@@ -355,7 +355,7 @@ fn test_REG_COV_024_load_full_bash_dominates() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_025_load_full_known_ids() {
-    let r = CorpusRegistry::load_full();
+    let r = CorpusRegistry::shared_full();
     let ids: Vec<&str> = r.entries.iter().map(|e| e.id.as_str()).collect();
     for id in &["B-001", "B-002", "M-001", "M-002", "D-001", "D-002"] {
         assert!(ids.contains(id), "{id} missing");
@@ -365,7 +365,9 @@ fn test_REG_COV_025_load_full_known_ids() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_REG_COV_026_load_full_larger_than_adversarial() {
-    assert!(CorpusRegistry::load_full().len() > CorpusRegistry::load_all_with_adversarial().len());
+    assert!(
+        CorpusRegistry::shared_full().len() > CorpusRegistry::load_all_with_adversarial().len()
+    );
 }
 
 include!("registry_coverage_tests_tests_REG.rs");

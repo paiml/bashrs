@@ -1,4 +1,3 @@
-
 #![allow(clippy::unwrap_used)]
 
 use super::*;
@@ -24,7 +23,7 @@ fn test_CORPUS_REG_002_grade_from_score() {
 }
 
 #[test]
-    #[ignore = "requires runtime corpus data (externalized from builtin)"]
+#[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_REG_003_load_tier1_all_formats() {
     let registry = CorpusRegistry::load_tier1();
     assert_eq!(registry.count_by_format(CorpusFormat::Bash), 10);
@@ -34,7 +33,7 @@ fn test_CORPUS_REG_003_load_tier1_all_formats() {
 }
 
 #[test]
-    #[ignore = "requires runtime corpus data (externalized from builtin)"]
+#[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_REG_004_filter_by_format() {
     let registry = CorpusRegistry::load_tier1();
     let bash_entries = registry.by_format(CorpusFormat::Bash);
@@ -45,7 +44,7 @@ fn test_CORPUS_REG_004_filter_by_format() {
 }
 
 #[test]
-    #[ignore = "requires runtime corpus data (externalized from builtin)"]
+#[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_REG_005_filter_by_tier() {
     let registry = CorpusRegistry::load_tier1();
     let tier1 = registry.by_tier(CorpusTier::Trivial);
@@ -106,7 +105,7 @@ fn test_CORPUS_REG_010_tier_target_rates() {
 /// Prevents the expansion 113/114 duplicate ID class of defect (Five Whys root cause).
 #[test]
 fn test_CORPUS_REG_011_no_duplicate_ids() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     let mut seen = std::collections::HashSet::new();
     for entry in &registry.entries {
         assert!(
@@ -122,9 +121,9 @@ fn test_CORPUS_REG_011_no_duplicate_ids() {
 /// Verify total entry count is within expected bounds (regression guard).
 /// Catches accidental deletions or massive unintended additions.
 #[test]
-    #[ignore = "requires runtime corpus data (externalized from builtin)"]
+#[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_REG_012_entry_count_bounds() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     // Lower bound: we know we have at least 16,676 entries (through expansion 204)
     assert!(
         registry.len() >= 16_676,
@@ -137,9 +136,9 @@ fn test_CORPUS_REG_012_entry_count_bounds() {
 /// contain their expected output, and produce deterministic output.
 /// (Go and see, Toyota Way principle.)
 #[test]
-    #[ignore = "requires runtime corpus data (externalized from builtin)"]
+#[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_REG_013_expansion204_transpile_containment() {
-    let registry = CorpusRegistry::load_full();
+    let registry = CorpusRegistry::shared_full();
     let config = crate::models::Config::default();
 
     // Collect expansion 204 IDs: B-16617..B-16636, M-16637..M-16656, D-16657..D-16676
@@ -161,8 +160,7 @@ fn test_CORPUS_REG_013_expansion204_transpile_containment() {
 
     let mut failures = Vec::new();
 
-    let transpile_entry = |entry: &CorpusEntry, cfg: &crate::models::Config| match entry.format
-    {
+    let transpile_entry = |entry: &CorpusEntry, cfg: &crate::models::Config| match entry.format {
         CorpusFormat::Bash => crate::transpile(&entry.input, cfg),
         CorpusFormat::Makefile => crate::transpile_makefile(&entry.input, cfg),
         CorpusFormat::Dockerfile => crate::transpile_dockerfile(&entry.input, cfg),

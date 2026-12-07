@@ -11,6 +11,7 @@
 //! Reference: docs/audit/quality-report09-2026.md §2, GH-284, PR #285.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use bashrs::corpus::{CorpusEntry, CorpusFormat, CorpusRegistry, CorpusRunner, CorpusTier};
 use bashrs::Config;
@@ -26,6 +27,11 @@ const CORPUS_DATA: &str = include_str!("../src/corpus/registry/corpus_data.jsonl
 /// corpus to 18,795).
 const RELEASE_BAR: usize = 18_592;
 
+fn shared_full() -> &'static CorpusRegistry {
+    static FULL: OnceLock<CorpusRegistry> = OnceLock::new();
+    FULL.get_or_init(CorpusRegistry::load_full)
+}
+
 fn ids(registry: &CorpusRegistry) -> Vec<&str> {
     registry.entries.iter().map(|e| e.id.as_str()).collect()
 }
@@ -40,7 +46,7 @@ fn id_set(registry: &CorpusRegistry) -> HashSet<&str> {
 
 #[test]
 fn F_CORPUS_001_load_full_meets_release_bar() {
-    let n = CorpusRegistry::load_full().len();
+    let n = shared_full().len();
     assert!(
         n >= RELEASE_BAR,
         "load_full() returned {n} entries, release bar is {RELEASE_BAR} — \
@@ -54,7 +60,7 @@ fn F_CORPUS_001_load_full_meets_release_bar() {
 
 #[test]
 fn F_CORPUS_002_b001_is_pinned_and_not_filler() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     let b001 = registry
         .entries
         .iter()
@@ -78,9 +84,9 @@ fn F_CORPUS_002_b001_is_pinned_and_not_filler() {
 
 #[test]
 fn F_CORPUS_003_entry_ids_are_unique() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     let mut seen = HashSet::new();
-    let dups: Vec<&str> = ids(&registry)
+    let dups: Vec<&str> = ids(registry)
         .into_iter()
         .filter(|id| !seen.insert(*id))
         .collect();
@@ -98,7 +104,7 @@ fn F_CORPUS_003_entry_ids_are_unique() {
 
 #[test]
 fn F_CORPUS_004_no_entry_is_empty() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     let empty: Vec<String> = registry
         .entries
         .iter()
@@ -125,7 +131,7 @@ fn F_CORPUS_004_no_entry_is_empty() {
 
 #[test]
 fn F_CORPUS_005_all_three_formats_present() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     let count = |f: CorpusFormat| registry.by_format(f).len();
     let (bash, make, docker) = (
         count(CorpusFormat::Bash),
@@ -169,7 +175,7 @@ fn F_CORPUS_006_load_full_is_deterministic() {
 #[test]
 fn F_CORPUS_007_registry_agrees_with_data_file() {
     let lines = CORPUS_DATA.lines().filter(|l| !l.trim().is_empty()).count();
-    let loaded = CorpusRegistry::load_full().len();
+    let loaded = shared_full().len();
     assert_eq!(
         loaded, lines,
         "load_full() has {loaded} entries but corpus_data.jsonl has {lines} non-empty lines — \
@@ -187,8 +193,8 @@ fn F_CORPUS_007_registry_agrees_with_data_file() {
 
 #[test]
 fn F_CORPUS_008_tier_loads_are_subsets_of_full() {
-    let full = CorpusRegistry::load_full();
-    let full_ids = id_set(&full);
+    let full = shared_full();
+    let full_ids = id_set(full);
     let chain = [
         ("load_tier1", CorpusRegistry::load_tier1()),
         (
@@ -235,7 +241,7 @@ fn F_CORPUS_008_tier_loads_are_subsets_of_full() {
 
 #[test]
 fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     let runner = CorpusRunner::new(Config::default());
     let sample: Vec<&CorpusEntry> = registry.entries.iter().step_by(50).collect();
     assert!(
@@ -281,7 +287,7 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
 
 #[test]
 fn F_CORPUS_010_pinned_entries_per_format_and_corpus_mass() {
-    let registry = CorpusRegistry::load_full();
+    let registry = shared_full();
     // Written here by hand from the restored blob cf5b6e8dd8 — not read from the data file.
     let pins = [
         ("B-001", CorpusFormat::Bash, "greeting='hello'"),

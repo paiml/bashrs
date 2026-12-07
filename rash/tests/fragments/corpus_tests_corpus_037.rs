@@ -93,10 +93,10 @@ fn test_CORPUS_038_falsify_cross_shell_failures() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_CORPUS_039_b1_containment_failures() {
-    let registry = bashrs::corpus::CorpusRegistry::load_full();
+    let registry = shared_full();
     let config = bashrs::Config::default();
     let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run(&registry);
+    let score = runner.run(registry);
 
     let entry_map: std::collections::HashMap<&str, &bashrs::corpus::CorpusEntry> = registry
         .entries

@@ -255,8 +255,8 @@ mod tests {
     #[test]
     #[ignore = "requires runtime corpus data (externalized from builtin)"]
     fn test_export_produces_entries() {
-        let registry = CorpusRegistry::load_full();
-        let (entries, summary) = export_benchmark(&registry, Some(500));
+        let registry = CorpusRegistry::shared_full();
+        let (entries, summary) = export_benchmark(registry, Some(500));
 
         assert!(entries.len() > 100, "Should have >100 entries");
         assert!(summary.total > 100);
@@ -266,8 +266,8 @@ mod tests {
 
     #[test]
     fn test_entry_has_required_fields() {
-        let registry = CorpusRegistry::load_full();
-        let (entries, _) = export_benchmark(&registry, Some(200));
+        let registry = CorpusRegistry::shared_full();
+        let (entries, _) = export_benchmark(registry, Some(200));
 
         for entry in entries.iter().take(10) {
             assert!(entry.id.starts_with("SSB-"), "ID must start with SSB-");
@@ -286,8 +286,8 @@ mod tests {
 
     #[test]
     fn test_unsafe_entry_has_cwe() {
-        let registry = CorpusRegistry::load_full();
-        let (entries, _) = export_benchmark(&registry, Some(200));
+        let registry = CorpusRegistry::shared_full();
+        let (entries, _) = export_benchmark(registry, Some(200));
 
         // Find first unsafe entry
         let unsafe_entry = entries
@@ -306,8 +306,8 @@ mod tests {
 
     #[test]
     fn test_safe_entry_is_correct() {
-        let registry = CorpusRegistry::load_full();
-        let (entries, _) = export_benchmark(&registry, Some(200));
+        let registry = CorpusRegistry::shared_full();
+        let (entries, _) = export_benchmark(registry, Some(200));
 
         let safe_entry = entries
             .iter()
@@ -344,8 +344,8 @@ mod tests {
     #[test]
     #[ignore = "requires runtime corpus data (externalized from builtin)"]
     fn test_summary_by_lang() {
-        let registry = CorpusRegistry::load_full();
-        let (_, summary) = export_benchmark(&registry, Some(500));
+        let registry = CorpusRegistry::shared_full();
+        let (_, summary) = export_benchmark(registry, Some(500));
 
         assert!(
             summary.by_lang.contains_key("bash"),
@@ -358,8 +358,8 @@ mod tests {
     #[test]
     #[ignore = "requires runtime corpus data (externalized from builtin)"]
     fn test_benchmark_dpo_schema() {
-        let registry = CorpusRegistry::load_full();
-        let (entries, _) = export_benchmark(&registry, Some(200));
+        let registry = CorpusRegistry::shared_full();
+        let (entries, _) = export_benchmark(registry, Some(200));
 
         assert!(
             entries.len() >= 17000,
@@ -395,7 +395,7 @@ mod tests {
         use crate::corpus::dataset::strip_shell_preamble;
         use crate::corpus::registry::CorpusRegistry;
 
-        let registry = CorpusRegistry::load_full();
+        let registry = CorpusRegistry::shared_full();
         let config = crate::Config::default();
 
         // Transpile first 50 entries
