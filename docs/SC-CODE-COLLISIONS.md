@@ -1,6 +1,6 @@
 # The `SCxxxx` namespace belongs to ShellCheck
 
-**Status**: census complete; 36 collisions resolved, 2 deferred with reasons.
+**Status**: census complete; 37 collisions resolved, 2 deferred with reasons.
 **Measured**: 2026-08-30, bashrs 6.68.0 vs shellcheck 0.10.0-era registry read
 from shellcheck 0.8.0.
 
@@ -100,6 +100,7 @@ unchanged; only the label moves.
 | `SC2291` | Quote repeated spaces to avoid them collapsing into one. | Use [[ ! -v var ]] to check if variable is unset (cleaner syntax) | `BRS0034` |
 | `SC2292` | Prefer [[ ]] over [ ] for tests in Bash/Ksh. | Use ${var:pos:1} instead of expr substr for extracting single characters | `BRS0035` |
 | `SC2294` | eval negates the benefit of arrays. Drop eval to preserve whitespace/symbols (or eval as string). | Use ((...)) instead of let for simple arithmetic assignments | `BRS0036` |
+| `SC2156` | Injecting filenames is fragile and insecure. Use parameters. (`find -exec sh -c` with `{}`) | Injecting filenames is fragile. Use globs or arrays instead (`for x in $(..)`, `rm $(find ..)`; moved by #1013) | `BRS0037` |
 
 Ten of those — `SC2061`, `SC2235`, `SC2248`, `SC2267`, `SC2283`, `SC2287`,
 `SC2289`, `SC2291`, `SC2292`, `SC2294` — were found by the guard, not by the
@@ -172,6 +173,10 @@ ShellCheck check. Expanding aliases there would re-create the interop bug one
 level down: `# shellcheck disable=SC2081` would go on silencing a bashrs check
 that has nothing to do with ShellCheck's `SC2081`. A test asserts this stays
 broken-on-purpose.
+
+**One exception — `SC2156` (#1013).** The owner decision keeps every existing
+`SC2156` suppression working, so `# shellcheck disable=SC2156` also suppresses
+`BRS0037` as a deprecated alias (`code_namespace::SHELLCHECK_PRAGMA_ALIASES`).
 
 Both directions are covered by
 `rash/tests/code_namespace_collisions.rs`.

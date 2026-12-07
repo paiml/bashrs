@@ -326,3 +326,66 @@ fn sc2047_and_sc2183_are_not_emitted_for_non_shellcheck_meanings() {
         "SC2086 missing: {found:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1013: the filename-injection check moves from SC2156 to BRS0037
+// ---------------------------------------------------------------------------
+
+const INJECT_FOR: &str = "for f in $(ls); do echo \"$f\"; done";
+
+#[test]
+fn sc2156_check_is_reported_as_brs0037() {
+    for body in [INJECT_FOR, "rm $(find . -name '*.txt')"] {
+        let found = codes(&format!("#!/bin/bash\n{body}\n"));
+        assert!(found.iter().any(|c| c == "BRS0037"), "{body}: {found:?}");
+        assert!(!found.iter().any(|c| c == "SC2156"), "{body}: {found:?}");
+    }
+}
+
+/// Unlike the earlier migrations, `# shellcheck disable=SC2156` keeps
+/// suppressing too: the #1013 decision keeps every existing pragma working.
+#[test]
+fn every_existing_sc2156_pragma_still_suppresses_brs0037() {
+    let sources = [
+        format!("#!/bin/bash\n# bashrs disable=SC2156\n{INJECT_FOR}\n"),
+        format!("#!/bin/bash\n# bashrs disable-next-line=SC2156\n{INJECT_FOR}\n"),
+        format!("#!/bin/bash\n{INJECT_FOR}  # bashrs disable-line=SC2156\n"),
+        format!("#!/bin/bash\necho a\n# bashrs disable-file=SC2156\necho b\n{INJECT_FOR}\n"),
+        format!("#!/bin/bash\n# shellcheck disable=SC2156\n\necho a\n{INJECT_FOR}\n"),
+        format!("#!/bin/bash\necho a\n# shellcheck disable=SC2156\n{INJECT_FOR}\n"),
+        format!("#!/bin/bash\n# bashrs disable=BRS0037\n{INJECT_FOR}\n"),
+    ];
+    for src in &sources {
+        let found = codes(src);
+        assert!(!found.iter().any(|c| c == "BRS0037"), "{src}\n{found:?}");
+    }
+}
+
+#[test]
+fn sc2156_stays_an_alias_in_ignore_file_and_cli_ignores() {
+    use bashrs::linter::IgnoreFile;
+
+    let ignore = IgnoreFile::parse("SC2156\n").expect("valid ignore file");
+    assert!(ignore.should_ignore_rule("BRS0037"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("a.sh");
+    std::fs::write(&script, format!("#!/bin/bash\n{INJECT_FOR}\n")).expect("write");
+    let lint = |args: &[&str]| {
+        let out = assert_cmd::Command::cargo_bin("bashrs")
+            .expect("bashrs binary")
+            .current_dir(dir.path())
+            .arg("lint")
+            .arg(&script)
+            .args(args)
+            .output()
+            .expect("run");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(lint(&[]).contains("BRS0037"));
+    for args in [["--ignore", "SC2156"], ["-e", "SC2156"]] {
+        assert!(!lint(&args).contains("BRS0037"), "{args:?}");
+    }
+    std::fs::write(dir.path().join(".bashrsignore"), "SC2156\n").expect("write");
+    assert!(!lint(&[]).contains("BRS0037"));
+}

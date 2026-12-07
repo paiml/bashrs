@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The filename-injection check is now `BRS0037`, not `SC2156`** (Refs #1013). ShellCheck's `SC2156` is a different check (`find -exec sh -c` with `{}`). What the rule detects is unchanged. `SC2156` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0037`.
+
 ### Fixed
 
 - **The paiml.com help-line target is checked nightly.** `scripts/check-paiml-link.sh` fails unless `https://paiml.com` returns HTTP 200; the nightly workflow runs it as the `paiml-link` job. It is not a PR gate, so a third-party outage cannot block merges. Covered by `rash/tests/paiml_link_check_1022.rs` (RED then GREEN, Refs #1022, C8 of #718).

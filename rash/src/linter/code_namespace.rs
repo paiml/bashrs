@@ -107,7 +107,17 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("SC2292", "BRS0035"),
     // SC2294: "eval negates the benefit of arrays. Drop eval to preserve whitespace/symbols."
     ("SC2294", "BRS0036"),
+    // SC2156: "Injecting filenames is fragile and insecure. Use parameters."
+    // (about `find -exec sh -c`; bashrs' check is about `for x in $(..)` and
+    // `rm $(find ..)`, which ShellCheck reports as SC2045 and SC2046. #1013)
+    ("SC2156", "BRS0037"),
 ];
+
+/// Migrated codes whose old spelling also stays valid in `# shellcheck disable=`.
+///
+/// The exception, not the rule: #1013 decided that every existing SC2156 pragma
+/// keeps suppressing the renamed check, as a deprecated alias.
+pub const SHELLCHECK_PRAGMA_ALIASES: &[&str] = &["SC2156"];
 
 /// Checks withdrawn rather than renamed, with the reason.
 ///
@@ -146,9 +156,9 @@ pub const PARITY: &[&str] = &[
     "SC2053", "SC2059", "SC2060", "SC2062", "SC2063", "SC2068", "SC2076", "SC2086", "SC2088",
     "SC2089", "SC2090", "SC2091", "SC2097", "SC2098", "SC2102", "SC2105", "SC2112", "SC2113",
     "SC2115", "SC2116", "SC2122", "SC2125", "SC2126", "SC2128", "SC2129", "SC2140", "SC2143",
-    "SC2145", "SC2148", "SC2153", "SC2154", "SC2155", "SC2156", "SC2157", "SC2162", "SC2164",
-    "SC2166", "SC2168", "SC2178", "SC2181", "SC2182", "SC2188", "SC2198", "SC2204", "SC2206",
-    "SC2207", "SC2230", "SC2236", "SC2244", "SC2249", "SC2295", "SC2310",
+    "SC2145", "SC2148", "SC2153", "SC2154", "SC2155", "SC2157", "SC2162", "SC2164", "SC2166",
+    "SC2168", "SC2178", "SC2181", "SC2182", "SC2188", "SC2198", "SC2204", "SC2206", "SC2207",
+    "SC2230", "SC2236", "SC2244", "SC2249", "SC2295", "SC2310",
     // Divergent in SCOPE rather than in subject, and being reworked by the
     // false-positive lanes that own them; renaming them here would collide with
     // that work. Recorded in docs/SC-CODE-COLLISIONS.md, not resolved.
@@ -187,7 +197,7 @@ pub fn is_parity(code: &str) -> bool {
 ///
 /// Must run BEFORE suppression filtering, so a pragma naming the new code
 /// works; `SuppressionManager` expands bashrs-syntax pragmas naming the old
-/// code, so those keep working too.
+/// code, so those keep working too (see also `SHELLCHECK_PRAGMA_ALIASES`).
 pub fn apply(result: &mut LintResult) {
     for diag in &mut result.diagnostics {
         let canon = canonical(&diag.code);

@@ -1,0 +1,11 @@
+{
+  "ticket": "1013",
+  "contract": "bashrs filename-injection check leaves the ShellCheck namespace (SC2156 -> BRS0037)",
+  "claim": "The check in linter/rules/sc2156.rs is reported as BRS0037 and never as SC2156; what it detects and where is unchanged.",
+  "deprecated_alias": {
+    "code": "SC2156",
+    "surfaces": ["# bashrs disable pragmas", "# shellcheck disable pragmas", "--ignore", "-e", ".bashrsignore"]
+  },
+  "out_of_scope": "SC1117; implementing ShellCheck's own SC2156",
+  "done_test": "cargo test -p bashrs --test code_namespace_collisions"
+}
