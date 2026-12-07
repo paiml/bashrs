@@ -83,7 +83,7 @@ jobs:
         # cargo-deny it reports itself absent and skips, which is honest but
         # measures nothing — and the sovereign CI container has it, so a
         # nightly without it would not be running the same gate.
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-deny
 
