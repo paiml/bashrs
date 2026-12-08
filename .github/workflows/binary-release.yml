@@ -123,8 +123,64 @@ jobs:
           shared-key: binary-${{ matrix.target }}${{ endsWith(matrix.target, '-gnu') && '-zig' || '' }}
 
       # gnu legs link against a glibc 2.31 symbol set via zig (#527), so the
-      # asset runs on older distros. The runner must already have these tools;
-      # a missing one fails the leg by name. No install fallback.
+      # asset runs on older distros. v7.6.0 run 47851410339 failed on X64
+      # (cargo-zigbuild missing on intel-clean-room-11) and ARM64 (zig missing),
+      # shipping musl-only releases and breaking fleet-bins (#1054). Always
+      # stage sha256-pinned zig 0.15.2 + cargo-zigbuild v0.24.1 into
+      # RUNNER_TEMP/zigbuild-tools/bin (no host mutation, uniform toolchain
+      # across runners), verify their versions, then fail closed in Require
+      # build tools.
+      - name: Install gnu build tools (pinned sha256)
+        if: endsWith(matrix.target, '-gnu')
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="${RUNNER_TEMP}/zigbuild-tools"
+          BIN_DIR="${TOOLS_DIR}/bin"
+          mkdir -p "$BIN_DIR"
+          case "$ARCH" in
+            X64)
+              ZIG_NAME='zig-x86_64-linux-0.15.2'
+              ZIG_SHA='02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239'
+              ;;
+            ARM64)
+              ZIG_NAME='zig-aarch64-linux-0.15.2'
+              ZIG_SHA='958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f'
+              ;;
+            *)
+              echo "::error::unsupported arch for zig: $ARCH"
+              exit 1
+              ;;
+          esac
+          curl -fsSL --retry 3 -o "${TOOLS_DIR}/${ZIG_NAME}.tar.xz" "https://ziglang.org/download/0.15.2/${ZIG_NAME}.tar.xz"
+          printf '%s  %s\n' "$ZIG_SHA" "${TOOLS_DIR}/${ZIG_NAME}.tar.xz" | sha256sum -c -
+          tar -xJf "${TOOLS_DIR}/${ZIG_NAME}.tar.xz" -C "$TOOLS_DIR"
+          rm -f "${TOOLS_DIR}/${ZIG_NAME}.tar.xz"
+          ln -sfn "${TOOLS_DIR}/${ZIG_NAME}/zig" "${BIN_DIR}/zig"
+          case "$ARCH" in
+            X64)
+              ZB_NAME='cargo-zigbuild-x86_64-unknown-linux-musl'
+              ZB_SHA='f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2'
+              ;;
+            ARM64)
+              ZB_NAME='cargo-zigbuild-aarch64-unknown-linux-gnu'
+              ZB_SHA='70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601'
+              ;;
+            *)
+              echo "::error::unsupported arch for cargo-zigbuild: $ARCH"
+              exit 1
+              ;;
+          esac
+          curl -fsSL --retry 3 -o "${TOOLS_DIR}/${ZB_NAME}.tar.xz" "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/${ZB_NAME}.tar.xz"
+          printf '%s  %s\n' "$ZB_SHA" "${TOOLS_DIR}/${ZB_NAME}.tar.xz" | sha256sum -c -
+          tar -xJf "${TOOLS_DIR}/${ZB_NAME}.tar.xz" -C "$TOOLS_DIR"
+          rm -f "${TOOLS_DIR}/${ZB_NAME}.tar.xz"
+          install -m 0755 "${TOOLS_DIR}/${ZB_NAME}/cargo-zigbuild" "${BIN_DIR}/cargo-zigbuild"
+          test "$("${BIN_DIR}/zig" version)" = '0.15.2'
+          test "$("${BIN_DIR}/cargo-zigbuild" --version)" = 'cargo-zigbuild 0.24.1'
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
       - name: Require build tools (gnu)
         if: endsWith(matrix.target, '-gnu')
         run: |
