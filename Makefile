@@ -453,9 +453,16 @@ test-contracts: ## Run all provable contract falsification tests
 		--test corpus_registry_contract_tests
 	@echo "✅ All provable contracts passed falsification!"
 
-validate-contracts: test-contracts ## Validate contracts: run tests + count coverage
+.PHONY: contracts
+contracts: ## Validate provable contracts via pv lint and pv obligations
+	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli)" >&2; exit 1; }
+	@pv --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: pv must be provable-contracts-cli (not pipe viewer)" >&2; exit 1; }
+	pv lint contracts
+	pv obligations --gate .
+
+validate-contracts: test-contracts contracts ## Validate contracts: run tests + pv gates + count coverage
 	@echo "📋 Contract inventory:"
-	@echo "  YAMLs: $$(ls provable-contracts/contracts/*.yaml 2>/dev/null | wc -l) contract files"
+	@echo "  YAMLs: $$(ls contracts/*.yaml 2>/dev/null | wc -l) contract files"
 	@echo "  Tests: $$(grep -r '^fn falsify_\|^    fn prop_' rash/tests/*contract* rash/tests/property_falsification_tests.rs 2>/dev/null | wc -l) falsification tests"
 	@echo "  Score: $$(pmat work codebase-score 2>/dev/null | grep COMPOSITE | awk '{print $$2, $$4}')"
 	@echo "✅ Contract validation complete!"
