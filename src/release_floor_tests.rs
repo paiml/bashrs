@@ -97,3 +97,52 @@ fn tool_step_names_each_required_tool_and_is_gnu_gated() {
     }
     assert!(s.contains("exit 1"), "tool step has no `exit 1`");
 }
+
+#[test]
+fn gnu_install_step_is_pinned_verified_and_precedes_require_step() {
+    let install_pos = WF
+        .find("      - name: Install gnu build tools")
+        .expect("missing Install gnu build tools step");
+    let require_pos = WF
+        .find("      - name: Require build tools")
+        .expect("missing Require build tools step");
+    assert!(
+        install_pos < require_pos,
+        "Install gnu build tools must run before Require build tools"
+    );
+
+    let s = step("Install gnu build tools");
+    assert!(
+        line_with(s, "if:").contains("-gnu"),
+        "install step not gnu-gated"
+    );
+    assert!(
+        s.contains("sha256sum -c -"),
+        "install step must verify sha256 before extracting"
+    );
+    assert!(
+        s.contains("RUNNER_TEMP"),
+        "install step must stage tools in RUNNER_TEMP, not mutate host paths"
+    );
+    assert!(
+        s.contains("GITHUB_PATH"),
+        "install step must export staged bin dir via GITHUB_PATH"
+    );
+    for pinned in [
+        "0.15.2",
+        "v0.24.1",
+        "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
+        "958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f",
+        "f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2",
+        "70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601",
+    ] {
+        assert!(
+            s.contains(pinned),
+            "install step missing pinned version/digest: {pinned}"
+        );
+    }
+    assert!(
+        s.contains("exit 1"),
+        "install step must fail closed on unknown arch"
+    );
+}
