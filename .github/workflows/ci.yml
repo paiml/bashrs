@@ -25,7 +25,7 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
     with:
-      # FS-2136 Option B: sovereign-ci hardcodes `container: localhost:5000/sovereign-ci:stable`;
+      # FS-2136 Option B (run 47966704427): sovereign-ci hardcodes `container:`;
       # use `clean-room` (matching depyler/ruchy/copia/decy) so jobs run on docker-capable
       # intel/framework16/yoga/burst seats and never land on dockerless kfocus (`nodocker`).
       runs_on: '["self-hosted","clean-room"]'
