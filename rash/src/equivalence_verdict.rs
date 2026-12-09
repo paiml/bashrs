@@ -101,35 +101,20 @@ fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
 
 impl ScratchGuard {
     fn new() -> std::io::Result<Self> {
-        Self::new_with_subdirs("home", "tmp")
-    }
-
-    fn new_with_subdirs(first: &str, second: &str) -> std::io::Result<Self> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let start = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self::new_in_with_subdirs(&std::env::temp_dir(), start, 64, first, second)
+        Self::new_in(&std::env::temp_dir(), start, 64)
     }
 
-    #[cfg(test)]
     fn new_in(base: &std::path::Path, start_seq: u64, max_attempts: u64) -> std::io::Result<Self> {
-        Self::new_in_with_subdirs(base, start_seq, max_attempts, "home", "tmp")
-    }
-
-    fn new_in_with_subdirs(
-        base: &std::path::Path,
-        start_seq: u64,
-        max_attempts: u64,
-        first: &str,
-        second: &str,
-    ) -> std::io::Result<Self> {
         let pid = std::process::id();
         for offset in 0..max_attempts {
             let seq = start_seq.wrapping_add(offset);
             let root = base.join(format!("bashrs-ra2-{pid}-{seq}"));
             match create_private_dir(&root) {
                 Ok(()) => {
-                    let home = root.join(first);
-                    let tmp = root.join(second);
+                    let home = root.join("home");
+                    let tmp = root.join("tmp");
                     let guard = Self { root, home, tmp };
                     create_private_dir(&guard.home)?;
                     create_private_dir(&guard.tmp)?;
@@ -385,13 +370,12 @@ pub enum SandboxIsolation {
     /// `HOME`/`TMPDIR` with disjoint workdirs. No OS/container namespace containment.
     EnvAndDirOnly,
     /// Linux user + network namespace isolation via `unshare -r -n`, layered on top of
-    /// `EnvAndDirOnly`. Isolates TCP/UDP and abstract Unix sockets (only an unconfigured `lo`
-    /// interface; no host TCP/UDP interfaces or host loopback services) and fails closed (`Err`)
-    /// if `unshare -r -n` is unavailable or denied (e.g. unprivileged container seccomp or
-    /// non-Linux OS) — never silently falls back to `EnvAndDirOnly`. Does **not** provide
-    /// mount/chroot filesystem containment, so host filesystem paths and filesystem-path Unix
-    /// domain sockets (such as `/var/run/docker.sock`) remain reachable; do not pass untrusted
-    /// scripts.
+    /// `EnvAndDirOnly`. Enters a fresh network namespace (exposing only an unconfigured `lo`
+    /// interface and isolating host TCP/UDP interfaces and host loopback listeners) and fails
+    /// closed (`Err`) if `unshare -r -n` is unavailable or denied (e.g. unprivileged container
+    /// seccomp or non-Linux OS) — never silently falls back to `EnvAndDirOnly`. Does **not**
+    /// provide mount/chroot filesystem containment, so host filesystem paths and
+    /// filesystem-path sockets remain reachable; do not pass untrusted scripts.
     NetworkNamespace,
 }
 
@@ -464,11 +448,13 @@ fn spawn_in_network_namespace(
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         let msg = if detail.is_empty() {
             format!(
-                "network namespace sandbox failed to enter (status {:?})",
+                "network namespace sandbox marker missing (failed to enter or removed during run; status {:?})",
                 out.status.code()
             )
         } else {
-            format!("network namespace sandbox failed to enter: {detail}")
+            format!(
+                "network namespace sandbox marker missing (failed to enter or removed during run): {detail}"
+            )
         };
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -587,12 +573,13 @@ pub fn purify_and_check_equivalence(
     let mut purifier = crate::bash_transpiler::Purifier::new(options);
     let purified_ast = purifier.purify(&ast).map_err(invalid_data)?;
     let purified = crate::bash_parser::codegen::generate_purified_bash(&purified_ast);
-    let pair_guard = ScratchGuard::new_with_subdirs("orig", "purified")?;
+    let orig_guard = ScratchGuard::new()?;
+    let purified_guard = ScratchGuard::new()?;
     equivalence_run_with_isolation(
         original,
         &purified,
-        &pair_guard.home,
-        &pair_guard.tmp,
+        &orig_guard.home,
+        &purified_guard.home,
         isolation,
     )
 }
@@ -1603,11 +1590,48 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn verify_network_namespace_mode(available: bool, launcher: (&str, &[&str])) {
+    fn expected_unshare_denial_kind(has_binary: bool) -> std::io::ErrorKind {
+        if has_binary {
+            std::io::ErrorKind::PermissionDenied
+        } else {
+            std::io::ErrorKind::NotFound
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_ra2_unshare_launcher_pins_user_and_network_flags() {
+        assert_eq!(UNSHARE_LAUNCHER, ("unshare", &["-r", "-n", "--"][..]));
+        assert_eq!(
+            expected_unshare_denial_kind(true),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            expected_unshare_denial_kind(false),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_network_namespace_mode(
+        available: bool,
+        launcher: (&str, &[&str]),
+        expected_err: std::io::ErrorKind,
+    ) {
         let dir = tempfile::tempdir().expect("tempdir");
         if available {
+            let host_listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("bind host loopback listener");
+            let port = host_listener.local_addr().expect("local_addr").port();
+            let host_tcp_entry = format!("{:08X}:{port:04X}", u32::from_ne_bytes([127, 0, 0, 1]));
+            let host_proc_tcp = std::fs::read_to_string("/proc/net/tcp").expect("read host tcp");
+            assert!(
+                host_proc_tcp.contains(&host_tcp_entry),
+                "host /proc/net/tcp must show bound loopback listener {host_tcp_entry}"
+            );
+
             let obs = observe_script_with_launcher(
-                "cat /proc/net/dev",
+                "cat /proc/net/dev; echo ---TCP---; cat /proc/net/tcp",
                 dir.path(),
                 SandboxIsolation::NetworkNamespace,
                 launcher,
@@ -1620,8 +1644,11 @@ mod tests {
                 obs.files
             );
             if launcher == UNSHARE_LAUNCHER {
-                let ifaces: Vec<&str> = obs
+                let (dev_part, tcp_part) = obs
                     .stdout
+                    .split_once("---TCP---\n")
+                    .expect("expected ---TCP--- separator");
+                let ifaces: Vec<&str> = dev_part
                     .lines()
                     .skip(2)
                     .filter_map(|line| line.split(':').next())
@@ -1632,6 +1659,10 @@ mod tests {
                     ifaces,
                     vec!["lo"],
                     "isolated network namespace must expose only lo, got: {ifaces:?}"
+                );
+                assert!(
+                    !tcp_part.contains(&host_tcp_entry),
+                    "host loopback TCP listener {host_tcp_entry} must not be visible inside NetworkNamespace"
                 );
                 let findings = purify_and_check_equivalence(
                     "mkdir d\necho ok > d/f.txt\necho hi\n",
@@ -1660,6 +1691,7 @@ mod tests {
                     ]
                 );
             }
+            drop(host_listener);
         } else {
             let err = observe_script_with_launcher(
                 "echo leaked > leaked.txt",
@@ -1670,8 +1702,8 @@ mod tests {
             .expect_err("unavailable NetworkNamespace must fail closed");
             assert_eq!(
                 err.kind(),
-                std::io::ErrorKind::PermissionDenied,
-                "expected PermissionDenied on unshare denial, got: {err:?}"
+                expected_err,
+                "expected {expected_err:?} on unshare denial, got: {err:?}"
             );
             assert!(
                 !dir.path().join("leaked.txt").exists(),
@@ -1737,8 +1769,8 @@ mod tests {
         // Deterministic pass-through launcher (`env`) exercises marker creation, inner
         // `exec sh -c "$1"`, non-leakage of `.ra2-ns-entered`, and non-zero script exit
         // preservation even inside unprivileged Docker CI where `unshare(2)` returns EPERM.
-        verify_network_namespace_mode(true, ("env", &[]));
-        verify_network_namespace_mode(false, ("false", &[]));
+        verify_network_namespace_mode(true, ("env", &[]), std::io::ErrorKind::PermissionDenied);
+        verify_network_namespace_mode(false, ("false", &[]), std::io::ErrorKind::PermissionDenied);
 
         let nonzero = observe_script_with_launcher(
             "echo out > f.txt; echo hi; exit 9",
@@ -1766,6 +1798,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn test_ra2_network_namespace_live_isolation_or_fail_closed() {
-        verify_network_namespace_mode(network_namespace_available(), UNSHARE_LAUNCHER);
+        let has_unshare = ["/usr/bin/unshare", "/bin/unshare"]
+            .into_iter()
+            .any(|p| std::path::Path::new(p).exists());
+        verify_network_namespace_mode(
+            network_namespace_available(),
+            UNSHARE_LAUNCHER,
+            expected_unshare_denial_kind(has_unshare),
+        );
     }
 }
