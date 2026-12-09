@@ -142,10 +142,8 @@ fn make_removable(path: &std::path::Path) {
     }
     if meta.is_dir() {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                make_removable(&entry.path());
-            }
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            make_removable(&entry.path());
         }
     } else {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
@@ -166,10 +164,8 @@ fn make_removable(path: &std::path::Path) {
         let _ = std::fs::set_permissions(path, perms);
     }
     if meta.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.flatten() {
-                make_removable(&entry.path());
-            }
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            make_removable(&entry.path());
         }
     }
 }
@@ -270,7 +266,9 @@ fn push_root_pair(
 ///   `workdir` or `$HOME` is observable and never collapses onto an empty directory.
 /// - Symlink root: records `//SYMLINK/<label>` with the normalized link target and never
 ///   follows the symlink into outside directories.
-/// - Non-directory root: records `//NONDIR/<label>` with the normalized file bytes.
+/// - Regular-file root: records `//FILE/<label>` with normalized file bytes.
+/// - Other non-directory root (e.g. FIFO, socket, device): records `//SPECIAL/<label>` without
+///   opening or reading it (preventing hangs on writerless FIFOs).
 /// - Directory root: walks `collect_files(root)` and propagates any traversal error
 ///   (including `PermissionDenied` or a mid-walk vanishing entry).
 fn collect_root_entries(
@@ -294,8 +292,12 @@ fn collect_root_entries(
             out.push((format!("//SYMLINK/{label}"), norm(target)));
             Ok(())
         }
+        Ok(meta) if meta.is_file() => {
+            out.push((format!("//FILE/{label}"), norm(std::fs::read(root)?)));
+            Ok(())
+        }
         Ok(meta) if !meta.is_dir() => {
-            out.push((format!("//NONDIR/{label}"), norm(std::fs::read(root)?)));
+            out.push((format!("//SPECIAL/{label}"), Vec::new()));
             Ok(())
         }
         Ok(_) => {
@@ -314,6 +316,11 @@ fn collect_root_entries(
 /// collected into `Observed::files` and therefore do not produce a file finding (while random
 /// `mktemp` paths printed to stdout or written into collected files are not rewritten and will
 /// still report a finding).
+///
+/// # Trust Boundary
+/// Do NOT pass untrusted scripts to `equivalence_run`: it executes `sh -c` with environment
+/// and directory redirection only (no OS/container filesystem containment), so scripts still
+/// have host filesystem access outside `workdir`, `HOME`, and `TMPDIR`.
 pub fn equivalence_run(
     original: &str,
     purified: &str,
@@ -335,14 +342,16 @@ pub fn equivalence_run(
 
 /// Run `script` with `sh -c` in `workdir` using environment and directory redirection (NOT
 /// OS/container filesystem containment: the child process still has host filesystem access if
-/// it references absolute paths outside `workdir`, `HOME`, and `TMPDIR`). Clears inherited
-/// environment variables apart from fixed `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and
-/// canonical per-run private (`0o700` on Unix) `HOME`/`TMPDIR` directories cleaned up best-effort
-/// on return.
+/// it references absolute paths outside `workdir`, `HOME`, and `TMPDIR` — do NOT pass
+/// untrusted scripts until real containment exists). Clears inherited environment variables
+/// apart from fixed `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and canonical per-run private
+/// (`0o700` on Unix) `HOME`/`TMPDIR` directories cleaned up best-effort on return.
 ///
 /// Observes stdout, exit code, and regular files written under `workdir` (relative paths) and
 /// `HOME` (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
-/// directories inside `workdir` never collide with env-redirected writes). `TMPDIR` is treated
+/// directories inside `workdir` never collide with env-redirected writes). Nested symlinks and
+/// special files (e.g. FIFOs) inside `workdir`/`HOME` are skipped by `collect_files` (so
+/// creating or retargeting a nested symlink does not produce a finding). `TMPDIR` is treated
 /// as disposable per-run scratch whose files are not collected into `Observed::files`, so
 /// `mktemp` / `mktemp -d` temporaries left in `$TMPDIR` do not produce file findings (random
 /// `mktemp` names printed to stdout or written into collected files are intentionally not
@@ -360,11 +369,13 @@ pub fn equivalence_run(
 /// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path.
 ///
 /// Both `workdir` and `$HOME` roots are inspected via `symlink_metadata` before walking: if a
-/// script removes or replaces a root with a symlink or regular file, a synthetic sentinel
-/// (`//MISSING/<ROOT>`, `//SYMLINK/<ROOT>`, or `//NONDIR/<ROOT>`) is recorded so the change is
-/// observable without following symlinks or collapsing onto an empty directory. Other I/O errors
-/// during root inspection or traversal (such as `PermissionDenied` or a mid-walk vanishing
-/// entry) propagate as `Err`. A signal death reports exit code -1.
+/// script removes or replaces a root with a symlink, regular file, or special file (e.g. FIFO),
+/// a synthetic sentinel (`//MISSING/<ROOT>`, `//SYMLINK/<ROOT>`, `//FILE/<ROOT>`, or
+/// `//SPECIAL/<ROOT>`) is recorded so the change is observable without following symlinks,
+/// hanging on FIFOs, or collapsing onto an empty directory. Other I/O errors during root
+/// inspection or traversal (such as `ENOTDIR` if `$HOME/..` is replaced with a file,
+/// `PermissionDenied` on an unreadable subdirectory, or a mid-walk vanishing entry) propagate
+/// as `Err`. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -756,6 +767,57 @@ mod tests {
         let err = collect_root_entries(&reg.join("child"), "TEST", "", &|b| b, &mut out)
             .expect_err("non-NotFound metadata error must propagate");
         assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+
+        // Traversal error inside a directory root propagates as Err (not collapsed to empty).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perm_root = tempfile::tempdir().expect("perm tempdir");
+            let unreadable = perm_root.path().join("unreadable");
+            std::fs::create_dir(&unreadable).expect("mkdir unreadable");
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+            let can_read = std::fs::read_dir(&unreadable).is_ok();
+            let walk_res = collect_root_entries(perm_root.path(), "WORKDIR", "", &|b| b, &mut out);
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700))
+                .expect("restore 700");
+            if !can_read {
+                assert_eq!(
+                    walk_res
+                        .expect_err("unreadable subdir must propagate")
+                        .kind(),
+                    std::io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ra2_run_fifo_root_and_nested_fifo_do_not_hang() {
+        // Replacing $HOME with a FIFO records //SPECIAL/HOME without opening/blocking on it,
+        // and a nested FIFO inside workdir is skipped by collect_files without hanging.
+        let work = tempfile::tempdir().expect("work tempdir");
+        let obs = observe_script(
+            r#"mkfifo nested.fifo && rmdir "$HOME" && mkfifo "$HOME""#,
+            work.path(),
+        )
+        .expect("FIFO root and nested FIFO must not hang or error");
+        assert_eq!(obs.files, vec![("//SPECIAL/HOME".to_string(), Vec::new())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ra2_run_nested_symlink_is_skipped_by_collect_files() {
+        // Pins documented scope: nested symlinks inside workdir are skipped by collect_files.
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run("ln -s target link", "true", a.path(), b.path())
+            .expect("nested symlink must not error");
+        assert!(
+            findings.is_empty(),
+            "nested symlinks are skipped: {findings:?}"
+        );
     }
 
     #[cfg(unix)]
@@ -905,9 +967,14 @@ mod tests {
 
     #[test]
     fn test_ra2_observe_isolates_home_tmpdir_and_pins_locale_tz() {
+        // Verify parent has CARGO_MANIFEST_DIR so the empty check below proves env_clear() ran.
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "cargo test sets CARGO_MANIFEST_DIR in parent"
+        );
         let dir = tempfile::tempdir().expect("tempdir");
         let obs = observe_script(
-            r#"echo h > "$HOME/h.txt" && echo t > "$TMPDIR/t.txt" && test -f "$HOME/h.txt" && test -f "$TMPDIR/t.txt" && printf '%s|%s|%s|%s' "$LC_ALL" "$TZ" "$HOME" "$TMPDIR""#,
+            r#"test -z "${CARGO_MANIFEST_DIR:-}" && echo h > "$HOME/h.txt" && echo t > "$TMPDIR/t.txt" && test -f "$HOME/h.txt" && test -f "$TMPDIR/t.txt" && printf '%s|%s|%s|%s' "$LC_ALL" "$TZ" "$HOME" "$TMPDIR""#,
             dir.path(),
         )
         .expect("observe");
