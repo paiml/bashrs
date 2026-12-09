@@ -276,7 +276,15 @@ fn precheck(root: &Value) -> Result<(), E> {
 
 /// Parse YAML text into a contract. Shape only; call [`GateContract::validate`] next.
 pub fn parse(text: &str) -> Result<GateContract, ContractError> {
-    let tree: Value = serde_saphyr::from_str(text).map_err(|e| E::Syntax(e.to_string()))?;
+    // Duplicate keys, merge keys and aliases are refused; one document only.
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::options::DuplicateKeyPolicy::Error,
+        merge_keys: serde_saphyr::options::MergeKeyPolicy::Error,
+        alias_limits: serde_saphyr::alias_limits! { max_total_replayed_events: 0 },
+        budget: serde_saphyr::budget! { max_documents: 1 },
+    };
+    let tree: Value =
+        serde_saphyr::from_str_with_options(text, options).map_err(|e| E::Syntax(e.to_string()))?;
     precheck(&tree)?;
     serde_json::from_value(tree).map_err(|e| E::Shape(e.to_string()))
 }
@@ -308,6 +316,11 @@ impl GateContract {
         if bad || t.contains('\0') {
             return Err(E::TargetPath {
                 path: "falsifier.target".into(),
+            });
+        }
+        if self.falsifier.patch.contains('\0') {
+            return Err(E::NulByte {
+                path: "falsifier.patch".into(),
             });
         }
         for (i, c) in self.composes.iter().enumerate() {
@@ -965,6 +978,169 @@ composes: []
         assert!(
             matches!(err_for(&y, "file-length"), ContractError::NulByte { path } if path == "predicate.right")
         );
+    }
+
+    /// One row per string field of the contract: it is refused with NUL, or a
+    /// format rule (id format, equality, resolution, enum) already covers it.
+    #[test]
+    fn every_string_field_is_nul_checked_or_format_covered() {
+        let nul = "\"a\\0b\"";
+        let y = with("params: []", "params: [{name: p, type: string}]");
+        let rows: Vec<(&str, String)> = vec![
+            ("schema", with("gate-contract/v1", nul)),
+            ("id", with("id: file-length", &format!("id: {nul}"))),
+            (
+                "asks",
+                with(
+                    "asks: Is NOTES.md at most 8000 bytes?",
+                    &format!("asks: {nul}"),
+                ),
+            ),
+            (
+                "params.name",
+                with(
+                    "params: []",
+                    &format!("params: [{{name: {nul}, type: string}}]"),
+                ),
+            ),
+            ("measure.id", with("id: size", &format!("id: {nul}"))),
+            ("measure.bin", with("bin: jq", &format!("bin: {nul}"))),
+            ("measure.args", with("\"-R\"", nul)),
+            ("extract.id", with("id: bytes", &format!("id: {nul}"))),
+            ("extract.from", with("from: size", &format!("from: {nul}"))),
+            (
+                "predicate.id",
+                with("id: within-limit", &format!("id: {nul}")),
+            ),
+            (
+                "predicate.left",
+                with("left: bytes\n  op: le", &format!("left: {nul}\n  op: le")),
+            ),
+            (
+                "predicate.right.extract",
+                with("right: 8000", &format!("right: {{extract: {nul}}}")),
+            ),
+            (
+                "predicate.right.param",
+                with("right: 8000", &format!("right: {{param: {nul}}}")),
+            ),
+            (
+                "predicate.right.str",
+                with("predicate", NAME_X).replace(
+                    "left: bytes\n  op: le\n  right: 8000",
+                    &format!("left: name\n  op: eq\n  right: {nul}"),
+                ),
+            ),
+            (
+                "unmeasured.id",
+                with("id: empty-file", &format!("id: {nul}")),
+            ),
+            (
+                "unmeasured.left",
+                with("left: bytes, op: eq", &format!("left: {nul}, op: eq")),
+            ),
+            (
+                "unmeasured.right",
+                with("predicate", NAME_X).replace(
+                    "{id: empty-file, left: bytes, op: eq, right: 0}",
+                    &format!("{{id: empty-file, left: name, op: eq, right: {nul}}}"),
+                ),
+            ),
+            (
+                "falsifier.target",
+                with("target: NOTES.md", &format!("target: {nul}")),
+            ),
+            (
+                "falsifier.patch",
+                format!(
+                    "{}  patch: {nul}\ncomposes: []\n",
+                    BASE.split("  patch: |").next().unwrap()
+                ),
+            ),
+            (
+                "composes",
+                with("composes: []", &format!("composes: [{nul}]")),
+            ),
+            (
+                "args.param",
+                y.replace("\"NOTES.md\"]", &format!("\"NOTES.md\", {{param: {nul}}}]")),
+            ),
+        ];
+        for (name, yaml) in rows {
+            assert!(
+                parse(&yaml).is_err() || parse(&yaml).unwrap().validate("file-length").is_err(),
+                "accepted: {name}"
+            );
+        }
+        let head = BASE.split("  patch: |").next().unwrap();
+        let e = err_for(
+            &format!("{head}  patch: \"a\\0b\"\ncomposes: []\n"),
+            "file-length",
+        );
+        assert!(matches!(e, ContractError::NulByte { path } if path == "falsifier.patch"));
+    }
+
+    #[test]
+    fn duplicate_keys_refused() {
+        let dup_op = with("  op: le\n", "  op: le\n  op: ge\n");
+        let dup_top = format!("{BASE}unmeasured:\n  - when: step-timeout\n");
+        let dup_param = with(
+            "params: []",
+            "params: [{name: p, type: string}, {name: p, type: string}]",
+        );
+        let dup_nested = with("timeout_s: 10", "timeout_s: 10\n    timeout_s: 11");
+        let dup_flow = with("{id: empty-file,", "{id: empty-file, id: other,");
+        for (n, y) in [
+            ("op", dup_op),
+            ("top", dup_top),
+            ("nested", dup_nested),
+            ("flow", dup_flow),
+        ] {
+            assert!(parse(&y).is_err(), "accepted duplicate key: {n}");
+        }
+        assert!(matches!(
+            err_for(&dup_param, "file-length"),
+            ContractError::DuplicateId { .. }
+        ));
+    }
+
+    #[test]
+    fn yaml_envelope_refused() {
+        let rows = [
+            ("two documents", format!("{BASE}---\n{BASE}")),
+            ("trailing document", format!("{BASE}---\nfoo: bar\n")),
+            ("trailing content", format!("{BASE}...\nfoo")),
+            ("empty", String::new()),
+            ("null", "~".to_string()),
+            (
+                "anchor and alias",
+                with("params: []", "params: &a []").replace("composes: []", "composes: *a"),
+            ),
+            (
+                "merge key",
+                with(
+                    "predicate:\n  id: within-limit",
+                    "x-base: &b {id: within-limit}\npredicate:\n  <<: *b",
+                ),
+            ),
+            (
+                "merge key in step",
+                with("    bin: jq", "    <<: {bin: jq}"),
+            ),
+            ("unknown top key", format!("{BASE}extra: 1\n")),
+            ("non-string key", format!("{BASE}1: x\n")),
+            ("null key", format!("{BASE}~: x\n")),
+            ("seq key", format!("{BASE}? [a]\n: x\n")),
+            ("float timeout", with("timeout_s: 10", "timeout_s: 10.5")),
+            ("string timeout", with("timeout_s: 10", "timeout_s: \"10\"")),
+            ("bool id", with("id: file-length", "id: true")),
+            ("null params", with("params: []", "params: ~")),
+            ("null composes", with("composes: []", "composes:")),
+        ];
+        for (n, y) in rows {
+            let r = parse(&y).map(|c| c.validate("file-length"));
+            assert!(!matches!(r, Ok(Ok(()))), "accepted: {n}");
+        }
     }
 
     #[test]
