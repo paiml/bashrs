@@ -15,8 +15,9 @@ pub struct Observed {
 /// Labels for every way the purified run differs from the original, in the order
 /// stdout, exit code, files written. An empty result means the runs are equivalent
 /// with respect to stdout, exit code, and collected files (under `workdir` and `HOME`
-/// when produced by `observe_script`; files written solely to disposable `$TMPDIR`
-/// scratch are not collected into `Observed::files`).
+/// when produced by `observe_script`; files left in disposable `$TMPDIR` scratch are
+/// not collected into `Observed::files`, while random `mktemp` names printed to stdout
+/// or written into collected files are not rewritten and still produce findings).
 pub fn equivalence_findings(original: &Observed, purified: &Observed) -> Vec<&'static str> {
     let mut findings = Vec::new();
     if original.stdout != purified.stdout {
@@ -264,19 +265,55 @@ fn push_root_pair(
     }
 }
 
-fn collect_files_if_present(root: &std::path::Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    match collect_files(root) {
-        Ok(v) => Ok(v),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+/// Inspect `root` without following symlinks (`symlink_metadata`) before walking:
+/// - Missing root (`NotFound`): records a synthetic `//MISSING/<label>` entry so deleting
+///   `workdir` or `$HOME` is observable and never collapses onto an empty directory.
+/// - Symlink root: records `//SYMLINK/<label>` with the normalized link target and never
+///   follows the symlink into outside directories.
+/// - Non-directory root: records `//NONDIR/<label>` with the normalized file bytes.
+/// - Directory root: walks `collect_files(root)` and propagates any traversal error
+///   (including `PermissionDenied` or a mid-walk vanishing entry).
+fn collect_root_entries(
+    root: &std::path::Path,
+    label: &str,
+    prefix: &str,
+    norm: &dyn Fn(Vec<u8>) -> Vec<u8>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            out.push((format!("//MISSING/{label}"), Vec::new()));
+            Ok(())
+        }
         Err(e) => Err(e),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = std::fs::read_link(root)?
+                .to_string_lossy()
+                .into_owned()
+                .into_bytes();
+            out.push((format!("//SYMLINK/{label}"), norm(target)));
+            Ok(())
+        }
+        Ok(meta) if !meta.is_dir() => {
+            out.push((format!("//NONDIR/{label}"), norm(std::fs::read(root)?)));
+            Ok(())
+        }
+        Ok(_) => {
+            for (p, b) in collect_files(root)? {
+                out.push((format!("{prefix}{p}"), norm(b)));
+            }
+            Ok(())
+        }
     }
 }
 
 /// Run the original and the purified script, each in its own disjoint directory with redirected
 /// per-run `HOME`/`TMPDIR` and cleared environment, and return the equivalence findings for the
 /// pair. Refuses equal or nested canonical directories so run A cannot leak files into run B's
-/// recursive collection. Files written solely to disposable `$TMPDIR` scratch are not collected
-/// into `Observed::files` and therefore do not produce a finding.
+/// recursive collection. Files written solely inside disposable `$TMPDIR` scratch are not
+/// collected into `Observed::files` and therefore do not produce a file finding (while random
+/// `mktemp` paths printed to stdout or written into collected files are not rewritten and will
+/// still report a finding).
 pub fn equivalence_run(
     original: &str,
     purified: &str,
@@ -306,10 +343,13 @@ pub fn equivalence_run(
 /// Observes stdout, exit code, and regular files written under `workdir` (relative paths) and
 /// `HOME` (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
 /// directories inside `workdir` never collide with env-redirected writes). `TMPDIR` is treated
-/// as disposable per-run scratch (not collected into `Observed::files`), so `mktemp` /
-/// `mktemp -d` temporaries and `$TMPDIR`-only writes are intentionally excluded from findings.
-/// Refuses a `workdir` that contains or overlaps the per-run scratch root (for example passing
-/// the host temp dir as `workdir`) so scratch files can never leak into `collect_files(workdir)`.
+/// as disposable per-run scratch whose files are not collected into `Observed::files`, so
+/// `mktemp` / `mktemp -d` temporaries left in `$TMPDIR` do not produce file findings (random
+/// `mktemp` names printed to stdout or written into collected files are intentionally not
+/// rewritten and will still report a difference). Refuses a `workdir` that contains or overlaps
+/// the per-run scratch root (for example passing the host temp dir as `workdir`) so scratch
+/// files can never leak into `collect_files(workdir)`.
+///
 /// Absolute `workdir`, `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute)
 /// are normalized at path-component boundaries (start/end, platform path separator,
 /// whitespace/control, and `| : ; , " ' \` ( ) [ ] { } < > =`) to literal sentinel tokens
@@ -317,9 +357,14 @@ pub fn equivalence_run(
 /// attached directly to ordinary punctuation or flags (e.g. `echo "$PWD."`, `-I$PWD/include`)
 /// and random `mktemp` suffixes are intentionally left unnormalized rather than risking false
 /// matches against sibling paths. Note: a script that literally emits `<RA2_WORKDIR>`,
-/// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path. If a
-/// script removes `$HOME` or `workdir` during execution, missing roots are observed as empty
-/// file sets rather than aborting with an I/O error. A signal death reports exit code -1.
+/// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path.
+///
+/// Both `workdir` and `$HOME` roots are inspected via `symlink_metadata` before walking: if a
+/// script removes or replaces a root with a symlink or regular file, a synthetic sentinel
+/// (`//MISSING/<ROOT>`, `//SYMLINK/<ROOT>`, or `//NONDIR/<ROOT>`) is recorded so the change is
+/// observable without following symlinks or collapsing onto an empty directory. Other I/O errors
+/// during root inspection or traversal (such as `PermissionDenied` or a mid-walk vanishing
+/// entry) propagate as `Err`. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -358,13 +403,9 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         b
     };
     let stdout = String::from_utf8_lossy(&norm_roots(out.stdout)).into_owned();
-    let mut files: Vec<(String, Vec<u8>)> = collect_files_if_present(&cw)?
-        .into_iter()
-        .map(|(p, b)| (p, norm_roots(b)))
-        .collect();
-    for (p, b) in collect_files_if_present(&canon_home)? {
-        files.push((format!("//HOME/{p}"), norm_roots(b)));
-    }
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_root_entries(&cw, "WORKDIR", "", &norm_roots, &mut files)?;
+    collect_root_entries(&canon_home, "HOME", "//HOME/", &norm_roots, &mut files)?;
     files.sort();
     Ok(Observed {
         stdout,
@@ -666,26 +707,88 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_run_deleting_home_does_not_abort() {
+    fn test_ra2_run_deleted_or_replaced_roots_are_observable_findings() {
+        // Deleting $HOME differs from leaving it empty ("true") and never aborts.
         let a = tempfile::tempdir().expect("tempdir");
         let b = tempfile::tempdir().expect("tempdir");
         assert_eq!(
-            equivalence_run(
-                r#"rm -rf "$HOME""#,
-                r#"echo x > "$HOME/.rc""#,
-                a.path(),
-                b.path()
-            )
-            .expect("deleting $HOME must not error"),
+            equivalence_run("true", r#"rm -rf "$HOME""#, a.path(), b.path())
+                .expect("deleting $HOME vs true must not error"),
             vec!["files written differ"]
         );
+        // Deleting workdir itself differs from leaving it empty ("true").
         let c = tempfile::tempdir().expect("tempdir");
         let d = tempfile::tempdir().expect("tempdir");
+        let sub_c = c.path().join("w");
+        let sub_d = d.path().join("w");
+        std::fs::create_dir(&sub_c).expect("mkdir sub_c");
+        std::fs::create_dir(&sub_d).expect("mkdir sub_d");
+        assert_eq!(
+            equivalence_run("true", r#"rm -rf "$PWD""#, &sub_c, &sub_d)
+                .expect("deleting workdir vs true must not error"),
+            vec!["files written differ"]
+        );
+        // Replacing $HOME with a regular file records //NONDIR/HOME rather than failing.
+        let e = tempfile::tempdir().expect("tempdir");
+        let f = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            equivalence_run(
+                "true",
+                r#"rmdir "$HOME" && echo x > "$HOME""#,
+                e.path(),
+                f.path()
+            )
+            .expect("replacing $HOME with file must not error"),
+            vec!["files written differ"]
+        );
+        // Identical root deletion produces no findings.
+        let g = tempfile::tempdir().expect("tempdir");
+        let h = tempfile::tempdir().expect("tempdir");
         assert!(
-            equivalence_run(r#"rm -rf "$HOME""#, r#"rm -rf "$HOME""#, c.path(), d.path())
+            equivalence_run(r#"rm -rf "$HOME""#, r#"rm -rf "$HOME""#, g.path(), h.path())
                 .expect("identical rm -rf $HOME must not error")
                 .is_empty()
         );
+        // Non-NotFound symlink_metadata errors (e.g. ENOTDIR through a regular file) propagate.
+        let reg = g.path().join("not_a_dir");
+        std::fs::write(&reg, b"x").expect("write reg");
+        let mut out = Vec::new();
+        let err = collect_root_entries(&reg.join("child"), "TEST", "", &|b| b, &mut out)
+            .expect_err("non-NotFound metadata error must propagate");
+        assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ra2_run_symlinked_home_root_is_not_followed() {
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        std::fs::write(outside.path().join("secret.txt"), b"secret").expect("write secret");
+        let work = tempfile::tempdir().expect("work tempdir");
+        let script = format!(
+            r#"rmdir "$HOME" && ln -s '{}' "$HOME""#,
+            outside.path().display()
+        );
+        let obs = observe_script(&script, work.path()).expect("symlinked $HOME must not error");
+        assert!(
+            obs.files.iter().all(|(p, _)| !p.contains("secret.txt")),
+            "must never follow symlinked $HOME into outside dir: {:?}",
+            obs.files
+        );
+        assert_eq!(
+            obs.files,
+            vec![(
+                "//SYMLINK/HOME".to_string(),
+                outside.path().to_string_lossy().as_bytes().to_vec()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_ra2_run_printed_mktemp_name_is_not_rewritten() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run("mktemp", "mktemp", a.path(), b.path()).expect("run");
+        assert_eq!(findings, vec!["stdout differs"]);
     }
 
     #[test]
