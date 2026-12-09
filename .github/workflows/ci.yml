@@ -25,9 +25,10 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@63b915eb1073a5dea780ed10a08d3204b6bd27ea
     with:
-      # FS-2136 Option B (run 47966704427): sovereign-ci requires Docker (`container:`);
-      # route to `clean-room` (docker-capable pool, matching depyler/ruchy/copia/decy).
-      runs_on: '["self-hosted","clean-room"]'
+      # sovereign-ci requires Docker (`container:`), so the seat must carry `docker`.
+      # `clean-room` is reserved for the release jobs (release.yml, binary-release.yml);
+      # tests/runner_labels.rs refuses it on any pull_request job and requires `tier2`.
+      runs_on: '["self-hosted","tier2","docker"]'
       repo: ${{ github.event.repository.name }}
       # Phase 3 pilot (medium workload) — build-performance.md §7 Phase 3.
       # Workspace with rash + runtime + wasm — moderate dep graph,
