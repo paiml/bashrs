@@ -84,13 +84,15 @@ struct ScratchGuard {
 }
 
 fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
+        std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    b.create(path)
+    #[cfg(not(unix))]
+    {
+        std::fs::DirBuilder::new().create(path)
+    }
 }
 
 impl ScratchGuard {
@@ -156,14 +158,45 @@ impl Drop for ScratchGuard {
     }
 }
 
-fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
-    if needle.is_empty() {
+fn is_path_delim(b: u8) -> bool {
+    b <= b' '
+        || matches!(
+            b,
+            b'|' | b':'
+                | b';'
+                | b','
+                | b'"'
+                | b'\''
+                | b'`'
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'<'
+                | b'>'
+                | b'='
+        )
+}
+
+fn at_root_boundary(haystack: &[u8], start: usize, end: usize) -> bool {
+    let left_ok = start == 0 || is_path_delim(haystack[start - 1]);
+    let right_ok = end == haystack.len()
+        || haystack[end] == b'/'
+        || haystack[end] == b'\\'
+        || is_path_delim(haystack[end]);
+    left_ok && right_ok
+}
+
+fn replace_path_root(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.len() <= 1 {
         return haystack.to_vec();
     }
     let mut out = Vec::with_capacity(haystack.len());
     let mut i = 0;
     while i < haystack.len() {
-        if haystack[i..].starts_with(needle) {
+        if haystack[i..].starts_with(needle) && at_root_boundary(haystack, i, i + needle.len()) {
             out.extend_from_slice(replacement);
             i += needle.len();
         } else {
@@ -172,6 +205,25 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
         }
     }
     out
+}
+
+fn push_root_pair(
+    roots: &mut Vec<(Vec<u8>, &'static [u8])>,
+    path: &std::path::Path,
+    tag: &'static [u8],
+) {
+    if !path.is_absolute() {
+        return;
+    }
+    let s = path.to_string_lossy();
+    let trimmed = s.trim_end_matches(['/', '\\']);
+    if trimmed.len() <= 1 {
+        return;
+    }
+    let bytes = trimmed.as_bytes().to_vec();
+    if !roots.iter().any(|(existing, _)| existing == &bytes) {
+        roots.push((bytes, tag));
+    }
 }
 
 /// Run the original and the purified script, each in its own disjoint directory, and return the
@@ -206,11 +258,13 @@ pub fn equivalence_run(
 /// as disposable per-run scratch (not collected into `Observed::files`) so `mktemp` / `mktemp -d`
 /// temporaries left in `$TMPDIR` never cause spurious diffs between runs. Refuses a `workdir`
 /// that contains or overlaps the per-run scratch root (for example passing the host temp dir as
-/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Per-run `workdir`,
-/// `HOME`, and `TMPDIR` roots are normalized to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in
-/// observed stdout and file contents so identical scripts referencing `pwd`, `$PWD`, `$HOME`, or
-/// `$TMPDIR` compare equal; random `mktemp` suffixes printed to stdout, written into file
-/// contents, or created inside `workdir` are not rewritten. A signal death reports exit code -1.
+/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Absolute `workdir`,
+/// `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute) are normalized at
+/// path-component boundaries to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in observed stdout
+/// and file contents so identical scripts referencing `pwd`, `$PWD`, `$HOME`, or `$TMPDIR`
+/// compare equal without rewriting relative paths or sibling-prefix paths; random `mktemp`
+/// suffixes printed to stdout, written into file contents, or created inside `workdir` are not
+/// rewritten. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -232,18 +286,22 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .env("HOME", &scratch.home)
         .env("TMPDIR", &scratch.tmp)
         .output()?;
-    let work_s = cw.to_string_lossy().into_owned();
-    let raw_work_s = workdir.to_string_lossy().into_owned();
-    let home_s = scratch.home.to_string_lossy().into_owned();
-    let tmp_s = scratch.tmp.to_string_lossy().into_owned();
-    let norm_roots = |b: Vec<u8>| -> Vec<u8> {
-        let b = replace_bytes(&b, home_s.as_bytes(), b"<RA2_HOME>");
-        let b = replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>");
-        let b = replace_bytes(&b, work_s.as_bytes(), b"<RA2_WORKDIR>");
-        replace_bytes(&b, raw_work_s.as_bytes(), b"<RA2_WORKDIR>")
+    let mut roots: Vec<(Vec<u8>, &'static [u8])> = Vec::new();
+    push_root_pair(&mut roots, &scratch.home, b"<RA2_HOME>");
+    push_root_pair(&mut roots, &cs.join("home"), b"<RA2_HOME>");
+    push_root_pair(&mut roots, &scratch.tmp, b"<RA2_TMP>");
+    push_root_pair(&mut roots, &cs.join("tmp"), b"<RA2_TMP>");
+    push_root_pair(&mut roots, &cw, b"<RA2_WORKDIR>");
+    push_root_pair(&mut roots, workdir, b"<RA2_WORKDIR>");
+    roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    let norm_roots = |mut b: Vec<u8>| -> Vec<u8> {
+        for (needle, tag) in &roots {
+            b = replace_path_root(&b, needle, tag);
+        }
+        b
     };
     let stdout = String::from_utf8_lossy(&norm_roots(out.stdout)).into_owned();
-    let mut files: Vec<(String, Vec<u8>)> = collect_files(workdir)?
+    let mut files: Vec<(String, Vec<u8>)> = collect_files(&cw)?
         .into_iter()
         .map(|(p, b)| (p, norm_roots(b)))
         .collect();
@@ -459,7 +517,125 @@ mod tests {
         assert_eq!(exhausted.kind(), std::io::ErrorKind::AlreadyExists);
         drop(retried);
 
-        assert_eq!(replace_bytes(b"abc", b"", b"x"), b"abc");
+        assert_eq!(replace_path_root(b"abc", b"/", b"x"), b"abc");
+        assert_eq!(replace_path_root(b"abc", b"", b"x"), b"abc");
+    }
+
+    fn relative_from_cwd(target: &std::path::Path) -> std::path::PathBuf {
+        let cwd = std::fs::canonicalize(std::env::current_dir().expect("cwd")).expect("canon cwd");
+        let tgt = std::fs::canonicalize(target).expect("canon target");
+        let cwd_c: Vec<_> = cwd.components().collect();
+        let tgt_c: Vec<_> = tgt.components().collect();
+        let common = cwd_c
+            .iter()
+            .zip(tgt_c.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut rel = std::path::PathBuf::new();
+        for _ in common..cwd_c.len() {
+            rel.push("..");
+        }
+        for c in &tgt_c[common..] {
+            rel.push(c.as_os_str());
+        }
+        rel
+    }
+
+    #[test]
+    fn test_ra2_norm_roots_respects_boundaries_and_ignores_relative_paths() {
+        let mut roots = Vec::new();
+        push_root_pair(&mut roots, std::path::Path::new("."), b"<RA2_WORKDIR>");
+        push_root_pair(&mut roots, std::path::Path::new("a"), b"<RA2_WORKDIR>");
+        push_root_pair(&mut roots, std::path::Path::new("/"), b"<RA2_WORKDIR>");
+        assert!(roots.is_empty(), "relative/root paths must not be added");
+
+        push_root_pair(
+            &mut roots,
+            std::path::Path::new("/tmp/x/"),
+            b"<RA2_WORKDIR>",
+        );
+        push_root_pair(&mut roots, std::path::Path::new("/tmp/x"), b"<RA2_WORKDIR>");
+        assert_eq!(roots.len(), 1, "trailing slash should deduplicate");
+
+        let norm = |s: &str| {
+            String::from_utf8(replace_path_root(s.as_bytes(), &roots[0].0, roots[0].1))
+                .expect("utf8")
+        };
+        assert_eq!(norm("/tmp/x"), "<RA2_WORKDIR>");
+        assert_eq!(norm("/tmp/x/sub/f"), "<RA2_WORKDIR>/sub/f");
+        assert_eq!(
+            norm("PWD=/tmp/x|/tmp/x:end"),
+            "PWD=<RA2_WORKDIR>|<RA2_WORKDIR>:end"
+        );
+        assert_eq!(norm("/tmp/xy/file"), "/tmp/xy/file");
+        assert_eq!(norm("/tmp/x.bak"), "/tmp/x.bak");
+        assert_eq!(norm("/prefix/tmp/x"), "/prefix/tmp/x");
+        assert_eq!(norm("foo/tmp/x"), "foo/tmp/x");
+    }
+
+    #[test]
+    fn test_ra2_run_relative_and_sibling_prefix_divergences_are_findings() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let dir_x = base.path().join("x");
+        let dir_y = base.path().join("y");
+        std::fs::create_dir(&dir_x).expect("mkdir x");
+        std::fs::create_dir(&dir_y).expect("mkdir y");
+
+        // Relative workdirs: raw relative strings must NOT be rewritten to <RA2_WORKDIR>.
+        let rel_x = relative_from_cwd(&dir_x);
+        let rel_y = relative_from_cwd(&dir_y);
+        assert!(!rel_x.is_absolute() && !rel_y.is_absolute());
+        let s_rel_x = format!("printf '%s\\n' '{}'", rel_x.display());
+        let s_rel_y = format!("printf '%s\\n' '{}'", rel_y.display());
+        assert_eq!(
+            equivalence_run(&s_rel_x, &s_rel_y, &rel_x, &rel_y).expect("run relative"),
+            vec!["stdout differs"]
+        );
+        // Identical pwd in relative workdirs still normalizes via canonical root.
+        assert!(equivalence_run("pwd", "pwd", &rel_x, &rel_y)
+            .expect("run relative pwd")
+            .is_empty());
+
+        // Sibling prefix collision: <base>/x must NOT rewrite <base>/xy/f to <RA2_WORKDIR>y/f.
+        let s_sib_x = format!("printf '%s\\n' '{}y/f'", dir_x.display());
+        let s_sib_y = format!("printf '%s\\n' '{}y/f'", dir_y.display());
+        assert_eq!(
+            equivalence_run(&s_sib_x, &s_sib_y, &dir_x, &dir_y).expect("run sibling"),
+            vec!["stdout differs"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ra2_run_symlinked_absolute_workdirs_normalize_raw_and_canonical() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let real_a = base.path().join("real_a");
+        let real_b = base.path().join("real_b");
+        let link_a = base.path().join("link_a");
+        let link_b = base.path().join("link_b");
+        std::fs::create_dir(&real_a).expect("mkdir real_a");
+        std::fs::create_dir(&real_b).expect("mkdir real_b");
+        std::os::unix::fs::symlink(&real_a, &link_a).expect("symlink a");
+        std::os::unix::fs::symlink(&real_b, &link_b).expect("symlink b");
+
+        let s_a = format!(
+            "printf '%s|%s/f\\n' \"$(pwd)\" '{}'; printf '%s\\n' '{}' > p.txt",
+            link_a.display(),
+            link_a.display()
+        );
+        let s_b = format!(
+            "printf '%s|%s/f\\n' \"$(pwd)\" '{}'; printf '%s\\n' '{}' > p.txt",
+            link_b.display(),
+            link_b.display()
+        );
+        let obs = observe_script(&s_a, &link_a).expect("observe symlink");
+        assert_eq!(obs.stdout, "<RA2_WORKDIR>|<RA2_WORKDIR>/f\n");
+        assert_eq!(
+            obs.files,
+            vec![("p.txt".to_string(), b"<RA2_WORKDIR>\n".to_vec())]
+        );
+        let findings = equivalence_run(&s_a, &s_b, &link_a, &link_b).expect("run symlink");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
     }
 
     #[test]
