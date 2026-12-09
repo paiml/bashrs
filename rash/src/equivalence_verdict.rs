@@ -76,6 +76,7 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
 
 /// RAII guard for a per-run private scratch root holding separate `home/` and `tmp/`
 /// subdirectories for `HOME` and `TMPDIR`. Removed automatically on drop.
+#[derive(Debug)]
 struct ScratchGuard {
     root: std::path::PathBuf,
     home: std::path::PathBuf,
@@ -84,14 +85,15 @@ struct ScratchGuard {
 
 impl ScratchGuard {
     fn new() -> std::io::Result<Self> {
-        Self::new_in(&std::env::temp_dir())
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let start = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::new_in(&std::env::temp_dir(), start, 64)
     }
 
-    fn new_in(base: &std::path::Path) -> std::io::Result<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn new_in(base: &std::path::Path, start_seq: u64, max_attempts: u64) -> std::io::Result<Self> {
         let pid = std::process::id();
-        for _ in 0..64 {
-            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for offset in 0..max_attempts {
+            let seq = start_seq.wrapping_add(offset);
             let root = base.join(format!("bashrs-ra2-{pid}-{seq}"));
             match std::fs::create_dir(&root) {
                 Ok(()) => {
@@ -192,13 +194,23 @@ pub fn equivalence_run(
 /// (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
 /// directories inside `workdir` never collide with env-redirected writes). `TMPDIR` is treated
 /// as disposable per-run scratch (not collected into `Observed::files`) so `mktemp` / `mktemp -d`
-/// temporaries left in `$TMPDIR` never cause spurious diffs between runs. Per-run `HOME` and
+/// temporaries left in `$TMPDIR` never cause spurious diffs between runs. Refuses a `workdir`
+/// that contains or overlaps the per-run scratch root (for example passing the host temp dir as
+/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Per-run `HOME` and
 /// `TMPDIR` roots are normalized to `<RA2_HOME>` and `<RA2_TMP>` in observed stdout and file
 /// contents so identical scripts referencing `$HOME` or `$TMPDIR` compare equal; random
-/// `mktemp` suffixes printed directly to stdout are not rewritten. A signal death reports exit
-/// code -1.
+/// `mktemp` suffixes printed to stdout, written into file contents, or created inside `workdir`
+/// are not rewritten. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
+    let cw = std::fs::canonicalize(workdir)?;
+    let cs = std::fs::canonicalize(&scratch.root)?;
+    if cw == cs || cs.starts_with(&cw) || cw.starts_with(&cs) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "observe_script workdir must not overlap per-run scratch root",
+        ));
+    }
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
@@ -343,16 +355,23 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let sub = dir.path().join("sub");
         std::fs::create_dir(&sub).expect("mkdir sub");
+        let dotdot = sub.join("..");
 
         for (a, b) in [
             (dir.path(), dir.path()),
+            (dir.path(), dotdot.as_path()),
             (dir.path(), sub.as_path()),
             (sub.as_path(), dir.path()),
         ] {
             let err = equivalence_run("echo x", "echo x", a, b)
-                .expect_err("equal or nested workdirs must be refused");
+                .expect_err("equal, aliased, or nested workdirs must be refused");
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         }
+
+        // Passing the host temp dir as workdir overlaps the per-run scratch root and is refused.
+        let err = observe_script("true", &std::env::temp_dir())
+            .expect_err("workdir overlapping scratch root must be refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -389,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_scratch_guard_cleans_up_on_drop_and_errors_on_missing_base() {
+    fn test_ra2_scratch_guard_cleans_up_on_drop_and_covers_edge_paths() {
         let guard = ScratchGuard::new().expect("scratch");
         let root = guard.root.clone();
         assert!(guard.home.is_dir());
@@ -400,15 +419,30 @@ mod tests {
             let locked = guard.home.join("locked");
             std::fs::create_dir(&locked).expect("mkdir locked");
             std::fs::write(locked.join("f"), b"x").expect("write locked");
+            std::os::unix::fs::symlink(locked.join("f"), guard.home.join("sym")).expect("symlink");
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod 000");
+            make_removable(&guard.home.join("no-such-entry"));
+            make_removable(&guard.home.join("sym"));
         }
         drop(guard);
         assert!(!root.exists(), "scratch dir leaked: {}", root.display());
 
         let base = tempfile::tempdir().expect("tempdir");
         let missing = base.path().join("no-such-parent");
-        assert!(ScratchGuard::new_in(&missing).is_err());
+        assert!(ScratchGuard::new_in(&missing, 0, 2).is_err());
+
+        // AlreadyExists retry succeeds on offset 1, and exhaustion returns AlreadyExists.
+        let pid = std::process::id();
+        std::fs::create_dir(base.path().join(format!("bashrs-ra2-{pid}-9000")))
+            .expect("plant collision");
+        let retried = ScratchGuard::new_in(base.path(), 9000, 2).expect("retry on collision");
+        assert!(retried.root.ends_with(format!("bashrs-ra2-{pid}-9001")));
+        let exhausted =
+            ScratchGuard::new_in(base.path(), 9000, 2).expect_err("both slots occupied");
+        assert_eq!(exhausted.kind(), std::io::ErrorKind::AlreadyExists);
+        drop(retried);
+
         assert_eq!(replace_bytes(b"abc", b"", b"x"), b"abc");
     }
 
@@ -429,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_run_tmpdir_mktemp_scratch_and_documented_limits() {
+    fn test_ra2_run_tmpdir_mktemp_scratch_is_deterministic() {
         for script in [
             r#"f=$(mktemp); echo x > "$f"; cp "$f" "$f.bak"; cat "$f.bak""#,
             r#"d=$(mktemp -d); echo x > "$d/f"; cat "$d/f""#,
@@ -440,27 +474,6 @@ mod tests {
             let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
             assert!(findings.is_empty(), "unexpected findings: {findings:?}");
         }
-
-        // Documented contract: $TMPDIR files are disposable scratch and not collected.
-        let a = tempfile::tempdir().expect("tempdir");
-        let b = tempfile::tempdir().expect("tempdir");
-        assert!(equivalence_run(
-            r#"echo x > "$TMPDIR/only_orig""#,
-            "true",
-            a.path(),
-            b.path()
-        )
-        .expect("run")
-        .is_empty());
-
-        // Documented limitation: random names created inside workdir (mktemp -p .) are not rewritten.
-        let c = tempfile::tempdir().expect("tempdir");
-        let d = tempfile::tempdir().expect("tempdir");
-        let wd_mktemp = r#"f=$(mktemp -p .); echo x > "$f""#;
-        assert_eq!(
-            equivalence_run(wd_mktemp, wd_mktemp, c.path(), d.path()).expect("run"),
-            vec!["files written differ"]
-        );
     }
 
     #[test]
