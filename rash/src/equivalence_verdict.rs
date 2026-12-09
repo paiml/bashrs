@@ -385,12 +385,25 @@ pub enum SandboxIsolation {
     /// `HOME`/`TMPDIR` with disjoint workdirs. No OS/container namespace containment.
     EnvAndDirOnly,
     /// Linux user + network namespace isolation via `unshare -r -n`, layered on top of
-    /// `EnvAndDirOnly`. Isolates the child's network stack (only an unconfigured `lo` interface;
-    /// no external sockets or host loopback services) and fails closed (`Err`) if `unshare -r -n`
-    /// is unavailable or denied (e.g. unprivileged container seccomp or non-Linux OS) — never
-    /// silently falls back to `EnvAndDirOnly`. Still does NOT provide mount/chroot filesystem
-    /// containment; do not pass untrusted scripts that could touch absolute host paths.
+    /// `EnvAndDirOnly`. Isolates TCP/UDP and abstract Unix sockets (only an unconfigured `lo`
+    /// interface; no host TCP/UDP interfaces or host loopback services) and fails closed (`Err`)
+    /// if `unshare -r -n` is unavailable or denied (e.g. unprivileged container seccomp or
+    /// non-Linux OS) — never silently falls back to `EnvAndDirOnly`. Does **not** provide
+    /// mount/chroot filesystem containment, so host filesystem paths and filesystem-path Unix
+    /// domain sockets (such as `/var/run/docker.sock`) remain reachable; do not pass untrusted
+    /// scripts.
     NetworkNamespace,
+}
+
+#[cfg(target_os = "linux")]
+const UNSHARE_LAUNCHER: (&str, &[&str]) = ("unshare", &["-r", "-n", "--"]);
+
+#[cfg(any(test, not(target_os = "linux")))]
+fn unsupported_network_namespace_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "SandboxIsolation::NetworkNamespace requires Linux unshare -r -n",
+    )
 }
 
 /// Probe whether Linux `unshare -r -n` network+user namespace isolation can be entered in the
@@ -399,7 +412,7 @@ pub enum SandboxIsolation {
 pub fn network_namespace_available() -> bool {
     #[cfg(target_os = "linux")]
     {
-        network_namespace_available_with("unshare")
+        network_namespace_available_with(UNSHARE_LAUNCHER)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -408,9 +421,10 @@ pub fn network_namespace_available() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn network_namespace_available_with(unshare_bin: &str) -> bool {
-    std::process::Command::new(unshare_bin)
-        .args(["-r", "-n", "--", "true"])
+fn network_namespace_available_with(launcher: (&str, &[&str])) -> bool {
+    std::process::Command::new(launcher.0)
+        .args(launcher.1)
+        .arg("true")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .status()
@@ -419,7 +433,7 @@ fn network_namespace_available_with(unshare_bin: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn spawn_in_network_namespace(
-    unshare_bin: &str,
+    launcher: (&str, &[&str]),
     script: &str,
     cw: &std::path::Path,
     canon_home: &std::path::Path,
@@ -427,16 +441,14 @@ fn spawn_in_network_namespace(
     cs: &std::path::Path,
 ) -> std::io::Result<std::process::Output> {
     let entered_marker = cs.join(".ra2-ns-entered");
-    let out = std::process::Command::new(unshare_bin)
-        .args([
-            "-r",
-            "-n",
-            "--",
-            "sh",
-            "-c",
-            ": > \"$1\" && shift && exec sh -c \"$1\"",
-            "_",
-        ])
+    // `unshare -r -n` only execs the inner shell after `unshare(2)` succeeds. Creating
+    // `.ra2-ns-entered` before `exec sh -c "$1"` lets us distinguish sandbox-entry refusal
+    // (marker absent -> fail closed `PermissionDenied`) from a script exiting non-zero.
+    // A script that deletes `$HOME/../.ra2-ns-entered` also triggers fail-closed refusal rather
+    // than a false pass.
+    let out = std::process::Command::new(launcher.0)
+        .args(launcher.1)
+        .args(["sh", "-c", ": > \"$1\" && shift && exec sh -c \"$1\"", "_"])
         .arg(&entered_marker)
         .arg(script)
         .current_dir(cw)
@@ -447,8 +459,6 @@ fn spawn_in_network_namespace(
         .env("HOME", canon_home)
         .env("TMPDIR", canon_tmp)
         .output()?;
-    // Fail closed if `unshare` exited before the inner shell created the marker (e.g. EPERM in
-    // an unprivileged container), so a sandbox setup failure is never misreported as a script exit.
     let entered = std::fs::symlink_metadata(&entered_marker).is_ok_and(|m| m.is_file());
     if !entered {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
@@ -475,11 +485,11 @@ fn spawn_observed_script(
     canon_tmp: &std::path::Path,
     cs: &std::path::Path,
     isolation: SandboxIsolation,
-    unshare_bin: &str,
+    launcher: (&str, &[&str]),
 ) -> std::io::Result<std::process::Output> {
     match isolation {
         SandboxIsolation::EnvAndDirOnly => {
-            let _ = (cs, unshare_bin);
+            let _ = (cs, launcher);
             std::process::Command::new("sh")
                 .arg("-c")
                 .arg(script)
@@ -495,15 +505,12 @@ fn spawn_observed_script(
         SandboxIsolation::NetworkNamespace => {
             #[cfg(target_os = "linux")]
             {
-                spawn_in_network_namespace(unshare_bin, script, cw, canon_home, canon_tmp, cs)
+                spawn_in_network_namespace(launcher, script, cw, canon_home, canon_tmp, cs)
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (script, cw, canon_home, canon_tmp, cs, unshare_bin);
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "SandboxIsolation::NetworkNamespace requires Linux unshare -r -n",
-                ))
+                let _ = (script, cw, canon_home, canon_tmp, cs, launcher);
+                Err(unsupported_network_namespace_error())
             }
         }
     }
@@ -642,14 +649,18 @@ pub fn observe_script_with_isolation(
     workdir: &std::path::Path,
     isolation: SandboxIsolation,
 ) -> std::io::Result<Observed> {
-    observe_script_with_launcher(script, workdir, isolation, "unshare")
+    #[cfg(target_os = "linux")]
+    let launcher = UNSHARE_LAUNCHER;
+    #[cfg(not(target_os = "linux"))]
+    let launcher: (&str, &[&str]) = ("unshare", &[]);
+    observe_script_with_launcher(script, workdir, isolation, launcher)
 }
 
 fn observe_script_with_launcher(
     script: &str,
     workdir: &std::path::Path,
     isolation: SandboxIsolation,
-    unshare_bin: &str,
+    launcher: (&str, &[&str]),
 ) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -669,7 +680,7 @@ fn observe_script_with_launcher(
         &canon_tmp,
         &cs,
         isolation,
-        unshare_bin,
+        launcher,
     )?;
     let mut roots: Vec<(Vec<u8>, &'static [u8])> = Vec::new();
     push_root_pair(&mut roots, &canon_home, b"<RA2_HOME>");
@@ -1584,20 +1595,106 @@ mod tests {
         assert_eq!(nd_err.kind(), std::io::ErrorKind::InvalidData);
     }
 
+    #[test]
+    fn test_ra2_network_namespace_unsupported_error_kind() {
+        let err = unsupported_network_namespace_error();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains("Linux unshare -r -n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_network_namespace_mode(available: bool, launcher: (&str, &[&str])) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        if available {
+            let obs = observe_script_with_launcher(
+                "cat /proc/net/dev",
+                dir.path(),
+                SandboxIsolation::NetworkNamespace,
+                launcher,
+            )
+            .expect("network namespace observe");
+            assert_eq!(obs.exit_code, 0);
+            assert!(
+                obs.files.is_empty(),
+                "internal entered marker must never leak into Observed::files: {:?}",
+                obs.files
+            );
+            if launcher == UNSHARE_LAUNCHER {
+                let ifaces: Vec<&str> = obs
+                    .stdout
+                    .lines()
+                    .skip(2)
+                    .filter_map(|line| line.split(':').next())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                assert_eq!(
+                    ifaces,
+                    vec!["lo"],
+                    "isolated network namespace must expose only lo, got: {ifaces:?}"
+                );
+                let findings = purify_and_check_equivalence(
+                    "mkdir d\necho ok > d/f.txt\necho hi\n",
+                    crate::bash_transpiler::PurificationOptions::default(),
+                    SandboxIsolation::NetworkNamespace,
+                )
+                .expect("purify equivalence under NetworkNamespace");
+                assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+                let a = tempfile::tempdir().expect("tempdir");
+                let b = tempfile::tempdir().expect("tempdir");
+                let diff = equivalence_run_with_isolation(
+                    "echo a > f; echo 1; exit 0",
+                    "echo b > f; echo 2; exit 3",
+                    a.path(),
+                    b.path(),
+                    SandboxIsolation::NetworkNamespace,
+                )
+                .expect("planted diff under NetworkNamespace");
+                assert_eq!(
+                    diff,
+                    vec![
+                        "stdout differs",
+                        "exit code differs",
+                        "files written differ"
+                    ]
+                );
+            }
+        } else {
+            let err = observe_script_with_launcher(
+                "echo leaked > leaked.txt",
+                dir.path(),
+                SandboxIsolation::NetworkNamespace,
+                launcher,
+            )
+            .expect_err("unavailable NetworkNamespace must fail closed");
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "expected PermissionDenied on unshare denial, got: {err:?}"
+            );
+            assert!(
+                !dir.path().join("leaked.txt").exists(),
+                "script must not execute when NetworkNamespace fails to enter"
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn test_ra2_network_namespace_fail_closed_launcher_paths() {
+    fn test_ra2_network_namespace_fail_closed_and_entered_launcher_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
 
         // Missing launcher binary -> NotFound, script never runs.
-        assert!(!network_namespace_available_with(
-            "/nonexistent-ra2-unshare-bin"
-        ));
+        assert!(!network_namespace_available_with((
+            "/nonexistent-ra2-unshare-bin",
+            &["-r", "-n", "--"],
+        )));
         let err = observe_script_with_launcher(
             "echo leaked > leaked.txt",
             dir.path(),
             SandboxIsolation::NetworkNamespace,
-            "/nonexistent-ra2-unshare-bin",
+            ("/nonexistent-ra2-unshare-bin", &["-r", "-n", "--"]),
         )
         .expect_err("missing unshare must fail closed");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
@@ -1608,29 +1705,27 @@ mod tests {
             "echo leaked > leaked.txt",
             dir.path(),
             SandboxIsolation::NetworkNamespace,
-            "false",
+            ("false", &[]),
         )
         .expect_err("refused unshare without marker must fail closed");
         assert_eq!(err_empty.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(err_empty.to_string().contains("status Some(1)"));
         assert!(!dir.path().join("leaked.txt").exists());
 
-        // Launcher exiting non-zero with stderr detail -> PermissionDenied preserving detail.
-        let fake_dir = tempfile::tempdir().expect("tempdir");
-        let fake_bin = fake_dir.path().join("fake-unshare");
-        std::fs::write(
-            &fake_bin,
-            "#!/bin/sh\necho 'unshare: Operation not permitted' >&2\nexit 1\n",
-        )
-        .expect("write fake unshare");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o700))
-            .expect("chmod fake unshare");
+        // Launcher exiting non-zero with stderr detail via system `sh` (no freshly written
+        // executable file, avoiding any multithreaded Linux ETXTBSY race) -> PermissionDenied.
         let err_detail = observe_script_with_launcher(
             "echo leaked > leaked.txt",
             dir.path(),
             SandboxIsolation::NetworkNamespace,
-            fake_bin.to_str().expect("utf8 path"),
+            (
+                "sh",
+                &[
+                    "-c",
+                    "echo 'unshare: Operation not permitted' >&2; exit 1",
+                    "_",
+                ],
+            ),
         )
         .expect_err("refused unshare with stderr must fail closed");
         assert_eq!(err_detail.kind(), std::io::ErrorKind::PermissionDenied);
@@ -1638,90 +1733,39 @@ mod tests {
             .to_string()
             .contains("unshare: Operation not permitted"));
         assert!(!dir.path().join("leaked.txt").exists());
+
+        // Deterministic pass-through launcher (`env`) exercises marker creation, inner
+        // `exec sh -c "$1"`, non-leakage of `.ra2-ns-entered`, and non-zero script exit
+        // preservation even inside unprivileged Docker CI where `unshare(2)` returns EPERM.
+        verify_network_namespace_mode(true, ("env", &[]));
+        verify_network_namespace_mode(false, ("false", &[]));
+
+        let nonzero = observe_script_with_launcher(
+            "echo out > f.txt; echo hi; exit 9",
+            dir.path(),
+            SandboxIsolation::NetworkNamespace,
+            ("env", &[]),
+        )
+        .expect("entered script exiting non-zero returns Observed, not Err");
+        assert_eq!(nonzero.exit_code, 9);
+        assert_eq!(nonzero.stdout, "hi\n");
+        assert_eq!(nonzero.files, vec![("f.txt".to_owned(), b"out\n".to_vec())]);
+
+        // Script deleting the internal marker fails closed with PermissionDenied (never false PASS).
+        let deleted_marker_dir = tempfile::tempdir().expect("tempdir");
+        let deleted_err = observe_script_with_launcher(
+            "rm -f \"$HOME/../.ra2-ns-entered\"",
+            deleted_marker_dir.path(),
+            SandboxIsolation::NetworkNamespace,
+            ("env", &[]),
+        )
+        .expect_err("deleting entered marker must fail closed");
+        assert_eq!(deleted_err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_ra2_network_namespace_live_isolation_or_fail_closed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        if network_namespace_available() {
-            // Live Linux host supporting user+network namespaces: verify /proc/net/dev exposes
-            // ONLY `lo` (no host interfaces) and `.ra2-ns-entered` never leaks into Observed::files.
-            let obs = observe_script_with_isolation(
-                "cat /proc/net/dev",
-                dir.path(),
-                SandboxIsolation::NetworkNamespace,
-            )
-            .expect("network namespace observe");
-            assert_eq!(obs.exit_code, 0);
-            let ifaces: Vec<&str> = obs
-                .stdout
-                .lines()
-                .skip(2)
-                .filter_map(|line| line.split(':').next())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            assert_eq!(
-                ifaces,
-                vec!["lo"],
-                "isolated network namespace must expose only lo, got: {ifaces:?}"
-            );
-            assert!(
-                obs.files.is_empty(),
-                "internal entered marker must never leak into Observed::files: {:?}",
-                obs.files
-            );
-
-            // End-to-end purify equivalence inside NetworkNamespace.
-            let findings = purify_and_check_equivalence(
-                "mkdir d\necho ok > d/f.txt\necho hi\n",
-                crate::bash_transpiler::PurificationOptions::default(),
-                SandboxIsolation::NetworkNamespace,
-            )
-            .expect("purify equivalence under NetworkNamespace");
-            assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-
-            // Planted difference caught inside NetworkNamespace.
-            let a = tempfile::tempdir().expect("tempdir");
-            let b = tempfile::tempdir().expect("tempdir");
-            let diff = equivalence_run_with_isolation(
-                "echo a > f; echo 1; exit 0",
-                "echo b > f; echo 2; exit 3",
-                a.path(),
-                b.path(),
-                SandboxIsolation::NetworkNamespace,
-            )
-            .expect("planted diff under NetworkNamespace");
-            assert_eq!(
-                diff,
-                vec![
-                    "stdout differs",
-                    "exit code differs",
-                    "files written differ"
-                ]
-            );
-        } else {
-            // Unprivileged container (e.g. Docker CI) or non-Linux OS: MUST fail closed and NEVER
-            // silently fall back to executing the script unsandboxed.
-            let err = observe_script_with_isolation(
-                "echo leaked > leaked.txt",
-                dir.path(),
-                SandboxIsolation::NetworkNamespace,
-            )
-            .expect_err("unavailable NetworkNamespace must fail closed");
-            assert!(
-                matches!(
-                    err.kind(),
-                    std::io::ErrorKind::PermissionDenied
-                        | std::io::ErrorKind::NotFound
-                        | std::io::ErrorKind::Unsupported
-                ),
-                "unexpected error kind: {err:?}"
-            );
-            assert!(
-                !dir.path().join("leaked.txt").exists(),
-                "script must not execute when NetworkNamespace fails to enter"
-            );
-        }
+        verify_network_namespace_mode(network_namespace_available(), UNSHARE_LAUNCHER);
     }
 }
