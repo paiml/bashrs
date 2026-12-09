@@ -23,7 +23,7 @@ jobs:
   ci:
     # RS-09: a draft PR does not start the heavy jobs (ready_for_review starts them).
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    uses: paiml/.github/.github/workflows/sovereign-ci.yml@581d492c7f92481c02963129eea8946df5c0f392
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@63b915eb1073a5dea780ed10a08d3204b6bd27ea
     with:
       # FS-2136 Option B (run 47966704427): sovereign-ci requires Docker (`container:`);
       # route to `clean-room` (docker-capable pool, matching depyler/ruchy/copia/decy).
