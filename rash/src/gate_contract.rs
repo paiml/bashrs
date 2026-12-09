@@ -200,6 +200,9 @@ const TOP: &[&str] = &[
 const CMP: &[&str] = &["id", "left", "op", "right"];
 
 fn check_keys(path: &str, v: &Value, allowed: &[&str]) -> Result<(), E> {
+    if v.is_array() {
+        return Err(E::Shape(format!("{path}: a sequence is not allowed here")));
+    }
     if let Value::Object(m) = v {
         if let Some(k) = m.keys().find(|k| !allowed.contains(&k.as_str())) {
             return Err(E::UnknownKey {
@@ -220,6 +223,11 @@ fn check_list(root: &Value, field: &str, allowed: &[&str]) -> Result<(), E> {
         .flatten();
     for (i, it) in items.enumerate() {
         check_keys(&format!("{field}[{i}]"), it, allowed)?;
+        for key in ["type", "source", "as", "op", "when"] {
+            if it.get(key).is_some_and(|v| v.is_array() || v.is_object()) {
+                return Err(E::Shape(format!("{field}[{i}].{key}: must be a string")));
+            }
+        }
         if let Some(r) = it.get("right") {
             check_keys(&format!("{field}[{i}].right"), r, &["extract", "param"])?;
         }
@@ -248,6 +256,12 @@ fn precheck(root: &Value) -> Result<(), E> {
         .flatten();
     for (i, u) in entries.enumerate().filter(|(_, u)| u.get("when").is_some()) {
         check_keys(&format!("unmeasured[{i}]"), u, &["when"])?;
+    }
+    if root
+        .pointer("/predicate/op")
+        .is_some_and(|v| v.is_array() || v.is_object())
+    {
+        return Err(E::Shape("predicate.op: must be a string".into()));
     }
     for (path, allowed) in [("predicate", CMP), ("falsifier", &["target", "patch"][..])] {
         if let Some(v) = root.get(path) {
@@ -318,7 +332,7 @@ impl GateContract {
             });
         }
         let a = &self.asks;
-        if a.trim().is_empty() || a.contains(['\n', '\r']) {
+        if a.trim().is_empty() || a.contains(['\n', '\r', '\0']) {
             return Err(E::Asks {
                 path: "asks".into(),
             });
@@ -337,7 +351,7 @@ impl GateContract {
                     value: s.timeout_s,
                 });
             }
-            if s.bin.is_empty() || s.bin.contains(['/', '\0']) {
+            if s.bin.is_empty() || s.bin == "." || s.bin == ".." || s.bin.contains(['/', '\0']) {
                 return Err(E::BinName {
                     path: format!("{p}.bin"),
                 });
@@ -453,6 +467,7 @@ impl GateContract {
         }
         let path = format!("{p}.right");
         let rt = match &c.right {
+            Right::Str(l) if l.contains('\0') => return Err(E::NulByte { path }),
             Right::Int(_) | Right::Str(_) => {
                 let is_int = matches!(c.right, Right::Int(_));
                 if is_int != (lt == ValueType::Integer) {
@@ -937,5 +952,62 @@ composes: []
             err("gate-contract/v1", "x").to_string(),
             "schema: schema must be gate-contract/v1"
         );
+    }
+
+    #[test]
+    fn nul_in_asks_and_string_right_refused() {
+        let e = err("asks: Is NOTES.md at most 8000 bytes?", "asks: \"a\\0b\"");
+        assert!(matches!(e, ContractError::Asks { path } if path == "asks"));
+        let y = with("predicate", NAME_X).replace(
+            "left: bytes\n  op: le\n  right: 8000",
+            "left: name\n  op: eq\n  right: \"a\\0b\"",
+        );
+        assert!(
+            matches!(err_for(&y, "file-length"), ContractError::NulByte { path } if path == "predicate.right")
+        );
+    }
+
+    #[test]
+    fn bin_dot_names_refused() {
+        for b in [".", ".."] {
+            let e = err("bin: jq", &format!("bin: \"{b}\""));
+            assert!(
+                matches!(e, ContractError::BinName { path } if path == "measure[0].bin"),
+                "{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_shapes_refused() {
+        let pred = "predicate:\n  id: within-limit\n  left: bytes\n  op: le\n  right: 8000\n";
+        let fals = "falsifier:\n  target: NOTES.md\n  patch: |";
+        let step = "  - id: size\n    bin: jq\n    args: [\"-R\", \"-s\", \"utf8bytelength\", \"NOTES.md\"]\n    timeout_s: 10\n";
+        let ext = "  - id: bytes\n    from: size\n    source: stdout\n    as: integer\n";
+        let cases = [
+            (pred, "predicate: [within-limit, bytes, le, 8000]\n"),
+            (fals, "falsifier:\n  - NOTES.md\n  - |"),
+            (step, "  - [size, jq, [], 10]\n"),
+            (ext, "  - [bytes, size, stdout, integer]\n"),
+            ("params: []", "params: [[lim, integer]]"),
+            ("op: le", "op: {le: null}"),
+            ("source: stdout", "source: {stdout: null}"),
+            ("as: integer", "as: [integer]"),
+            ("when: step-nonzero-exit", "when: {step-nonzero-exit: null}"),
+            ("right: 8000", "right: [extract, bytes]"),
+            (
+                "{id: empty-file, left: bytes, op: eq, right: 0}",
+                "[empty-file, bytes, eq, 0]",
+            ),
+        ];
+        for (from, to) in cases {
+            let r = parse(&with(from, to));
+            assert!(matches!(r, Err(ContractError::Shape(_))), "{from}: {r:?}");
+        }
+        let r = parse("[a, b]");
+        assert!(matches!(r, Err(ContractError::Shape(_))), "{r:?}");
+        let p = with("params: []", "params: [{name: lim, type: [integer]}]");
+        assert!(matches!(parse(&p), Err(ContractError::Shape(_))));
+        ok(BASE);
     }
 }

@@ -108,9 +108,11 @@ pub mod equivalence_verdict;
 pub mod formal;
 /// Shell script formatting
 pub mod formatter;
-/// Quality gate configuration and enforcement
+/// Typed gate contract: parser and validation
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gate_contract;
+/// Quality gate configuration and enforcement
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gates;
 /// TDD-first installer framework
 #[cfg(not(target_arch = "wasm32"))]
