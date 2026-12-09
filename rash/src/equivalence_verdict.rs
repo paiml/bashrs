@@ -368,14 +368,16 @@ pub fn equivalence_run(
 /// matches against sibling paths. Note: a script that literally emits `<RA2_WORKDIR>`,
 /// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path.
 ///
-/// Both `workdir` and `$HOME` roots are inspected via `symlink_metadata` before walking: if a
-/// script removes or replaces a root with a symlink, regular file, or special file (e.g. FIFO),
-/// a synthetic sentinel (`//MISSING/<ROOT>`, `//SYMLINK/<ROOT>`, `//FILE/<ROOT>`, or
-/// `//SPECIAL/<ROOT>`) is recorded so the change is observable without following symlinks,
-/// hanging on FIFOs, or collapsing onto an empty directory. Other I/O errors during root
-/// inspection or traversal (such as `ENOTDIR` if `$HOME/..` is replaced with a file,
-/// `PermissionDenied` on an unreadable subdirectory, or a mid-walk vanishing entry) propagate
-/// as `Err`. A signal death reports exit code -1.
+/// Both `workdir` and `$HOME` roots have their final path component inspected via
+/// `symlink_metadata` before walking (replacing a parent directory above `$HOME` falls under
+/// the non-containment trust boundary above): if a script removes or replaces a root with a
+/// symlink, regular file, or special file (e.g. FIFO), a synthetic sentinel
+/// (`//MISSING/<ROOT>`, `//SYMLINK/<ROOT>`, `//FILE/<ROOT>`, or `//SPECIAL/<ROOT>`) is
+/// recorded so the change is observable without following symlinks, hanging on FIFOs, or
+/// collapsing onto an empty directory. Other I/O errors during root inspection or traversal
+/// (such as `ENOTDIR` if `$HOME/..` is replaced with a file, `PermissionDenied` on an
+/// unreadable subdirectory, or a mid-walk vanishing entry) propagate as `Err`. A signal death
+/// reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -739,17 +741,26 @@ mod tests {
                 .expect("deleting workdir vs true must not error"),
             vec!["files written differ"]
         );
-        // Replacing $HOME with a regular file records //NONDIR/HOME rather than failing.
+        // Replacing $HOME with a regular file records //FILE/HOME with normalized file bytes.
         let e = tempfile::tempdir().expect("tempdir");
+        let obs_file = observe_script(
+            r#"rmdir "$HOME" && printf '%s\n' "$PWD" > "$HOME""#,
+            e.path(),
+        )
+        .expect("replacing $HOME with file must not error");
+        assert_eq!(
+            obs_file.files,
+            vec![("//FILE/HOME".to_string(), b"<RA2_WORKDIR>\n".to_vec())]
+        );
         let f = tempfile::tempdir().expect("tempdir");
         assert_eq!(
             equivalence_run(
-                "true",
-                r#"rmdir "$HOME" && echo x > "$HOME""#,
+                r#"rmdir "$HOME" && echo one > "$HOME""#,
+                r#"rmdir "$HOME" && echo two > "$HOME""#,
                 e.path(),
                 f.path()
             )
-            .expect("replacing $HOME with file must not error"),
+            .expect("different //FILE/HOME contents must differ"),
             vec!["files written differ"]
         );
         // Identical root deletion produces no findings.
@@ -768,7 +779,8 @@ mod tests {
             .expect_err("non-NotFound metadata error must propagate");
         assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
 
-        // Traversal error inside a directory root propagates as Err (not collapsed to empty).
+        // Traversal error inside a directory root propagates PermissionDenied on non-root hosts
+        // (under uid 0, chmod 000 remains readable so can_read is true).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -781,14 +793,14 @@ mod tests {
             let walk_res = collect_root_entries(perm_root.path(), "WORKDIR", "", &|b| b, &mut out);
             std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700))
                 .expect("restore 700");
-            if !can_read {
-                assert_eq!(
-                    walk_res
-                        .expect_err("unreadable subdir must propagate")
-                        .kind(),
-                    std::io::ErrorKind::PermissionDenied
-                );
-            }
+            assert!(
+                can_read
+                    || matches!(
+                        walk_res,
+                        Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied
+                    ),
+                "unreadable subdir must propagate PermissionDenied on non-root: {walk_res:?}"
+            );
         }
     }
 
@@ -967,17 +979,16 @@ mod tests {
 
     #[test]
     fn test_ra2_observe_isolates_home_tmpdir_and_pins_locale_tz() {
-        // Verify parent has CARGO_MANIFEST_DIR so the empty check below proves env_clear() ran.
-        assert!(
-            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
-            "cargo test sets CARGO_MANIFEST_DIR in parent"
-        );
+        // Pick an env var present in the parent process so the empty check proves env_clear() ran.
+        let inherited_var = ["CARGO_MANIFEST_DIR", "CARGO_PKG_NAME", "USER", "SHELL"]
+            .into_iter()
+            .find(|k| std::env::var_os(k).is_some())
+            .expect("parent process sets at least one standard env var");
         let dir = tempfile::tempdir().expect("tempdir");
-        let obs = observe_script(
-            r#"test -z "${CARGO_MANIFEST_DIR:-}" && echo h > "$HOME/h.txt" && echo t > "$TMPDIR/t.txt" && test -f "$HOME/h.txt" && test -f "$TMPDIR/t.txt" && printf '%s|%s|%s|%s' "$LC_ALL" "$TZ" "$HOME" "$TMPDIR""#,
-            dir.path(),
-        )
-        .expect("observe");
+        let script = format!(
+            r#"test -z "${{{inherited_var}:-}}" && echo h > "$HOME/h.txt" && echo t > "$TMPDIR/t.txt" && test -f "$HOME/h.txt" && test -f "$TMPDIR/t.txt" && printf '%s|%s|%s|%s' "$LC_ALL" "$TZ" "$HOME" "$TMPDIR""#
+        );
+        let obs = observe_script(&script, dir.path()).expect("observe");
         assert_eq!(obs.exit_code, 0);
         assert_eq!(obs.stdout, "C|UTC|<RA2_HOME>|<RA2_TMP>");
         assert_eq!(
