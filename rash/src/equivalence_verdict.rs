@@ -74,31 +74,72 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     a == b
 }
 
-/// Run the original and the purified script, each in its own directory, and return the
-/// equivalence findings for the pair. Files written are read from each directory after its run.
+/// RAII guard for a per-run private scratch directory (`HOME` and `TMPDIR`).
+struct ScratchGuard(std::path::PathBuf);
+
+impl ScratchGuard {
+    fn new() -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = base.join(format!("bashrs-ra2-{pid}-{seq}"));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not create unique RA-2 scratch directory",
+        ))
+    }
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run the original and the purified script, each in its own distinct directory, and return the
+/// equivalence findings for the pair. Refuses equal canonical directories so run A cannot leak
+/// files into run B.
 pub fn equivalence_run(
     original: &str,
     purified: &str,
     dir_a: &std::path::Path,
     dir_b: &std::path::Path,
 ) -> std::io::Result<Vec<&'static str>> {
-    let mut a = observe_script(original, dir_a)?;
-    a.files = collect_files(dir_a)?;
-    let mut b = observe_script(purified, dir_b)?;
-    b.files = collect_files(dir_b)?;
+    if std::fs::canonicalize(dir_a)? == std::fs::canonicalize(dir_b)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "equivalence_run requires two distinct workdirs",
+        ));
+    }
+    let a = observe_script(original, dir_a)?;
+    let b = observe_script(purified, dir_b)?;
     Ok(equivalence_findings(&a, &b))
 }
 
-/// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from a fixed PATH,
-/// and observe its stdout, exit code and the files under `workdir` afterwards. A signal death
-/// reports exit code -1.
+/// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from fixed
+/// `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and per-run private `HOME`/`TMPDIR` scratch
+/// directories removed on return. Observes stdout, exit code, and files under `workdir`.
+/// A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
+    let scratch = ScratchGuard::new()?;
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
         .current_dir(workdir)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .env("HOME", &scratch.0)
+        .env("TMPDIR", &scratch.0)
         .output()?;
     Ok(Observed {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -189,28 +230,60 @@ mod tests {
         }
     }
 
-    fn scratch_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ra2a_{}_{}", name, std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
-    }
-
     #[test]
     fn test_ra2_observe_captures_stdout_and_exit_code() {
-        let dir = scratch_dir("stdout_exit");
-        let seen = observe_script("echo hi; exit 3", &dir).expect("run script");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = observe_script("echo hi; exit 3", dir.path()).expect("run script");
         assert_eq!(seen.stdout, "hi\n");
         assert_eq!(seen.exit_code, 3);
     }
 
     #[test]
     fn test_ra2_planted_stdout_change_is_a_finding() {
-        let dir = scratch_dir("planted");
-        let original = observe_script("echo a", &dir).expect("run original");
-        let purified = observe_script("echo b", &dir).expect("run purified");
-        assert_eq!(
-            equivalence_findings(&original, &purified),
-            vec!["stdout differs"]
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run("echo a", "echo b", a.path(), b.path()).expect("run");
+        assert_eq!(findings, vec!["stdout differs"]);
+    }
+
+    #[test]
+    fn test_ra2_run_planted_exit_code_change_is_a_finding() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run("exit 0", "exit 7", a.path(), b.path()).expect("run");
+        assert_eq!(findings, vec!["exit code differs"]);
+    }
+
+    #[test]
+    fn test_ra2_run_refuses_same_workdir_for_both_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = equivalence_run("echo x", "echo x", dir.path(), dir.path())
+            .expect_err("same workdir must be refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn test_ra2_observe_isolates_home_tmpdir_and_pins_locale_tz() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let obs = observe_script(
+            "printf '%s|%s|%s|%s' \"$LC_ALL\" \"$TZ\" \"$HOME\" \"$TMPDIR\"; echo leak > \"$TMPDIR/t.txt\"; echo leak > \"$HOME/h.txt\"",
+            dir.path(),
+        )
+        .expect("observe");
+        assert_eq!(obs.exit_code, 0);
+        let parts: Vec<&str> = obs.stdout.split('|').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], "C");
+        assert_eq!(parts[1], "UTC");
+        assert_eq!(parts[2], parts[3]);
+        assert!(
+            !std::path::Path::new(parts[2]).exists(),
+            "per-run scratch dir {} must be cleaned up on return",
+            parts[2]
+        );
+        assert!(
+            obs.files.is_empty(),
+            "TMPDIR/HOME writes must not pollute workdir"
         );
     }
 
