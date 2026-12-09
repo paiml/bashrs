@@ -235,6 +235,18 @@ fn replace_path_root(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<
     out
 }
 
+fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        s.as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        s.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
 fn push_root_pair(
     roots: &mut Vec<(Vec<u8>, &'static [u8])>,
     path: &std::path::Path,
@@ -243,18 +255,30 @@ fn push_root_pair(
     if !path.is_absolute() {
         return;
     }
-    let s = path.to_string_lossy();
-    #[cfg(windows)]
-    let trimmed = s.trim_end_matches(['/', '\\']);
-    #[cfg(not(windows))]
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.len() <= 1 {
+    let mut bytes = os_bytes(path.as_os_str());
+    while bytes.last().is_some_and(|&b| is_path_sep(b)) {
+        bytes.pop();
+    }
+    if bytes.len() <= 1 {
         return;
     }
-    let bytes = trimmed.as_bytes().to_vec();
     if !roots.iter().any(|(existing, _)| existing == &bytes) {
         roots.push((bytes, tag));
     }
+}
+
+fn encode_component_key(s: &std::ffi::OsStr) -> String {
+    if let Some(utf8) = s.to_str() {
+        if !utf8.starts_with("raw:") {
+            return utf8.to_owned();
+        }
+    }
+    let mut hex = String::from("raw:");
+    for b in os_bytes(s) {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
 }
 
 fn rel_path_string(root: &std::path::Path, path: &std::path::Path) -> std::io::Result<String> {
@@ -262,7 +286,7 @@ fn rel_path_string(root: &std::path::Path, path: &std::path::Path) -> std::io::R
         .strip_prefix(root)
         .map_err(std::io::Error::other)?
         .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .map(|c| encode_component_key(c.as_os_str()))
         .collect::<Vec<_>>()
         .join("/"))
 }
@@ -281,10 +305,7 @@ fn collect_observed_tree(
         let path = entry.path();
         if file_type.is_symlink() {
             let rel = rel_path_string(root, &path)?;
-            let target = std::fs::read_link(&path)?
-                .to_string_lossy()
-                .into_owned()
-                .into_bytes();
+            let target = os_bytes(std::fs::read_link(&path)?.as_os_str());
             out.push((format!("//SYMLINK/{label}/{rel}"), norm(target)));
         } else if file_type.is_dir() {
             collect_observed_tree(root, &path, label, prefix, norm, out)?;
@@ -299,18 +320,19 @@ fn collect_observed_tree(
     Ok(())
 }
 
-/// Inspect `root` without following symlinks (`symlink_metadata`) before walking:
+/// Inspect `root` without following symlinks (`symlink_metadata`) after the child exits:
 /// - Missing root (`NotFound`): records a synthetic `//MISSING/<label>` entry so deleting
 ///   `workdir` or `$HOME` is observable and never collapses onto an empty directory.
-/// - Symlink root: records `//SYMLINK/<label>` with the normalized link target and never
+/// - Symlink root: records `//SYMLINK/<label>` with normalized raw link target bytes and never
 ///   follows the symlink into outside directories.
-/// - Regular-file root: records `//FILE/<label>` with normalized file bytes.
+/// - Regular-file root: records `//FILE/<label>` with normalized file bytes (post-exit
+///   inspection assumes no external concurrent mutation between `symlink_metadata` and `read`).
 /// - Other non-directory root (e.g. FIFO, socket, device): records `//SPECIAL/<label>` without
 ///   opening or reading it (preventing hangs on writerless FIFOs).
 /// - Directory root: walks `collect_observed_tree`, recording regular files, nested symlinks
-///   (`//SYMLINK/<label>/<rel>`, normalized target, never followed), and nested special files
-///   (`//SPECIAL/<label>/<rel>`, never opened), propagating any traversal error (including
-///   `PermissionDenied` or a mid-walk vanishing entry).
+///   (`//SYMLINK/<label>/<rel>`, normalized raw target bytes, never followed), and nested
+///   special files (`//SPECIAL/<label>/<rel>`, never opened), propagating any traversal error
+///   (including `PermissionDenied` or a mid-walk vanishing entry).
 fn collect_root_entries(
     root: &std::path::Path,
     label: &str,
@@ -325,10 +347,7 @@ fn collect_root_entries(
         }
         Err(e) => Err(e),
         Ok(meta) if meta.file_type().is_symlink() => {
-            let target = std::fs::read_link(root)?
-                .to_string_lossy()
-                .into_owned()
-                .into_bytes();
+            let target = os_bytes(std::fs::read_link(root)?.as_os_str());
             out.push((format!("//SYMLINK/{label}"), norm(target)));
             Ok(())
         }
@@ -647,7 +666,7 @@ mod tests {
                 assert_eq!(mode, 0o700, "scratch {label} must be 0700");
             }
 
-            // Symlink skip: make_removable must never follow a link to chmod outside files.
+            // Symlink and hard-link skip: make_removable must never chmod outside files.
             let outside = tempfile::tempdir().expect("outside tempdir");
             let outside_file = outside.path().join("protected");
             std::fs::write(&outside_file, b"keep").expect("write outside");
@@ -655,14 +674,21 @@ mod tests {
                 .expect("chmod 400 outside");
             let sym = guard.home.join("sym");
             std::os::unix::fs::symlink(&outside_file, &sym).expect("symlink");
+            let hard = guard.home.join("hard");
+            std::fs::hard_link(&outside_file, &hard).expect("hard_link");
             make_removable(&guard.home.join("no-such-entry"));
             make_removable(&sym);
+            make_removable(&hard);
+            make_removable(&guard.home);
             let outside_mode = std::fs::metadata(&outside_file)
                 .expect("stat outside")
                 .permissions()
                 .mode()
                 & 0o777;
-            assert_eq!(outside_mode, 0o400, "symlink target mode must stay 0400");
+            assert_eq!(
+                outside_mode, 0o400,
+                "symlink and hard-link target mode must stay 0400"
+            );
 
             // Direct make_removable mode check (works even under root where remove_dir_all
             // succeeds without hitting the Drop retry path).
@@ -824,6 +850,31 @@ mod tests {
             .expect_err("non-NotFound metadata error must propagate");
         assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
 
+        // Replacing workdir itself with a regular file records //FILE/WORKDIR.
+        let wbase = tempfile::tempdir().expect("wbase tempdir");
+        let wfile_dir = wbase.path().join("wfile");
+        std::fs::create_dir(&wfile_dir).expect("mkdir wfile");
+        let wfile_obs = observe_script(
+            &format!(r#"rmdir "$PWD" && echo wf > '{}'"#, wfile_dir.display()),
+            &wfile_dir,
+        )
+        .expect("replacing workdir with file must not error");
+        assert_eq!(
+            wfile_obs.files,
+            vec![("//FILE/WORKDIR".to_string(), b"wf\n".to_vec())]
+        );
+        // Traversal error propagation in collect_observed_tree runs on every UID (incl. uid 0).
+        let walk_missing = collect_observed_tree(
+            g.path(),
+            &g.path().join("no_such_subdir"),
+            "WORKDIR",
+            "",
+            &|b| b,
+            &mut out,
+        )
+        .expect_err("collect_observed_tree must propagate read_dir errors on any UID");
+        assert_eq!(walk_missing.kind(), std::io::ErrorKind::NotFound);
+
         // Traversal error inside a directory root propagates PermissionDenied on non-root hosts
         // (under uid 0, chmod 000 remains readable so can_read is true).
         #[cfg(unix)]
@@ -852,8 +903,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_ra2_run_fifo_root_and_nested_fifo_do_not_hang() {
-        // Replacing $HOME with a FIFO records //SPECIAL/HOME and a nested FIFO records
-        // //SPECIAL/WORKDIR/nested.fifo without opening/blocking on either; collect_files skips it.
+        // Replacing $HOME or workdir with a FIFO records //SPECIAL/<ROOT>, and a nested FIFO
+        // records //SPECIAL/WORKDIR/nested.fifo without opening/blocking; collect_files skips it.
         let work = tempfile::tempdir().expect("work tempdir");
         let obs = observe_script(
             r#"mkfifo nested.fifo && rmdir "$HOME" && mkfifo "$HOME""#,
@@ -870,6 +921,58 @@ mod tests {
         assert!(collect_files(work.path())
             .expect("collect_files skips FIFO")
             .is_empty());
+
+        let wbase = tempfile::tempdir().expect("wbase tempdir");
+        let wfifo = wbase.path().join("wfifo");
+        std::fs::create_dir(&wfifo).expect("mkdir wfifo");
+        let wobs = observe_script(
+            &format!(r#"rmdir "$PWD" && mkfifo '{}'"#, wfifo.display()),
+            &wfifo,
+        )
+        .expect("FIFO workdir root must not hang or error");
+        assert_eq!(
+            wobs.files,
+            vec![("//SPECIAL/WORKDIR".to_string(), Vec::new())]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ra2_non_utf8_names_and_symlink_targets_do_not_collide() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let k_ff = encode_component_key(OsStr::from_bytes(b"a\xff"));
+        let k_fe = encode_component_key(OsStr::from_bytes(b"a\xfe"));
+        let k_lit = encode_component_key(OsStr::new("raw:61ff"));
+        assert_ne!(
+            k_ff, k_fe,
+            "distinct non-UTF-8 bytes must produce distinct keys"
+        );
+        assert_ne!(
+            k_ff, k_lit,
+            "literal raw: prefix must not collide with non-UTF-8 key"
+        );
+
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        std::fs::write(a.path().join(OsStr::from_bytes(b"a\xff")), b"same").expect("write ff");
+        std::fs::write(b.path().join(OsStr::from_bytes(b"a\xfe")), b"same").expect("write fe");
+        assert_eq!(
+            equivalence_run("true", "true", a.path(), b.path()).expect("non-utf8 filenames"),
+            vec!["files written differ"]
+        );
+
+        let c = tempfile::tempdir().expect("tempdir");
+        let d = tempfile::tempdir().expect("tempdir");
+        std::os::unix::fs::symlink(OsStr::from_bytes(b"/t\xff"), c.path().join("s"))
+            .expect("symlink ff");
+        std::os::unix::fs::symlink(OsStr::from_bytes(b"/t\xfe"), d.path().join("s"))
+            .expect("symlink fe");
+        assert_eq!(
+            equivalence_run("true", "true", c.path(), d.path()).expect("non-utf8 symlink targets"),
+            vec!["files written differ"]
+        );
     }
 
     #[cfg(unix)]
