@@ -110,6 +110,7 @@ pub mod formal;
 pub mod formatter;
 /// Quality gate configuration and enforcement
 #[cfg(not(target_arch = "wasm32"))]
+pub mod gate_contract;
 pub mod gates;
 /// TDD-first installer framework
 #[cfg(not(target_arch = "wasm32"))]

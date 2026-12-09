@@ -41,6 +41,7 @@ proc-macro2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = "1.1"  # For formatter configuration
+serde-saphyr = "1.3.0"  # YAML for gate contracts (same parser the repo's runner-label test uses)
 anyhow.workspace = true
 thiserror.workspace = true
 clap = { workspace = true, optional = true }
