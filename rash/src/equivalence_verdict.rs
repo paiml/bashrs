@@ -83,6 +83,16 @@ struct ScratchGuard {
     tmp: std::path::PathBuf,
 }
 
+fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(path)
+}
+
 impl ScratchGuard {
     fn new() -> std::io::Result<Self> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -95,13 +105,13 @@ impl ScratchGuard {
         for offset in 0..max_attempts {
             let seq = start_seq.wrapping_add(offset);
             let root = base.join(format!("bashrs-ra2-{pid}-{seq}"));
-            match std::fs::create_dir(&root) {
+            match create_private_dir(&root) {
                 Ok(()) => {
                     let home = root.join("home");
                     let tmp = root.join("tmp");
                     let guard = Self { root, home, tmp };
-                    std::fs::create_dir(&guard.home)?;
-                    std::fs::create_dir(&guard.tmp)?;
+                    create_private_dir(&guard.home)?;
+                    create_private_dir(&guard.tmp)?;
                     return Ok(guard);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -196,11 +206,11 @@ pub fn equivalence_run(
 /// as disposable per-run scratch (not collected into `Observed::files`) so `mktemp` / `mktemp -d`
 /// temporaries left in `$TMPDIR` never cause spurious diffs between runs. Refuses a `workdir`
 /// that contains or overlaps the per-run scratch root (for example passing the host temp dir as
-/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Per-run `HOME` and
-/// `TMPDIR` roots are normalized to `<RA2_HOME>` and `<RA2_TMP>` in observed stdout and file
-/// contents so identical scripts referencing `$HOME` or `$TMPDIR` compare equal; random
-/// `mktemp` suffixes printed to stdout, written into file contents, or created inside `workdir`
-/// are not rewritten. A signal death reports exit code -1.
+/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Per-run `workdir`,
+/// `HOME`, and `TMPDIR` roots are normalized to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in
+/// observed stdout and file contents so identical scripts referencing `pwd`, `$PWD`, `$HOME`, or
+/// `$TMPDIR` compare equal; random `mktemp` suffixes printed to stdout, written into file
+/// contents, or created inside `workdir` are not rewritten. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -214,7 +224,7 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
-        .current_dir(workdir)
+        .current_dir(&cw)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
@@ -222,11 +232,15 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .env("HOME", &scratch.home)
         .env("TMPDIR", &scratch.tmp)
         .output()?;
+    let work_s = cw.to_string_lossy().into_owned();
+    let raw_work_s = workdir.to_string_lossy().into_owned();
     let home_s = scratch.home.to_string_lossy().into_owned();
     let tmp_s = scratch.tmp.to_string_lossy().into_owned();
     let norm_roots = |b: Vec<u8>| -> Vec<u8> {
         let b = replace_bytes(&b, home_s.as_bytes(), b"<RA2_HOME>");
-        replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>")
+        let b = replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>");
+        let b = replace_bytes(&b, work_s.as_bytes(), b"<RA2_WORKDIR>");
+        replace_bytes(&b, raw_work_s.as_bytes(), b"<RA2_WORKDIR>")
     };
     let stdout = String::from_utf8_lossy(&norm_roots(out.stdout)).into_owned();
     let mut files: Vec<(String, Vec<u8>)> = collect_files(workdir)?
@@ -389,10 +403,10 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_run_identical_home_and_tmpdir_scripts_have_no_findings() {
+    fn test_ra2_run_identical_home_tmpdir_and_pwd_scripts_have_no_findings() {
         let a = tempfile::tempdir().expect("tempdir");
         let b = tempfile::tempdir().expect("tempdir");
-        let script = r#"printf '%s|%s\n' "$HOME" "$TMPDIR"; printf '%s\n' "$HOME" > path.txt; echo a > "$HOME/.rc"; echo b > "$TMPDIR/t.txt""#;
+        let script = r#"printf '%s|%s|%s\n' "$(pwd)" "$HOME" "$TMPDIR"; printf '%s|%s\n' "$PWD" "$HOME" > path.txt; echo a > "$HOME/.rc"; echo b > "$TMPDIR/t.txt""#;
         let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
         assert!(findings.is_empty(), "unexpected findings: {findings:?}");
     }
@@ -416,6 +430,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let root_mode = std::fs::metadata(&root).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(root_mode, 0o700, "scratch root must be 0700");
             let locked = guard.home.join("locked");
             std::fs::create_dir(&locked).expect("mkdir locked");
             std::fs::write(locked.join("f"), b"x").expect("write locked");
