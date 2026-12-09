@@ -206,12 +206,21 @@ fn is_path_delim(b: u8) -> bool {
         )
 }
 
+fn is_path_sep(b: u8) -> bool {
+    #[cfg(windows)]
+    {
+        b == b'/' || b == b'\\'
+    }
+    #[cfg(not(windows))]
+    {
+        b == b'/'
+    }
+}
+
 fn at_root_boundary(haystack: &[u8], start: usize, end: usize) -> bool {
     let left_ok = start == 0 || is_path_delim(haystack[start - 1]);
-    let right_ok = end == haystack.len()
-        || haystack[end] == b'/'
-        || haystack[end] == b'\\'
-        || is_path_delim(haystack[end]);
+    let right_ok =
+        end == haystack.len() || is_path_sep(haystack[end]) || is_path_delim(haystack[end]);
     left_ok && right_ok
 }
 
@@ -242,13 +251,24 @@ fn push_root_pair(
         return;
     }
     let s = path.to_string_lossy();
+    #[cfg(windows)]
     let trimmed = s.trim_end_matches(['/', '\\']);
+    #[cfg(not(windows))]
+    let trimmed = s.trim_end_matches('/');
     if trimmed.len() <= 1 {
         return;
     }
     let bytes = trimmed.as_bytes().to_vec();
     if !roots.iter().any(|(existing, _)| existing == &bytes) {
         roots.push((bytes, tag));
+    }
+}
+
+fn collect_files_if_present(root: &std::path::Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    match collect_files(root) {
+        Ok(v) => Ok(v),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -291,12 +311,15 @@ pub fn equivalence_run(
 /// Refuses a `workdir` that contains or overlaps the per-run scratch root (for example passing
 /// the host temp dir as `workdir`) so scratch files can never leak into `collect_files(workdir)`.
 /// Absolute `workdir`, `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute)
-/// are normalized at path-component boundaries (start/end, `/`, `\`, whitespace/control, and
-/// `| : ; , " ' \` ( ) [ ] { } < > =`) to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in
-/// observed stdout and file contents; roots attached directly to ordinary punctuation or flags
-/// (e.g. `echo "$PWD."`, `-I$PWD/include`) and random `mktemp` suffixes are intentionally left
-/// unnormalized rather than risking false matches against sibling paths. A signal death reports
-/// exit code -1.
+/// are normalized at path-component boundaries (start/end, platform path separator,
+/// whitespace/control, and `| : ; , " ' \` ( ) [ ] { } < > =`) to literal sentinel tokens
+/// `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in observed stdout and file contents; roots
+/// attached directly to ordinary punctuation or flags (e.g. `echo "$PWD."`, `-I$PWD/include`)
+/// and random `mktemp` suffixes are intentionally left unnormalized rather than risking false
+/// matches against sibling paths. Note: a script that literally emits `<RA2_WORKDIR>`,
+/// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path. If a
+/// script removes `$HOME` or `workdir` during execution, missing roots are observed as empty
+/// file sets rather than aborting with an I/O error. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -335,11 +358,11 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         b
     };
     let stdout = String::from_utf8_lossy(&norm_roots(out.stdout)).into_owned();
-    let mut files: Vec<(String, Vec<u8>)> = collect_files(&cw)?
+    let mut files: Vec<(String, Vec<u8>)> = collect_files_if_present(&cw)?
         .into_iter()
         .map(|(p, b)| (p, norm_roots(b)))
         .collect();
-    for (p, b) in collect_files(&canon_home)? {
+    for (p, b) in collect_files_if_present(&canon_home)? {
         files.push((format!("//HOME/{p}"), norm_roots(b)));
     }
     files.sort();
@@ -524,14 +547,45 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let root_mode = std::fs::metadata(&root).expect("stat").permissions().mode() & 0o777;
             assert_eq!(root_mode, 0o700, "scratch root must be 0700");
+
+            // Symlink skip: make_removable must never follow a link to chmod outside files.
+            let outside = tempfile::tempdir().expect("outside tempdir");
+            let outside_file = outside.path().join("protected");
+            std::fs::write(&outside_file, b"keep").expect("write outside");
+            std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o400))
+                .expect("chmod 400 outside");
+            let sym = guard.home.join("sym");
+            std::os::unix::fs::symlink(&outside_file, &sym).expect("symlink");
+            make_removable(&guard.home.join("no-such-entry"));
+            make_removable(&sym);
+            let outside_mode = std::fs::metadata(&outside_file)
+                .expect("stat outside")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(outside_mode, 0o400, "symlink target mode must stay 0400");
+
+            // Direct make_removable mode check (works even under root where remove_dir_all
+            // succeeds without hitting the Drop retry path).
+            let locked_direct = guard.home.join("locked_direct");
+            std::fs::create_dir(&locked_direct).expect("mkdir locked_direct");
+            std::fs::write(locked_direct.join("f"), b"x").expect("write locked_direct");
+            std::fs::set_permissions(&locked_direct, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod 000 direct");
+            make_removable(&locked_direct);
+            let unlocked_mode = std::fs::metadata(&locked_direct)
+                .expect("stat unlocked")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(unlocked_mode, 0o700, "make_removable must restore 0700");
+
+            // Also keep a chmod 000 subdir in place to exercise Drop's retry path on non-root.
             let locked = guard.home.join("locked");
             std::fs::create_dir(&locked).expect("mkdir locked");
             std::fs::write(locked.join("f"), b"x").expect("write locked");
-            std::os::unix::fs::symlink(locked.join("f"), guard.home.join("sym")).expect("symlink");
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod 000");
-            make_removable(&guard.home.join("no-such-entry"));
-            make_removable(&guard.home.join("sym"));
         }
         drop(guard);
         assert!(!root.exists(), "scratch dir leaked: {}", root.display());
@@ -605,8 +659,33 @@ mod tests {
         assert_eq!(norm("/tmp/x.bak"), "/tmp/x.bak");
         assert_eq!(norm("/tmp/x."), "/tmp/x.");
         assert_eq!(norm("-I/tmp/x/include"), "-I/tmp/x/include");
+        #[cfg(not(windows))]
+        assert_eq!(norm(r"/tmp/x\foo"), r"/tmp/x\foo");
         assert_eq!(norm("/prefix/tmp/x"), "/prefix/tmp/x");
         assert_eq!(norm("foo/tmp/x"), "foo/tmp/x");
+    }
+
+    #[test]
+    fn test_ra2_run_deleting_home_does_not_abort() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            equivalence_run(
+                r#"rm -rf "$HOME""#,
+                r#"echo x > "$HOME/.rc""#,
+                a.path(),
+                b.path()
+            )
+            .expect("deleting $HOME must not error"),
+            vec!["files written differ"]
+        );
+        let c = tempfile::tempdir().expect("tempdir");
+        let d = tempfile::tempdir().expect("tempdir");
+        assert!(
+            equivalence_run(r#"rm -rf "$HOME""#, r#"rm -rf "$HOME""#, c.path(), d.path())
+                .expect("identical rm -rf $HOME must not error")
+                .is_empty()
+        );
     }
 
     #[test]
