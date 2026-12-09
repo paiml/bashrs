@@ -156,34 +156,92 @@ pub fn equivalence_run(
     Ok(equivalence_findings(&a, &b))
 }
 
-fn is_mktemp_basename(name: &str) -> bool {
-    name.strip_prefix("tmp.").is_some_and(|suffix| {
-        suffix.len() >= 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+fn is_gnu_mktemp_segment(seg: &str) -> bool {
+    seg.strip_prefix("tmp.").is_some_and(|suffix| {
+        suffix.len() == 10 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
     })
 }
 
-fn normalize_mktemp_bytes(bytes: &[u8]) -> Vec<u8> {
-    const PREFIX: &[u8] = b"<RA2_TMP>/tmp.";
-    const TOKEN: &[u8] = b"<RA2_TMP>/<RA2_MKTEMP>";
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(PREFIX) {
-            let start = i + PREFIX.len();
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-                end += 1;
-            }
-            if end - start >= 6 {
-                out.extend_from_slice(TOKEN);
-                i = end;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
+/// Assigns deterministic numbered tokens (`<RA2_MKTEMP_0>`, `<RA2_MKTEMP_1>`, ...) to distinct
+/// GNU `mktemp` path segments (`tmp.<10 alnum>`) in order of first appearance, preserving identity
+/// links between printed/saved paths and files under `$TMPDIR`.
+struct MktempTable {
+    seen: Vec<String>,
+}
+
+fn path_seg_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+    {
         i += 1;
     }
-    out
+    i
+}
+
+impl MktempTable {
+    fn new() -> Self {
+        Self { seen: Vec::new() }
+    }
+
+    fn token_for(&mut self, seg: &str) -> String {
+        if let Some(idx) = self.seen.iter().position(|s| s == seg) {
+            return format!("<RA2_MKTEMP_{idx}>");
+        }
+        let idx = self.seen.len();
+        self.seen.push(seg.to_string());
+        format!("<RA2_MKTEMP_{idx}>")
+    }
+
+    fn push_segment(&mut self, seg_bytes: &[u8], out: &mut Vec<u8>) {
+        if let Some(seg) = std::str::from_utf8(seg_bytes)
+            .ok()
+            .filter(|s| is_gnu_mktemp_segment(s))
+        {
+            out.extend_from_slice(self.token_for(seg).as_bytes());
+        } else {
+            out.extend_from_slice(seg_bytes);
+        }
+    }
+
+    fn normalize_bytes(&mut self, bytes: &[u8]) -> Vec<u8> {
+        const PREFIX: &[u8] = b"<RA2_TMP>/";
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if !bytes[i..].starts_with(PREFIX) {
+                out.push(bytes[i]);
+                i += 1;
+                continue;
+            }
+            out.extend_from_slice(PREFIX);
+            i += PREFIX.len();
+            loop {
+                let end = path_seg_end(bytes, i);
+                self.push_segment(&bytes[i..end], &mut out);
+                i = end;
+                if i < bytes.len() && bytes[i] == b'/' {
+                    out.push(b'/');
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn normalize_rel_path(&mut self, rel: &str) -> String {
+        rel.split('/')
+            .map(|seg| {
+                if is_gnu_mktemp_segment(seg) {
+                    self.token_for(seg)
+                } else {
+                    seg.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
 }
 
 /// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from fixed
@@ -192,11 +250,12 @@ fn normalize_mktemp_bytes(bytes: &[u8]) -> Vec<u8> {
 /// paths), `HOME` (prefixed `//HOME/<rel>`), and `TMPDIR` (prefixed `//TMPDIR/<rel>`), keeping
 /// all three namespaces disjoint so literal `$HOME`/`$TMPDIR` directories inside `workdir` never
 /// collide with env-redirected writes. Per-run `HOME`/`TMPDIR` paths are normalized to
-/// `<RA2_HOME>`/`<RA2_TMP>`, and default `mktemp` names (`tmp.<6+ alnum>`) under `TMPDIR` are
-/// normalized to `<RA2_MKTEMP>` in observed stdout, file contents, and `//TMPDIR/` keys so
-/// identical `mktemp` scripts compare equal while differing contents or extra tempfiles are
-/// caught. Custom `mktemp` templates with non-`tmp.` prefixes are not normalized. A signal death
-/// reports exit code -1.
+/// `<RA2_HOME>`/`<RA2_TMP>`, and GNU default `mktemp` / `mktemp -d` segments (`tmp.<10 alnum>`)
+/// are mapped consistently by order of first appearance to numbered `<RA2_MKTEMP_N>` tokens
+/// across stdout, file contents, and `//TMPDIR/` path components so identical `mktemp` scripts
+/// compare equal while preserving per-file identity links. Custom `mktemp` templates with
+/// non-`tmp.` prefixes (or non-10-char suffixes) are not normalized; a fixed 10-char
+/// `tmp.<10 alnum>` filename would match the pattern. A signal death reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let out = std::process::Command::new("sh")
@@ -212,26 +271,33 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .output()?;
     let home_s = scratch.home.to_string_lossy().into_owned();
     let tmp_s = scratch.tmp.to_string_lossy().into_owned();
-    let norm_bytes = |b: Vec<u8>| -> Vec<u8> {
+    let norm_roots = |b: Vec<u8>| -> Vec<u8> {
         let b = replace_bytes(&b, home_s.as_bytes(), b"<RA2_HOME>");
-        let b = replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>");
-        normalize_mktemp_bytes(&b)
+        replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>")
     };
-    let stdout = String::from_utf8_lossy(&norm_bytes(out.stdout)).into_owned();
+    let mut mktemp = MktempTable::new();
+    let stdout =
+        String::from_utf8_lossy(&mktemp.normalize_bytes(&norm_roots(out.stdout))).into_owned();
     let mut files: Vec<(String, Vec<u8>)> = collect_files(workdir)?
         .into_iter()
-        .map(|(p, b)| (p, norm_bytes(b)))
+        .map(|(p, b)| (p, mktemp.normalize_bytes(&norm_roots(b))))
         .collect();
     for (p, b) in collect_files(&scratch.home)? {
-        files.push((format!("//HOME/{p}"), norm_bytes(b)));
+        files.push((
+            format!("//HOME/{p}"),
+            mktemp.normalize_bytes(&norm_roots(b)),
+        ));
     }
-    for (p, b) in collect_files(&scratch.tmp)? {
-        let key = if is_mktemp_basename(&p) {
-            "//TMPDIR/<RA2_MKTEMP>".to_string()
-        } else {
-            format!("//TMPDIR/{p}")
-        };
-        files.push((key, norm_bytes(b)));
+    let mut tmp_entries: Vec<(String, Vec<u8>)> = collect_files(&scratch.tmp)?
+        .into_iter()
+        .map(|(p, b)| (p, norm_roots(b)))
+        .collect();
+    // Order unseen mktemp entries deterministically by content before assigning remaining tokens.
+    tmp_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    for (p, b) in tmp_entries {
+        let norm_p = mktemp.normalize_rel_path(&p);
+        let norm_b = mktemp.normalize_bytes(&b);
+        files.push((format!("//TMPDIR/{norm_p}"), norm_b));
     }
     files.sort();
     Ok(Observed {
@@ -436,33 +502,45 @@ mod tests {
 
     #[test]
     fn test_ra2_run_identical_and_divergent_mktemp_scripts() {
-        let a = tempfile::tempdir().expect("tempdir");
-        let b = tempfile::tempdir().expect("tempdir");
-        let script =
-            r#"f=$(mktemp); printf '%s\n' "$f"; printf '%s\n' "$f" > p.txt; echo x > "$f""#;
-        let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
-        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+        for script in [
+            r#"f=$(mktemp); printf '%s\n' "$f"; printf '%s\n' "$f" > p.txt; echo x > "$f""#,
+            r#"d=$(mktemp -d); printf '%s\n' "$d"; echo x > "$d/f""#,
+        ] {
+            let a = tempfile::tempdir().expect("tempdir");
+            let b = tempfile::tempdir().expect("tempdir");
+            let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
+            assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+        }
 
-        let c = tempfile::tempdir().expect("tempdir");
-        let d = tempfile::tempdir().expect("tempdir");
-        assert_eq!(
-            equivalence_run(
+        for (orig, puri) in [
+            (
                 r#"f=$(mktemp); echo x > "$f""#,
                 r#"f=$(mktemp); echo y > "$f""#,
-                c.path(),
-                d.path()
-            )
-            .expect("run"),
-            vec!["files written differ"]
-        );
-
-        let e = tempfile::tempdir().expect("tempdir");
-        let f = tempfile::tempdir().expect("tempdir");
-        assert_eq!(
-            equivalence_run(r#"f=$(mktemp); echo x > "$f""#, "true", e.path(), f.path())
-                .expect("run"),
-            vec!["files written differ"]
-        );
+            ),
+            (
+                r#"d=$(mktemp -d); echo x > "$d/f""#,
+                r#"d=$(mktemp -d); echo y > "$d/f""#,
+            ),
+            (r#"f=$(mktemp); echo x > "$f""#, "true"),
+            // Fixed non-10-char tmp.* names must not collapse into the mktemp token.
+            (
+                r#"echo x > "$TMPDIR/tmp.output""#,
+                r#"echo x > "$TMPDIR/tmp.result""#,
+            ),
+            // Numbered mktemp tokens preserve the identity link between printed path and file content.
+            (
+                r#"a=$(mktemp); b=$(mktemp); echo 1 > "$a"; echo 2 > "$b"; echo "$a""#,
+                r#"a=$(mktemp); b=$(mktemp); echo 1 > "$a"; echo 2 > "$b"; echo "$b""#,
+            ),
+        ] {
+            let a = tempfile::tempdir().expect("tempdir");
+            let b = tempfile::tempdir().expect("tempdir");
+            assert_eq!(
+                equivalence_run(orig, puri, a.path(), b.path()).expect("run"),
+                vec!["files written differ"],
+                "expected finding for {orig} vs {puri}"
+            );
+        }
     }
 
     #[test]
