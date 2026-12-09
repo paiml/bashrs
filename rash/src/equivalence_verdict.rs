@@ -13,7 +13,10 @@ pub struct Observed {
 }
 
 /// Labels for every way the purified run differs from the original, in the order
-/// stdout, exit code, files written. An empty result means the runs are equivalent.
+/// stdout, exit code, files written. An empty result means the runs are equivalent
+/// with respect to stdout, exit code, and collected files (under `workdir` and `HOME`
+/// when produced by `observe_script`; files written solely to disposable `$TMPDIR`
+/// scratch are not collected into `Observed::files`).
 pub fn equivalence_findings(original: &Observed, purified: &Observed) -> Vec<&'static str> {
     let mut findings = Vec::new();
     if original.stdout != purified.stdout {
@@ -148,10 +151,33 @@ fn make_removable(path: &std::path::Path) {
     }
 }
 
+#[cfg(not(unix))]
+fn make_removable(path: &std::path::Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                make_removable(&entry.path());
+            }
+        }
+    }
+}
+
+/// Best-effort per-run cleanup: removes `self.root`, and on error relaxes permissions via
+/// `make_removable` and retries once (Drop cannot propagate remaining OS errors).
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
         if std::fs::remove_dir_all(&self.root).is_err() {
-            #[cfg(unix)]
             make_removable(&self.root);
             let _ = std::fs::remove_dir_all(&self.root);
         }
@@ -226,9 +252,11 @@ fn push_root_pair(
     }
 }
 
-/// Run the original and the purified script, each in its own disjoint directory, and return the
-/// equivalence findings for the pair. Refuses equal or nested canonical directories so run A
-/// cannot leak files into run B's recursive collection.
+/// Run the original and the purified script, each in its own disjoint directory with redirected
+/// per-run `HOME`/`TMPDIR` and cleared environment, and return the equivalence findings for the
+/// pair. Refuses equal or nested canonical directories so run A cannot leak files into run B's
+/// recursive collection. Files written solely to disposable `$TMPDIR` scratch are not collected
+/// into `Observed::files` and therefore do not produce a finding.
 pub fn equivalence_run(
     original: &str,
     purified: &str,
@@ -248,23 +276,27 @@ pub fn equivalence_run(
     Ok(equivalence_findings(&a, &b))
 }
 
-/// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from fixed
-/// `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and per-run private `HOME`/`TMPDIR` directories
-/// removed on return.
+/// Run `script` with `sh -c` in `workdir` using environment and directory redirection (NOT
+/// OS/container filesystem containment: the child process still has host filesystem access if
+/// it references absolute paths outside `workdir`, `HOME`, and `TMPDIR`). Clears inherited
+/// environment variables apart from fixed `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and
+/// canonical per-run private (`0o700` on Unix) `HOME`/`TMPDIR` directories cleaned up best-effort
+/// on return.
 ///
-/// Observes stdout, exit code, and files written under `workdir` (relative paths) and `HOME`
-/// (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
+/// Observes stdout, exit code, and regular files written under `workdir` (relative paths) and
+/// `HOME` (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
 /// directories inside `workdir` never collide with env-redirected writes). `TMPDIR` is treated
-/// as disposable per-run scratch (not collected into `Observed::files`) so `mktemp` / `mktemp -d`
-/// temporaries left in `$TMPDIR` never cause spurious diffs between runs. Refuses a `workdir`
-/// that contains or overlaps the per-run scratch root (for example passing the host temp dir as
-/// `workdir`) so scratch files can never leak into `collect_files(workdir)`. Absolute `workdir`,
-/// `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute) are normalized at
-/// path-component boundaries to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in observed stdout
-/// and file contents so identical scripts referencing `pwd`, `$PWD`, `$HOME`, or `$TMPDIR`
-/// compare equal without rewriting relative paths or sibling-prefix paths; random `mktemp`
-/// suffixes printed to stdout, written into file contents, or created inside `workdir` are not
-/// rewritten. A signal death reports exit code -1.
+/// as disposable per-run scratch (not collected into `Observed::files`), so `mktemp` /
+/// `mktemp -d` temporaries and `$TMPDIR`-only writes are intentionally excluded from findings.
+/// Refuses a `workdir` that contains or overlaps the per-run scratch root (for example passing
+/// the host temp dir as `workdir`) so scratch files can never leak into `collect_files(workdir)`.
+/// Absolute `workdir`, `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute)
+/// are normalized at path-component boundaries (start/end, `/`, `\`, whitespace/control, and
+/// `| : ; , " ' \` ( ) [ ] { } < > =`) to `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in
+/// observed stdout and file contents; roots attached directly to ordinary punctuation or flags
+/// (e.g. `echo "$PWD."`, `-I$PWD/include`) and random `mktemp` suffixes are intentionally left
+/// unnormalized rather than risking false matches against sibling paths. A signal death reports
+/// exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let cw = std::fs::canonicalize(workdir)?;
@@ -275,6 +307,8 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
             "observe_script workdir must not overlap per-run scratch root",
         ));
     }
+    let canon_home = cs.join("home");
+    let canon_tmp = cs.join("tmp");
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
@@ -283,14 +317,14 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .env("HOME", &scratch.home)
-        .env("TMPDIR", &scratch.tmp)
+        .env("HOME", &canon_home)
+        .env("TMPDIR", &canon_tmp)
         .output()?;
     let mut roots: Vec<(Vec<u8>, &'static [u8])> = Vec::new();
+    push_root_pair(&mut roots, &canon_home, b"<RA2_HOME>");
     push_root_pair(&mut roots, &scratch.home, b"<RA2_HOME>");
-    push_root_pair(&mut roots, &cs.join("home"), b"<RA2_HOME>");
+    push_root_pair(&mut roots, &canon_tmp, b"<RA2_TMP>");
     push_root_pair(&mut roots, &scratch.tmp, b"<RA2_TMP>");
-    push_root_pair(&mut roots, &cs.join("tmp"), b"<RA2_TMP>");
     push_root_pair(&mut roots, &cw, b"<RA2_WORKDIR>");
     push_root_pair(&mut roots, workdir, b"<RA2_WORKDIR>");
     roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
@@ -305,7 +339,7 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .into_iter()
         .map(|(p, b)| (p, norm_roots(b)))
         .collect();
-    for (p, b) in collect_files(&scratch.home)? {
+    for (p, b) in collect_files(&canon_home)? {
         files.push((format!("//HOME/{p}"), norm_roots(b)));
     }
     files.sort();
@@ -569,8 +603,27 @@ mod tests {
         );
         assert_eq!(norm("/tmp/xy/file"), "/tmp/xy/file");
         assert_eq!(norm("/tmp/x.bak"), "/tmp/x.bak");
+        assert_eq!(norm("/tmp/x."), "/tmp/x.");
+        assert_eq!(norm("-I/tmp/x/include"), "-I/tmp/x/include");
         assert_eq!(norm("/prefix/tmp/x"), "/prefix/tmp/x");
         assert_eq!(norm("foo/tmp/x"), "foo/tmp/x");
+    }
+
+    #[test]
+    fn test_ra2_run_tmpdir_only_file_diff_is_ignored() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run(
+            r#"echo scratch > "$TMPDIR/only_a.txt""#,
+            "true",
+            a.path(),
+            b.path(),
+        )
+        .expect("run");
+        assert!(
+            findings.is_empty(),
+            "TMPDIR-only file differences are intentionally excluded: {findings:?}"
+        );
     }
 
     #[test]
