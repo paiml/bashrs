@@ -137,16 +137,12 @@ fn make_removable(path: &std::path::Path) {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
     };
-    if meta.file_type().is_symlink() {
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return;
     }
-    if meta.is_dir() {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-            make_removable(&entry.path());
-        }
-    } else {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        make_removable(&entry.path());
     }
 }
 
@@ -261,6 +257,48 @@ fn push_root_pair(
     }
 }
 
+fn rel_path_string(root: &std::path::Path, path: &std::path::Path) -> std::io::Result<String> {
+    Ok(path
+        .strip_prefix(root)
+        .map_err(std::io::Error::other)?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+fn collect_observed_tree(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    label: &str,
+    prefix: &str,
+    norm: &dyn Fn(Vec<u8>) -> Vec<u8>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_symlink() {
+            let rel = rel_path_string(root, &path)?;
+            let target = std::fs::read_link(&path)?
+                .to_string_lossy()
+                .into_owned()
+                .into_bytes();
+            out.push((format!("//SYMLINK/{label}/{rel}"), norm(target)));
+        } else if file_type.is_dir() {
+            collect_observed_tree(root, &path, label, prefix, norm, out)?;
+        } else if file_type.is_file() {
+            let rel = rel_path_string(root, &path)?;
+            out.push((format!("{prefix}{rel}"), norm(std::fs::read(&path)?)));
+        } else {
+            let rel = rel_path_string(root, &path)?;
+            out.push((format!("//SPECIAL/{label}/{rel}"), Vec::new()));
+        }
+    }
+    Ok(())
+}
+
 /// Inspect `root` without following symlinks (`symlink_metadata`) before walking:
 /// - Missing root (`NotFound`): records a synthetic `//MISSING/<label>` entry so deleting
 ///   `workdir` or `$HOME` is observable and never collapses onto an empty directory.
@@ -269,8 +307,10 @@ fn push_root_pair(
 /// - Regular-file root: records `//FILE/<label>` with normalized file bytes.
 /// - Other non-directory root (e.g. FIFO, socket, device): records `//SPECIAL/<label>` without
 ///   opening or reading it (preventing hangs on writerless FIFOs).
-/// - Directory root: walks `collect_files(root)` and propagates any traversal error
-///   (including `PermissionDenied` or a mid-walk vanishing entry).
+/// - Directory root: walks `collect_observed_tree`, recording regular files, nested symlinks
+///   (`//SYMLINK/<label>/<rel>`, normalized target, never followed), and nested special files
+///   (`//SPECIAL/<label>/<rel>`, never opened), propagating any traversal error (including
+///   `PermissionDenied` or a mid-walk vanishing entry).
 fn collect_root_entries(
     root: &std::path::Path,
     label: &str,
@@ -300,12 +340,7 @@ fn collect_root_entries(
             out.push((format!("//SPECIAL/{label}"), Vec::new()));
             Ok(())
         }
-        Ok(_) => {
-            for (p, b) in collect_files(root)? {
-                out.push((format!("{prefix}{p}"), norm(b)));
-            }
-            Ok(())
-        }
+        Ok(_) => collect_observed_tree(root, root, label, prefix, norm, out),
     }
 }
 
@@ -347,26 +382,28 @@ pub fn equivalence_run(
 /// apart from fixed `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and canonical per-run private
 /// (`0o700` on Unix) `HOME`/`TMPDIR` directories cleaned up best-effort on return.
 ///
-/// Observes stdout, exit code, and regular files written under `workdir` (relative paths) and
-/// `HOME` (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
-/// directories inside `workdir` never collide with env-redirected writes). Nested symlinks and
-/// special files (e.g. FIFOs) inside `workdir`/`HOME` are skipped by `collect_files` (so
-/// creating or retargeting a nested symlink does not produce a finding). `TMPDIR` is treated
-/// as disposable per-run scratch whose files are not collected into `Observed::files`, so
+/// Observes stdout, exit code, and entries under `workdir` (relative paths) and `HOME`
+/// (prefixed `//HOME/<rel>`, disjoint from any relative workdir path so literal `$HOME`
+/// directories inside `workdir` never collide with env-redirected writes): regular files,
+/// nested symlinks (`//SYMLINK/<ROOT>/<rel>` with normalized link target, never followed), and
+/// nested special files (`//SPECIAL/<ROOT>/<rel>`, never opened). `TMPDIR` is treated as
+/// disposable per-run scratch whose files are not collected into `Observed::files`, so
 /// `mktemp` / `mktemp -d` temporaries left in `$TMPDIR` do not produce file findings (random
 /// `mktemp` names printed to stdout or written into collected files are intentionally not
 /// rewritten and will still report a difference). Refuses a `workdir` that contains or overlaps
 /// the per-run scratch root (for example passing the host temp dir as `workdir`) so scratch
-/// files can never leak into `collect_files(workdir)`.
+/// files can never leak into `workdir`.
 ///
-/// Absolute `workdir`, `HOME`, and `TMPDIR` roots (canonical, plus raw `workdir` when absolute)
-/// are normalized at path-component boundaries (start/end, platform path separator,
-/// whitespace/control, and `| : ; , " ' \` ( ) [ ] { } < > =`) to literal sentinel tokens
-/// `<RA2_WORKDIR>`, `<RA2_HOME>`, and `<RA2_TMP>` in observed stdout and file contents; roots
-/// attached directly to ordinary punctuation or flags (e.g. `echo "$PWD."`, `-I$PWD/include`)
+/// Absolute `workdir`, `HOME`, `TMPDIR`, and scratch-parent roots (canonical, plus raw
+/// `workdir` when absolute) are normalized at path-component boundaries (start/end, platform
+/// path separator, whitespace/control, and `| : ; , " ' \` ( ) [ ] { } < > =`) to literal
+/// sentinel tokens `<RA2_WORKDIR>`, `<RA2_HOME>`, `<RA2_TMP>`, and `<RA2_SCRATCH>` in observed
+/// stdout, file contents, and symlink targets; roots attached directly to ordinary punctuation
+/// or flags (e.g. `echo "$PWD."`, `-I$PWD/include`), path-length expressions (e.g. `${#HOME}`),
 /// and random `mktemp` suffixes are intentionally left unnormalized rather than risking false
 /// matches against sibling paths. Note: a script that literally emits `<RA2_WORKDIR>`,
-/// `<RA2_HOME>`, or `<RA2_TMP>` can compare equal to one printing the corresponding path.
+/// `<RA2_HOME>`, `<RA2_TMP>`, or `<RA2_SCRATCH>` can compare equal to one printing the
+/// corresponding path.
 ///
 /// Both `workdir` and `$HOME` roots have their final path component inspected via
 /// `symlink_metadata` before walking (replacing a parent directory above `$HOME` falls under
@@ -406,6 +443,8 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
     push_root_pair(&mut roots, &scratch.home, b"<RA2_HOME>");
     push_root_pair(&mut roots, &canon_tmp, b"<RA2_TMP>");
     push_root_pair(&mut roots, &scratch.tmp, b"<RA2_TMP>");
+    push_root_pair(&mut roots, &cs, b"<RA2_SCRATCH>");
+    push_root_pair(&mut roots, &scratch.root, b"<RA2_SCRATCH>");
     push_root_pair(&mut roots, &cw, b"<RA2_WORKDIR>");
     push_root_pair(&mut roots, workdir, b"<RA2_WORKDIR>");
     roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
@@ -599,8 +638,14 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let root_mode = std::fs::metadata(&root).expect("stat").permissions().mode() & 0o777;
-            assert_eq!(root_mode, 0o700, "scratch root must be 0700");
+            for (label, p) in [
+                ("root", root.as_path()),
+                ("home", guard.home.as_path()),
+                ("tmp", guard.tmp.as_path()),
+            ] {
+                let mode = std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "scratch {label} must be 0700");
+            }
 
             // Symlink skip: make_removable must never follow a link to chmod outside files.
             let outside = tempfile::tempdir().expect("outside tempdir");
@@ -807,28 +852,55 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_ra2_run_fifo_root_and_nested_fifo_do_not_hang() {
-        // Replacing $HOME with a FIFO records //SPECIAL/HOME without opening/blocking on it,
-        // and a nested FIFO inside workdir is skipped by collect_files without hanging.
+        // Replacing $HOME with a FIFO records //SPECIAL/HOME and a nested FIFO records
+        // //SPECIAL/WORKDIR/nested.fifo without opening/blocking on either; collect_files skips it.
         let work = tempfile::tempdir().expect("work tempdir");
         let obs = observe_script(
             r#"mkfifo nested.fifo && rmdir "$HOME" && mkfifo "$HOME""#,
             work.path(),
         )
         .expect("FIFO root and nested FIFO must not hang or error");
-        assert_eq!(obs.files, vec![("//SPECIAL/HOME".to_string(), Vec::new())]);
+        assert_eq!(
+            obs.files,
+            vec![
+                ("//SPECIAL/HOME".to_string(), Vec::new()),
+                ("//SPECIAL/WORKDIR/nested.fifo".to_string(), Vec::new()),
+            ]
+        );
+        assert!(collect_files(work.path())
+            .expect("collect_files skips FIFO")
+            .is_empty());
     }
 
     #[cfg(unix)]
     #[test]
-    fn test_ra2_run_nested_symlink_is_skipped_by_collect_files() {
-        // Pins documented scope: nested symlinks inside workdir are skipped by collect_files.
+    fn test_ra2_run_nested_symlink_and_special_files_are_observed_without_following() {
+        // Nested symlinks are recorded with normalized targets and never followed.
         let a = tempfile::tempdir().expect("tempdir");
         let b = tempfile::tempdir().expect("tempdir");
-        let findings = equivalence_run("ln -s target link", "true", a.path(), b.path())
-            .expect("nested symlink must not error");
-        assert!(
-            findings.is_empty(),
-            "nested symlinks are skipped: {findings:?}"
+        assert_eq!(
+            equivalence_run("ln -s /etc/passwd out", "true", a.path(), b.path())
+                .expect("nested symlink vs true"),
+            vec!["files written differ"]
+        );
+        let c = tempfile::tempdir().expect("tempdir");
+        let d = tempfile::tempdir().expect("tempdir");
+        assert!(equivalence_run(
+            r#"ln -s "$PWD/target" out && dirname "$HOME""#,
+            r#"ln -s "$PWD/target" out && dirname "$HOME""#,
+            c.path(),
+            d.path()
+        )
+        .expect("identical normalized nested symlink + dirname $HOME")
+        .is_empty());
+        let e = tempfile::tempdir().expect("tempdir");
+        let obs = observe_script(r#"ln -s "$PWD/t" out"#, e.path()).expect("observe symlink");
+        assert_eq!(
+            obs.files,
+            vec![(
+                "//SYMLINK/WORKDIR/out".to_string(),
+                b"<RA2_WORKDIR>/t".to_vec()
+            )]
         );
     }
 
@@ -852,6 +924,33 @@ mod tests {
             obs.files,
             vec![(
                 "//SYMLINK/HOME".to_string(),
+                outside.path().to_string_lossy().as_bytes().to_vec()
+            )]
+        );
+
+        // Pin target normalization on //SYMLINK/HOME and //SYMLINK/WORKDIR.
+        let norm_obs = observe_script(r#"rmdir "$HOME" && ln -s "$PWD" "$HOME""#, work.path())
+            .expect("symlinked $HOME to $PWD");
+        assert_eq!(
+            norm_obs.files,
+            vec![("//SYMLINK/HOME".to_string(), b"<RA2_WORKDIR>".to_vec())]
+        );
+        let base = tempfile::tempdir().expect("base tempdir");
+        let wsub = base.path().join("wsub");
+        std::fs::create_dir(&wsub).expect("mkdir wsub");
+        let wobs = observe_script(
+            &format!(
+                r#"rmdir "$PWD" && ln -s '{}' '{}'"#,
+                outside.path().display(),
+                wsub.display()
+            ),
+            &wsub,
+        )
+        .expect("symlinked workdir");
+        assert_eq!(
+            wobs.files,
+            vec![(
+                "//SYMLINK/WORKDIR".to_string(),
                 outside.path().to_string_lossy().as_bytes().to_vec()
             )]
         );
