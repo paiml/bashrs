@@ -156,12 +156,46 @@ pub fn equivalence_run(
     Ok(equivalence_findings(&a, &b))
 }
 
+fn is_mktemp_basename(name: &str) -> bool {
+    name.strip_prefix("tmp.").is_some_and(|suffix| {
+        suffix.len() >= 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+fn normalize_mktemp_bytes(bytes: &[u8]) -> Vec<u8> {
+    const PREFIX: &[u8] = b"<RA2_TMP>/tmp.";
+    const TOKEN: &[u8] = b"<RA2_TMP>/<RA2_MKTEMP>";
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(PREFIX) {
+            let start = i + PREFIX.len();
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                end += 1;
+            }
+            if end - start >= 6 {
+                out.extend_from_slice(TOKEN);
+                i = end;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from fixed
 /// `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and per-run private `HOME`/`TMPDIR` directories
-/// removed on return. Observes stdout, exit code, and files written under `workdir`, `HOME`
-/// (recorded under `$HOME/<rel>`), and `TMPDIR` (recorded under `$TMPDIR/<rel>`). Per-run
-/// `HOME`/`TMPDIR` paths are normalized to `<RA2_HOME>`/`<RA2_TMP>` in observed stdout and file
-/// contents so identical scripts referencing `$HOME`/`$TMPDIR` compare equal. A signal death
+/// removed on return. Observes stdout, exit code, and files written under `workdir` (relative
+/// paths), `HOME` (prefixed `//HOME/<rel>`), and `TMPDIR` (prefixed `//TMPDIR/<rel>`), keeping
+/// all three namespaces disjoint so literal `$HOME`/`$TMPDIR` directories inside `workdir` never
+/// collide with env-redirected writes. Per-run `HOME`/`TMPDIR` paths are normalized to
+/// `<RA2_HOME>`/`<RA2_TMP>`, and default `mktemp` names (`tmp.<6+ alnum>`) under `TMPDIR` are
+/// normalized to `<RA2_MKTEMP>` in observed stdout, file contents, and `//TMPDIR/` keys so
+/// identical `mktemp` scripts compare equal while differing contents or extra tempfiles are
+/// caught. Custom `mktemp` templates with non-`tmp.` prefixes are not normalized. A signal death
 /// reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
@@ -180,22 +214,26 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
     let tmp_s = scratch.tmp.to_string_lossy().into_owned();
     let norm_bytes = |b: Vec<u8>| -> Vec<u8> {
         let b = replace_bytes(&b, home_s.as_bytes(), b"<RA2_HOME>");
-        replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>")
+        let b = replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>");
+        normalize_mktemp_bytes(&b)
     };
-    let stdout = String::from_utf8_lossy(&out.stdout)
-        .replace(&home_s, "<RA2_HOME>")
-        .replace(&tmp_s, "<RA2_TMP>");
+    let stdout = String::from_utf8_lossy(&norm_bytes(out.stdout)).into_owned();
     let mut files: Vec<(String, Vec<u8>)> = collect_files(workdir)?
         .into_iter()
         .map(|(p, b)| (p, norm_bytes(b)))
         .collect();
     for (p, b) in collect_files(&scratch.home)? {
-        files.push((format!("$HOME/{p}"), norm_bytes(b)));
+        files.push((format!("//HOME/{p}"), norm_bytes(b)));
     }
     for (p, b) in collect_files(&scratch.tmp)? {
-        files.push((format!("$TMPDIR/{p}"), norm_bytes(b)));
+        let key = if is_mktemp_basename(&p) {
+            "//TMPDIR/<RA2_MKTEMP>".to_string()
+        } else {
+            format!("//TMPDIR/{p}")
+        };
+        files.push((key, norm_bytes(b)));
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort();
     Ok(Observed {
         stdout,
         exit_code: out.status.code().unwrap_or(-1),
@@ -376,6 +414,58 @@ mod tests {
     }
 
     #[test]
+    fn test_ra2_run_workdir_literal_env_dir_differs_from_real_home_or_tmpdir() {
+        for (orig, puri) in [
+            (
+                r#"mkdir '$HOME'; echo x > '$HOME/f'"#,
+                r#"echo x > "$HOME/f""#,
+            ),
+            (
+                r#"mkdir '$TMPDIR'; echo x > '$TMPDIR/f'"#,
+                r#"echo x > "$TMPDIR/f""#,
+            ),
+        ] {
+            let a = tempfile::tempdir().expect("tempdir");
+            let b = tempfile::tempdir().expect("tempdir");
+            assert_eq!(
+                equivalence_run(orig, puri, a.path(), b.path()).expect("run"),
+                vec!["files written differ"]
+            );
+        }
+    }
+
+    #[test]
+    fn test_ra2_run_identical_and_divergent_mktemp_scripts() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let script =
+            r#"f=$(mktemp); printf '%s\n' "$f"; printf '%s\n' "$f" > p.txt; echo x > "$f""#;
+        let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+
+        let c = tempfile::tempdir().expect("tempdir");
+        let d = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            equivalence_run(
+                r#"f=$(mktemp); echo x > "$f""#,
+                r#"f=$(mktemp); echo y > "$f""#,
+                c.path(),
+                d.path()
+            )
+            .expect("run"),
+            vec!["files written differ"]
+        );
+
+        let e = tempfile::tempdir().expect("tempdir");
+        let f = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            equivalence_run(r#"f=$(mktemp); echo x > "$f""#, "true", e.path(), f.path())
+                .expect("run"),
+            vec!["files written differ"]
+        );
+    }
+
+    #[test]
     fn test_ra2_observe_isolates_home_tmpdir_and_pins_locale_tz() {
         let dir = tempfile::tempdir().expect("tempdir");
         let obs = observe_script(
@@ -388,8 +478,8 @@ mod tests {
         assert_eq!(
             obs.files,
             vec![
-                ("$HOME/h.txt".to_string(), b"h\n".to_vec()),
-                ("$TMPDIR/t.txt".to_string(), b"t\n".to_vec()),
+                ("//HOME/h.txt".to_string(), b"h\n".to_vec()),
+                ("//TMPDIR/t.txt".to_string(), b"t\n".to_vec()),
             ]
         );
     }
