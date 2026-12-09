@@ -113,9 +113,34 @@ impl ScratchGuard {
     }
 }
 
+#[cfg(unix)]
+fn make_removable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                make_removable(&entry.path());
+            }
+        }
+    } else {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        if std::fs::remove_dir_all(&self.root).is_err() {
+            #[cfg(unix)]
+            make_removable(&self.root);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -369,6 +394,15 @@ mod tests {
         let root = guard.root.clone();
         assert!(guard.home.is_dir());
         assert!(guard.tmp.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = guard.home.join("locked");
+            std::fs::create_dir(&locked).expect("mkdir locked");
+            std::fs::write(locked.join("f"), b"x").expect("write locked");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+        }
         drop(guard);
         assert!(!root.exists(), "scratch dir leaked: {}", root.display());
 
@@ -395,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_run_tmpdir_mktemp_scratch_is_deterministic() {
+    fn test_ra2_run_tmpdir_mktemp_scratch_and_documented_limits() {
         for script in [
             r#"f=$(mktemp); echo x > "$f"; cp "$f" "$f.bak"; cat "$f.bak""#,
             r#"d=$(mktemp -d); echo x > "$d/f"; cat "$d/f""#,
@@ -406,6 +440,27 @@ mod tests {
             let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
             assert!(findings.is_empty(), "unexpected findings: {findings:?}");
         }
+
+        // Documented contract: $TMPDIR files are disposable scratch and not collected.
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        assert!(equivalence_run(
+            r#"echo x > "$TMPDIR/only_orig""#,
+            "true",
+            a.path(),
+            b.path()
+        )
+        .expect("run")
+        .is_empty());
+
+        // Documented limitation: random names created inside workdir (mktemp -p .) are not rewritten.
+        let c = tempfile::tempdir().expect("tempdir");
+        let d = tempfile::tempdir().expect("tempdir");
+        let wd_mktemp = r#"f=$(mktemp -p .); echo x > "$f""#;
+        assert_eq!(
+            equivalence_run(wd_mktemp, wd_mktemp, c.path(), d.path()).expect("run"),
+            vec!["files written differ"]
+        );
     }
 
     #[test]
