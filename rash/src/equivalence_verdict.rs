@@ -74,8 +74,13 @@ fn same_files(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> bool {
     a == b
 }
 
-/// RAII guard for a per-run private scratch directory (`HOME` and `TMPDIR`).
-struct ScratchGuard(std::path::PathBuf);
+/// RAII guard for a per-run private scratch root holding separate `home/` and `tmp/`
+/// subdirectories for `HOME` and `TMPDIR`. Removed automatically on drop.
+struct ScratchGuard {
+    root: std::path::PathBuf,
+    home: std::path::PathBuf,
+    tmp: std::path::PathBuf,
+}
 
 impl ScratchGuard {
     fn new() -> std::io::Result<Self> {
@@ -84,9 +89,16 @@ impl ScratchGuard {
         let pid = std::process::id();
         for _ in 0..64 {
             let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = base.join(format!("bashrs-ra2-{pid}-{seq}"));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self(dir)),
+            let root = base.join(format!("bashrs-ra2-{pid}-{seq}"));
+            match std::fs::create_dir(&root) {
+                Ok(()) => {
+                    let home = root.join("home");
+                    let tmp = root.join("tmp");
+                    let guard = Self { root, home, tmp };
+                    std::fs::create_dir(&guard.home)?;
+                    std::fs::create_dir(&guard.tmp)?;
+                    return Ok(guard);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -100,23 +112,43 @@ impl ScratchGuard {
 
 impl Drop for ScratchGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
-/// Run the original and the purified script, each in its own distinct directory, and return the
-/// equivalence findings for the pair. Refuses equal canonical directories so run A cannot leak
-/// files into run B.
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() {
+        return haystack.to_vec();
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut i = 0;
+    while i < haystack.len() {
+        if haystack[i..].starts_with(needle) {
+            out.extend_from_slice(replacement);
+            i += needle.len();
+        } else {
+            out.push(haystack[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Run the original and the purified script, each in its own disjoint directory, and return the
+/// equivalence findings for the pair. Refuses equal or nested canonical directories so run A
+/// cannot leak files into run B's recursive collection.
 pub fn equivalence_run(
     original: &str,
     purified: &str,
     dir_a: &std::path::Path,
     dir_b: &std::path::Path,
 ) -> std::io::Result<Vec<&'static str>> {
-    if std::fs::canonicalize(dir_a)? == std::fs::canonicalize(dir_b)? {
+    let ca = std::fs::canonicalize(dir_a)?;
+    let cb = std::fs::canonicalize(dir_b)?;
+    if ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "equivalence_run requires two distinct workdirs",
+            "equivalence_run requires two disjoint workdirs",
         ));
     }
     let a = observe_script(original, dir_a)?;
@@ -125,9 +157,12 @@ pub fn equivalence_run(
 }
 
 /// Run `script` with `sh -c` in `workdir`, with a cleared environment apart from fixed
-/// `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and per-run private `HOME`/`TMPDIR` scratch
-/// directories removed on return. Observes stdout, exit code, and files under `workdir`.
-/// A signal death reports exit code -1.
+/// `PATH=/usr/bin:/bin`, `LC_ALL=C`, `TZ=UTC`, and per-run private `HOME`/`TMPDIR` directories
+/// removed on return. Observes stdout, exit code, and files written under `workdir`, `HOME`
+/// (recorded under `$HOME/<rel>`), and `TMPDIR` (recorded under `$TMPDIR/<rel>`). Per-run
+/// `HOME`/`TMPDIR` paths are normalized to `<RA2_HOME>`/`<RA2_TMP>` in observed stdout and file
+/// contents so identical scripts referencing `$HOME`/`$TMPDIR` compare equal. A signal death
+/// reports exit code -1.
 pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Result<Observed> {
     let scratch = ScratchGuard::new()?;
     let out = std::process::Command::new("sh")
@@ -138,13 +173,33 @@ pub fn observe_script(script: &str, workdir: &std::path::Path) -> std::io::Resul
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .env("HOME", &scratch.0)
-        .env("TMPDIR", &scratch.0)
+        .env("HOME", &scratch.home)
+        .env("TMPDIR", &scratch.tmp)
         .output()?;
+    let home_s = scratch.home.to_string_lossy().into_owned();
+    let tmp_s = scratch.tmp.to_string_lossy().into_owned();
+    let norm_bytes = |b: Vec<u8>| -> Vec<u8> {
+        let b = replace_bytes(&b, home_s.as_bytes(), b"<RA2_HOME>");
+        replace_bytes(&b, tmp_s.as_bytes(), b"<RA2_TMP>")
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout)
+        .replace(&home_s, "<RA2_HOME>")
+        .replace(&tmp_s, "<RA2_TMP>");
+    let mut files: Vec<(String, Vec<u8>)> = collect_files(workdir)?
+        .into_iter()
+        .map(|(p, b)| (p, norm_bytes(b)))
+        .collect();
+    for (p, b) in collect_files(&scratch.home)? {
+        files.push((format!("$HOME/{p}"), norm_bytes(b)));
+    }
+    for (p, b) in collect_files(&scratch.tmp)? {
+        files.push((format!("$TMPDIR/{p}"), norm_bytes(b)));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Observed {
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stdout,
         exit_code: out.status.code().unwrap_or(-1),
-        files: collect_files(workdir)?,
+        files,
     })
 }
 
@@ -255,35 +310,87 @@ mod tests {
     }
 
     #[test]
-    fn test_ra2_run_refuses_same_workdir_for_both_runs() {
+    fn test_ra2_run_refuses_same_or_nested_workdirs() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let err = equivalence_run("echo x", "echo x", dir.path(), dir.path())
-            .expect_err("same workdir must be refused");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).expect("mkdir sub");
+
+        for (a, b) in [
+            (dir.path(), dir.path()),
+            (dir.path(), sub.as_path()),
+            (sub.as_path(), dir.path()),
+        ] {
+            let err = equivalence_run("echo x", "echo x", a, b)
+                .expect_err("equal or nested workdirs must be refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn test_ra2_run_planted_workdir_file_content_diff_is_a_finding() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let findings = equivalence_run(
+            "echo one > out.txt",
+            "echo two > out.txt",
+            a.path(),
+            b.path(),
+        )
+        .expect("run");
+        assert_eq!(findings, vec!["files written differ"]);
+    }
+
+    #[test]
+    fn test_ra2_run_identical_home_and_tmpdir_scripts_have_no_findings() {
+        let a = tempfile::tempdir().expect("tempdir");
+        let b = tempfile::tempdir().expect("tempdir");
+        let script = r#"printf '%s|%s\n' "$HOME" "$TMPDIR"; printf '%s\n' "$HOME" > path.txt; echo a > "$HOME/.rc"; echo b > "$TMPDIR/t.txt""#;
+        let findings = equivalence_run(script, script, a.path(), b.path()).expect("run");
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    #[test]
+    fn test_ra2_run_planted_home_or_tmpdir_write_is_a_finding() {
+        for (orig, puri) in [
+            (r#"echo x > "$HOME/.rc""#, "true"),
+            (r#"echo y > "$TMPDIR/t.txt""#, "true"),
+            (r#"echo x > "$HOME/same""#, r#"echo x > "$TMPDIR/same""#),
+        ] {
+            let a = tempfile::tempdir().expect("tempdir");
+            let b = tempfile::tempdir().expect("tempdir");
+            assert_eq!(
+                equivalence_run(orig, puri, a.path(), b.path()).expect("run"),
+                vec!["files written differ"]
+            );
+        }
+    }
+
+    #[test]
+    fn test_ra2_scratch_guard_cleans_up_on_drop() {
+        let guard = ScratchGuard::new().expect("scratch");
+        let root = guard.root.clone();
+        assert!(guard.home.is_dir());
+        assert!(guard.tmp.is_dir());
+        drop(guard);
+        assert!(!root.exists(), "scratch dir leaked: {}", root.display());
     }
 
     #[test]
     fn test_ra2_observe_isolates_home_tmpdir_and_pins_locale_tz() {
         let dir = tempfile::tempdir().expect("tempdir");
         let obs = observe_script(
-            "printf '%s|%s|%s|%s' \"$LC_ALL\" \"$TZ\" \"$HOME\" \"$TMPDIR\"; echo leak > \"$TMPDIR/t.txt\"; echo leak > \"$HOME/h.txt\"",
+            r#"echo h > "$HOME/h.txt" && echo t > "$TMPDIR/t.txt" && test -f "$HOME/h.txt" && test -f "$TMPDIR/t.txt" && printf '%s|%s|%s|%s' "$LC_ALL" "$TZ" "$HOME" "$TMPDIR""#,
             dir.path(),
         )
         .expect("observe");
         assert_eq!(obs.exit_code, 0);
-        let parts: Vec<&str> = obs.stdout.split('|').collect();
-        assert_eq!(parts.len(), 4);
-        assert_eq!(parts[0], "C");
-        assert_eq!(parts[1], "UTC");
-        assert_eq!(parts[2], parts[3]);
-        assert!(
-            !std::path::Path::new(parts[2]).exists(),
-            "per-run scratch dir {} must be cleaned up on return",
-            parts[2]
-        );
-        assert!(
-            obs.files.is_empty(),
-            "TMPDIR/HOME writes must not pollute workdir"
+        assert_eq!(obs.stdout, "C|UTC|<RA2_HOME>|<RA2_TMP>");
+        assert_eq!(
+            obs.files,
+            vec![
+                ("$HOME/h.txt".to_string(), b"h\n".to_vec()),
+                ("$TMPDIR/t.txt".to_string(), b"t\n".to_vec()),
+            ]
         );
     }
 
