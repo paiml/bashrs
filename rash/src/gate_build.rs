@@ -19,14 +19,15 @@ export LC_ALL=C
 trap 'exit 2' ERR
 unm() { printf 'GATE %s UNMEASURED reason=%s step=%s\n' "$ID" "$1" "$2"; exit 2; }
 scratch=$(mktemp -d) || unm step-cannot-start -
-trap 'rm -rf "$scratch"' EXIT
+trap 'rm -rf -- "${scratch:?}"' EXIT
+h=
 enc() {
-  local s=$1 o= c i
+  local s="$1" o= c i
   for ((i = 0; i < ${#s}; i++)); do
     c=${s:i:1}
-    case $c in
-      [A-Za-z0-9._:/@+-]) o+=$c ;;
-      *) o+=$(printf '%%%02X' "'$c") ;;
+    case "$c" in
+      [A-Za-z0-9._:/@+-]) o+="$c" ;;
+      *) printf -v h '%02X' "'$c"; o+="%$h" ;;
     esac
   done
   printf '%s' "$o"
@@ -35,8 +36,8 @@ run() {
   local sid=$1 t=$2 rc=0
   shift 2
   command -v -- "$1" >/dev/null 2>&1 || unm step-cannot-start "$sid"
-  timeout -k 1 "$t" "$@"</dev/null >"$scratch/$sid.out" || rc=$?
-  case $rc in
+  timeout -k 1 "$t" "$@" </dev/null >"$scratch/$sid.out" || rc=$?
+  case "$rc" in
     0) ;;
     124 | 137) unm step-timeout "$sid" ;;
     126 | 127) unm step-cannot-start "$sid" ;;
@@ -46,8 +47,8 @@ run() {
 int() {
   local neg=
   [[ $1 =~ ^-?[0-9]{1,18}$ ]] || unm extract-unreadable "$2"
-  case $1 in -*) neg=- ;; esac
-  RV=$neg$((10#${1#-}))
+  case "$1" in -*) neg=- ;; esac
+  RV="$neg$((10#${1#-}))"
 }
 rd() {
   local f=$scratch/$1.out v
@@ -56,8 +57,8 @@ rd() {
   v=$(cat "$f"; printf x)
   v=${v%x}
   v=${v%$'\n'}
-  case $v in *$'\n'*) unm extract-unreadable "$1" ;; esac
-  RV=$v
+  case "$v" in *$'\n'*) unm extract-unreadable "$1" ;; esac
+  RV="$v"
 }
 "#;
 
@@ -97,7 +98,7 @@ fn op_word(o: Op) -> &'static str {
 }
 
 /// Assign `l` and `r`, then the test for one comparison.
-fn cmp_test(c: &GateContract, k: &Comparison) -> (String, String) {
+fn cmp_test(c: &GateContract, k: &Comparison) -> Result<(String, String), ContractError> {
     let r = match &k.right {
         Right::Int(n) => n.to_string(),
         Right::Str(s) => q(s),
@@ -107,10 +108,18 @@ fn cmp_test(c: &GateContract, k: &Comparison) -> (String, String) {
     let test = if is_int(c, &k.left) {
         format!("[ \"$l\" -{w} \"$r\" ]")
     } else {
-        let sym = if k.op == Op::Eq { "==" } else { "!=" };
+        let sym = match k.op {
+            Op::Eq => "==",
+            Op::Ne => "!=",
+            Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                return Err(ContractError::OpNotAllowed {
+                    path: format!("{}.op", k.id),
+                })
+            }
+        };
         format!("[[ \"$l\" {sym} \"$r\" ]]")
     };
-    (format!("l={}\nr={r}", var(c, &k.left)), test)
+    Ok((format!("l={}\nr={r}", var(c, &k.left)), test))
 }
 
 /// Generate the gate script for a contract. The contract is re-validated, so a
@@ -131,9 +140,9 @@ pub fn generate(c: &GateContract) -> Result<String, ContractError> {
         );
         for (i, p) in c.params.iter().enumerate() {
             let get = if p.ty == ParamType::Integer {
-                format!("int \"${}\" -; p{i}=$RV", i + 1)
+                format!("int \"${{{}}}\" -; p{i}=$RV", i + 1)
             } else {
-                format!("p{i}=${}", i + 1)
+                format!("p{i}=\"${{{}}}\"", i + 1)
             };
             let _ = writeln!(o, "{get}");
         }
@@ -156,17 +165,17 @@ pub fn generate(c: &GateContract) -> Result<String, ContractError> {
             (Source::Stdout, ValueType::Integer) => format!("rd {sid}; int \"$RV\" {sid}"),
             (Source::Stdout, ValueType::String) => format!("rd {sid}"),
         };
-        let _ = writeln!(o, "{read}; x{i}=$RV");
+        let _ = writeln!(o, "{read}; x{i}=\"$RV\"");
     }
     for k in c.unmeasured.iter().filter_map(|u| match u {
         Unmeasured::Compare(k) => Some(k),
         Unmeasured::When { .. } => None,
     }) {
-        let (assign, test) = cmp_test(c, k);
+        let (assign, test) = cmp_test(c, k)?;
         let _ = writeln!(o, "{assign}\nif {test}; then unm {} -; fi", q(&k.id));
     }
     let p = &c.predicate;
-    let (assign, test) = cmp_test(c, p);
+    let (assign, test) = cmp_test(c, p)?;
     let _ = writeln!(
         o,
         "{assign}\nif {test}; then v=PASS; rc=0; else v=FAIL; rc=1; fi"
@@ -223,6 +232,12 @@ falsifier: {target: T, patch: x}
         }
         let script = d.path().join("g.sh");
         std::fs::write(&script, gen(y)).unwrap();
+        let syntax = Command::new("bash")
+            .arg("-n")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(syntax.success(), "bash -n refused the generated script");
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let out = Command::new("bash")
             .arg(&script)
@@ -305,6 +320,70 @@ falsifier: {target: T, patch: x}
                 "{m:?}"
             );
             assert_eq!(c, 2);
+        }
+    }
+
+    #[test]
+    fn tenth_and_eleventh_params_are_not_positional_prefixes() {
+        let names: Vec<String> = (1..=11).map(|i| format!("q{i}")).collect();
+        let params: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"name": n, "type": if i < 9 { "string" } else { "integer" }}))
+            .collect();
+        let args: Vec<_> = names
+            .iter()
+            .map(|n| serde_json::json!({ "param": n }))
+            .collect();
+        let y = serde_json::json!({
+            "schema": "gate-contract/v1", "id": "g", "asks": "q?", "params": params,
+            "measure": [{"id": "s", "bin": "m", "args": args, "timeout_s": 1}],
+            "extract": [{"id": "v", "from": "s", "source": "stdout", "as": "string"}],
+            "predicate": {"id": "p", "left": "v", "op": "eq", "right": "50 60"},
+            "unmeasured": [{"when": "step-timeout"}],
+            "falsifier": {"target": "T", "patch": "x"}
+        })
+        .to_string();
+        let vals = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "50", "60"];
+        let (o, c, _d) = exec(&y, Some("echo \"${10} ${11}\""), &vals);
+        assert_eq!(
+            (o.as_str(), c),
+            (
+                "GATE g PASS predicate=p left=50%2060 op=eq right=50%2060\n",
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn generated_script_passes_bashrs_lint() {
+        use crate::linter::Severity;
+        let r = crate::linter::rules::lint_shell(&gen(BASE));
+        // SC2317 is a false positive: it treats `unm` (which exits) as straight-line code.
+        let bad: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity >= Severity::Warning && d.code != "SC2317")
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn string_ordering_ops_are_refused() {
+        for op in [Op::Lt, Op::Le, Op::Gt, Op::Ge] {
+            let mut c = parse(&sub("as: integer", "as: string")).unwrap();
+            c.predicate.op = op;
+            c.predicate.right = Right::Str("x".into());
+            c.unmeasured.truncate(1);
+            assert!(
+                matches!(generate(&c), Err(ContractError::OpNotAllowed { .. })),
+                "{op:?}"
+            );
+            // The emitter itself refuses too, not only validation.
+            assert!(matches!(
+                cmp_test(&c, &c.predicate),
+                Err(ContractError::OpNotAllowed { .. })
+            ));
         }
     }
 
