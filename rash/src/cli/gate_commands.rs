@@ -1,5 +1,49 @@
 use crate::cli::args::ReportFormat;
 use crate::models::{Error, Result};
+use std::path::Path;
+
+/// `bashrs gate build <contract> -o <script>` (#1076): validate the contract,
+/// generate the script, and write it atomically with mode 0755. Nothing is
+/// written, and nothing is left behind, when the contract is refused.
+pub(crate) fn handle_gate_build(contract: &Path, output: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(contract)?;
+    let stem = contract
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let refuse = |e: crate::gate_contract::ContractError| Error::CommandFailed {
+        message: format!("error: {}: {e}", contract.display()),
+    };
+    let parsed = crate::gate_contract::parse(&text).map_err(refuse)?;
+    parsed.validate(stem).map_err(refuse)?;
+    let script = crate::gate_build::generate(&parsed).map_err(refuse)?;
+    write_executable_atomically(output, script.as_bytes())?;
+    Ok(())
+}
+
+/// Write `bytes` to a sibling temp file, mark it executable, rename over `path`.
+/// The temp file is removed on every error path.
+fn write_executable_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
 
 /// Execute quality gates based on configuration (v6.42.0)
 pub(crate) fn handle_gate_command(tier: u8, report: ReportFormat) -> Result<()> {

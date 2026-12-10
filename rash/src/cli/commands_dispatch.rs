@@ -206,7 +206,11 @@ fn dispatch_quality(command: Commands) -> Result<()> {
             format,
             trace,
         }) => simulate_command(&input, seed, verify, mock_externals, format, trace),
-        Commands::Gate { tier, report } => gate_cmds::handle_gate_command(tier, report),
+        Commands::Gate {
+            action: Some(crate::cli::args::GateAction::Build { contract, output }),
+            ..
+        } => gate_cmds::handle_gate_build(&contract, &output),
+        Commands::Gate { tier, report, .. } => gate_cmds::handle_gate_command(tier, report),
         Commands::Ext(CommandsExt::Cfg {
             input,
             format,
