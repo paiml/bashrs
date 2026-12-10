@@ -39,6 +39,21 @@ pub struct Cli {
     #[arg(short, long)]
     pub verbose: bool,
 }
+/// Subcommands of `bashrs gate`.
+#[derive(Subcommand)]
+pub enum GateAction {
+    /// Generate a gate script from a typed gate contract
+    Build {
+        /// Gate contract file (the file stem must equal the contract id)
+        #[arg(value_name = "CONTRACT")]
+        contract: PathBuf,
+
+        /// Output script path
+        #[arg(short, long, value_name = "SCRIPT")]
+        output: PathBuf,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Transpile Rust source to shell script
@@ -372,6 +387,9 @@ pub enum Commands {
         /// Report format
         #[arg(long, value_enum, default_value = "human")]
         report: ReportFormat,
+
+        #[command(subcommand)]
+        action: Option<GateAction>,
     },
 
     /// Run bash script tests (NEW in v6.10.0 - Bash Quality Tools)
