@@ -16,9 +16,25 @@ pub(crate) fn handle_gate_build(contract: &Path, output: &Path) -> Result<()> {
     };
     let parsed = crate::gate_contract::parse(&text).map_err(refuse)?;
     parsed.validate(stem).map_err(refuse)?;
+    check_allowlist(&parsed)?;
     let script = crate::gate_build::generate(&parsed).map_err(refuse)?;
     write_executable_atomically(output, script.as_bytes())?;
     Ok(())
+}
+
+/// Fixed location of the allowlist, relative to the current directory.
+/// There is deliberately no flag, environment variable or default to skip it.
+const ALLOWLIST_PATH: &str = "contracts/gates/allowlist.yaml";
+
+/// Read the allowlist and check every measure step of the contract against it.
+fn check_allowlist(c: &crate::gate_contract::GateContract) -> Result<()> {
+    let fail = |what: String| Error::CommandFailed {
+        message: format!("error: {ALLOWLIST_PATH}: {what}"),
+    };
+    let text =
+        std::fs::read_to_string(ALLOWLIST_PATH).map_err(|e| fail(format!("cannot read: {e}")))?;
+    let list = crate::gate_allowlist::parse_allowlist(&text).map_err(|e| fail(e.to_string()))?;
+    crate::gate_allowlist::check_contract(c, &list).map_err(|e| fail(e.to_string()))
 }
 
 /// Write `bytes` to a sibling temp file, mark it executable, rename over `path`.

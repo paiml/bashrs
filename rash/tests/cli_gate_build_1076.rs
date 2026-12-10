@@ -30,13 +30,27 @@ fn contract(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {
     p
 }
 
-fn build(c: &Path, out: &Path) -> assert_cmd::assert::Assert {
+const ALLOW: &str = "schema: gate-allowlist/v1\nbins:\n  m:\n    flags: []\n";
+
+/// Run `gate build` in a fresh cwd holding `contracts/gates/allowlist.yaml`
+/// (`None` = no allowlist file at all).
+fn build_with(allow: Option<&str>, c: &Path, out: &Path) -> assert_cmd::assert::Assert {
+    let cwd = TempDir::new().unwrap();
+    if let Some(text) = allow {
+        std::fs::create_dir_all(cwd.path().join("contracts/gates")).unwrap();
+        std::fs::write(cwd.path().join("contracts/gates/allowlist.yaml"), text).unwrap();
+    }
     bashrs_cmd()
+        .current_dir(cwd.path())
         .args(["gate", "build"])
         .arg(c)
         .arg("-o")
         .arg(out)
         .assert()
+}
+
+fn build(c: &Path, out: &Path) -> assert_cmd::assert::Assert {
+    build_with(Some(ALLOW), c, out)
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -147,4 +161,56 @@ fn test_1076_failed_rename_leaves_no_temp_file() {
     std::fs::create_dir(&out).unwrap();
     build(&c, &out).failure();
     assert_eq!(entries(d.path()), ["g.sh", "g.yaml"]);
+}
+
+// paiml/bashrs#1080: the allowlist is enforced before anything is written.
+
+fn refused(allow: Option<&str>, contract_text: &str, needle: &str) {
+    let d = TempDir::new().unwrap();
+    let c = contract(d.path(), "g.yaml", contract_text);
+    let out = d.path().join("g.sh");
+    std::fs::write(&out, "keep\n").unwrap();
+    build_with(allow, &c, &out)
+        .failure()
+        .stderr(predicates::str::contains("allowlist.yaml"))
+        .stderr(predicates::str::contains(needle));
+    assert_eq!(std::fs::read(&out).unwrap(), b"keep\n");
+    assert_eq!(entries(d.path()), ["g.sh", "g.yaml"]);
+}
+
+#[test]
+fn test_1080_missing_allowlist_refused() {
+    refused(None, GOOD, "cannot read");
+}
+
+#[test]
+fn test_1080_malformed_allowlist_refused() {
+    refused(Some("bins: [\n"), GOOD, "allowlist");
+}
+
+#[test]
+fn test_1080_unlisted_bin_refused() {
+    let allow = "schema: gate-allowlist/v1\nbins:\n  other:\n    flags: []\n";
+    refused(Some(allow), GOOD, "step `s`: bin `m`");
+}
+
+#[test]
+fn test_1080_unlisted_subcommand_refused() {
+    let allow = "schema: gate-allowlist/v1\nbins:\n  m:\n    subcommands:\n      b: {flags: []}\n";
+    refused(Some(allow), GOOD, "step `s` arg 0");
+}
+
+#[test]
+fn test_1080_unlisted_flag_refused() {
+    let c = GOOD.replace(r#"["a"]"#, r#"["-q"]"#);
+    refused(Some(ALLOW), &c, "flag `-q`");
+}
+
+#[test]
+fn test_1080_allowed_contract_builds_with_listed_flag() {
+    let d = TempDir::new().unwrap();
+    let c = contract(d.path(), "g.yaml", &GOOD.replace(r#"["a"]"#, r#"["-q"]"#));
+    let allow = "schema: gate-allowlist/v1\nbins:\n  m:\n    flags: [\"-q\"]\n";
+    build_with(Some(allow), &c, &d.path().join("g.sh")).success();
+    assert!(d.path().join("g.sh").exists());
 }
