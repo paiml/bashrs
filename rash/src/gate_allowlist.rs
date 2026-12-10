@@ -9,9 +9,57 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Bins that can run another program; never listable, whatever their schema.
 const RUNNERS: &[&str] = &[
-    "sh", "bash", "dash", "zsh", "ksh", "fish", "env", "xargs", "find", "sudo", "su", "doas",
-    "nice", "nohup", "timeout", "setsid", "ssh", "make", "awk", "gawk", "mawk", "sed", "perl",
-    "python", "python3", "ruby", "node", "eval", "exec", "parallel", "watch",
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "ksh",
+    "fish",
+    "env",
+    "xargs",
+    "find",
+    "sudo",
+    "su",
+    "doas",
+    "nice",
+    "nohup",
+    "timeout",
+    "setsid",
+    "ssh",
+    "make",
+    "awk",
+    "gawk",
+    "mawk",
+    "sed",
+    "perl",
+    "python",
+    "python3",
+    "ruby",
+    "node",
+    "eval",
+    "exec",
+    "parallel",
+    "watch",
+    // Exec wrappers: each runs the program named in its arguments.
+    "time",
+    "stdbuf",
+    "chroot",
+    "flock",
+    "busybox",
+    "unshare",
+    "nsenter",
+    "systemd-run",
+    "strace",
+    "ltrace",
+    "command",
+    "ionice",
+    "taskset",
+    "chrt",
+    "prlimit",
+    "setpriv",
+    "runuser",
+    "script",
+    "unbuffer",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -310,5 +358,39 @@ mod tests {
         let both =
             "schema: gate-allowlist/v1\nbins: {git: {flags: [], subcommands: {a: {flags: []}}}}\n";
         assert!(matches!(p(both), Err(E::BinShape { .. })));
+    }
+
+    #[test]
+    fn refuses_exec_wrappers() {
+        for bin in [
+            "time",
+            "stdbuf",
+            "chroot",
+            "flock",
+            "busybox",
+            "unshare",
+            "nsenter",
+            "systemd-run",
+            "strace",
+            "ltrace",
+            "command",
+            "ionice",
+            "taskset",
+            "chrt",
+            "prlimit",
+            "setpriv",
+            "runuser",
+            "script",
+            "unbuffer",
+        ] {
+            let text = format!("schema: gate-allowlist/v1\nbins: {{{bin}: {{flags: []}}}}\n");
+            assert_eq!(
+                parse_allowlist(&text),
+                Err(E::Runner {
+                    bin: bin.to_string()
+                }),
+                "{bin} must be refused as a runner"
+            );
+        }
     }
 }

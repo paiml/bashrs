@@ -108,9 +108,11 @@ pub mod equivalence_verdict;
 pub mod formal;
 /// Shell script formatting
 pub mod formatter;
-/// Gate script generator: validated contract in, script text out
+/// Allowlist (`gate-allowlist/v1`): parser and contract check
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gate_allowlist;
+/// Gate script generator: validated contract in, script text out
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gate_build;
 /// Typed gate contract: parser and validation
 #[cfg(not(target_arch = "wasm32"))]
