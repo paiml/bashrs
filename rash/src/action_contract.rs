@@ -19,6 +19,8 @@ pub enum ActionError {
     EmptyGuard,
     #[error("guarded_by: invalid gate id `{id}`")]
     GuardId { id: String },
+    #[error("steps[{step}]: duplicate id `{step}`")]
+    DuplicateId { step: String },
     #[error("steps[{step}].timeout_s: {value} outside 1..=600")]
     Timeout { step: String, value: i64 },
     #[error("steps[{step}] arg {index}: a param is not allowed in an action")]
@@ -103,7 +105,11 @@ impl ActionContract {
     }
 
     fn check_steps(&self) -> Result<(), ActionError> {
+        let mut seen = std::collections::HashSet::new();
         for s in &self.steps {
+            if !seen.insert(s.id.as_str()) {
+                return Err(ActionError::DuplicateId { step: s.id.clone() });
+            }
             if !(1..=600).contains(&s.timeout_s) {
                 let (step, value) = (s.id.clone(), s.timeout_s);
                 return Err(ActionError::Timeout { step, value });
@@ -144,5 +150,16 @@ mod tests {
             let e = parse(&BASE.replacen(from, to, 1)).unwrap_err();
             assert!(format!("{e:?}").starts_with(name), "{to}: {e:?}");
         }
+    }
+
+    #[test]
+    fn refuses_duplicate_step_ids() {
+        let two = BASE.replacen(
+            "    timeout_s: 10\n",
+            "    timeout_s: 10\n  - id: build\n    bin: jq\n    args: [-r, .b]\n    timeout_s: 10\n",
+            1,
+        );
+        let e = parse(&two).unwrap_err();
+        assert!(format!("{e:?}").starts_with("DuplicateId"), "{e:?}");
     }
 }
