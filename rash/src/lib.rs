@@ -68,6 +68,9 @@
 #[allow(unused_macros)]
 mod generated_contracts;
 
+/// Typed action contract (`action-contract/v1`): parser and validation
+#[cfg(not(target_arch = "wasm32"))]
+pub mod action_contract;
 /// Abstract syntax tree types and validation
 pub mod ast;
 /// Bash script parsing and AST generation

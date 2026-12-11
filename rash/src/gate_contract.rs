@@ -289,7 +289,7 @@ pub fn parse(text: &str) -> Result<GateContract, ContractError> {
     serde_json::from_value(tree).map_err(|e| E::Shape(e.to_string()))
 }
 
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=63).contains(&b.len())
         && b[0].is_ascii_lowercase()
