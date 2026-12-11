@@ -151,7 +151,7 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
     }
 }
 
-fn handle_keyring_command(command: KeyringCommands) -> Result<()> {
+pub(crate) fn handle_keyring_command(command: KeyringCommands) -> Result<()> {
     handle_keyring_command_at(command, &keyring_default_path())
 }
 

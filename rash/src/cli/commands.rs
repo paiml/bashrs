@@ -320,6 +320,10 @@ fn dispatch_command(
             super::installer_commands::handle_installer_command(cmd)
         }
         Commands::Comply { command: cmd } => comply_cmds::handle_comply_command(cmd),
+        Commands::Artifact { command: cmd } => comply_cmds::handle_comply_track_command(cmd),
+        Commands::Keyring { command: cmd } => {
+            super::installer_commands::handle_keyring_command(cmd)
+        }
         Commands::Script { command: cmd } => script_command(cmd),
         Commands::Surface { format } => super::surface_commands::handle_surface_command(format),
         Commands::Corpus { command: cmd } => corpus_core_cmds::handle_corpus_command(cmd),

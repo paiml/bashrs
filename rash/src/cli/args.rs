@@ -319,6 +319,18 @@ pub enum Commands {
         command: ComplyCommands,
     },
 
+    /// Artifact noun: `artifact discover|list` (#845; `comply track` stays as an alias)
+    Artifact {
+        #[command(subcommand)]
+        command: ComplyTrackCommands,
+    },
+
+    /// Keyring noun: `keyring init|add|list|remove` (#845; `installer keyring` stays as an alias)
+    Keyring {
+        #[command(subcommand)]
+        command: KeyringCommands,
+    },
+
     /// Script noun: `script comply` and `script score` (#681; old names stay as aliases)
     Script {
         #[command(subcommand)]
