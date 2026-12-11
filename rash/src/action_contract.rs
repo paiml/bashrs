@@ -19,6 +19,8 @@ pub enum ActionError {
     EmptyGuard,
     #[error("guarded_by: invalid gate id `{id}`")]
     GuardId { id: String },
+    #[error("steps[{step}]: step id must be ASCII")]
+    StepId { step: String },
     #[error("steps[{step}]: duplicate id `{step}`")]
     DuplicateId { step: String },
     #[error("steps[{step}].timeout_s: {value} outside 1..=600")]
@@ -107,6 +109,9 @@ impl ActionContract {
     fn check_steps(&self) -> Result<(), ActionError> {
         let mut seen = std::collections::HashSet::new();
         for s in &self.steps {
+            if !s.id.is_ascii() {
+                return Err(ActionError::StepId { step: s.id.clone() });
+            }
             if !seen.insert(s.id.to_ascii_lowercase()) {
                 return Err(ActionError::DuplicateId { step: s.id.clone() });
             }
@@ -161,6 +166,20 @@ mod tests {
         );
         let e = parse(&two).unwrap_err();
         assert!(format!("{e:?}").starts_with("DuplicateId"), "{e:?}");
+    }
+
+    #[test]
+    fn refuses_non_ascii_step_id() {
+        let text = BASE.replacen("  - id: build", "  - id: Ä", 1);
+        let e = parse(&text).unwrap_err();
+        assert!(format!("{e:?}").starts_with("StepId"), "{e:?}");
+    }
+
+    #[test]
+    fn refuses_nfd_step_id() {
+        let text = BASE.replacen("  - id: build", "  - id: e\u{301}", 1);
+        let e = parse(&text).unwrap_err();
+        assert!(format!("{e:?}").starts_with("StepId"), "{e:?}");
     }
 
     #[test]
