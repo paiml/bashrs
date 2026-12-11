@@ -80,7 +80,6 @@ fn bad_path(p: &str) -> bool {
 /// Shell control and expansion characters; an action never runs through a shell.
 const SHELL: &[char] = &['|', '&', ';', '<', '>', '(', ')', '`', '$', '\n', '\r'];
 
-/// A bin is a bare program name: not `eval`, no shell words, no path, no NUL.
 fn bare_bin(b: &str) -> bool {
     !(b.is_empty()
         || b == "."
@@ -131,7 +130,6 @@ fn written(args: &[Arg]) -> Vec<&str> {
 }
 
 impl ActionContract {
-    /// Shape and cross-field rules.
     pub fn validate(&self) -> Result<(), ActionError> {
         if self.schema != SCHEMA {
             return Err(ActionError::Schema);
@@ -191,8 +189,21 @@ mod tests {
 
     #[test]
     fn accepts_and_refuses() {
-        assert!(parse(&BASE.replacen("[-r, .a]", "[-r, -o, out/bundle.txt]", 1)).is_ok());
+        for args in [
+            "[-r, -o, out/bundle.txt]",
+            "[-r, \"-oout/bundle.txt\"]",
+            "[-r, \"-o=out/bundle.txt\"]",
+            "[-r, \"--output=out/bundle.txt\"]",
+        ] {
+            assert!(parse(&BASE.replacen("[-r, .a]", args, 1)).is_ok(), "{args}");
+        }
         let cases = [
+            ("bin: jq", "bin: eval", "BinName"),
+            ("bin: jq", "bin: \"sh -c x\"", "BinName"),
+            ("[-r, .a]", "[-c, \"eval rm -rf out\"]", "ArgRefused"),
+            ("[-r, .a]", "[\"-oout/evil.txt\"]", "Undeclared"),
+            ("[-r, .a]", "[\"-o=out/evil.txt\"]", "Undeclared"),
+            ("[-r, .a]", "[\"--output=out/evil.txt\"]", "Undeclared"),
             ("schema: action-contract/v1", "schema: x/v1", "Schema"),
             ("does: build the bundle", "does: \"\"", "Does"),
             ("does: build the bundle", "does: \"a\\nb\"", "Does"),
@@ -200,7 +211,6 @@ mod tests {
             ("ship-gate", "Ship_Gate", "GuardId"),
             ("timeout_s: 10", "timeout_s: 0", "Timeout"),
             ("[-r, .a]", "[-r, a|b]", "ArgRefused"),
-            ("[-r, .a]", "[eval]", "ArgRefused"),
             ("[-r, .a]", "[{param: p}]", "Param"),
             ("paths: [out/bundle.txt]", "paths: [\"\"]", "BadPath"),
             ("paths: [out/bundle.txt]", "paths: [../x]", "BadPath"),
@@ -216,45 +226,5 @@ mod tests {
             let e = parse(&BASE.replacen(from, to, 1)).unwrap_err();
             assert!(format!("{e:?}").starts_with(name), "{to}: {e:?}");
         }
-    }
-
-    fn doc(bin: &str, args: &str, paths: &str) -> String {
-        format!("schema: action-contract/v1\ndoes: build the bundle\nsteps:\n  - id: build\n    bin: {bin}\n    args: {args}\n    timeout_s: 10\nside_effects:\n  paths: {paths}\nguarded_by: [ship-gate]\n")
-    }
-
-    #[test]
-    fn refuses_eval_bin_and_attached_output() {
-        let refused = [
-            (doc("eval", "[-r, .a]", "[out/bundle.txt]"), "BinName"),
-            (
-                doc("\"sh -c x\"", "[-r, .a]", "[out/bundle.txt]"),
-                "BinName",
-            ),
-            (
-                doc("sh", "[-c, \"eval rm -rf out\"]", "[out/bundle.txt]"),
-                "ArgRefused",
-            ),
-            (doc("jq", "[\"a;b\"]", "[out/bundle.txt]"), "ArgRefused"),
-            (doc("jq", "[\"-oout/evil.txt\"]", "[]"), "Undeclared"),
-            (doc("jq", "[\"-o=out/evil.txt\"]", "[]"), "Undeclared"),
-            (doc("jq", "[\"--output=out/evil.txt\"]", "[]"), "Undeclared"),
-        ];
-        let mut misses = Vec::new();
-        for (text, name) in refused {
-            match parse(&text) {
-                Err(e) if format!("{e:?}").starts_with(name) => {}
-                other => misses.push(format!("expected {name}, got {other:?} for {text:?}")),
-            }
-        }
-        for args in [
-            "[\"-oout/bundle.txt\"]",
-            "[\"-o=out/bundle.txt\"]",
-            "[\"--output=out/bundle.txt\"]",
-        ] {
-            if parse(&doc("jq", args, "[out/bundle.txt]")).is_err() {
-                misses.push(format!("declared output refused: {args}"));
-            }
-        }
-        assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
 }
