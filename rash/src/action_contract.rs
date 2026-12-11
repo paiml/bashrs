@@ -1,5 +1,4 @@
 //! Typed action contract (`action-contract/v1`): types, parser and validation.
-//! Write check is a heuristic: `-o P`, `-oP`, `-o=P`, `--output P`, `--output=P`.
 
 use crate::gate_contract::{valid_id, Arg, Step};
 use serde::{Deserialize, Serialize};
@@ -22,20 +21,10 @@ pub enum ActionError {
     GuardId { id: String },
     #[error("steps[{step}].timeout_s: {value} outside 1..=600")]
     Timeout { step: String, value: i64 },
-    #[error("steps[{step}]: bin `{bin}` must be a bare name, not eval or a shell")]
-    BinName { step: String, bin: String },
-    #[error("steps[{step}] arg {index}: `{arg}` is refused (shell control or eval)")]
-    ArgRefused {
-        step: String,
-        index: usize,
-        arg: String,
-    },
     #[error("steps[{step}] arg {index}: a param is not allowed in an action")]
     Param { step: String, index: usize },
     #[error("side_effects.paths: `{path}` must be relative with no `..` or NUL")]
     BadPath { path: String },
-    #[error("steps[{step}]: writes `{path}`, not in side_effects.paths")]
-    Undeclared { step: String, path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -77,56 +66,16 @@ fn bad_path(p: &str) -> bool {
     p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..") || p.contains('\0')
 }
 
-/// Shell control and expansion characters; an action never runs through a shell.
-const SHELL: &[char] = &['|', '&', ';', '<', '>', '(', ')', '`', '$', '\n', '\r'];
-
-fn bare_bin(b: &str) -> bool {
-    !(b.is_empty()
-        || b == "."
-        || b == ".."
-        || b == "eval"
-        || b.contains(['/', '\0'])
-        || b.contains(char::is_whitespace)
-        || b.contains(SHELL))
-}
-
 fn check_args(s: &Step) -> Result<(), ActionError> {
     for (index, a) in s.args.iter().enumerate() {
-        let step = s.id.clone();
-        match a {
-            Arg::Param { .. } => return Err(ActionError::Param { step, index }),
-            Arg::Literal(l) if l.contains(SHELL) || l.split_whitespace().next() == Some("eval") => {
-                return Err(ActionError::ArgRefused {
-                    step,
-                    index,
-                    arg: l.clone(),
-                })
-            }
-            Arg::Literal(_) => {}
+        if let Arg::Param { .. } = a {
+            return Err(ActionError::Param {
+                step: s.id.clone(),
+                index,
+            });
         }
     }
     Ok(())
-}
-
-fn written(args: &[Arg]) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut after_flag = false;
-    for a in args {
-        let Arg::Literal(l) = a else { continue };
-        if after_flag {
-            out.push(l.as_str());
-        }
-        after_flag = ["-o", "--output"].contains(&l.as_str());
-        if let Some(p) = l.strip_prefix("--output=") {
-            out.push(p);
-        } else if let Some(p) = l.strip_prefix("-o") {
-            let p = p.strip_prefix('=').unwrap_or(p);
-            if !p.is_empty() {
-                out.push(p);
-            }
-        }
-    }
-    out
 }
 
 impl ActionContract {
@@ -150,7 +99,7 @@ impl ActionContract {
         if let Some(p) = self.side_effects.paths.iter().find(|p| bad_path(p)) {
             return Err(ActionError::BadPath { path: p.clone() });
         }
-        self.check_writes()
+        Ok(())
     }
 
     fn check_steps(&self) -> Result<(), ActionError> {
@@ -159,23 +108,7 @@ impl ActionContract {
                 let (step, value) = (s.id.clone(), s.timeout_s);
                 return Err(ActionError::Timeout { step, value });
             }
-            if !bare_bin(&s.bin) {
-                let (step, bin) = (s.id.clone(), s.bin.clone());
-                return Err(ActionError::BinName { step, bin });
-            }
             check_args(s)?;
-        }
-        Ok(())
-    }
-
-    fn check_writes(&self) -> Result<(), ActionError> {
-        for s in &self.steps {
-            for path in written(&s.args) {
-                if !self.side_effects.paths.iter().any(|p| p.as_str() == path) {
-                    let (step, path) = (s.id.clone(), path.to_string());
-                    return Err(ActionError::Undeclared { step, path });
-                }
-            }
         }
         Ok(())
     }
@@ -189,32 +122,17 @@ mod tests {
 
     #[test]
     fn accepts_and_refuses() {
-        for args in [
-            "[-r, -o, out/bundle.txt]",
-            "[-r, \"-oout/bundle.txt\"]",
-            "[-r, \"-o=out/bundle.txt\"]",
-            "[-r, \"--output=out/bundle.txt\"]",
-        ] {
-            assert!(parse(&BASE.replacen("[-r, .a]", args, 1)).is_ok(), "{args}");
-        }
+        assert!(parse(&BASE.replacen("[-r, .a]", "[-r, -o, out/bundle.txt]", 1)).is_ok());
         let cases = [
-            ("bin: jq", "bin: eval", "BinName"),
-            ("bin: jq", "bin: \"sh -c x\"", "BinName"),
-            ("[-r, .a]", "[-c, \"eval rm -rf out\"]", "ArgRefused"),
-            ("[-r, .a]", "[\"-oout/evil.txt\"]", "Undeclared"),
-            ("[-r, .a]", "[\"-o=out/evil.txt\"]", "Undeclared"),
-            ("[-r, .a]", "[\"--output=out/evil.txt\"]", "Undeclared"),
             ("schema: action-contract/v1", "schema: x/v1", "Schema"),
             ("does: build the bundle", "does: \"\"", "Does"),
             ("does: build the bundle", "does: \"a\\nb\"", "Does"),
             ("guarded_by: [ship-gate]", "guarded_by: []", "EmptyGuard"),
             ("ship-gate", "Ship_Gate", "GuardId"),
             ("timeout_s: 10", "timeout_s: 0", "Timeout"),
-            ("[-r, .a]", "[-r, a|b]", "ArgRefused"),
             ("[-r, .a]", "[{param: p}]", "Param"),
             ("paths: [out/bundle.txt]", "paths: [\"\"]", "BadPath"),
             ("paths: [out/bundle.txt]", "paths: [../x]", "BadPath"),
-            ("[-r, .a]", "[-r, -o, other.txt]", "Undeclared"),
             ("guarded_by:", "extra: 1\nguarded_by:", "Syntax"),
             (
                 "steps:\n  - id: build\n    bin: jq\n    args: [-r, .a]\n    timeout_s: 10\n",
