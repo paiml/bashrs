@@ -1,5 +1,4 @@
 //! Typed action contract (`action-contract/v1`): types, parser and validation.
-
 use crate::gate_contract::{valid_id, Arg, Step};
 use serde::{Deserialize, Serialize};
 
