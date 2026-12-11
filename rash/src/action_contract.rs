@@ -107,7 +107,7 @@ impl ActionContract {
     fn check_steps(&self) -> Result<(), ActionError> {
         let mut seen = std::collections::HashSet::new();
         for s in &self.steps {
-            if !seen.insert(s.id.as_str()) {
+            if !seen.insert(s.id.to_ascii_lowercase()) {
                 return Err(ActionError::DuplicateId { step: s.id.clone() });
             }
             if !(1..=600).contains(&s.timeout_s) {
@@ -161,5 +161,17 @@ mod tests {
         );
         let e = parse(&two).unwrap_err();
         assert!(format!("{e:?}").starts_with("DuplicateId"), "{e:?}");
+    }
+
+    #[test]
+    fn refuses_case_variant_step_ids() {
+        let two = BASE.replacen(
+            "    timeout_s: 10\n",
+            "    timeout_s: 10\n  - id: Build\n    bin: jq\n    args: [-r, .b]\n    timeout_s: 10\n",
+            1,
+        );
+        let e = parse(&two).unwrap_err();
+        assert!(format!("{e:?}").starts_with("DuplicateId"), "{e:?}");
+        assert!(format!("{e}").contains("Build"), "{e}");
     }
 }
