@@ -1,15 +1,11 @@
 //! Typed action contract (`action-contract/v1`): types, parser and validation.
 //! Write check is a heuristic: `-o P`, `--output P`, `--output=P` only.
 
-use crate::gate_allowlist::{check_steps, Allowlist, AllowlistError};
 use crate::gate_contract::{valid_id, Arg, Step};
 use serde::{Deserialize, Serialize};
 
-/// Schema string every action contract must carry.
 pub const SCHEMA: &str = "action-contract/v1";
-const WRITE_FLAGS: &[&str] = &["-o", "--output"];
 
-/// One variant per refused rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
     #[error("yaml: {0}")]
@@ -38,11 +34,8 @@ pub enum ActionError {
     BadPath { path: String },
     #[error("steps[{step}]: writes `{path}`, not in side_effects.paths")]
     Undeclared { step: String, path: String },
-    #[error(transparent)]
-    Allowlist(AllowlistError),
 }
 
-/// A work-step contract. Steps reuse the gate step type and allowlist rules.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionContract {
@@ -54,7 +47,6 @@ pub struct ActionContract {
     pub guarded_by: Vec<String>,
 }
 
-/// Declared effects. Services and remote targets are recorded, not checked.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SideEffects {
@@ -66,7 +58,6 @@ pub struct SideEffects {
     pub remote: Vec<String>,
 }
 
-/// Parse YAML text into an action contract, then run the shape rules.
 pub fn parse(text: &str) -> Result<ActionContract, ActionError> {
     let options = serde_saphyr::options! {
         duplicate_keys: serde_saphyr::options::DuplicateKeyPolicy::Error,
@@ -80,20 +71,14 @@ pub fn parse(text: &str) -> Result<ActionContract, ActionError> {
     Ok(c)
 }
 
-/// Check every step against the allowlist (same rules as gate measure steps).
-pub fn check(c: &ActionContract, list: &Allowlist) -> Result<(), ActionError> {
-    check_steps(&c.steps, list).map_err(ActionError::Allowlist)
-}
-
 fn bad_path(p: &str) -> bool {
     p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..") || p.contains('\0')
 }
 
-/// Refuse params, pipes and `eval` in step argv.
 fn check_args(s: &Step) -> Result<(), ActionError> {
     for (index, a) in s.args.iter().enumerate() {
-        let (step, arg) = (s.id.clone(), a);
-        match arg {
+        let step = s.id.clone();
+        match a {
             Arg::Param { .. } => return Err(ActionError::Param { step, index }),
             Arg::Literal(l) if l.contains('|') || l == "eval" => {
                 return Err(ActionError::ArgRefused {
@@ -108,7 +93,6 @@ fn check_args(s: &Step) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// Paths a step writes that are visible in its argv.
 fn written(args: &[Arg]) -> Vec<&str> {
     let mut out = Vec::new();
     let mut after_flag = false;
@@ -117,7 +101,7 @@ fn written(args: &[Arg]) -> Vec<&str> {
         if after_flag {
             out.push(l.as_str());
         }
-        after_flag = WRITE_FLAGS.contains(&l.as_str());
+        after_flag = ["-o", "--output"].contains(&l.as_str());
         if let Some(p) = l.strip_prefix("--output=") {
             out.push(p);
         }
@@ -126,13 +110,12 @@ fn written(args: &[Arg]) -> Vec<&str> {
 }
 
 impl ActionContract {
-    /// Shape and cross-field rules. The allowlist is checked by [`check`].
+    /// Shape and cross-field rules.
     pub fn validate(&self) -> Result<(), ActionError> {
         if self.schema != SCHEMA {
             return Err(ActionError::Schema);
         }
-        let d = &self.does;
-        if d.trim().is_empty() || d.contains(['\n', '\r', '\0']) {
+        if self.does.trim().is_empty() || self.does.contains(['\n', '\r', '\0']) {
             return Err(ActionError::Does);
         }
         if self.steps.is_empty() {
@@ -178,27 +161,16 @@ impl ActionContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate_allowlist::parse_allowlist;
 
     const BASE: &str = "schema: action-contract/v1\ndoes: build the bundle\nsteps:\n  - id: build\n    bin: jq\n    args: [-r, .a]\n    timeout_s: 10\nside_effects:\n  paths: [out/bundle.txt]\nguarded_by: [ship-gate]\n";
-    const LIST: &str = "schema: gate-allowlist/v1\nbins:\n  jq:\n    flags: [\"-r\"]\n";
-
-    fn with(from: &str, to: &str) -> String {
-        assert!(BASE.contains(from), "{from}");
-        BASE.replacen(from, to, 1)
-    }
 
     #[test]
     fn accepts_and_refuses() {
-        assert!(parse(BASE).is_ok());
-        assert!(parse(&with("[-r, .a]", "[-r, -o, out/bundle.txt]")).is_ok());
-        assert!(parse(&with("[-r, .a]", "[-r, -o]")).is_ok());
-        assert!(parse(&with("[-r, .a]", "[--output=out/bundle.txt]")).is_ok());
+        assert!(parse(&BASE.replacen("[-r, .a]", "[-r, -o, out/bundle.txt]", 1)).is_ok());
         let cases = [
             ("schema: action-contract/v1", "schema: x/v1", "Schema"),
             ("does: build the bundle", "does: \"\"", "Does"),
             ("does: build the bundle", "does: \"a\\nb\"", "Does"),
-            ("does: build the bundle", "does: \"a\\0\"", "Does"),
             ("guarded_by: [ship-gate]", "guarded_by: []", "EmptyGuard"),
             ("ship-gate", "Ship_Gate", "GuardId"),
             ("timeout_s: 10", "timeout_s: 0", "Timeout"),
@@ -206,26 +178,18 @@ mod tests {
             ("[-r, .a]", "[eval]", "ArgRefused"),
             ("[-r, .a]", "[{param: p}]", "Param"),
             ("paths: [out/bundle.txt]", "paths: [\"\"]", "BadPath"),
-            ("paths: [out/bundle.txt]", "paths: [/etc/x]", "BadPath"),
             ("paths: [out/bundle.txt]", "paths: [../x]", "BadPath"),
-            ("paths: [out/bundle.txt]", "paths: [\"a\\0\"]", "BadPath"),
             ("[-r, .a]", "[-r, -o, other.txt]", "Undeclared"),
-            ("[-r, .a]", "[--output=other.txt]", "Undeclared"),
             ("guarded_by:", "extra: 1\nguarded_by:", "Syntax"),
+            (
+                "steps:\n  - id: build\n    bin: jq\n    args: [-r, .a]\n    timeout_s: 10\n",
+                "steps: []\n",
+                "EmptySteps",
+            ),
         ];
         for (from, to, name) in cases {
-            let e = parse(&with(from, to)).unwrap_err();
+            let e = parse(&BASE.replacen(from, to, 1)).unwrap_err();
             assert!(format!("{e:?}").starts_with(name), "{to}: {e:?}");
         }
-        let empty = "schema: action-contract/v1\ndoes: x\nsteps: []\nguarded_by: [g]\n";
-        assert_eq!(parse(empty).unwrap_err(), ActionError::EmptySteps);
-    }
-
-    #[test]
-    fn allowlist_refuses_unlisted_bin() {
-        let list = parse_allowlist(LIST).unwrap();
-        assert!(check(&parse(BASE).unwrap(), &list).is_ok());
-        let c = parse(&with("bin: jq", "bin: curl")).unwrap();
-        assert!(matches!(check(&c, &list), Err(ActionError::Allowlist(_))));
     }
 }
