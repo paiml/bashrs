@@ -458,7 +458,7 @@ fn comply_output_score(
     }
 }
 
-fn handle_comply_track_command(command: ComplyTrackCommands) -> Result<()> {
+pub(crate) fn handle_comply_track_command(command: ComplyTrackCommands) -> Result<()> {
     match command {
         ComplyTrackCommands::Discover { path, scope } => comply_track_discover(&path, scope),
         ComplyTrackCommands::List { path, scope } => comply_track_list(&path, scope),
