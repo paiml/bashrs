@@ -341,7 +341,11 @@ fn test_falsification_subshells_cmdsub() {
         ("F077", "exec > >(logger)", "Parser"),
         ("F078", "x=$( (cmd) )", "Parser"),
         ("F079", "x=$( { cmd; } )", "Parser"),
-        ("F080", "x=`cmd`", "SC2006"),
+        // F080 was ("F080", "x=`cmd`", "SC2006"), which forbade a rule shellcheck
+        // reports on a backtick assignment. #592 made bashrs report it; the row now
+        // checks that backticks still parse, and
+        // test_falsification_f080_backtick_assignment_reports_sc2006 asserts SC2006.
+        ("F080", "x=`cmd`", "Parser"),
     ];
 
     for (id, code, forbidden) in tests {

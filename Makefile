@@ -330,6 +330,14 @@ release-gate: ## Full pre-release gate — every test target, the corpus and the
 	@./scripts/check-book-updated.sh
 	@echo "✅ Release gate green."
 
+.PHONY: falsification-gate
+falsification-gate: ## The falsification catalogue (rash/tests/falsification_probar_testing.rs), run twice in a row (#1087)
+	@echo "🔬 Falsification gate: falsification_probar_testing, two runs in a row"
+	@for i in 1 2; do \
+		cargo test -p bashrs --test falsification_probar_testing || exit 1; \
+	done
+	@echo "✅ Falsification gate green."
+
 .PHONY: latency-gate
 latency-gate: ## C-WASM-002 latency budgets, on the --release build they describe (#425)
 	@# `cargo test --workspace` lists these five as ignored: under
