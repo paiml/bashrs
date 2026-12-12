@@ -91,11 +91,21 @@ fn falsify_DET002_PRECISE_log_append() {
 #[test]
 fn falsify_DET002_PRECISE_source_date_epoch() {
     assert!(
-        !has_diagnostic(
+        !has_diagnostic("D=$(date -u -d \"@$SOURCE_DATE_EPOCH\" +%Y%m%d)", "DET002"),
+        "F-DET002-SDE: adopting SOURCE_DATE_EPOCH must clear DET002"
+    );
+}
+
+/// A wall-clock fallback keeps the clock read, so the rule must keep firing
+/// (GH-336). This was the old assertion's shape; it is kept as the negative control.
+#[test]
+fn falsify_DET002_PRECISE_source_date_epoch_wallclock_fallback_fires() {
+    assert!(
+        has_diagnostic(
             "D=$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(date +%s)}\" +%Y%m%d)",
             "DET002"
         ),
-        "F-DET002-SDE: adopting SOURCE_DATE_EPOCH must clear DET002"
+        "F-DET002-SDE-FALLBACK: a wall-clock fallback must still fire DET002"
     );
 }
 
