@@ -341,7 +341,11 @@ fn test_falsification_subshells_cmdsub() {
         ("F077", "exec > >(logger)", "Parser"),
         ("F078", "x=$( (cmd) )", "Parser"),
         ("F079", "x=$( { cmd; } )", "Parser"),
-        ("F080", "x=`cmd`", "SC2006"),
+        // F080 was ("F080", "x=`cmd`", "SC2006"), which forbade a rule shellcheck
+        // reports on a backtick assignment. #592 made bashrs report it; the row now
+        // checks that backticks still parse, and
+        // test_falsification_f080_backtick_assignment_reports_sc2006 asserts SC2006.
+        ("F080", "x=`cmd`", "Parser"),
     ];
 
     for (id, code, forbidden) in tests {
@@ -368,6 +372,25 @@ fn test_falsification_subshells_cmdsub() {
     assert!(
         report.element_coverage >= 1.0,
         "All subshell tests must pass"
+    );
+}
+
+/// F080: shellcheck reports SC2006 on a backtick assignment, so bashrs must too.
+///
+/// shellcheck 0.10.0 on `x=\`date\`` reports SC2006 ("Use $(...) notation instead
+/// of legacy backticks"). #591 recorded that bashrs did not; #592 (ebf36076c)
+/// fixed the rule. The F080 row of `test_falsification_subshells_cmdsub` still
+/// asserted the opposite (it forbade SC2006) and so failed on main.
+#[test]
+fn test_falsification_f080_backtick_assignment_reports_sc2006() {
+    let result = lint_shell("x=`cmd`");
+    assert!(
+        has_rule(&result, "SC2006"),
+        "F080: x=`cmd` must report SC2006, as shellcheck does (#591)"
+    );
+    assert!(
+        !has_parse_error(&result),
+        "F080: x=`cmd` must parse without an error"
     );
 }
 
