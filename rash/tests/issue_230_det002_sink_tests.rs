@@ -30,8 +30,10 @@ const ARTIFACT: &str =
     "#!/bin/sh\nTIMESTAMP=\"$(date +%Y%m%d_%H%M%S)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
 /// The log line: append-only, so the timestamp IS the point.
 const LOG_LINE: &str = "#!/bin/sh\nLOG_FILE=/var/log/app.log\necho \"[$(date '+%Y-%m-%d %H:%M:%S')] started\" | tee -a \"$LOG_FILE\"\n";
-/// The remedy: `SOURCE_DATE_EPOCH` with a `date` fallback.
-const SDE: &str = "#!/bin/sh\nTIMESTAMP=\"$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(date +%s)}\" +%Y%m%d 2>/dev/null || date +%Y%m%d)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
+/// The remedy: `SOURCE_DATE_EPOCH` read with no wall-clock fallback. A fallback
+/// of `$(date +%s)` is itself a clock read and is still flagged (GH-336,
+/// `det002_tests_gh336.rs`), so the remedy here must not carry one.
+const SDE: &str = "#!/bin/sh\nTIMESTAMP=\"$(date -u -d \"@$SOURCE_DATE_EPOCH\" +%Y%m%d)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
 
 #[test]
 fn test_GH230_cli_log_script_reports_no_det002() {
