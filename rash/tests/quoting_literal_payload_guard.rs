@@ -116,8 +116,11 @@ const PAYLOADS: &[Payload] = &[
         quoted: "echo \"Parse markdown links: \\`[text](url)\\`\"\n",
         found_at: "#252",
     },
+    // #526 / #591: shellcheck 0.8.0 reports a legacy backtick as SC2006 only,
+    // including in an assignment. SC2099 is no longer emitted for backticks, so
+    // the defect this entry guards is now reported as SC2006.
     Payload {
-        code: "SC2099",
+        code: "SC2006",
         bare: "id=`id -u`\n",
         quoted: "echo \"Parse markdown links: \\`[text](url)\\`\"\n",
         found_at: "#252",
