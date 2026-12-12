@@ -14,11 +14,20 @@ pub struct BashAst {
 }
 
 /// Metadata about the parsed script
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct AstMetadata {
     pub source_file: Option<String>,
     pub line_count: usize,
     pub parse_time_ms: u64,
+}
+
+/// `parse_time_ms` is a wall-clock measurement, not parser output. Equality
+/// covers the parse result only, so two parses of the same input compare equal
+/// whatever they took to run.
+impl PartialEq for AstMetadata {
+    fn eq(&self, other: &Self) -> bool {
+        self.source_file == other.source_file && self.line_count == other.line_count
+    }
 }
 
 /// Statement-level AST node
