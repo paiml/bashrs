@@ -30,8 +30,9 @@ const ARTIFACT: &str =
     "#!/bin/sh\nTIMESTAMP=\"$(date +%Y%m%d_%H%M%S)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
 /// The log line: append-only, so the timestamp IS the point.
 const LOG_LINE: &str = "#!/bin/sh\nLOG_FILE=/var/log/app.log\necho \"[$(date '+%Y-%m-%d %H:%M:%S')] started\" | tee -a \"$LOG_FILE\"\n";
-/// The remedy: `SOURCE_DATE_EPOCH` with a `date` fallback.
-const SDE: &str = "#!/bin/sh\nTIMESTAMP=\"$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(date +%s)}\" +%Y%m%d 2>/dev/null || date +%Y%m%d)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
+/// The remedy: `SOURCE_DATE_EPOCH` with a fixed fallback. A wall-clock fallback
+/// (`$(date +%s)`) is itself non-reproducible when the variable is unset (GH-336).
+const SDE: &str = "#!/bin/sh\nTIMESTAMP=\"$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}\" +%Y%m%d 2>/dev/null || echo 19700101)\"\ncp build.log \"out/report_$TIMESTAMP.log\"\n";
 
 #[test]
 fn test_GH230_cli_log_script_reports_no_det002() {
