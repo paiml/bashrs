@@ -14,12 +14,24 @@ pub struct BashAst {
 }
 
 /// Metadata about the parsed script
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `parse_time_ms` is a wall-clock measurement, not part of the parse result:
+/// two parses of the same source must compare equal, so it is left out of
+/// `PartialEq` (see the impl below).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AstMetadata {
     pub source_file: Option<String>,
     pub line_count: usize,
     pub parse_time_ms: u64,
 }
+
+impl PartialEq for AstMetadata {
+    fn eq(&self, other: &Self) -> bool {
+        self.source_file == other.source_file && self.line_count == other.line_count
+    }
+}
+
+impl Eq for AstMetadata {}
 
 /// Statement-level AST node
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,3 +487,37 @@ impl<T> BashNode<T> {
 #[cfg(test)]
 #[path = "ast_tests_ast_construc.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod metadata_equality_tests {
+    use super::AstMetadata;
+
+    #[test]
+    fn test_GH1089_metadata_eq_ignores_parse_time() {
+        let a = AstMetadata {
+            source_file: None,
+            line_count: 1,
+            parse_time_ms: 8,
+        };
+        let b = AstMetadata {
+            parse_time_ms: 0,
+            ..a.clone()
+        };
+        assert_eq!(a, b, "parse timing must not make two parses unequal");
+    }
+
+    #[test]
+    fn test_GH1089_metadata_eq_still_sees_line_count() {
+        let a = AstMetadata {
+            source_file: None,
+            line_count: 1,
+            parse_time_ms: 0,
+        };
+        let b = AstMetadata {
+            line_count: 2,
+            ..a.clone()
+        };
+        assert_ne!(a, b);
+    }
+}
