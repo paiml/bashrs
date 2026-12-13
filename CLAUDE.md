@@ -17,7 +17,7 @@ Long reference (full checklists, templates, WASM, measurements): `docs/agent-rul
 - Roadmaps MUST be YAML (`ROADMAP.yaml`, `docs/BASH-INGESTION-ROADMAP.yaml`), not markdown.
 
 ## EXTREME TDD
-- TDD (RED→GREEN→REFACTOR) + proptest (100+ cases) + cargo-mutants (≥90% kill on touched code) + fuzz where applicable + PMAT gates (complexity <10, score ≥9.0) + `cargo run --example` for relevant examples.
+- TDD (RED→GREEN→REFACTOR) + Property tests (proptest, 100+ cases) + Mutation testing (cargo-mutants, ≥90% kill on touched code) + fuzz where applicable + PMAT gates (complexity <10, score ≥9.0) + `cargo run --example` for relevant examples.
 - Focused mutation runs: `cargo mutants --file <path>`; config `.cargo/mutants.toml`.
 
 ## STOP THE LINE (Andon)
