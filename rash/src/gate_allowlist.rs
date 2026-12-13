@@ -36,6 +36,7 @@ const RUNNERS: &[&str] = &[
     "python3",
     "ruby",
     "node",
+    "npx",
     "eval",
     "exec",
     "parallel",
@@ -62,6 +63,24 @@ const RUNNERS: &[&str] = &[
     "unbuffer",
 ];
 
+/// Word runs that make a bin run a program named in its arguments. Matched over
+/// a step's literal words that are not flags, wherever they sit: positional
+/// words are not checked against the allowlist, so neither a subcommand nor a
+/// flags-only entry stops them.
+const RUNNER_WORDS: &[(&str, &[&str])] = &[
+    ("git", &["bisect", "run"]),
+    ("git", &["submodule", "foreach"]),
+    ("cargo", &["run"]),
+    ("go", &["run"]),
+    ("docker", &["run"]),
+    ("docker", &["exec"]),
+    ("npm", &["exec"]),
+];
+
+/// Bins that pick a program from their first positional word. A flags-only
+/// entry checks no positional word, so these must be listed by subcommand.
+const DISPATCHERS: &[&str] = &["git", "cargo", "go", "docker", "npm"];
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AllowlistError {
     #[error("allowlist yaml: {0}")]
@@ -76,6 +95,18 @@ pub enum AllowlistError {
     Runner { bin: String },
     #[error("allowlist: bin `{bin}` needs `subcommands` or `flags`, not both, not neither")]
     BinShape { bin: String },
+    #[error(
+        "allowlist: `{bin} {sub}` runs a program named in its arguments and may not be listed"
+    )]
+    RunnerSub { bin: String, sub: String },
+    #[error("allowlist: bin `{bin}` picks a program from its words; list `subcommands`, not only `flags`")]
+    FlagsOnly { bin: String },
+    #[error("step `{step}`: bin `{bin}` runs a program named in its arguments (`{word}`)")]
+    Runs {
+        step: String,
+        bin: String,
+        word: String,
+    },
     #[error("step `{step}`: bin `{bin}` is not on the allowlist")]
     UnknownBin { step: String, bin: String },
     #[error("step `{step}` arg {index}: `{arg}` is not a listed subcommand")]
@@ -144,16 +175,40 @@ pub fn parse_allowlist(text: &str) -> Result<Allowlist, AllowlistError> {
     if list.bins.is_empty() {
         return Err(E::Empty);
     }
-    for (bin, s) in &list.bins {
-        if RUNNERS.contains(&bin.as_str()) {
-            return Err(E::Runner { bin: bin.clone() });
-        }
-        let own = s.flags.is_some() || !s.flags_with_value.is_empty();
-        if own == s.subcommands.is_some() {
-            return Err(E::BinShape { bin: bin.clone() });
-        }
-    }
+    list.bins
+        .iter()
+        .try_for_each(|(bin, s)| check_bin(bin, s))?;
     Ok(list)
+}
+
+/// Refuse a bin that cannot be listed: a runner, an ambiguous shape, a flags-only
+/// dispatcher, or a subcommand that runs a program named after it.
+fn check_bin(bin: &str, s: &Spec) -> Result<(), AllowlistError> {
+    if RUNNERS.contains(&bin) {
+        return Err(E::Runner { bin: bin.into() });
+    }
+    let own = s.flags.is_some() || !s.flags_with_value.is_empty();
+    if own == s.subcommands.is_some() {
+        return Err(E::BinShape { bin: bin.into() });
+    }
+    match &s.subcommands {
+        None if DISPATCHERS.contains(&bin) => Err(E::FlagsOnly { bin: bin.into() }),
+        Some(subs) => match subs.keys().find(|sub| runs_alone(bin, sub)) {
+            Some(sub) => Err(E::RunnerSub {
+                bin: bin.into(),
+                sub: sub.clone(),
+            }),
+            None => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+/// True when the single word `sub` of `bin` runs a program named after it.
+fn runs_alone(bin: &str, sub: &str) -> bool {
+    RUNNER_WORDS
+        .iter()
+        .any(|(b, words)| *b == bin && words.len() == 1 && words[0] == sub)
 }
 
 /// Check every measure step of a contract; the first refusal names step and index.
@@ -249,7 +304,45 @@ fn check_step(s: &Step, list: &Allowlist) -> Result<(), AllowlistError> {
         }
         i += 1;
     }
-    Ok(())
+    check_runs(s)
+}
+
+/// Refuse a step whose literal words run a program (see `RUNNER_WORDS`).
+fn check_runs(s: &Step) -> Result<(), AllowlistError> {
+    let patterns: Vec<&[&str]> = RUNNER_WORDS
+        .iter()
+        .filter(|(bin, _)| *bin == s.bin)
+        .map(|(_, words)| *words)
+        .collect();
+    if patterns.is_empty() {
+        return Ok(());
+    }
+    let mut words = Vec::new();
+    for a in &s.args {
+        match a {
+            Arg::Literal(w) if !w.starts_with('-') => words.push(w.as_str()),
+            // A param can carry any word, so it may be the word that runs a program.
+            Arg::Param { .. } => {
+                return Err(E::Runs {
+                    step: s.id.clone(),
+                    bin: s.bin.clone(),
+                    word: arg_text(Some(a)),
+                });
+            }
+            _ => {}
+        }
+    }
+    match patterns
+        .into_iter()
+        .find(|p| words.windows(p.len()).any(|w| w == *p))
+    {
+        Some(p) => Err(E::Runs {
+            step: s.id.clone(),
+            bin: s.bin.clone(),
+            word: p.join(" "),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn arg_text(a: Option<&Arg>) -> String {
@@ -361,6 +454,59 @@ mod tests {
     }
 
     #[test]
+    fn refuses_program_runner_words() {
+        // The reported case: `git bisect` listed, `run` among the positional words.
+        let git = "schema: gate-allowlist/v1\nbins:\n  git:\n    subcommands:\n      bisect: {flags: [\"--\"]}\n      submodule: {flags: []}\n";
+        let list = parse_allowlist(git).unwrap();
+        let check = |bin: &str, args: &str| check_contract(&contract(bin, args), &list);
+        assert!(matches!(
+            check("git", "[bisect, run, curl, x]"),
+            Err(E::Runs { .. })
+        ));
+        assert!(matches!(
+            check("git", "[submodule, foreach, curl]"),
+            Err(E::Runs { .. })
+        ));
+        assert!(matches!(
+            check("git", "[bisect, --, run]"),
+            Err(E::Runs { .. })
+        ));
+        // A param can carry the word; refused, not passed through unchecked.
+        assert!(matches!(
+            check("git", "[bisect, --, {param: p}]"),
+            Err(E::Runs { .. })
+        ));
+        assert_eq!(check("git", "[bisect, --, good]"), Ok(()));
+        // Flags-only dispatchers check no word, so they cannot be listed.
+        let cargo_flags = "schema: gate-allowlist/v1\nbins:\n  cargo: {flags: []}\n";
+        assert!(matches!(
+            parse_allowlist(cargo_flags),
+            Err(E::FlagsOnly { .. })
+        ));
+        let cargo = "schema: gate-allowlist/v1\nbins:\n  cargo:\n    subcommands:\n      build: {flags: []}\n";
+        let list = parse_allowlist(cargo).unwrap();
+        assert!(matches!(
+            check_contract(&contract("cargo", "[build, run, curl]"), &list),
+            Err(E::Runs { .. })
+        ));
+        assert_eq!(
+            check_contract(&contract("cargo", "[build, x]"), &list),
+            Ok(())
+        );
+        let cargo_run = "schema: gate-allowlist/v1\nbins:\n  cargo:\n    subcommands:\n      run: {flags: []}\n";
+        assert!(matches!(
+            parse_allowlist(cargo_run),
+            Err(E::RunnerSub { .. })
+        ));
+        let docker = "schema: gate-allowlist/v1\nbins:\n  docker:\n    subcommands:\n      ps: {flags: []}\n";
+        let list = parse_allowlist(docker).unwrap();
+        assert!(matches!(
+            check_contract(&contract("docker", "[ps, run, alpine]"), &list),
+            Err(E::Runs { .. })
+        ));
+    }
+
+    #[test]
     fn refuses_exec_wrappers() {
         for bin in [
             "time",
@@ -382,6 +528,7 @@ mod tests {
             "runuser",
             "script",
             "unbuffer",
+            "npx",
         ] {
             let text = format!("schema: gate-allowlist/v1\nbins: {{{bin}: {{flags: []}}}}\n");
             assert_eq!(

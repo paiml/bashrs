@@ -111,6 +111,20 @@ fn test_1080_unlisted_subcommand_refused() {
 }
 
 #[test]
+fn test_1080_listed_subcommand_cannot_run_a_program() {
+    let r = root(Some(
+        "schema: gate-allowlist/v1\nbins:\n  git:\n    subcommands:\n      bisect: {flags: []}\n",
+    ));
+    let d = TempDir::new().unwrap();
+    let c = contract(d.path(), "git", r#"[bisect, run, curl, x]"#);
+    let out = d.path().join("g.sh");
+    build(r.path(), &c, &out)
+        .failure()
+        .stderr(predicates::str::contains("runs a program"));
+    assert!(!out.exists());
+}
+
+#[test]
 fn test_1080_unlisted_flag_refused() {
     let r = root(Some(ALLOWLIST));
     let d = TempDir::new().unwrap();
