@@ -608,3 +608,142 @@ mod pmat257_cov_tests {
         assert!(run_mutation_gate(&config));
     }
 }
+
+/// paiml/bashrs#1093: a script emitted by `gate build` goes red once the
+/// contract's own falsifier patch is in place. It runs the steps of
+/// `handle_gate_build` on explicit inputs. The process working directory is
+/// never changed; only child processes get a `current_dir`.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod gate_build_falsifier_tests {
+    use crate::gate_allowlist::{check_contract, parse_allowlist};
+    use crate::gate_build::generate;
+    use crate::gate_contract::parse;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// The gate measures the byte size of NOTES.md and passes while it is at most 8 bytes.
+    const CONTRACT: &str = r#"schema: gate-contract/v1
+id: g
+asks: Is NOTES.md at most 8 bytes?
+params: []
+measure:
+  - {id: s, bin: m, args: ["NOTES.md"], timeout_s: 5}
+extract:
+  - {id: v, from: s, source: stdout, as: integer}
+predicate: {id: p, left: v, op: le, right: 8}
+unmeasured:
+  - when: step-nonzero-exit
+falsifier:
+  target: NOTES.md
+  patch: |
+    --- a/NOTES.md
+    +++ b/NOTES.md
+    @@ -1 +1 @@
+    -ok
+    +ok ok ok ok ok ok ok
+"#;
+
+    /// The allowlist `gate build` reads from contracts/gates/allowlist.yaml (#1080).
+    const ALLOWLIST: &str = "schema: gate-allowlist/v1\nbins:\n  m: {flags: []}\n";
+
+    /// Run the script with an empty environment, a fake `m` first on PATH and a
+    /// private TMPDIR, so nothing from the host reaches the measurement.
+    fn run_script(script: &Path, cwd: &Path, bin: &Path, tmp: &Path) -> (String, i32) {
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let out = Command::new("bash")
+            .arg(script)
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", path)
+            .env("TMPDIR", tmp)
+            .output()
+            .expect("bash runs the script");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            out.status.code().expect("script exits normally"),
+        )
+    }
+
+    /// Applies the contract's falsifier patch to `target` without patch(1), which
+    /// the CI image lacks. The patch must be one hunk. Its context and removed
+    /// lines (the old block) must occur exactly once in the file, or the patch is
+    /// refused; they are replaced by its context and added lines (the new block).
+    fn apply_falsifier(target: &Path, diff: &str) -> Result<(), String> {
+        let text = std::fs::read_to_string(target).map_err(|e| format!("read target: {e}"))?;
+        let (mut old, mut new, mut hunks) = (String::new(), String::new(), 0);
+        for line in diff.lines() {
+            if line.starts_with("@@") {
+                hunks += 1;
+            } else if hunks == 0 || line.starts_with('\\') {
+                continue; // file headers, and "\ No newline at end of file"
+            } else if let Some(body) = line.strip_prefix('+') {
+                new.push_str(&format!("{body}\n"));
+            } else if let Some(body) = line.strip_prefix('-') {
+                old.push_str(&format!("{body}\n"));
+            } else {
+                let body = line.strip_prefix(' ').unwrap_or(line);
+                old.push_str(&format!("{body}\n"));
+                new.push_str(&format!("{body}\n"));
+            }
+        }
+        let matches = text.matches(&old).count();
+        if hunks != 1 || old.is_empty() || matches != 1 {
+            return Err(format!(
+                "patch does not apply: {hunks} hunks, {matches} matches"
+            ));
+        }
+        std::fs::write(target, text.replacen(&old, &new, 1))
+            .map_err(|e| format!("write target: {e}"))
+    }
+
+    #[test]
+    fn script_goes_red_once_the_falsifier_patch_is_in_place() {
+        let d = tempfile::TempDir::new().expect("tempdir");
+        let bin = d.path().join("bin");
+        std::fs::create_dir(&bin).expect("bin dir");
+        let m = bin.join("m");
+        std::fs::write(&m, "#!/bin/sh\nwc -c <\"$1\" | tr -d ' '\n").expect("fake m");
+        std::fs::set_permissions(m, std::fs::Permissions::from_mode(0o755)).expect("m mode");
+
+        let work = d.path().join("work");
+        std::fs::create_dir(&work).expect("work dir");
+        std::fs::write(work.join("NOTES.md"), "ok\n").expect("NOTES.md");
+
+        // The checks `gate build` makes, in the same order, on explicit inputs.
+        let parsed = parse(CONTRACT).expect("contract parses");
+        parsed.validate("g").expect("contract validates");
+        let allow = parse_allowlist(ALLOWLIST).expect("allowlist parses");
+        check_contract(&parsed, &allow).expect("allowlist admits every step");
+        let script_text = generate(&parsed).expect("script generates");
+        let script = d.path().join("g.sh");
+        std::fs::write(&script, script_text).expect("script written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("script mode");
+
+        // Before the falsifier: three bytes, within the limit.
+        let (out, code) = run_script(&script, &work, &bin, d.path());
+        assert_eq!(
+            (out.as_str(), code),
+            ("GATE g PASS predicate=p left=3 op=le right=8\n", 0)
+        );
+
+        // Put the contract's own falsifier patch in place. Applied in Rust, not
+        // with patch(1), because the CI image has no patch program.
+        let falsifier = &parsed.falsifier;
+        assert_eq!(falsifier.target, "NOTES.md");
+        apply_falsifier(&work.join("NOTES.md"), &falsifier.patch).expect("falsifier patch applies");
+        assert_eq!(
+            std::fs::read_to_string(work.join("NOTES.md")).expect("NOTES.md read"),
+            "ok ok ok ok ok ok ok\n"
+        );
+
+        // With the patch in place the same script is red: a FAIL verdict, exit 1.
+        let (out, code) = run_script(&script, &work, &bin, d.path());
+        assert_eq!(
+            (out.as_str(), code),
+            ("GATE g FAIL predicate=p left=21 op=le right=8\n", 1)
+        );
+    }
+}
