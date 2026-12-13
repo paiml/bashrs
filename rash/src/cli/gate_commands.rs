@@ -1,10 +1,16 @@
 use crate::cli::args::ReportFormat;
+use crate::gate_allowlist::{check_contract, parse_allowlist};
 use crate::models::{Error, Result};
 use std::path::Path;
 
+/// The allowlist every `gate build` checks against, relative to the current
+/// directory (#1080). Always read: no flag, variable or default skips it.
+const ALLOWLIST: &str = "contracts/gates/allowlist.yaml";
+
 /// `bashrs gate build <contract> -o <script>` (#1076): validate the contract,
-/// generate the script, and write it atomically with mode 0755. Nothing is
-/// written, and nothing is left behind, when the contract is refused.
+/// check every step against the allowlist (#1080), generate the script, and
+/// write it atomically with mode 0755. Nothing is written, and nothing is left
+/// behind, when the contract or the allowlist refuses.
 pub(crate) fn handle_gate_build(contract: &Path, output: &Path) -> Result<()> {
     let text = std::fs::read_to_string(contract)?;
     let stem = contract
@@ -16,6 +22,18 @@ pub(crate) fn handle_gate_build(contract: &Path, output: &Path) -> Result<()> {
     };
     let parsed = crate::gate_contract::parse(&text).map_err(refuse)?;
     parsed.validate(stem).map_err(refuse)?;
+
+    let allow_path = Path::new(ALLOWLIST);
+    let allow_err = |e: &dyn std::fmt::Display| Error::CommandFailed {
+        message: format!("error: {}: {e}", allow_path.display()),
+    };
+    let list = std::fs::read_to_string(allow_path)
+        .map_err(|e| allow_err(&e))
+        .and_then(|t| parse_allowlist(&t).map_err(|e| allow_err(&e)))?;
+    check_contract(&parsed, &list).map_err(|e| Error::CommandFailed {
+        message: format!("error: {}: {e}", contract.display()),
+    })?;
+
     let script = crate::gate_build::generate(&parsed).map_err(refuse)?;
     write_executable_atomically(output, script.as_bytes())?;
     Ok(())
