@@ -666,6 +666,127 @@ falsifier:
         )
     }
 
+    /// Reads `@@ -start[,len] +start[,len] @@` into (old start, old length, new length).
+    fn parse_hunk_header(header: &str) -> Result<(usize, usize, usize), String> {
+        let bad = || format!("bad hunk header: {header:?}");
+        let inner = header
+            .strip_prefix("@@ ")
+            .and_then(|h| h.split(" @@").next())
+            .ok_or_else(bad)?;
+        let mut parts = inner.split(' ');
+        let old = parts
+            .next()
+            .and_then(|p| p.strip_prefix('-'))
+            .ok_or_else(bad)?;
+        let new = parts
+            .next()
+            .and_then(|p| p.strip_prefix('+'))
+            .ok_or_else(bad)?;
+        let range = |r: &str| -> Option<(usize, usize)> {
+            match r.split_once(',') {
+                Some((s, l)) => Some((s.parse().ok()?, l.parse().ok()?)),
+                None => Some((r.parse().ok()?, 1)),
+            }
+        };
+        let (old_start, old_len) = range(old).ok_or_else(bad)?;
+        let (_, new_len) = range(new).ok_or_else(bad)?;
+        Ok((old_start, old_len, new_len))
+    }
+
+    /// Checks one diff line against `file` at `pos` and copies it into `out`.
+    /// Returns the old and new line counts the diff line accounts for.
+    fn hunk_line(
+        file: &[&str],
+        pos: &mut usize,
+        out: &mut Vec<String>,
+        line: &str,
+    ) -> Result<(usize, usize), String> {
+        let (tag, rest) = match line.chars().next() {
+            Some(c) => (c, &line[c.len_utf8()..]),
+            None => (' ', ""),
+        };
+        match tag {
+            ' ' | '-' => {
+                if file.get(*pos) != Some(&rest) {
+                    return Err(format!("line {} does not match: {rest:?}", *pos + 1));
+                }
+                *pos += 1;
+                if tag == ' ' {
+                    out.push(rest.to_string());
+                    return Ok((1, 1));
+                }
+                Ok((1, 0))
+            }
+            '+' => {
+                out.push(rest.to_string());
+                Ok((0, 1))
+            }
+            '\\' => Ok((0, 0)), // "\ No newline at end of file"
+            _ => Err(format!("unexpected hunk line: {line:?}")),
+        }
+    }
+
+    /// Reads the body lines of one hunk until its line counts are met.
+    fn apply_hunk(
+        file: &[&str],
+        pos: &mut usize,
+        out: &mut Vec<String>,
+        lines: &mut std::str::Lines<'_>,
+        (old_len, new_len): (usize, usize),
+    ) -> Result<(), String> {
+        let (mut old_seen, mut new_seen) = (0, 0);
+        while old_seen < old_len || new_seen < new_len {
+            let line = lines.next().ok_or("hunk ends before its line counts")?;
+            let (old, new) = hunk_line(file, pos, out, line)?;
+            old_seen += old;
+            new_seen += new;
+        }
+        if old_seen != old_len || new_seen != new_len {
+            return Err("hunk line counts do not match".to_string());
+        }
+        Ok(())
+    }
+
+    /// Applies a single-file unified diff to `target` without an external program
+    /// (the CI image has no patch(1)). Every context and removed line must match
+    /// the file at its hunk, or the patch is refused.
+    fn apply_unified_diff(target: &Path, diff: &str) -> Result<(), String> {
+        let text = std::fs::read_to_string(target).map_err(|e| format!("read target: {e}"))?;
+        let file: Vec<&str> = text.lines().collect();
+        let mut out: Vec<String> = Vec::new();
+        let mut pos = 0; // next line of `file` not yet copied to `out`
+        let mut hunks = 0;
+        let mut lines = diff.lines();
+        while let Some(header) = lines.next() {
+            if !header.starts_with("@@") {
+                continue; // ---/+++ file headers
+            }
+            let (old_start, old_len, new_len) = parse_hunk_header(header)?;
+            let start = if old_len == 0 {
+                old_start
+            } else {
+                old_start.saturating_sub(1)
+            };
+            if start < pos || start > file.len() {
+                return Err(format!("hunk is out of place: {header:?}"));
+            }
+            out.extend(file[pos..start].iter().map(|s| s.to_string()));
+            pos = start;
+            apply_hunk(&file, &mut pos, &mut out, &mut lines, (old_len, new_len))
+                .map_err(|e| format!("{e}: {header:?}"))?;
+            hunks += 1;
+        }
+        if hunks == 0 {
+            return Err("patch has no hunks".to_string());
+        }
+        out.extend(file[pos..].iter().map(|s| s.to_string()));
+        let mut result = out.join("\n");
+        if text.ends_with('\n') {
+            result.push('\n');
+        }
+        std::fs::write(target, result).map_err(|e| format!("write target: {e}"))
+    }
+
     #[test]
     fn script_goes_red_once_the_falsifier_patch_is_in_place() {
         let d = tempfile::TempDir::new().expect("tempdir");
@@ -697,18 +818,12 @@ falsifier:
             ("GATE g PASS predicate=p left=3 op=le right=8\n", 0)
         );
 
-        // Put the contract's own falsifier patch in place with patch(1).
+        // Put the contract's own falsifier patch in place. Applied in Rust, not
+        // with patch(1), because the CI image has no patch program.
         let falsifier = &parsed.falsifier;
         assert_eq!(falsifier.target, "NOTES.md");
-        let diff = d.path().join("falsifier.diff");
-        std::fs::write(&diff, falsifier.patch.as_bytes()).expect("diff written");
-        let status = Command::new("patch")
-            .current_dir(&work)
-            .args(["-p1", "-i"])
-            .arg(diff)
-            .status()
-            .expect("patch runs");
-        assert!(status.success(), "falsifier patch did not apply");
+        apply_unified_diff(&work.join("NOTES.md"), &falsifier.patch)
+            .expect("falsifier patch applies");
         assert_eq!(
             std::fs::read_to_string(work.join("NOTES.md")).expect("NOTES.md read"),
             "ok ok ok ok ok ok ok\n"
