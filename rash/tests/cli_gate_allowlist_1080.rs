@@ -12,7 +12,6 @@ fn bashrs_cmd() -> assert_cmd::Command {
 
 const ALLOWLIST: &str = "schema: gate-allowlist/v1\nbins:\n  m: {flags: [\"-x\"]}\n  git:\n    subcommands:\n      rev-parse: {flags: [\"--short\"]}\n";
 
-/// A working directory with `contracts/gates/allowlist.yaml` when `allowlist` is given.
 fn root(allowlist: Option<&str>) -> TempDir {
     let r = TempDir::new().unwrap();
     if let Some(text) = allowlist {
@@ -23,7 +22,6 @@ fn root(allowlist: Option<&str>) -> TempDir {
     r
 }
 
-/// Writes `g.yaml` in `dir` whose single measure step runs `bin` with `args`.
 fn contract(dir: &Path, bin: &str, args: &str) -> std::path::PathBuf {
     let p = dir.join("g.yaml");
     let text = format!(
