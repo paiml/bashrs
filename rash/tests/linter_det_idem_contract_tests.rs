@@ -92,7 +92,7 @@ fn falsify_DET002_PRECISE_log_append() {
 fn falsify_DET002_PRECISE_source_date_epoch() {
     assert!(
         !has_diagnostic(
-            "D=$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(date +%s)}\" +%Y%m%d)",
+            "D=$(date -u -d \"@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}\" +%Y%m%d)",
             "DET002"
         ),
         "F-DET002-SDE: adopting SOURCE_DATE_EPOCH must clear DET002"
