@@ -116,8 +116,10 @@ const PAYLOADS: &[Payload] = &[
         quoted: "echo \"Parse markdown links: \\`[text](url)\\`\"\n",
         found_at: "#252",
     },
+    // #591: backticks report SC2006 (shellcheck 0.8.0 parity), not SC2099, so
+    // the assignment form is SC2006's to fire on.
     Payload {
-        code: "SC2099",
+        code: "SC2006",
         bare: "id=`id -u`\n",
         quoted: "echo \"Parse markdown links: \\`[text](url)\\`\"\n",
         found_at: "#252",
@@ -262,8 +264,8 @@ fn error_codes(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every diagnostic code, regardless of severity — PMAT-248's SC2006 and
-/// SC2099 are `Severity::Info`, so `error_codes` alone would never see them
+/// Every diagnostic code, regardless of severity — PMAT-248's SC2006 is
+/// `Severity::Info`, so `error_codes` alone would never see them
 /// fire and "must still fire on the bare payload" would pass vacuously.
 fn all_codes(source: &str) -> Vec<String> {
     let script = format!("#!/usr/bin/env bash\n{source}");
@@ -315,7 +317,7 @@ fn unquoted_payloads_still_fire() {
 }
 
 /// Stronger than `quoted_payloads_produce_no_errors` for `Severity::Info`
-/// rules (SC2006, SC2099): checks the rule's OWN code is absent from the
+/// rules (SC2006): checks the rule's OWN code is absent from the
 /// quoted fixture regardless of severity, rather than only that no
 /// `Severity::Error` diagnostic appears anywhere.
 #[test]
