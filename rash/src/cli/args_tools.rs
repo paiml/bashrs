@@ -96,7 +96,7 @@ pub enum ComplyCommands {
     /// Install pre-commit compliance hooks (Phase 2)
     Enforce {
         /// Enforcement tier (1=fast, 2=standard, 3=strict)
-        #[arg(long, default_value = "1")]
+        #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=3))]
         tier: u8,
 
         /// Remove enforcement hooks
