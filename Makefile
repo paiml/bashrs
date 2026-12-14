@@ -72,8 +72,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@echo ""
 	@echo "=== STEP 3: Cyclomatic Complexity Evolution ==="
 	@echo 'not measured' > /tmp/kaizen/complexity-current.json
-	@echo "Files with high complexity:"
-	@echo "  (Analysis placeholder - would show actual complexity metrics)"
+	@echo "Complexity: not measured (this step runs no complexity analysis)"
 	@echo ""
 	@echo "=== STEP 4: Test Coverage Analysis ==="
 	@if command -v cargo-llvm-cov >/dev/null 2>&1; then \
