@@ -34,6 +34,8 @@ pub enum ActionError {
     ArgEval { step: String, index: usize },
     #[error("steps[{step}] arg {index}: shell control characters are not allowed in args")]
     ArgControl { step: String, index: usize },
+    #[error("steps[{step}]: output path `{path}` is not declared in side_effects.paths")]
+    UndeclaredOutput { step: String, path: String },
     #[error("side_effects.paths: `{path}` must be relative with no `..` or NUL")]
     BadPath { path: String },
 }
@@ -120,6 +122,43 @@ fn check_args(s: &Step) -> Result<(), ActionError> {
     Ok(())
 }
 
+/// An output path passed in argv (`-oPATH`, `-o=PATH`, `--output=PATH`, or
+/// `-o`/`--output` followed by PATH) must be declared in `side_effects.paths`.
+fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
+    let lits: Vec<&str> = s
+        .args
+        .iter()
+        .filter_map(|a| match a {
+            Arg::Literal(t) => Some(t.as_str()),
+            Arg::Param { .. } => None,
+        })
+        .collect();
+    let mut i = 0;
+    while i < lits.len() {
+        let a = lits[i];
+        let (path, step) = match a {
+            "-o" | "--output" => (lits.get(i + 1).copied(), 2),
+            _ => {
+                let inline = a
+                    .strip_prefix("--output=")
+                    .or_else(|| a.strip_prefix("-o="))
+                    .or_else(|| a.strip_prefix("-o"));
+                (inline, 1)
+            }
+        };
+        if let Some(p) = path.filter(|p| !p.is_empty()) {
+            if !declared.iter().any(|d| d == p) {
+                return Err(ActionError::UndeclaredOutput {
+                    step: s.id.clone(),
+                    path: p.to_string(),
+                });
+            }
+        }
+        i += step;
+    }
+    Ok(())
+}
+
 impl ActionContract {
     pub fn validate(&self) -> Result<(), ActionError> {
         if self.schema != SCHEMA {
@@ -162,6 +201,7 @@ impl ActionContract {
                 return Err(ActionError::Timeout { step, value });
             }
             check_args(s)?;
+            check_outputs(s, &self.side_effects.paths)?;
         }
         Ok(())
     }
@@ -255,6 +295,37 @@ mod tests {
             let text = BASE.replacen("[-r, .a]", &format!("[-r, {arg}]"), 1);
             let e = parse(&text).unwrap_err();
             assert!(format!("{e:?}").starts_with(name), "{arg}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_undeclared_output_path_in_argv() {
+        for args in [
+            "[-r, -oout/other.txt]",
+            "[-r, -o=out/other.txt]",
+            "[-r, --output=out/other.txt]",
+            "[-r, -o, out/other.txt]",
+            "[-r, --output, out/other.txt]",
+        ] {
+            let text = BASE.replacen("[-r, .a]", args, 1);
+            let e = parse(&text).unwrap_err();
+            assert!(
+                format!("{e:?}").starts_with("UndeclaredOutput"),
+                "{args}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_declared_output_path_in_argv() {
+        for args in [
+            "[-r, -oout/bundle.txt]",
+            "[-r, -o=out/bundle.txt]",
+            "[-r, --output=out/bundle.txt]",
+            "[-r, --output, out/bundle.txt]",
+        ] {
+            let text = BASE.replacen("[-r, .a]", args, 1);
+            assert!(parse(&text).is_ok(), "{args}");
         }
     }
 
