@@ -290,11 +290,15 @@ pub(crate) fn corpus_validate_contracts_with(
 
     if report.all_passed {
         println!("{GREEN}All contracts passed. Ready for classifier training.{RESET}");
+        Ok(())
     } else {
         println!("{RED}Some contracts failed. Fix before proceeding to training.{RESET}");
+        Err(Error::Validation(format!(
+            "Contract validation failed: {}/{} contracts passed",
+            report.passed_count,
+            report.contracts.len()
+        )))
     }
-
-    Ok(())
 }
 
 /// Export dataset with train/val/test splits.
