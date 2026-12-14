@@ -382,6 +382,41 @@ fn test_PMAT196_comply_enforce_help() {
         .stdout(predicate::str::contains("--uninstall"));
 }
 
+#[test]
+fn test_PMAT196_comply_enforce_rejects_out_of_range_tier() {
+    let tmp = TempDir::new().expect("tempdir");
+    let hooks_dir = tmp.path().join(".git/hooks");
+    fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
+
+    for bad_tier in ["0", "4"] {
+        bashrs_cmd()
+            .current_dir(tmp.path())
+            .args(["comply", "enforce", "--tier", bad_tier])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--tier"));
+        assert!(
+            !hooks_dir.join("pre-commit").exists(),
+            "tier {bad_tier} must not write pre-commit hook"
+        );
+    }
+
+    for good_tier in ["1", "2", "3"] {
+        bashrs_cmd()
+            .current_dir(tmp.path())
+            .args(["comply", "enforce", "--tier", good_tier])
+            .assert()
+            .success();
+    }
+
+    bashrs_cmd()
+        .current_dir(tmp.path())
+        .args(["comply", "enforce", "--uninstall"])
+        .assert()
+        .success();
+    assert!(!hooks_dir.join("pre-commit").exists());
+}
+
 // ============================================================================
 // Phase 2: comply diff tests (PMAT-196)
 // ============================================================================

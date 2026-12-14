@@ -187,7 +187,24 @@ fn comply_enforce_command(tier: u8, uninstall: bool) -> Result<()> {
     comply_enforce_command_with(Path::new(".git/hooks"), tier, uninstall)
 }
 
+fn comply_enforce_tier_args(tier: u8) -> Result<&'static str> {
+    match tier {
+        1 => Ok("--failures-only"),
+        2 => Ok(""),
+        3 => Ok("--strict"),
+        _ => Err(Error::Validation(format!(
+            "Invalid enforcement tier {tier}: expected 1, 2, or 3"
+        ))),
+    }
+}
+
 fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> Result<()> {
+    let tier_args = if uninstall {
+        ""
+    } else {
+        comply_enforce_tier_args(tier)?
+    };
+
     if !hooks_dir.exists() {
         return Err(Error::Validation(
             "Not a git repository (no .git/hooks directory)".into(),
@@ -220,13 +237,6 @@ fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> R
             ));
         }
     }
-
-    let tier_args = match tier {
-        1 => "--failures-only",
-        2 => "",
-        3 => "--strict",
-        _ => "--failures-only",
-    };
 
     let hook_content = format!(
         "#!/bin/sh\n\
@@ -569,7 +579,7 @@ mod pmat257_cov_tests {
 
     #[test]
     fn test_PMAT257_cov_enforce_installs_hook_each_tier() {
-        for tier in [1u8, 2, 3, 9] {
+        for tier in [1u8, 2, 3] {
             let dir = tempfile::TempDir::new().expect("tempdir");
             let hooks_dir = dir.path().join(".git/hooks");
             std::fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
@@ -578,6 +588,67 @@ mod pmat257_cov_tests {
             let hook_path = hooks_dir.join("pre-commit");
             let content = std::fs::read_to_string(&hook_path).expect("hook must exist");
             assert!(content.contains("bashrs comply check"));
+        }
+    }
+
+    #[test]
+    fn comply_enforce_refuses_tier_outside_1_to_3() {
+        for tier in [0u8, 4, 9] {
+            let dir = tempfile::TempDir::new().expect("tempdir");
+            let hooks_dir = dir.path().join(".git/hooks");
+            std::fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
+            let err = comply_enforce_command_with(&hooks_dir, tier, false)
+                .expect_err(&format!("tier {tier} must be refused"));
+            assert!(
+                format!("{err}").contains("Invalid enforcement tier"),
+                "unexpected error for tier {tier}: {err}"
+            );
+            assert!(
+                !hooks_dir.join("pre-commit").exists(),
+                "tier {tier} must not write a pre-commit hook"
+            );
+        }
+    }
+
+    #[test]
+    fn comply_enforce_cli_parses_tiers_1_to_3_and_refuses_out_of_range() {
+        use crate::cli::args::{Cli, Commands};
+        use clap::Parser;
+
+        for tier in ["1", "2", "3"] {
+            let cli = Cli::try_parse_from(["bashrs", "comply", "enforce", "--tier", tier])
+                .unwrap_or_else(|e| panic!("tier {tier} must parse: {e}"));
+            match cli.command {
+                Commands::Comply {
+                    command: ComplyCommands::Enforce { tier: parsed, uninstall },
+                } => {
+                    assert_eq!(parsed.to_string(), tier);
+                    assert!(!uninstall);
+                }
+                _ => panic!("expected Comply Enforce command"),
+            }
+        }
+
+        let uninstall_cli =
+            Cli::try_parse_from(["bashrs", "comply", "enforce", "--uninstall"])
+                .expect("--uninstall must parse");
+        assert!(matches!(
+            uninstall_cli.command,
+            Commands::Comply {
+                command: ComplyCommands::Enforce { tier: 1, uninstall: true }
+            }
+        ));
+
+        for bad_tier in ["0", "4", "9"] {
+            assert!(
+                Cli::try_parse_from(["bashrs", "comply", "enforce", "--tier", bad_tier]).is_err(),
+                "--tier {bad_tier} must be rejected by clap"
+            );
+            assert!(
+                Cli::try_parse_from(["bashrs", "script", "comply", "enforce", "--tier", bad_tier])
+                    .is_err(),
+                "script comply enforce --tier {bad_tier} must be rejected by clap"
+            );
         }
     }
 
