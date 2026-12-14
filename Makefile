@@ -30,33 +30,36 @@ export RUST_TEST_THREADS=$(TEST_THREADS)
 
 # Kaizen - Continuous Improvement Protocol
 kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
-	@echo "=== KAIZEN: Continuous Improvement Protocol for RASH Transpiler ==="
-	@echo "改善 - Change for the better through systematic analysis"
-	@echo ""
-	@echo "=== STEP 1: Static Analysis & Technical Debt Assessment ==="
-	@mkdir -p /tmp/kaizen .kaizen
-	@echo "Collecting baseline metrics..."
-	@if command -v tokei >/dev/null 2>&1; then \
-		tokei rash/src --output json > /tmp/kaizen/loc-metrics.json; \
+	@# One shell for the whole cycle: the mktemp directory is shared by every
+	@# step and removed by the EXIT trap. A fixed /tmp path is never used (#1101).
+	@set -e; D=$$(mktemp -d) || exit 1; trap 'rm -rf "$$D"' EXIT; \
+	echo "=== KAIZEN: Continuous Improvement Protocol for RASH Transpiler ==="; \
+	echo "改善 - Change for the better through systematic analysis"; \
+	echo ""; \
+	echo "=== STEP 1: Static Analysis & Technical Debt Assessment ==="; \
+	mkdir -p "$$D" .kaizen; \
+	echo "Collecting baseline metrics..."; \
+	if command -v tokei >/dev/null 2>&1; then \
+		tokei rash/src --output json > "$$D/loc-metrics.json"; \
 	else \
-		echo 'not measured' > /tmp/kaizen/loc-metrics.json; \
-	fi
-	@cargo tree --duplicate --prefix none | sort | uniq -c | sort -nr > /tmp/kaizen/dep-duplicates.txt || true
-	@if command -v cargo-bloat >/dev/null 2>&1; then \
-		cargo bloat --release --crates -n 30 > /tmp/kaizen/binary-bloat.txt; \
+		echo 'not measured' > "$$D/loc-metrics.json"; \
+	fi; \
+	cargo tree --duplicate --prefix none | sort | uniq -c | sort -nr > "$$D/dep-duplicates.txt" || true; \
+	if command -v cargo-bloat >/dev/null 2>&1; then \
+		cargo bloat --release --crates -n 30 > "$$D/binary-bloat.txt"; \
 	else \
-		echo "cargo-bloat not installed" > /tmp/kaizen/binary-bloat.txt; \
-	fi
-	@if command -v cargo-llvm-lines >/dev/null 2>&1; then \
-		cargo llvm-lines -p bashrs --release | head -50 > /tmp/kaizen/llvm-lines.txt; \
+		echo "cargo-bloat not installed" > "$$D/binary-bloat.txt"; \
+	fi; \
+	if command -v cargo-llvm-lines >/dev/null 2>&1; then \
+		cargo llvm-lines -p bashrs --release | head -50 > "$$D/llvm-lines.txt"; \
 	else \
-		echo "cargo-llvm-lines not installed" > /tmp/kaizen/llvm-lines.txt; \
-	fi
-	@echo "✅ Baseline metrics collected"
-	@echo ""
-	@echo "=== STEP 2: Performance Regression Detection ==="
-	@if command -v hyperfine >/dev/null 2>&1; then \
-		hyperfine --warmup 5 --min-runs 10 --export-json /tmp/kaizen/perf-current.json \
+		echo "cargo-llvm-lines not installed" > "$$D/llvm-lines.txt"; \
+	fi; \
+	echo "✅ Baseline metrics collected"; \
+	echo ""; \
+	echo "=== STEP 2: Performance Regression Detection ==="; \
+	if command -v hyperfine >/dev/null 2>&1; then \
+		hyperfine --warmup 5 --min-runs 10 --export-json "$$D/perf-current.json" \
 			'./target/release/bashrs build examples/installer.rs -o /dev/null' \
 			'./target/release/bashrs check examples/simple.rs' \
 			'./target/release/bashrs verify examples/hello.rs --verify basic' || true; \
@@ -64,158 +67,156 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 			echo "Comparing with baseline..."; \
 		else \
 			echo "No baseline found, establishing..."; \
-			cp /tmp/kaizen/perf-current.json .kaizen/perf-baseline.json; \
+			cp "$$D/perf-current.json" .kaizen/perf-baseline.json; \
 		fi; \
 	else \
 		echo "hyperfine not installed, skipping performance regression detection"; \
-	fi
-	@echo ""
-	@echo "=== STEP 3: Cyclomatic Complexity Evolution ==="
-	@echo 'not measured' > /tmp/kaizen/complexity-current.json
-	@echo "Complexity: not measured (this step runs no complexity analysis)"
-	@echo ""
-	@echo "=== STEP 4: Test Coverage Analysis ==="
-	@if command -v cargo-llvm-cov >/dev/null 2>&1; then \
-		cargo llvm-cov report --summary-only | tee /tmp/kaizen/coverage.txt; \
+	fi; \
+	echo ""; \
+	echo "=== STEP 3: Cyclomatic Complexity Evolution ==="; \
+	echo 'not measured' > "$$D/complexity-current.json"; \
+	echo "Complexity: not measured (this step runs no complexity analysis)"; \
+	echo ""; \
+	echo "=== STEP 4: Test Coverage Analysis ==="; \
+	if command -v cargo-llvm-cov >/dev/null 2>&1; then \
+		cargo llvm-cov report --summary-only | tee "$$D/coverage.txt"; \
 	else \
-		echo "Coverage: not measured" > /tmp/kaizen/coverage.txt; \
-		cat /tmp/kaizen/coverage.txt; \
-	fi
-	@echo ""
-	@echo "=== STEP 5: Memory Allocation Profiling ==="
-	@echo "Testing memory usage..."
-	@if command -v /usr/bin/time >/dev/null 2>&1; then \
+		echo "Coverage: not measured" > "$$D/coverage.txt"; \
+		cat "$$D/coverage.txt"; \
+	fi; \
+	echo ""; \
+	echo "=== STEP 5: Memory Allocation Profiling ==="; \
+	echo "Testing memory usage..."; \
+	if command -v /usr/bin/time >/dev/null 2>&1; then \
 		/usr/bin/time -f "Peak memory: %M KB" ./target/release/bashrs build examples/installer.rs -o /dev/null 2>&1 | \
 			grep "Peak memory" || echo "Peak memory: not measured"; \
 	else \
 		echo "Peak memory: not measured"; \
-	fi
-	@echo ""
-	@echo "=== STEP 6: Binary Size Analysis ==="
-	@ls -lh ./target/release/bashrs | awk '{print "Binary size: " $$5}'
-	@echo ""
-	@echo "=== STEP 7: Dependency Audit ==="
-	@if command -v cargo-outdated >/dev/null 2>&1; then \
+	fi; \
+	echo ""; \
+	echo "=== STEP 6: Binary Size Analysis ==="; \
+	ls -lh ./target/release/bashrs | awk '{print "Binary size: " $$5}'; \
+	echo ""; \
+	echo "=== STEP 7: Dependency Audit ==="; \
+	if command -v cargo-outdated >/dev/null 2>&1; then \
 		cargo outdated --depth 1 | head -10 || true; \
 	else \
 		echo "cargo-outdated not installed, skipping"; \
-	fi
-	@echo ""
-	@echo "=== STEP 8: Clippy Analysis ==="
-	@cargo clippy --all-features --all-targets -- -W clippy::all 2>&1 | \
+	fi; \
+	echo ""; \
+	echo "=== STEP 8: Clippy Analysis ==="; \
+	cargo clippy --all-features --all-targets -- -W clippy::all 2>&1 | \
 		grep -E "warning:|error:" | wc -l | \
-		awk '{print "Clippy warnings/errors: " $$1}'
-	@echo ""
-	@echo "=== STEP 9: Improvement Recommendations ==="
-	@echo "Analysis complete. Key metrics:"
-	@echo "  - Binary size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')"
-	@echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 | grep . || echo 'not measured')"
-	@echo "  - Clippy warnings: not measured"
-	@echo "  - Performance: not measured"
-	@echo ""
-	@echo "=== STEP 10: Continuous Improvement Log ==="
-	@date '+%Y-%m-%d %H:%M:%S' > /tmp/kaizen/timestamp.txt
-	@echo "Session: $$(cat /tmp/kaizen/timestamp.txt)" >> .kaizen/improvement.log
-	@echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' /tmp/kaizen/coverage.txt | head -1 | grep . || echo 'not measured')" >> .kaizen/improvement.log
-	@echo "Binary Size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')" >> .kaizen/improvement.log
-	@rm -rf /tmp/kaizen
-	@echo ""
-	@echo "✅ Kaizen cycle complete - 継続的改善"
+		awk '{print "Clippy warnings/errors: " $$1}'; \
+	echo ""; \
+	echo "=== STEP 9: Improvement Recommendations ==="; \
+	echo "Analysis complete. Key metrics:"; \
+	echo "  - Binary size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')"; \
+	echo "  - Test coverage: $$(grep -o '[0-9]*\.[0-9]*%' "$$D/coverage.txt" | head -1 | grep . || echo 'not measured')"; \
+	echo "  - Clippy warnings: not measured"; \
+	echo "  - Performance: not measured"; \
+	echo ""; \
+	echo "=== STEP 10: Continuous Improvement Log ==="; \
+	date '+%Y-%m-%d %H:%M:%S' > "$$D/timestamp.txt"; \
+	echo "Session: $$(cat "$$D/timestamp.txt")" >> .kaizen/improvement.log; \
+	echo "Coverage: $$(grep -o '[0-9]*\.[0-9]*%' "$$D/coverage.txt" | head -1 | grep . || echo 'not measured')" >> .kaizen/improvement.log; \
+	echo "Binary Size: $$(ls -lh ./target/release/bashrs | awk '{print $$5}')" >> .kaizen/improvement.log; \
+	echo ""; \
+	echo "✅ Kaizen cycle complete - 継続的改善"
 
 # Demo Mode - Interactive Transpilation Demonstration
 demo-mode: ## Launch interactive RASH demonstration with live transpilation
-	@echo "=== DEMO MODE: Interactive RASH Transpiler Showcase ==="
-	@echo "Demonstrating safety, performance, and correctness guarantees"
-	@echo ""
-	@echo "=== STEP 1: Environment Preparation ==="
-	@rm -rf /tmp/rash-demo && mkdir -p /tmp/rash-demo/{rust,shell,metrics}
-	@cp examples/*.rs /tmp/rash-demo/rust/ 2>/dev/null || echo "No example files to copy"
-	@echo "#!/bin/bash" > /tmp/rash-demo/demo.sh
-	@echo 'export RASH_DEMO_MODE=1' >> /tmp/rash-demo/demo.sh
-	@chmod +x /tmp/rash-demo/demo.sh
-	@echo "✅ Demo environment initialized"
-	@echo ""
-	@echo "=== STEP 2: Basic Transpilation Examples ==="
-	@echo "Transpiling example files..."
-	@for rs in examples/hello.rs examples/simple.rs examples/minimal.rs; do \
+	@# One shell for the whole demo: the mktemp directory is shared by every
+	@# step and removed by the EXIT trap. A fixed /tmp path is never used (#1101).
+	@set -e; R=$$(mktemp -d) || exit 1; trap 'rm -rf "$$R"' EXIT; \
+	echo "=== DEMO MODE: Interactive RASH Transpiler Showcase ==="; \
+	echo "Demonstrating safety, performance, and correctness guarantees"; \
+	echo ""; \
+	echo "=== STEP 1: Environment Preparation ==="; \
+	mkdir -p "$$R"/{rust,shell,metrics}; \
+	cp examples/*.rs "$$R/rust/" 2>/dev/null || echo "No example files to copy"; \
+	echo "#!/bin/bash" > "$$R/demo.sh"; \
+	echo 'export RASH_DEMO_MODE=1' >> "$$R/demo.sh"; \
+	chmod +x "$$R/demo.sh"; \
+	echo "✅ Demo environment initialized"; \
+	echo ""; \
+	echo "=== STEP 2: Basic Transpilation Examples ==="; \
+	echo "Transpiling example files..."; \
+	for rs in examples/hello.rs examples/simple.rs examples/minimal.rs; do \
 		if [ -f $$rs ]; then \
 			base=$$(basename $$rs .rs); \
 			echo -n "  - $$base.rs -> $$base.sh ... "; \
-			if ./target/release/bashrs build $$rs -o /tmp/rash-demo/shell/$$base.sh 2>/dev/null; then \
+			if ./target/release/bashrs build $$rs -o "$$R/shell/$$base.sh" 2>/dev/null; then \
 				echo "✅ Success"; \
 			else \
 				echo "❌ Failed"; \
 			fi; \
 		fi; \
-	done
-	@echo ""
-	@echo "=== STEP 3: Performance Demonstration ==="
-	@echo "Benchmarking transpilation speed..."
-	@echo "| File          | Time (ms) | Output Size |"
-	@echo "|---------------|-----------|-------------|"
-	@for rs in examples/hello.rs examples/simple.rs; do \
+	done; \
+	echo ""; \
+	echo "=== STEP 3: Performance Demonstration ==="; \
+	echo "Benchmarking transpilation speed..."; \
+	echo "| File          | Time (ms) | Output Size |"; \
+	echo "|---------------|-----------|-------------|"; \
+	for rs in examples/hello.rs examples/simple.rs; do \
 		if [ -f $$rs ]; then \
 			base=$$(basename $$rs .rs); \
 			start=$$(date +%s%N); \
-			./target/release/bashrs build $$rs -o /tmp/rash-demo/$$base.sh 2>/dev/null; \
+			./target/release/bashrs build $$rs -o "$$R/$$base.sh" 2>/dev/null || true; \
 			end=$$(date +%s%N); \
 			duration=$$(( (end - start) / 1000000 )); \
-			size=$$(stat -c%s /tmp/rash-demo/$$base.sh 2>/dev/null || echo "0"); \
+			size=$$(stat -c%s "$$R/$$base.sh" 2>/dev/null || echo "0"); \
 			printf "| %-13s | %9d | %11d |\n" $$base $$duration $$size; \
 		fi; \
-	done
-	@echo ""
-	@echo "=== STEP 4: Safety Demonstration ==="
-	@echo "Testing injection protection..."
-	@echo 'fn main() { let user = "*"; echo(user); }' > /tmp/rash-demo/rust/glob_injection.rs
-	@./target/release/bashrs build /tmp/rash-demo/rust/glob_injection.rs -o /tmp/rash-demo/shell/glob_injection.sh 2>/dev/null || true
-	@if [ -f /tmp/rash-demo/shell/glob_injection.sh ]; then \
+	done; \
+	echo ""; \
+	echo "=== STEP 4: Safety Demonstration ==="; \
+	echo "Testing injection protection..."; \
+	echo 'fn main() { let user = "*"; echo(user); }' > "$$R/rust/glob_injection.rs"; \
+	./target/release/bashrs build "$$R/rust/glob_injection.rs" -o "$$R/shell/glob_injection.sh" 2>/dev/null || true; \
+	if [ -f "$$R/shell/glob_injection.sh" ]; then \
 		echo "Generated safe shell code:"; \
-		grep -v "^#" /tmp/rash-demo/shell/glob_injection.sh | grep -v "^set" | head -5; \
-	fi
-	@echo ""
-	@echo "=== STEP 5: Determinism Verification ==="
-	@echo "Testing transpilation determinism..."
-	@for i in 1 2 3; do \
-		./target/release/bashrs build examples/hello.rs -o /tmp/rash-demo/determ$$i.sh 2>/dev/null; \
+		grep -v "^#" "$$R/shell/glob_injection.sh" | grep -v "^set" | head -5; \
+	fi; \
+	echo ""; \
+	echo "=== STEP 5: Determinism Verification ==="; \
+	echo "Testing transpilation determinism..."; \
+	for i in 1 2 3; do \
+		./target/release/bashrs build examples/hello.rs -o "$$R/determ$$i.sh" 2>/dev/null || true; \
 		if command -v sha256sum >/dev/null 2>&1; then \
-			sha256sum /tmp/rash-demo/determ$$i.sh; \
+			sha256sum "$$R/determ$$i.sh" || true; \
 		else \
-			shasum -a 256 /tmp/rash-demo/determ$$i.sh; \
+			shasum -a 256 "$$R/determ$$i.sh" || true; \
 		fi; \
-	done | sort | uniq -c | awk '{if($$1==3) print "✅ Deterministic: all outputs identical"; else print "❌ Non-deterministic outputs detected"}'
-	@echo ""
-	@echo "=== STEP 6: Cross-Shell Compatibility Test ==="
-	@echo "Testing POSIX compliance..."
-	@./target/release/bashrs build examples/hello.rs -o /tmp/rash-demo/cross-shell.sh 2>/dev/null || true
-	@for shell in sh bash dash; do \
+	done | sort | uniq -c | awk '{if($$1==3) print "✅ Deterministic: all outputs identical"; else print "❌ Non-deterministic outputs detected"}'; \
+	echo ""; \
+	echo "=== STEP 6: Cross-Shell Compatibility Test ==="; \
+	echo "Testing POSIX compliance..."; \
+	./target/release/bashrs build examples/hello.rs -o "$$R/cross-shell.sh" 2>/dev/null || true; \
+	for shell in sh bash dash; do \
 		if command -v $$shell >/dev/null 2>&1; then \
 			printf "  %-8s: " $$shell; \
-			if $$shell -n /tmp/rash-demo/cross-shell.sh 2>/dev/null; then \
+			if $$shell -n "$$R/cross-shell.sh" 2>/dev/null; then \
 				echo "✅ Compatible"; \
 			else \
 				echo "❌ Syntax error"; \
 			fi; \
 		fi; \
-	done
-	@echo ""
-	@echo "=== STEP 7: Playground Mode Demo ==="
-	@if ./target/release/bashrs playground --help >/dev/null 2>&1; then \
+	done; \
+	echo ""; \
+	echo "=== STEP 7: Playground Mode Demo ==="; \
+	if ./target/release/bashrs playground --help >/dev/null 2>&1; then \
 		echo "Playground feature available!"; \
 		echo "Run: ./target/release/bashrs playground"; \
 	else \
 		echo "Playground feature not enabled in this build"; \
-	fi
-	@echo ""
-	@echo "=== STEP 8: Summary ==="
-	@echo "📊 Demo Statistics:"
-	@echo "  Files transpiled: $$(ls -1 /tmp/rash-demo/shell/*.sh 2>/dev/null | wc -l)"
-	@:
-	@:
-	@:
-	@rm -rf /tmp/rash-demo
-	@echo ""
-	@echo "✅ Demo complete - RASH transpiler capabilities demonstrated"
+	fi; \
+	echo ""; \
+	echo "=== STEP 8: Summary ==="; \
+	echo "📊 Demo Statistics:"; \
+	echo "  Files transpiled: $$(ls -1 "$$R"/shell/*.sh 2>/dev/null | wc -l)"; \
+	echo ""; \
+	echo "✅ Demo complete - RASH transpiler capabilities demonstrated"
 
 # Parallel job execution
 MAKEFLAGS += -j$(shell nproc)
