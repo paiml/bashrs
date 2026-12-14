@@ -22,6 +22,10 @@ pub enum ActionError {
     StepId { step: String },
     #[error("steps[{step}]: duplicate id `{step}`")]
     DuplicateId { step: String },
+    #[error(
+        "steps[{step}].bin: `{bin}` must be one program name (no `eval`, spaces or shell control)"
+    )]
+    StepBin { step: String, bin: String },
     #[error("steps[{step}].timeout_s: {value} outside 1..=600")]
     Timeout { step: String, value: i64 },
     #[error("steps[{step}] arg {index}: a param is not allowed in an action")]
@@ -69,6 +73,15 @@ fn bad_path(p: &str) -> bool {
     p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c == "..") || p.contains('\0')
 }
 
+/// A step runs a program directly: its bin must be one plain word, and
+/// `eval` (which re-parses its arguments as shell) is refused outright.
+fn bad_bin(b: &str) -> bool {
+    b == "eval"
+        || b.is_empty()
+        || b.chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ";&|<>()$`\\\"'*?[]{}!#~=%".contains(c))
+}
+
 fn check_args(s: &Step) -> Result<(), ActionError> {
     for (index, a) in s.args.iter().enumerate() {
         if let Arg::Param { .. } = a {
@@ -113,6 +126,10 @@ impl ActionContract {
             }
             if !seen.insert(s.id.to_ascii_lowercase()) {
                 return Err(ActionError::DuplicateId { step: s.id.clone() });
+            }
+            if bad_bin(&s.bin) {
+                let (step, bin) = (s.id.clone(), s.bin.clone());
+                return Err(ActionError::StepBin { step, bin });
             }
             if !(1..=600).contains(&s.timeout_s) {
                 let (step, value) = (s.id.clone(), s.timeout_s);
@@ -179,6 +196,22 @@ mod tests {
         let text = BASE.replacen("  - id: build", "  - id: e\u{301}", 1);
         let e = parse(&text).unwrap_err();
         assert!(format!("{e:?}").starts_with("StepId"), "{e:?}");
+    }
+
+    #[test]
+    fn refuses_eval_or_shell_control_bin() {
+        for bin in [
+            "eval",
+            "\"jq x\"",
+            "\"jq;rm\"",
+            "\"jq|cat\"",
+            "\"$(id)\"",
+            "\"a\\tb\"",
+        ] {
+            let text = BASE.replacen("bin: jq", &format!("bin: {bin}"), 1);
+            let e = parse(&text).unwrap_err();
+            assert!(format!("{e:?}").starts_with("StepBin"), "{bin}: {e:?}");
+        }
     }
 
     #[test]
