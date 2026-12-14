@@ -268,6 +268,7 @@ mod tests {
     fn refuses_eval_or_shell_control_bin() {
         for bin in [
             "eval",
+            "\"\"",
             "\"jq x\"",
             "\"jq;rm\"",
             "\"jq|cat\"",
@@ -281,6 +282,21 @@ mod tests {
     }
 
     #[test]
+    fn refuses_every_bin_shell_character() {
+        // Single-quoted YAML: only `'` needs doubling.
+        for c in ";&|<>()$`\\\"'*?[]{}!#~=%".chars() {
+            let quoted = if c == '\'' {
+                "''".to_string()
+            } else {
+                c.to_string()
+            };
+            let text = BASE.replacen("bin: jq", &format!("bin: 'jq{quoted}'"), 1);
+            let e = parse(&text).unwrap_err();
+            assert!(format!("{e:?}").starts_with("StepBin"), "{c}: {e:?}");
+        }
+    }
+
+    #[test]
     fn refuses_eval_or_shell_control_arg() {
         for (arg, name) in [
             ("eval", "ArgEval"),
@@ -290,6 +306,11 @@ mod tests {
             ("\"$(id)\"", "ArgControl"),
             ("\"a`b\"", "ArgControl"),
             ("\"a>b\"", "ArgControl"),
+            ("\"a&b\"", "ArgControl"),
+            ("\"a<b\"", "ArgControl"),
+            ("\"a(b\"", "ArgControl"),
+            ("\"a)b\"", "ArgControl"),
+            ("\"a\\\\b\"", "ArgControl"),
             ("\"a\\nb\"", "ArgControl"),
         ] {
             let text = BASE.replacen("[-r, .a]", &format!("[-r, {arg}]"), 1);
