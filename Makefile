@@ -32,7 +32,7 @@ export RUST_TEST_THREADS=$(TEST_THREADS)
 kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 	@# One shell for the whole cycle: the mktemp directory is shared by every
 	@# step and removed by the EXIT trap. A fixed /tmp path is never used (#1101).
-	@D=$$(mktemp -d); trap 'rm -rf "$$D"' EXIT; \
+	@set -e; D=$$(mktemp -d) || exit 1; trap 'rm -rf "$$D"' EXIT; \
 	echo "=== KAIZEN: Continuous Improvement Protocol for RASH Transpiler ==="; \
 	echo "改善 - Change for the better through systematic analysis"; \
 	echo ""; \
@@ -128,7 +128,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 demo-mode: ## Launch interactive RASH demonstration with live transpilation
 	@# One shell for the whole demo: the mktemp directory is shared by every
 	@# step and removed by the EXIT trap. A fixed /tmp path is never used (#1101).
-	@R=$$(mktemp -d); trap 'rm -rf "$$R"' EXIT; \
+	@set -e; R=$$(mktemp -d) || exit 1; trap 'rm -rf "$$R"' EXIT; \
 	echo "=== DEMO MODE: Interactive RASH Transpiler Showcase ==="; \
 	echo "Demonstrating safety, performance, and correctness guarantees"; \
 	echo ""; \
@@ -162,7 +162,7 @@ demo-mode: ## Launch interactive RASH demonstration with live transpilation
 		if [ -f $$rs ]; then \
 			base=$$(basename $$rs .rs); \
 			start=$$(date +%s%N); \
-			./target/release/bashrs build $$rs -o "$$R/$$base.sh" 2>/dev/null; \
+			./target/release/bashrs build $$rs -o "$$R/$$base.sh" 2>/dev/null || true; \
 			end=$$(date +%s%N); \
 			duration=$$(( (end - start) / 1000000 )); \
 			size=$$(stat -c%s "$$R/$$base.sh" 2>/dev/null || echo "0"); \
@@ -182,11 +182,11 @@ demo-mode: ## Launch interactive RASH demonstration with live transpilation
 	echo "=== STEP 5: Determinism Verification ==="; \
 	echo "Testing transpilation determinism..."; \
 	for i in 1 2 3; do \
-		./target/release/bashrs build examples/hello.rs -o "$$R/determ$$i.sh" 2>/dev/null; \
+		./target/release/bashrs build examples/hello.rs -o "$$R/determ$$i.sh" 2>/dev/null || true; \
 		if command -v sha256sum >/dev/null 2>&1; then \
-			sha256sum "$$R/determ$$i.sh"; \
+			sha256sum "$$R/determ$$i.sh" || true; \
 		else \
-			shasum -a 256 "$$R/determ$$i.sh"; \
+			shasum -a 256 "$$R/determ$$i.sh" || true; \
 		fi; \
 	done | sort | uniq -c | awk '{if($$1==3) print "✅ Deterministic: all outputs identical"; else print "❌ Non-deterministic outputs detected"}'; \
 	echo ""; \
