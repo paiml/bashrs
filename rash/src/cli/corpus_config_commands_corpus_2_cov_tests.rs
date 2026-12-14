@@ -98,7 +98,29 @@ mod pmat257_cov_tests {
             failed_count: 1,
         };
         corpus_validate_contracts_with(&report)
-            .expect("a report with a failing contract must still print, not error");
+            .expect_err("a report with a failing contract must return Err");
+    }
+
+    #[test]
+    fn corpus_validate_contracts_with_fails_on_failed_report() {
+        let report = ContractValidationReport {
+            contracts: vec![ContractResult {
+                id: "C-LABEL-001".to_string(),
+                name: "Label accuracy".to_string(),
+                passed: false,
+                value: 50.0,
+                threshold: 90.0,
+                detail: "fixture failure".to_string(),
+            }],
+            all_passed: false,
+            passed_count: 0,
+            failed_count: 1,
+        };
+        let result = corpus_validate_contracts_with(&report);
+        assert!(
+            result.is_err(),
+            "corpus_validate_contracts_with must return Err when all_passed is false"
+        );
     }
 
     #[test]
