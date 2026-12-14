@@ -30,6 +30,10 @@ pub enum ActionError {
     Timeout { step: String, value: i64 },
     #[error("steps[{step}] arg {index}: a param is not allowed in an action")]
     Param { step: String, index: usize },
+    #[error("steps[{step}] arg {index}: `eval` is not allowed as an argument's first word")]
+    ArgEval { step: String, index: usize },
+    #[error("steps[{step}] arg {index}: shell control characters are not allowed in args")]
+    ArgControl { step: String, index: usize },
     #[error("side_effects.paths: `{path}` must be relative with no `..` or NUL")]
     BadPath { path: String },
 }
@@ -82,10 +86,32 @@ fn bad_bin(b: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || ";&|<>()$`\\\"'*?[]{}!#~=%".contains(c))
 }
 
+/// Characters that a shell would interpret. An arg is passed as argv and
+/// never re-parsed, but these have no business in one, so they are refused.
+const SHELL_CONTROL: &str = ";&|<>()$`\\";
+
 fn check_args(s: &Step) -> Result<(), ActionError> {
     for (index, a) in s.args.iter().enumerate() {
-        if let Arg::Param { .. } = a {
-            return Err(ActionError::Param {
+        let text = match a {
+            Arg::Param { .. } => {
+                return Err(ActionError::Param {
+                    step: s.id.clone(),
+                    index,
+                })
+            }
+            Arg::Literal(t) => t,
+        };
+        if text.split_whitespace().next() == Some("eval") {
+            return Err(ActionError::ArgEval {
+                step: s.id.clone(),
+                index,
+            });
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() || SHELL_CONTROL.contains(c))
+        {
+            return Err(ActionError::ArgControl {
                 step: s.id.clone(),
                 index,
             });
@@ -211,6 +237,24 @@ mod tests {
             let text = BASE.replacen("bin: jq", &format!("bin: {bin}"), 1);
             let e = parse(&text).unwrap_err();
             assert!(format!("{e:?}").starts_with("StepBin"), "{bin}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_eval_or_shell_control_arg() {
+        for (arg, name) in [
+            ("eval", "ArgEval"),
+            ("\"eval $(id)\"", "ArgEval"),
+            ("\"a;b\"", "ArgControl"),
+            ("\"a|b\"", "ArgControl"),
+            ("\"$(id)\"", "ArgControl"),
+            ("\"a`b\"", "ArgControl"),
+            ("\"a>b\"", "ArgControl"),
+            ("\"a\\nb\"", "ArgControl"),
+        ] {
+            let text = BASE.replacen("[-r, .a]", &format!("[-r, {arg}]"), 1);
+            let e = parse(&text).unwrap_err();
+            assert!(format!("{e:?}").starts_with(name), "{arg}: {e:?}");
         }
     }
 
