@@ -20,6 +20,16 @@ static FUNCTION_DEF: Lazy<Regex> = Lazy::new(|| {
 static ARG_REFERENCE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\$(?:[@*#]|\{[@*#]\}|[1-9]|\{[1-9]\d*\})").unwrap());
 
+/// The head of a function defined inside a body: `name() {` or `function name {`.
+static NESTED_DEF: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?:\bfunction\s+[^\s(){};]+\s*(?:\(\s*\))?|[^\s(){};]+\s*\(\s*\))\s*\{").unwrap()
+});
+
+/// `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`; group 1 is `-` for the tab-stripping form.
+/// A `<<<` here-string does not match.
+static HEREDOC_START: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?:^|[^<])<<(-?)\s*["']?([A-Za-z_]\w*)"#).unwrap());
+
 /// A word that could be a function name: a run outside separators and quotes.
 static WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r#"[^\s;&|()`"'<>=$\[\]{}!]+"#).unwrap());
 
@@ -47,9 +57,9 @@ impl Quoting {
 }
 
 /// Blank single-quoted text and cut a trailing comment, so only code is read.
-fn code_of(line: &str) -> String {
+/// `quoting` comes in with the double-quote state of the previous line.
+fn code_of(line: &str, quoting: &mut Quoting) -> String {
     let mut out = String::new();
-    let mut quoting = Quoting::default();
     for ch in line.chars() {
         if quoting.single {
             quoting.single = ch != '\'';
@@ -84,6 +94,83 @@ fn closing_brace(text: &str, depth: &mut usize) -> Option<usize> {
     None
 }
 
+/// `body` without the text of functions defined inside it, so their `$1` is not the outer's.
+fn strip_nested(body: &str) -> String {
+    let mut text = body.to_string();
+    while let Some(m) = NESTED_DEF.find(&text).map(|m| (m.start(), m.end())) {
+        let mut depth = 1usize;
+        let end = closing_brace(&text[m.1..], &mut depth).map_or(text.len(), |j| m.1 + j + 1);
+        text.replace_range(m.0..end, "");
+    }
+    text
+}
+
+/// A heredoc body still open: its terminator word and whether `<<-` strips tabs.
+struct Heredoc {
+    word: String,
+    dash: bool,
+}
+
+/// The heredocs a raw line starts; a comment line starts none.
+fn heredocs_started(raw: &str) -> Vec<Heredoc> {
+    if raw.trim_start().starts_with('#') {
+        return Vec::new();
+    }
+    HEREDOC_START
+        .captures_iter(raw)
+        .map(|c| Heredoc {
+            word: c[2].to_string(),
+            dash: &c[1] == "-",
+        })
+        .collect()
+}
+
+/// Consume `raw` if it is inside an open heredoc body: Some(true) for a body line, Some(false)
+/// when no heredoc is open, None when the body runs a substitution (unsure).
+fn heredoc_line(pending: &mut Vec<Heredoc>, raw: &str) -> Option<bool> {
+    let Some(open) = pending.first() else {
+        return Some(false);
+    };
+    let line = if open.dash {
+        raw.trim_start_matches('\t')
+    } else {
+        raw
+    };
+    if line == open.word {
+        pending.remove(0);
+    }
+    (!raw.contains("$(") && !raw.contains('`')).then_some(true)
+}
+
+/// Per line: its code, and whether it starts inside a double-quoted string. Heredoc
+/// bodies come out empty. None when a single quote or a heredoc is still open at a
+/// line's end or at end of file, or a heredoc body runs a substitution: stay silent.
+fn code_lines(source: &str) -> Option<(Vec<String>, Vec<bool>)> {
+    let mut code = Vec::new();
+    let mut in_string = Vec::new();
+    let mut pending: Vec<Heredoc> = Vec::new();
+    let mut double = false;
+    for raw in source.lines() {
+        if heredoc_line(&mut pending, raw)? {
+            code.push(String::new());
+            in_string.push(false);
+            continue;
+        }
+        let mut quoting = Quoting {
+            double,
+            ..Quoting::default()
+        };
+        code.push(code_of(raw, &mut quoting));
+        if quoting.single {
+            return None;
+        }
+        in_string.push(double);
+        double = quoting.double;
+        pending.extend(heredocs_started(raw));
+    }
+    pending.is_empty().then_some((code, in_string))
+}
+
 /// The text of the body opened by the `{` that ends at byte `from` on line `start`.
 fn body_text(code: &[String], start: usize, from: usize) -> String {
     let mut depth = 1usize;
@@ -115,20 +202,7 @@ fn command_position(line: &str, start: usize) -> bool {
             before
                 .rsplit(|c: char| c.is_whitespace() || ";&|()".contains(c))
                 .next(),
-            Some(
-                "then"
-                    | "do"
-                    | "else"
-                    | "elif"
-                    | "if"
-                    | "while"
-                    | "until"
-                    | "!"
-                    | "time"
-                    | "command"
-                    | "exec"
-                    | "{"
-            )
+            Some("then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "time" | "{")
         ),
     }
 }
@@ -191,10 +265,10 @@ fn header_name(line: &str) -> Option<(regex::Match<'_>, usize)> {
 }
 
 /// Pass 1: every distinct function defined in the file, first definition wins.
-fn definitions(code: &[String]) -> Vec<Function> {
+fn definitions(code: &[String], in_string: &[bool]) -> Vec<Function> {
     let mut functions: Vec<Function> = Vec::new();
     for (i, line) in code.iter().enumerate() {
-        let Some((name, from)) = header_name(line) else {
+        let Some((name, from)) = header_name(line).filter(|_| !in_string[i]) else {
             continue;
         };
         if functions.iter().any(|f| f.name == name.as_str()) {
@@ -205,7 +279,7 @@ fn definitions(code: &[String]) -> Vec<Function> {
             name: name.as_str().to_string(),
             line: i + 1,
             header: (i, name.start()),
-            uses_args: ARG_REFERENCE.is_match(&body),
+            uses_args: ARG_REFERENCE.is_match(&strip_nested(&body)),
             ..Default::default()
         });
     }
@@ -221,10 +295,10 @@ fn tally(func: &mut Function, kind: Call) {
     }
 }
 
-/// How the name at `word` is used on `line`.
-fn use_kind(line: &str, word: regex::Match<'_>) -> Call {
+/// How the name at `word` is used on `line`; a line that starts inside a string is unclassified.
+fn use_kind(line: &str, word: regex::Match<'_>, in_string: bool) -> Call {
     let quoted = line[..word.start()].matches('"').count() % 2 == 1;
-    if quoted || line.ends_with('\\') || !command_position(line, word.start()) {
+    if in_string || quoted || line.ends_with('\\') || !command_position(line, word.start()) {
         Call::Unknown
     } else {
         classify(line, word.end())
@@ -232,7 +306,7 @@ fn use_kind(line: &str, word: regex::Match<'_>) -> Call {
 }
 
 /// Pass 2: classify every use of each defined name that the rule can see.
-fn tally_uses(code: &[String], functions: &mut [Function]) {
+fn tally_uses(code: &[String], in_string: &[bool], functions: &mut [Function]) {
     let slot: HashMap<String, usize> = functions
         .iter()
         .enumerate()
@@ -245,7 +319,7 @@ fn tally_uses(code: &[String], functions: &mut [Function]) {
             };
             let func = &mut functions[k];
             if func.header != (i, word.start()) {
-                tally(func, use_kind(line, word));
+                tally(func, use_kind(line, word, in_string[i]));
             }
         }
     }
@@ -270,9 +344,12 @@ fn diagnostic(func: &Function) -> Diagnostic {
 }
 
 pub fn check(source: &str) -> LintResult {
-    let code: Vec<String> = source.lines().map(code_of).collect();
-    let mut functions = definitions(&code);
-    tally_uses(&code, &mut functions);
+    // Quoting or a heredoc that cannot be tracked to the end of the file: stay silent.
+    let Some((code, in_string)) = code_lines(source) else {
+        return LintResult::new();
+    };
+    let mut functions = definitions(&code, &in_string);
+    tally_uses(&code, &in_string, &mut functions);
 
     // Pass 3: report functions that read arguments but are only called with none.
     let mut result = LintResult::new();
@@ -376,6 +453,13 @@ my_func | grep test
     fn test_sc2120_single_line_body_not_missed_or_leaked() {
         // The body closes on its own line; the later `$1` is outside it.
         let code = "f() { echo hi; }\necho \"$1\"\nf\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2120_multiline_single_quote_stays_silent() {
+        // An awk program in single quotes spans lines; the scan does not track that, so it is silent.
+        let code = "f() { echo \"$1\"; }\nawk '\n{ print }\n'\nf\n";
         assert_eq!(check(code).diagnostics.len(), 0);
     }
 
