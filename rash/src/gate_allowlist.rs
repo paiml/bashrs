@@ -68,6 +68,8 @@ const PROGRAM_VERBS: &[(&str, Option<&str>, &str)] = &[
     ("git", Some("bisect"), "run"),
     ("git", Some("submodule"), "foreach"),
     ("cargo", None, "run"),
+    // `r` is cargo's built-in alias for `run`.
+    ("cargo", None, "r"),
     ("go", None, "run"),
     ("docker", None, "run"),
     ("docker", None, "exec"),
@@ -253,8 +255,7 @@ fn check_verbs(s: &Step) -> Result<(), AllowlistError> {
         })
         .collect();
     for (bin, sub, verb) in PROGRAM_VERBS {
-        let sub_ok = sub.is_none_or(|w| words.first() == Some(&w));
-        if *bin == s.bin && sub_ok && words.contains(verb) {
+        if *bin == s.bin && verb_follows(&words, *sub, verb) {
             return Err(E::ProgramVerb {
                 step: s.id.clone(),
                 bin: s.bin.clone(),
@@ -263,6 +264,21 @@ fn check_verbs(s: &Step) -> Result<(), AllowlistError> {
         }
     }
     Ok(())
+}
+
+/// True when `verb` comes after the subcommand `sub` (anywhere, if `sub` is None).
+/// The subcommand is searched for, not taken as the first word, so a global flag
+/// before it (`git -C x bisect run`) does not hide it. Fails closed: a value that
+/// equals the subcommand word is also treated as the subcommand.
+fn verb_follows(words: &[&str], sub: Option<&str>, verb: &str) -> bool {
+    let from = match sub {
+        None => 0,
+        Some(w) => match words.iter().position(|x| *x == w) {
+            Some(p) => p + 1,
+            None => return false,
+        },
+    };
+    words[from..].contains(&verb)
 }
 
 fn check_step(s: &Step, list: &Allowlist) -> Result<(), AllowlistError> {
@@ -415,6 +431,38 @@ mod tests {
         assert_eq!(run_verbs("git", "[submodule, status]"), Ok(()));
         assert_eq!(run_verbs("cargo", "[test, --release]"), Ok(()));
         assert_eq!(run_verbs("cargo", "[test, --, run]"), Ok(()));
+    }
+
+    const FLAGS_VERB_LIST: &str = "schema: gate-allowlist/v1\nbins:\n  git: {flags: [\"--no-pager\"], flags_with_value: [\"-C\"]}\n  cargo: {flags: [\"--\", \"--release\"]}\n";
+
+    fn run_flags_verbs(bin: &str, args: &str) -> Result<(), AllowlistError> {
+        check_contract(
+            &contract(bin, args),
+            &parse_allowlist(FLAGS_VERB_LIST).unwrap(),
+        )
+    }
+
+    #[test]
+    fn refuses_program_verbs_behind_a_leading_flag() {
+        let accepted: Vec<String> = [
+            ("git", "[-C, x, bisect, run, curl]"),
+            ("git", "[--no-pager, bisect, run, curl]"),
+            ("git", "[--no-pager, submodule, foreach, curl]"),
+            ("cargo", "[r, x]"),
+        ]
+        .into_iter()
+        .filter(|(bin, args)| run_flags_verbs(bin, args).is_ok())
+        .map(|(bin, args)| format!("{bin} {args}"))
+        .collect();
+        assert!(accepted.is_empty(), "must be refused: {accepted:?}");
+    }
+
+    #[test]
+    fn accepts_benign_flag_first_verb_uses() {
+        assert_eq!(run_flags_verbs("git", "[-C, x, bisect, start]"), Ok(()));
+        assert_eq!(run_flags_verbs("git", "[-C, x, status]"), Ok(()));
+        assert_eq!(run_flags_verbs("git", "[--no-pager, log]"), Ok(()));
+        assert_eq!(run_flags_verbs("cargo", "[test, --release]"), Ok(()));
     }
 
     #[test]
