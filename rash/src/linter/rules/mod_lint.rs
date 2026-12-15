@@ -258,7 +258,7 @@ pub fn lint_shell(source: &str) -> LintResult {
     apply!(sc2117);
     apply!(sc2118);
     // apply!(sc2119);  // Deferred: False positives without AST
-    // apply!(sc2120);  // Deferred: False positives without AST
+    apply!(sc2120);
     apply!(sc2121);
     apply!(sc2122);
     apply!(sc2123);

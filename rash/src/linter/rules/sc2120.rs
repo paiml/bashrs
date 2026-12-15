@@ -1,170 +1,285 @@
 // SC2120: foo references arguments, but none are ever passed
 //
-// This is the complement of SC2119. When a function uses positional parameters
-// ($1, $2, $@, etc.) but is never called with arguments, it's likely a bug.
-//
-// Examples:
-// Bad:
-//   my_func() { echo "hello $1"; }
-//   my_func  # Should pass an argument
-//
-// Good:
-//   my_func() { echo "hello $1"; }
-//   my_func "world"  # Argument provided
-//
-//   my_func() { echo "hello"; }
-//   my_func  # No arguments needed
+// The complement of SC2119. Flags a function that reads $1..$N, $@, $* or $#
+// when this file calls it at least once and every call passes no arguments.
+// Any use of the name the rule cannot classify silences it; a function never
+// called is not reported.
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+/// `name() {`, `function name {` or `function name() {`; group 1 or 2 is the name.
 static FUNCTION_DEF: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)\s*\{").unwrap()
+    Regex::new(r"^\s*(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))\s*\{")
+        .unwrap()
 });
 
-static FUNCTION_CALL: Lazy<Regex> = Lazy::new(|| {
-    // Match function calls (with or without arguments)
-    Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)\b").unwrap()
-});
+/// A read of a positional parameter: $1..$9, ${10}, $@, $*, $#.
+static ARG_REFERENCE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\$(?:[@*#]|\{[@*#]\}|[1-9]|\{[1-9]\d*\})").unwrap());
 
-static ARG_REFERENCE: Lazy<Regex> = Lazy::new(|| {
-    // Match $1, $2, $@, $*, etc.
-    Regex::new(r"\$[@*#]|\$\{?[0-9]+\}?").unwrap()
-});
+/// A word that could be a function name: a run outside separators and quotes.
+static WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r#"[^\s;&|()`"'<>=$\[\]{}!]+"#).unwrap());
 
-/// Check if text after function name indicates arguments are passed
-fn has_arguments_after_name(call_text: &str, func_name: &str) -> bool {
-    if call_text.len() <= func_name.len() + 1 {
-        return false;
-    }
-
-    let after_func = &call_text[func_name.len()..].trim_start();
-    !after_func.is_empty()
-        && !after_func.starts_with(';')
-        && !after_func.starts_with('|')
-        && !after_func.starts_with('&')
-        && !after_func.starts_with('<')
-        && !after_func.starts_with('>')
+/// Quote and escape state carried across the characters of one line.
+#[derive(Default)]
+struct Quoting {
+    single: bool,
+    double: bool,
+    escaped: bool,
 }
 
-/// Update function to mark that it uses arguments
-fn mark_function_uses_args(
-    function_defs: &mut HashMap<String, (usize, bool)>,
-    in_function: &Option<String>,
-) {
-    if let Some(ref func) = in_function {
-        if let Some(entry) = function_defs.get_mut(func) {
-            entry.1 = true;
+impl Quoting {
+    /// Update the state for an unescaped character outside single quotes.
+    /// Returns false when a comment starts here, so the rest is not code.
+    fn step(&mut self, ch: char, prev: Option<char>) -> bool {
+        match ch {
+            '\\' => self.escaped = true,
+            '\'' if !self.double => self.single = true,
+            '"' => self.double = !self.double,
+            '#' if !self.double && prev.is_none_or(|p| " ;&|(".contains(p)) => return false,
+            _ => {}
         }
+        true
     }
 }
 
-/// Find all function definitions and track which use positional parameters
-fn find_function_definitions(lines: &[&str]) -> HashMap<String, (usize, bool)> {
-    let mut function_defs: HashMap<String, (usize, bool)> = HashMap::new();
-    let mut in_function: Option<String> = None;
-    let mut brace_depth = 0;
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-
-        if trimmed.starts_with('#') {
+/// Blank single-quoted text and cut a trailing comment, so only code is read.
+fn code_of(line: &str) -> String {
+    let mut out = String::new();
+    let mut quoting = Quoting::default();
+    for ch in line.chars() {
+        if quoting.single {
+            quoting.single = ch != '\'';
+            out.push(if quoting.single { ' ' } else { '\'' });
             continue;
         }
+        if quoting.escaped {
+            quoting.escaped = false;
+        } else if !quoting.step(ch, out.chars().last()) {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
 
-        // Track function definitions
-        if let Some(cap) = FUNCTION_DEF.captures(trimmed) {
-            let func_name = cap.get(1).unwrap().as_str().to_string();
-            in_function = Some(func_name.clone());
-            let func_def_line = idx + 1;
-            function_defs.insert(func_name, (func_def_line, false));
-            brace_depth = 1;
+/// Scan `text` for the brace that closes a body; `depth` carries the nesting.
+/// Returns the byte offset of that brace, or None when the body goes on.
+fn closing_brace(text: &str, depth: &mut usize) -> Option<usize> {
+    for (j, ch) in text.char_indices() {
+        match ch {
+            '{' => *depth += 1,
+            '}' => {
+                *depth -= 1;
+                if *depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text of the body opened by the `{` that ends at byte `from` on line `start`.
+fn body_text(code: &[String], start: usize, from: usize) -> String {
+    let mut depth = 1usize;
+    let mut body = String::new();
+    for (k, line) in code.iter().enumerate().skip(start) {
+        let text = if k == start {
+            &line[from..]
+        } else {
+            line.as_str()
+        };
+        match closing_brace(text, &mut depth) {
+            Some(j) => {
+                body.push_str(&text[..j]);
+                break;
+            }
+            None => body.push_str(text),
+        }
+    }
+    body
+}
+
+/// True when a word starting at byte `start` is in command position.
+fn command_position(line: &str, start: usize) -> bool {
+    let before = line[..start].trim_end();
+    match before.chars().last() {
+        None => true,
+        Some(c) if ";&|(`".contains(c) => true,
+        Some(_) => matches!(
+            before
+                .rsplit(|c: char| c.is_whitespace() || ";&|()".contains(c))
+                .next(),
+            Some(
+                "then"
+                    | "do"
+                    | "else"
+                    | "elif"
+                    | "if"
+                    | "while"
+                    | "until"
+                    | "!"
+                    | "time"
+                    | "command"
+                    | "exec"
+                    | "{"
+            )
+        ),
+    }
+}
+
+/// How one use of a function name is made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    /// A command with no arguments (redirections do not count).
+    Bare,
+    /// A command with at least one argument.
+    Args,
+    /// Anything the rule cannot classify.
+    Unknown,
+}
+
+/// Classify the command whose name ends at byte `end` of `line`.
+fn classify(line: &str, end: usize) -> Call {
+    let rest = &line[end..];
+    if rest.starts_with(|c: char| !(c.is_whitespace() || ";&|`<>".contains(c))) {
+        return Call::Unknown;
+    }
+    let cmd = rest
+        .split(|c: char| ";&|()`".contains(c))
+        .next()
+        .unwrap_or("");
+    let mut words = cmd.split_whitespace();
+    while let Some(word) = words.next() {
+        let body = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        if body.starts_with(['>', '<']) {
+            // A bare redirection operator takes the next word as its target.
+            if body.trim_start_matches(['>', '<']).is_empty() {
+                words.next();
+            }
+        } else {
+            return Call::Args;
+        }
+    }
+    Call::Bare
+}
+
+/// One function defined in the file and how its name is used.
+#[derive(Default)]
+struct Function {
+    name: String,
+    /// 1-based line of the definition.
+    line: usize,
+    /// Line index and byte offset of the name in its definition.
+    header: (usize, usize),
+    uses_args: bool,
+    bare_calls: usize,
+    arg_calls: usize,
+    unknown: bool,
+}
+
+/// The name of a function defined on this line and the byte offset where its header ends.
+fn header_name(line: &str) -> Option<(regex::Match<'_>, usize)> {
+    let cap = FUNCTION_DEF.captures(line)?;
+    let name = cap.get(1).or(cap.get(2))?;
+    Some((name, cap.get(0).map_or(0, |whole| whole.end())))
+}
+
+/// Pass 1: every distinct function defined in the file, first definition wins.
+fn definitions(code: &[String]) -> Vec<Function> {
+    let mut functions: Vec<Function> = Vec::new();
+    for (i, line) in code.iter().enumerate() {
+        let Some((name, from)) = header_name(line) else {
+            continue;
+        };
+        if functions.iter().any(|f| f.name == name.as_str()) {
             continue;
         }
+        let body = body_text(code, i, from);
+        functions.push(Function {
+            name: name.as_str().to_string(),
+            line: i + 1,
+            header: (i, name.start()),
+            uses_args: ARG_REFERENCE.is_match(&body),
+            ..Default::default()
+        });
+    }
+    functions
+}
 
-        // Track brace depth and argument usage
-        if in_function.is_some() {
-            brace_depth += line.matches('{').count();
-            brace_depth = brace_depth.saturating_sub(line.matches('}').count());
+/// Count one use of a function: bare, with arguments, or unclassified.
+fn tally(func: &mut Function, kind: Call) {
+    match kind {
+        Call::Bare => func.bare_calls += 1,
+        Call::Args => func.arg_calls += 1,
+        Call::Unknown => func.unknown = true,
+    }
+}
 
-            if brace_depth == 0 {
-                in_function = None;
-            } else if ARG_REFERENCE.is_match(line) {
-                mark_function_uses_args(&mut function_defs, &in_function);
+/// How the name at `word` is used on `line`.
+fn use_kind(line: &str, word: regex::Match<'_>) -> Call {
+    let quoted = line[..word.start()].matches('"').count() % 2 == 1;
+    if quoted || line.ends_with('\\') || !command_position(line, word.start()) {
+        Call::Unknown
+    } else {
+        classify(line, word.end())
+    }
+}
+
+/// Pass 2: classify every use of each defined name that the rule can see.
+fn tally_uses(code: &[String], functions: &mut [Function]) {
+    let slot: HashMap<String, usize> = functions
+        .iter()
+        .enumerate()
+        .map(|(k, f)| (f.name.clone(), k))
+        .collect();
+    for (i, line) in code.iter().enumerate() {
+        for word in WORD.find_iter(line) {
+            let Some(&k) = slot.get(word.as_str()) else {
+                continue;
+            };
+            let func = &mut functions[k];
+            if func.header != (i, word.start()) {
+                tally(func, use_kind(line, word));
             }
         }
     }
-
-    function_defs
 }
 
-/// Find all functions that are called with arguments
-fn find_functions_called_with_args(
-    lines: &[&str],
-    function_defs: &HashMap<String, (usize, bool)>,
-) -> HashSet<String> {
-    let mut functions_called_with_args: HashSet<String> = HashSet::new();
-
-    for line in lines {
-        let trimmed = line.trim();
-
-        if trimmed.starts_with('#') || FUNCTION_DEF.is_match(trimmed) {
-            continue;
-        }
-
-        if let Some(cap) = FUNCTION_CALL.captures(trimmed) {
-            let func_name = cap.get(1).unwrap().as_str();
-
-            if function_defs.contains_key(func_name)
-                && has_arguments_after_name(trimmed, func_name)
-            {
-                functions_called_with_args.insert(func_name.to_string());
-            }
-        }
-    }
-
-    functions_called_with_args
+/// True when a function reads arguments but is only ever called with none.
+fn reportable(func: &Function) -> bool {
+    func.uses_args && !func.unknown && func.bare_calls > 0 && func.arg_calls == 0
 }
 
-/// Generate diagnostics for functions using args but never called with them
-fn generate_diagnostics(
-    function_defs: HashMap<String, (usize, bool)>,
-    functions_called_with_args: &HashSet<String>,
-) -> LintResult {
-    let mut result = LintResult::new();
-
-    for (func_name, (line_num, uses_args)) in function_defs {
-        if uses_args && !functions_called_with_args.contains(&func_name) {
-            let diagnostic = Diagnostic::new(
-                "SC2120",
-                Severity::Info,
-                format!(
-                    "{} references arguments, but none are ever passed",
-                    func_name
-                ),
-                Span::new(line_num, 1, line_num, func_name.len() + 1),
-            );
-
-            result.add(diagnostic);
-        }
-    }
-
-    result
+/// The diagnostic for one reportable function.
+fn diagnostic(func: &Function) -> Diagnostic {
+    Diagnostic::new(
+        "SC2120",
+        Severity::Info,
+        format!(
+            "{} references arguments, but none are ever passed",
+            func.name
+        ),
+        Span::new(func.line, 1, func.line, func.name.len() + 1),
+    )
 }
 
 pub fn check(source: &str) -> LintResult {
-    let lines: Vec<&str> = source.lines().collect();
+    let code: Vec<String> = source.lines().map(code_of).collect();
+    let mut functions = definitions(&code);
+    tally_uses(&code, &mut functions);
 
-    // First pass: Find functions and check if they use positional parameters
-    let function_defs = find_function_definitions(&lines);
-
-    // Second pass: Find function calls and check if they pass arguments
-    let functions_called_with_args = find_functions_called_with_args(&lines, &function_defs);
-
-    // Generate warnings for functions that use args but are never called with them
-    generate_diagnostics(function_defs, &functions_called_with_args)
+    // Pass 3: report functions that read arguments but are only called with none.
+    let mut result = LintResult::new();
+    for func in functions.iter().filter(|f| reportable(f)) {
+        result.add(diagnostic(func));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -191,8 +306,7 @@ my_func
 my_func() { echo "hello $1"; }
 my_func "world"
 "#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 
     #[test]
@@ -201,48 +315,23 @@ my_func "world"
 my_func() { echo "hello"; }
 my_func
 "#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 
     #[test]
-    fn test_sc2120_uses_at() {
-        let code = r#"
-my_func() { echo "$@"; }
-my_func
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
+    fn test_sc2120_uses_at_and_star() {
+        for body in ["$@", "$*"] {
+            let code = format!("my_func() {{ echo \"{body}\"; }}\nmy_func\n");
+            assert_eq!(check(&code).diagnostics.len(), 1, "{body}");
+        }
     }
 
     #[test]
-    fn test_sc2120_uses_star() {
-        let code = r#"
-my_func() { echo "$*"; }
-my_func
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2120_uses_numbered_param() {
-        let code = r#"
-my_func() { local val="$2"; echo "$val"; }
-my_func
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2120_braces_in_param_ref() {
-        let code = r#"
-my_func() { echo "${1}"; }
-my_func
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
+    fn test_sc2120_uses_numbered_and_braced_param() {
+        let numbered = "my_func() { local val=\"$2\"; echo \"$val\"; }\nmy_func\n";
+        let braced = "my_func() { echo \"${1}\"; }\nmy_func\n";
+        assert_eq!(check(numbered).diagnostics.len(), 1);
+        assert_eq!(check(braced).diagnostics.len(), 1);
     }
 
     #[test]
@@ -251,10 +340,17 @@ my_func
 good_func() { echo "hello $1"; }
 bad_func() { echo "world $1"; }
 good_func "arg"
+bad_func
 "#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
         assert!(result.diagnostics[0].message.contains("bad_func"));
+    }
+
+    #[test]
+    fn test_sc2120_uncalled_function_not_reported() {
+        let code = "bad_func() { echo \"world $1\"; }\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 
     #[test]
@@ -264,9 +360,7 @@ my_func() { echo "$1"; }
 my_func
 my_func "arg"
 "#;
-        let result = check(code);
-        // Called with args at least once, so OK
-        assert_eq!(result.diagnostics.len(), 0);
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 
     #[test]
@@ -275,8 +369,38 @@ my_func "arg"
 my_func() { echo "$1"; }
 my_func | grep test
 "#;
-        let result = check(code);
-        // Called without args (piped), should warn
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(check(code).diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2120_single_line_body_not_missed_or_leaked() {
+        // The body closes on its own line; the later `$1` is outside it.
+        let code = "f() { echo hi; }\necho \"$1\"\nf\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2120_redirection_is_not_an_argument() {
+        let code = "f() { echo \"$1\"; }\nf >/dev/null 2>&1\n";
+        assert_eq!(check(code).diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2120_unclassified_use_silences() {
+        // `trap f EXIT` uses the name as an argument of another command.
+        let code = "f() { echo \"$1\"; }\nf\ntrap f EXIT\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2120_single_quoted_reference_not_counted() {
+        let code = "f() { echo '$1'; }\nf\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2120_comment_is_not_code() {
+        let code = "f() { echo \"$1\"; }\n# f\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 }
