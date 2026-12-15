@@ -256,3 +256,69 @@ fn sc2120_still_reports_bare_call_after_real_reads() {
     assert!(has_sc2120("f() { echo \"price \\$1\"; echo \"$1\"; }\nf\n"));
     assert!(has_sc2120("f() { echo \"$$ $1\"; }\nf\n"));
 }
+
+#[test]
+fn sc2120_silent_for_redirect_target_named_like_function() {
+    // Class A: `>&f` names a redirect target, not a call of `f`; shellcheck is silent.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\necho hi >&f\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\necho hi >& f\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\necho hi 2>&f\n"));
+}
+
+#[test]
+fn sc2120_silent_for_dup_with_letter_after_digit() {
+    // Class B: `>&2x` is `>&2` then `x`, an argument of f; shellcheck is silent.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf >&2x\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf >&-x\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf >&1x\n"));
+}
+
+#[test]
+fn sc2120_silent_for_every_redirect_or_process_substitution_form() {
+    // Any `<` or `>` outside a comment makes the file not plain: each form silences a
+    // bare call of f that would otherwise be reported.
+    let forms = [
+        "echo hi >x",
+        "echo hi >>x",
+        "echo hi >&f",
+        "echo hi >& f",
+        "echo hi >|x",
+        "echo hi <x",
+        "echo hi <&0",
+        "echo hi <>x",
+        "echo hi 2>x",
+        "echo hi 2>>x",
+        "echo hi 2>&1",
+        "echo hi 2>&-",
+        "echo hi 2>|x",
+        "echo hi 3<&0",
+        "echo hi 4<>x",
+        "echo hi &>x",
+        "echo hi &>>x",
+        "echo hi <<<x",
+        "cat <<EOF\nhi\nEOF",
+        "cat 3<<EOF\nhi\nEOF",
+        "cat <(true)",
+        "echo >(cat)",
+        "cat 9<(true)",
+        "echo 9>(cat)",
+    ];
+    for form in forms {
+        let code = format!("f() {{ echo \"$1\"; }}\nf\n{form}\n");
+        assert!(!has_sc2120(&code), "must be silent for: {form:?}");
+    }
+}
+
+#[test]
+fn sc2120_silent_for_background_ampersand() {
+    // A bare `&` (background) is not in the plain grammar: the file is silent.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf &\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf&\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf & f\n"));
+}
+
+#[test]
+fn sc2120_and_and_still_reports_bare_call() {
+    // Positive control: `&&` is a command separator, so the bare call before it is reported.
+    assert!(has_sc2120("f() { echo \"$1\"; }\nf && echo ok\n"));
+}

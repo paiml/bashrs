@@ -14,18 +14,10 @@ use std::collections::{HashMap, HashSet};
 /// quotes only `\$` (a literal dollar) and the parameter forms are allowed; `$$` is the pid.
 const PART: &str = r#"(?:[A-Za-z0-9_./:@%+=,-]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$])|"(?:[^"\\`${}]|\\\$|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$]))*"|'[^'\\]*')"#;
 
-/// A redirect target: an unquoted word, so no quote, `$` or separator can hide in it.
-const TARGET: &str = r"[A-Za-z0-9_./-]+";
-
-/// An item of a command: a redirection (`>f`, `>>f`, `2>f`, `2>&1`, `>&2`) or a word.
-fn item_pattern() -> String {
-    format!(r"(?:\d?(?:>>|>&|>)[ \t]*{TARGET}|{PART}+)")
-}
-
-/// A command: items separated by blanks.
+/// A command: words separated by blanks. Redirections are not in the grammar: a `<` or `>` makes
+/// the file not plain, so none reaches this pattern.
 fn command_pattern() -> String {
-    let item = item_pattern();
-    format!(r"{item}(?:[ \t]+{item})*")
+    format!(r"{PART}+(?:[ \t]+{PART}+)*")
 }
 
 /// A command list: commands joined by `;`, `&&`, `||` or `|`.
@@ -53,13 +45,13 @@ static COMMAND_LINE: Lazy<Regex> = Lazy::new(|| {
     anchored(&format!(r"{body}[ \t]*;?"))
 });
 
-/// A command whose name word is quoted, or is preceded by redirections and assignments and then
-/// quoted: its name is invisible to the rule. The check starts at a command start (line start,
-/// `;` `&` `|` `(` `{`), so a quote in an argument is not matched.
+/// A command whose name word is quoted, or is preceded by assignments and then quoted: its name is
+/// invisible to the rule. The check starts at a command start (line start, `;` `&` `|` `(` `{`),
+/// so a quote in an argument is not matched.
 static QUOTED_NAME: Lazy<Regex> = Lazy::new(|| {
     Regex::new(concat!(
         r#"(?:^|[;&|({])[ \t]*"#,
-        r#"(?:(?:\d?(?:>>|>&|>)[ \t]*[A-Za-z0-9_./-]+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^ \t;&|(){}"'])*)[ \t]+)*"#,
+        r#"(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^ \t;&|(){}"'])*[ \t]+)*"#,
         r#"[^ \t;&|(){}]*["']"#,
     ))
     .unwrap()
@@ -84,23 +76,10 @@ static FUNCTION_DEF: Lazy<Regex> = Lazy::new(|| {
 static ARG_REFERENCE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\$(\$|[@*#]|\{[@*#]\}|[1-9]|\{[1-9]\d*\})").unwrap());
 
-/// A heredoc delimiter the tracker follows: a plain word, optionally in one pair of quotes.
-static HEREDOC_WORD: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"^(?:"[A-Za-z_]\w*"|'[A-Za-z_]\w*'|[A-Za-z_]\w*)"#).unwrap());
-
-/// A redirection that duplicates or merges a descriptor (`2>&1`, `>&2`, `&>file`). Its `&` is not
-/// a command separator.
-static FD_DUP: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d*[<>]&[\w-]*|&>>?[^\s;&|()`]*").unwrap());
-
 /// The head of a function defined inside a body: `name() {` or `function name {`.
 static NESTED_DEF: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?:\bfunction\s+[^\s(){};]+\s*(?:\(\s*\))?|[^\s(){};]+\s*\(\s*\))\s*\{").unwrap()
 });
-
-/// `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`; group 1 is `-` for the tab-stripping form.
-/// A `<<<` here-string does not match.
-static HEREDOC_START: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?:^|[^<])<<(-?)\s*["']?([A-Za-z_]\w*)"#).unwrap());
 
 /// A word that could be a function name: a run outside separators and quotes.
 static WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r#"[^\s;&|()`"'<>=$\[\]{}!]+"#).unwrap());
@@ -190,23 +169,6 @@ fn reads_argument(text: &str) -> bool {
     })
 }
 
-/// True when a `<<` on this line starts a heredoc the tracker cannot follow: a delimiter that is
-/// not a plain (optionally quoted) word, or a `<<` after a quote on the same line.
-fn odd_heredoc(raw: &str) -> bool {
-    if raw.trim_start().starts_with('#') {
-        return false;
-    }
-    raw.match_indices("<<").any(|(at, _)| {
-        let before = &raw[..at];
-        let after = &raw[at + 2..];
-        if after.starts_with('<') || before.ends_with('<') {
-            return false;
-        }
-        before.contains(['"', '\''])
-            || !HEREDOC_WORD.is_match(after.trim_start_matches(['-', ' ', '\t']))
-    })
-}
-
 /// True when every `}` closes an earlier `{`, and every `{` is closed by the end of the code.
 fn braces_balanced(code: &[String]) -> bool {
     let mut depth = 0usize;
@@ -252,59 +214,16 @@ fn strip_nested(body: &str) -> String {
     text
 }
 
-/// A heredoc body still open: its terminator word and whether `<<-` strips tabs.
-struct Heredoc {
-    word: String,
-    dash: bool,
-}
-
-/// The heredocs a raw line starts; a comment line starts none.
-fn heredocs_started(raw: &str) -> Vec<Heredoc> {
-    if raw.trim_start().starts_with('#') {
-        return Vec::new();
-    }
-    HEREDOC_START
-        .captures_iter(raw)
-        .map(|c| Heredoc {
-            word: c[2].to_string(),
-            dash: &c[1] == "-",
-        })
-        .collect()
-}
-
-/// Consume `raw` if it is inside an open heredoc body: Some(true) for a body line, Some(false)
-/// when no heredoc is open, None when the body runs a substitution (unsure).
-fn heredoc_line(pending: &mut Vec<Heredoc>, raw: &str) -> Option<bool> {
-    let Some(open) = pending.first() else {
-        return Some(false);
-    };
-    let line = if open.dash {
-        raw.trim_start_matches('\t')
-    } else {
-        raw
-    };
-    if line == open.word {
-        pending.remove(0);
-    }
-    (!raw.contains("$(") && !raw.contains('`')).then_some(true)
-}
-
-/// Per line: its code, and whether it starts inside a double-quoted string. Heredoc
-/// bodies come out empty. None when a single quote or a heredoc is still open at a
-/// line's end or at end of file, or a heredoc body runs a substitution: stay silent.
+/// Per line: its code, and whether it starts inside a double-quoted string. None when a single
+/// quote is still open at a line's end, a line ends in a backslash, a quote or brace is left
+/// open at end of file, or the braces do not balance: stay silent.
 fn code_lines(source: &str) -> Option<(Vec<String>, Vec<bool>)> {
     let mut code = Vec::new();
     let mut in_string = Vec::new();
-    let mut pending: Vec<Heredoc> = Vec::new();
     let mut double = false;
     for raw in source.lines() {
-        if heredoc_line(&mut pending, raw)? {
-            code.push(String::new());
-            in_string.push(false);
-            continue;
-        }
         // A backslash continuation can join a name to the line before it: not modelled.
-        if raw.ends_with('\\') || odd_heredoc(raw) {
+        if raw.ends_with('\\') {
             return None;
         }
         let mut quoting = Quoting {
@@ -317,9 +236,8 @@ fn code_lines(source: &str) -> Option<(Vec<String>, Vec<bool>)> {
         }
         in_string.push(double);
         double = quoting.double;
-        pending.extend(heredocs_started(raw));
     }
-    let closed = pending.is_empty() && !double && braces_balanced(&code);
+    let closed = !double && braces_balanced(&code);
     closed.then_some((code, in_string))
 }
 
@@ -362,7 +280,7 @@ fn command_position(line: &str, start: usize) -> bool {
 /// How one use of a function name is made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Call {
-    /// A command with no arguments (redirections do not count).
+    /// A command with no arguments.
     Bare,
     /// A command with at least one argument.
     Args,
@@ -370,30 +288,22 @@ enum Call {
     Unknown,
 }
 
-/// Classify the command whose name ends at byte `end` of `line`.
+/// Classify the command whose name ends at byte `end` of `line`. A plain file has no
+/// redirections, so any word after the name is an argument.
 fn classify(line: &str, end: usize) -> Call {
     let rest = &line[end..];
-    if rest.starts_with(|c: char| !(c.is_whitespace() || ";&|`<>".contains(c))) {
+    if rest.starts_with(|c: char| !(c.is_whitespace() || ";&|`".contains(c))) {
         return Call::Unknown;
     }
-    let plain = FD_DUP.replace_all(rest, " ");
-    let cmd = plain
+    let cmd = rest
         .split(|c: char| ";&|()`".contains(c))
         .next()
         .unwrap_or("");
-    let mut words = cmd.split_whitespace();
-    while let Some(word) = words.next() {
-        let body = word.trim_start_matches(|c: char| c.is_ascii_digit());
-        if body.starts_with(['>', '<']) {
-            // A bare redirection operator takes the next word as its target.
-            if body.trim_start_matches(['>', '<']).is_empty() {
-                words.next();
-            }
-        } else {
-            return Call::Args;
-        }
+    if cmd.split_whitespace().next().is_some() {
+        Call::Args
+    } else {
+        Call::Bare
     }
-    Call::Bare
 }
 
 /// One function defined in the file and how its name is used.
@@ -509,7 +419,9 @@ fn strip_comment(line: &str) -> &str {
 /// Classify one line against the plain grammar and update the function nesting. `depth` is 1
 /// inside a function body; `names` holds the functions defined so far.
 fn plain_line(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> bool {
-    if NOT_PLAIN_WORD.is_match(line) || QUOTED_NAME.is_match(line) {
+    // Any `<` or `>` is a redirection or process substitution (with or without an fd prefix, `&>`,
+    // `>&`, `<<`, `<(`, `>(`): none is in the grammar. A bare `&` is not either: only `&&` is.
+    if line.contains(['<', '>']) || NOT_PLAIN_WORD.is_match(line) || QUOTED_NAME.is_match(line) {
         return false;
     }
     if BLANK.is_match(line) || COMMAND_LINE.is_match(line) {
@@ -538,9 +450,9 @@ fn plain_header(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> b
 
 /// True when every line of the file is in the plain grammar: blank, a function header
 /// (`name() {` or `name() { cmds; }`, top level only, each name defined once), a lone `}`, or
-/// a command list of simple words, `;` `&&` `||` `|` and simple redirections. Anything else
-/// (parentheses, backticks, `$(`, `<(`, quotes that span lines, backslashes, reserved words,
-/// `set`-like builtins, a quoted command name, a quoted redirect target) makes the whole file
+/// a command list of simple words joined by `;` `&&` `||` `|`. Anything else (any redirection or
+/// process substitution, a bare `&`, parentheses, backticks, `$(`, quotes that span lines,
+/// backslashes, reserved words, `set`-like builtins, a quoted command name) makes the whole file
 /// silent, and so does any mention of shellcheck (a directive can change what it reports).
 fn file_is_plain(source: &str) -> bool {
     // Any mention of shellcheck may be a directive that changes what it reports: silence the file.
@@ -679,9 +591,10 @@ my_func | grep test
     }
 
     #[test]
-    fn test_sc2120_redirection_is_not_an_argument() {
+    fn test_sc2120_redirect_silences_file() {
+        // Any redirection makes the file not plain, so the bare call is not reported.
         let code = "f() { echo \"$1\"; }\nf >/dev/null 2>&1\n";
-        assert_eq!(check(code).diagnostics.len(), 1);
+        assert_eq!(check(code).diagnostics.len(), 0);
     }
 
     #[test]
