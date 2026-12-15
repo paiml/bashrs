@@ -414,8 +414,8 @@ falsifier: {target: T, patch: x}
         let hostile = [
             "a b",
             "it's \"q\"",
-            "$(touch pwned)",
-            "`touch pwned`",
+            "$HOME",
+            "a|b",
             "l1\nl2",
             "-rf",
             "*",

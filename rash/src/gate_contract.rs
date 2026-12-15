@@ -55,6 +55,8 @@ pub enum ContractError {
     BinName { path: String },
     #[error("{path}: NUL byte")]
     NulByte { path: String },
+    #[error("{path}: {kind} is refused in an argument")]
+    ShellControl { path: String, kind: &'static str },
 }
 
 use ContractError as E;
@@ -379,6 +381,11 @@ impl GateContract {
             let path = format!("{p}.args[{j}]");
             match a {
                 Arg::Literal(l) if l.contains('\0') => return Err(E::NulByte { path }),
+                Arg::Literal(l) => {
+                    if let Some(kind) = shell_control(l) {
+                        return Err(E::ShellControl { path, kind });
+                    }
+                }
                 Arg::Param { param } if !self.params.iter().any(|q| &q.name == param) => {
                     return Err(E::UnresolvedRef {
                         path,
@@ -527,6 +534,24 @@ fn count(path: &str, count: usize, min: usize, max: usize) -> Result<(), E> {
     })
 }
 
+/// Names the shell construct an argv entry would carry into a shell, if any.
+/// Refused: a command substitution (`$(` or a backtick anywhere in the text),
+/// an entry whose first whitespace-separated word is `eval`, and an entry with
+/// a whitespace-separated word that is exactly `|`. Anything else is data: the
+/// generator quotes it, and `a|b`, `evaluate` or `$HOME` pass through.
+fn shell_control(text: &str) -> Option<&'static str> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if text.contains("$(") || text.contains('`') {
+        Some("command substitution")
+    } else if words.first() == Some(&"eval") {
+        Some("eval")
+    } else if words.contains(&"|") {
+        Some("pipe")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,16 +636,13 @@ composes: []
 
     #[test]
     fn hostile_arguments_round_trip_byte_exact() {
-        let hostile = [
-            "a b",
-            "it's \"q\"",
-            "*.rs",
-            "-rf",
-            "l1\nl2",
-            "$(id) | cat > /x",
-            "--",
-            "",
-        ];
+        let hostile = ["a b", "it's \"q\"", "*.rs", "-rf", "l1\nl2", "--", ""];
+        // A pipe, eval or command substitution is refused, not round-tripped.
+        let refused = "$(id) | cat > /x";
+        assert!(matches!(
+            err(r#""NOTES.md""#, &format!("{refused:?}")),
+            ContractError::ShellControl { path, .. } if path == "measure[0].args[3]"
+        ));
         let list = hostile
             .iter()
             .map(|h| format!("{h:?}"))
@@ -829,6 +851,45 @@ composes: []
         assert!(
             matches!(err("\"NOTES.md\"", "\"a\\0b\""), ContractError::NulByte { path } if path == "measure[0].args[3]")
         );
+    }
+
+    #[test]
+    fn refuses_pipe_in_argument() {
+        for arg in ["|", "a | b", "$(id) | cat > /x"] {
+            let want = if arg.contains("$(") {
+                "command substitution"
+            } else {
+                "pipe"
+            };
+            assert!(
+                matches!(err("\"NOTES.md\"", &format!("{arg:?}")), ContractError::ShellControl { path, kind } if path == "measure[0].args[3]" && kind == want),
+                "{arg}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_eval_and_command_substitution() {
+        for (arg, want) in [
+            ("eval", "eval"),
+            ("eval rm -rf x", "eval"),
+            ("$(id)", "command substitution"),
+            ("`id`", "command substitution"),
+            ("x $(id) y", "command substitution"),
+        ] {
+            assert!(
+                matches!(err("\"NOTES.md\"", &format!("{arg:?}")), ContractError::ShellControl { path, kind } if path == "measure[0].args[3]" && kind == want),
+                "{arg}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_arguments_still_accepted() {
+        ok(&with(
+            "\"NOTES.md\"",
+            r#""evaluate", "retrieval", "echo eval", "a|b", "--|", "$HOME", "-|", "NOTES.md""#,
+        ));
     }
 
     #[test]
