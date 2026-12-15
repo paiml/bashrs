@@ -62,6 +62,7 @@ const PROJECT_PATTERNS: &[(&str, ArtifactKind)] = &[
     ("scripts/**/*.sh", ArtifactKind::ShellScript),
     ("bin/**/*.sh", ArtifactKind::ShellScript),
     ("hooks/**/*.sh", ArtifactKind::ShellScript),
+    (".husky/*", ArtifactKind::ShellScript),
     ("Makefile", ArtifactKind::Makefile),
     ("makefile", ArtifactKind::Makefile),
     ("GNUmakefile", ArtifactKind::Makefile),
