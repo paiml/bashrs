@@ -14,9 +14,12 @@ use std::collections::{HashMap, HashSet};
 /// quotes only `\$` (a literal dollar) and the parameter forms are allowed; `$$` is the pid.
 const PART: &str = r#"(?:[A-Za-z0-9_./:@%+=,-]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$])|"(?:[^"\\`${}]|\\\$|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$]))*"|'[^'\\]*')"#;
 
+/// A redirect target: an unquoted word, so no quote, `$` or separator can hide in it.
+const TARGET: &str = r"[A-Za-z0-9_./-]+";
+
 /// An item of a command: a redirection (`>f`, `>>f`, `2>f`, `2>&1`, `>&2`) or a word.
 fn item_pattern() -> String {
-    format!(r"(?:\d?(?:>>|>&|>)[ \t]*{PART}+|{PART}+)")
+    format!(r"(?:\d?(?:>>|>&|>)[ \t]*{TARGET}|{PART}+)")
 }
 
 /// A command: items separated by blanks.
@@ -48,6 +51,18 @@ static ONE_LINE: Lazy<Regex> = Lazy::new(|| {
 static COMMAND_LINE: Lazy<Regex> = Lazy::new(|| {
     let body = body_pattern();
     anchored(&format!(r"{body}[ \t]*;?"))
+});
+
+/// A command whose name word is quoted, or is preceded by redirections and assignments and then
+/// quoted: its name is invisible to the rule. The check starts at a command start (line start,
+/// `;` `&` `|` `(` `{`), so a quote in an argument is not matched.
+static QUOTED_NAME: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r#"(?:^|[;&|({])[ \t]*"#,
+        r#"(?:(?:\d?(?:>>|>&|>)[ \t]*[A-Za-z0-9_./-]+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^ \t;&|(){}"'])*)[ \t]+)*"#,
+        r#"[^ \t;&|(){}]*["']"#,
+    ))
+    .unwrap()
 });
 
 /// A reserved word, or a word that sets the positional parameters, anywhere on the line.
@@ -494,7 +509,7 @@ fn strip_comment(line: &str) -> &str {
 /// Classify one line against the plain grammar and update the function nesting. `depth` is 1
 /// inside a function body; `names` holds the functions defined so far.
 fn plain_line(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> bool {
-    if NOT_PLAIN_WORD.is_match(line) {
+    if NOT_PLAIN_WORD.is_match(line) || QUOTED_NAME.is_match(line) {
         return false;
     }
     if BLANK.is_match(line) || COMMAND_LINE.is_match(line) {
@@ -525,8 +540,13 @@ fn plain_header(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> b
 /// (`name() {` or `name() { cmds; }`, top level only, each name defined once), a lone `}`, or
 /// a command list of simple words, `;` `&&` `||` `|` and simple redirections. Anything else
 /// (parentheses, backticks, `$(`, `<(`, quotes that span lines, backslashes, reserved words,
-/// `set`-like builtins) makes the whole file silent.
+/// `set`-like builtins, a quoted command name, a quoted redirect target) makes the whole file
+/// silent, and so does any mention of shellcheck (a directive can change what it reports).
 fn file_is_plain(source: &str) -> bool {
+    // Any mention of shellcheck may be a directive that changes what it reports: silence the file.
+    if source.to_ascii_lowercase().contains("shellcheck") {
+        return false;
+    }
     let mut depth = 0usize;
     let mut names = HashSet::new();
     source
