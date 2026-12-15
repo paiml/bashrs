@@ -133,6 +133,89 @@ fn sc2120_silent_when_braces_are_inside_double_quotes() {
     ));
 }
 
+// Reviewer classes (receipt review-bashrs-1122-1173e5a): each input is a valid
+// script that shellcheck 0.8.0 does not report SC2120 on. The rule must stay silent.
+
+#[test]
+fn sc2120_class_a_bare_name_in_array_literal() {
+    // F1/F2: a name inside `arr=( ... )` is an element, not a call.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\narr=(\n  f\n  g\n)\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\narr=( f )\n"));
+}
+
+#[test]
+fn sc2120_class_a_case_pattern_alternation() {
+    // F6/F7: `f|g)` is a case pattern, not a pipeline of calls.
+    assert!(!has_sc2120(
+        "f() { echo \"$1\"; }\ncase \"$x\" in\n  f|g) echo hit ;;\nesac\n"
+    ));
+}
+
+#[test]
+fn sc2120_class_a_regex_alternation_and_space_redefinition() {
+    // F10/F12: `(f|g)` in `=~` is a group; `f ()` is a redefinition, not a call.
+    assert!(!has_sc2120(
+        "f() { echo \"$1\"; }\n[[ $x =~ (f|g) ]] && echo y\n"
+    ));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf () { echo hi; }\n"));
+}
+
+#[test]
+fn sc2120_class_b_process_substitution_and_backtick_argument() {
+    // F13/F15: `<(...)`, `>(...)` and backticks are arguments of the name.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf <(echo hi)\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf >(cat)\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf `echo hi`\n"));
+}
+
+#[test]
+fn sc2120_class_c_nested_function_with_non_brace_body() {
+    // F16/F17: `g() ( ... )` and `g() if ...` are nested definitions; their `$1` is theirs.
+    assert!(!has_sc2120("f() {\n  g() ( echo \"$1\" )\n  g x\n}\nf\n"));
+    assert!(!has_sc2120(
+        "f() {\n  g() if true; then echo \"$1\"; fi\n  g x\n}\nf\n"
+    ));
+}
+
+#[test]
+fn sc2120_class_d_tab_before_comment_and_paren_before_comment() {
+    // F20: the text after a tab and `#` is a comment, not a read of `$1`.
+    assert!(!has_sc2120("f() {\n\techo hi\t# uses $1 later\n}\nf\n"));
+    // F21: `)#` is not analysed; the file stays silent.
+    assert!(!has_sc2120("f() { (echo hi)# $1\n}\nf\n"));
+}
+
+#[test]
+fn sc2120_class_e_dollar_joined_to_next_line() {
+    // F22: `$` at a line end and `1` on the next line are not `$1`.
+    assert!(!has_sc2120("f() {\n  echo \"total in $\n1 item\"\n}\nf\n"));
+}
+
+#[test]
+fn sc2120_class_f_set_resets_positional_parameters() {
+    // F23: `set --` replaces the function's `$1`.
+    assert!(!has_sc2120("f() { set -- a b; echo \"$1\"; }\nf\n"));
+}
+
+#[test]
+fn sc2120_class_g_single_quote_inside_braced_expansion() {
+    // F24: `'$1'` inside `${x:-...}` is a literal to shellcheck.
+    assert!(!has_sc2120("f() { echo \"${x:-'$1'}\"; }\nf\n"));
+}
+
+#[test]
+fn sc2120_silent_for_array_literal_anywhere_in_file() {
+    // A file with an array literal anywhere is silent, even when its own call is plain.
+    // Shellcheck may report elsewhere; a false negative here is accepted by design.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf\nitems=(a b)\n"));
+}
+
+#[test]
+fn sc2120_still_reports_dollar_at_and_hash_reads() {
+    assert!(has_sc2120("f() { echo \"$@\"; }\nf\n"));
+    assert!(has_sc2120("f() { echo \"$#\"; }\nf\n"));
+}
+
 #[test]
 fn sc2120_still_reports_bare_call_after_real_reads() {
     // Positive control: the escaped and pid forms are not reads, but the real `$1` is.

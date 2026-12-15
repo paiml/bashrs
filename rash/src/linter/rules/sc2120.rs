@@ -8,9 +8,57 @@
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// `name() {`, `function name {` or `function name() {`; group 1 or 2 is the name.
+/// One piece of a word: literal characters, a parameter form, or a quoted run. Inside double
+/// quotes only `\$` (a literal dollar) and the parameter forms are allowed; `$$` is the pid.
+const PART: &str = r#"(?:[A-Za-z0-9_./:@%+=,-]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$])|"(?:[^"\\`${}]|\\\$|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z0-9_]+\}|[1-9@*#$]))*"|'[^'\\]*')"#;
+
+/// An item of a command: a redirection (`>f`, `>>f`, `2>f`, `2>&1`, `>&2`) or a word.
+fn item_pattern() -> String {
+    format!(r"(?:\d?(?:>>|>&|>)[ \t]*{PART}+|{PART}+)")
+}
+
+/// A command: items separated by blanks.
+fn command_pattern() -> String {
+    let item = item_pattern();
+    format!(r"{item}(?:[ \t]+{item})*")
+}
+
+/// A command list: commands joined by `;`, `&&`, `||` or `|`.
+fn body_pattern() -> String {
+    let cmd = command_pattern();
+    format!(r"{cmd}(?:[ \t]*(?:;|&&|\|\|?)[ \t]*{cmd})*")
+}
+
+/// Whole-line match of a pattern, with the leading and trailing blanks allowed.
+fn anchored(pattern: &str) -> Regex {
+    Regex::new(&format!(r"^[ \t]*(?:{pattern})[ \t]*$")).unwrap()
+}
+
+static BLANK: Lazy<Regex> = Lazy::new(|| anchored(""));
+static CLOSE: Lazy<Regex> = Lazy::new(|| anchored(r"\}"));
+static OPEN: Lazy<Regex> = Lazy::new(|| anchored(r"([A-Za-z_][A-Za-z0-9_]*)\(\)[ \t]*\{"));
+static ONE_LINE: Lazy<Regex> = Lazy::new(|| {
+    let body = body_pattern();
+    anchored(&format!(
+        r"([A-Za-z_][A-Za-z0-9_]*)\(\)[ \t]*\{{[ \t]+{body}[ \t]*;[ \t]*\}}"
+    ))
+});
+static COMMAND_LINE: Lazy<Regex> = Lazy::new(|| {
+    let body = body_pattern();
+    anchored(&format!(r"{body}[ \t]*;?"))
+});
+
+/// A reserved word, or a word that sets the positional parameters, anywhere on the line.
+static NOT_PLAIN_WORD: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?:^|[ \t;&|])(?:if|then|else|elif|fi|for|while|until|select|do|done|case|esac|in|function|time|coproc|set|shift|eval|source|\.)(?:[ \t;&|]|$)",
+    )
+    .unwrap()
+});
+
+/// `name() {` or `function name {` or `function name() {`; group 1 or 2 is the name.
 static FUNCTION_DEF: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"^\s*(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))\s*\{")
         .unwrap()
@@ -62,7 +110,7 @@ impl Quoting {
             '\\' => self.escaped = true,
             '\'' if !self.double => self.single = true,
             '"' => self.double = !self.double,
-            '#' if !self.double && prev.is_none_or(|p| " ;&|(".contains(p)) => return false,
+            '#' if !self.double && prev.is_none_or(|p| " \t;&|(".contains(p)) => return false,
             _ => {}
         }
         true
@@ -433,7 +481,64 @@ fn diagnostic(func: &Function) -> Diagnostic {
     )
 }
 
+/// The line without its trailing comment: a `#` at the start or after a blank or separator.
+/// A `#` inside quotes cuts the line where a quote is still open, so the rest is not plain.
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let cut = (0..bytes.len()).find(|&i| {
+        bytes[i] == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b';' | b'&' | b'|'))
+    });
+    cut.map_or(line, |i| &line[..i])
+}
+
+/// Classify one line against the plain grammar and update the function nesting. `depth` is 1
+/// inside a function body; `names` holds the functions defined so far.
+fn plain_line(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> bool {
+    if NOT_PLAIN_WORD.is_match(line) {
+        return false;
+    }
+    if BLANK.is_match(line) || COMMAND_LINE.is_match(line) {
+        return true;
+    }
+    if CLOSE.is_match(line) {
+        return std::mem::replace(depth, 0) == 1;
+    }
+    plain_header(line, depth, names)
+}
+
+/// A function header line: `name() {` opens a body, `name() { cmds; }` is complete on the line.
+/// Only top-level definitions are plain, and each name is defined once.
+fn plain_header(line: &str, depth: &mut usize, names: &mut HashSet<String>) -> bool {
+    if let Some(cap) = OPEN.captures(line) {
+        if *depth != 0 || !names.insert(cap[1].to_string()) {
+            return false;
+        }
+        *depth = 1;
+        return true;
+    }
+    ONE_LINE
+        .captures(line)
+        .is_some_and(|cap| *depth == 0 && names.insert(cap[1].to_string()))
+}
+
+/// True when every line of the file is in the plain grammar: blank, a function header
+/// (`name() {` or `name() { cmds; }`, top level only, each name defined once), a lone `}`, or
+/// a command list of simple words, `;` `&&` `||` `|` and simple redirections. Anything else
+/// (parentheses, backticks, `$(`, `<(`, quotes that span lines, backslashes, reserved words,
+/// `set`-like builtins) makes the whole file silent.
+fn file_is_plain(source: &str) -> bool {
+    let mut depth = 0usize;
+    let mut names = HashSet::new();
+    source
+        .split('\n')
+        .all(|raw| plain_line(strip_comment(raw), &mut depth, &mut names))
+        && depth == 0
+}
+
 pub fn check(source: &str) -> LintResult {
+    if !file_is_plain(source) {
+        return LintResult::new();
+    }
     // Quoting or a heredoc that cannot be tracked to the end of the file: stay silent.
     let Some((code, in_string)) = code_lines(source) else {
         return LintResult::new();
