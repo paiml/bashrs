@@ -18,9 +18,9 @@ if [ "$rc" -ne 0 ]; then echo "ok   a dropped expectation FAILS the replay"; els
 mkdir -p "$T/stub"; printf '#!/bin/sh\necho "ShellCheck - stub"\necho "version: 0.9.0"\n' >"$T/stub/shellcheck"; chmod +x "$T/stub/shellcheck"
 out="$(PATH="$T/stub:$PATH" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -eq 2 ] && grep -qF 'shellcheck changed: 0.9.0 vs pinned 0.8.0' <<<"$out"; then echo "ok   version drift prints 'shellcheck changed' and exits 2"; else echo "FAIL selftest: drift line not printed or exit not 2"; exit 1; fi
-# RA-3: the replay prints the known-diffs count before its verdict line (the real file lists the three bashrs diffs)
+# RA-3: the replay prints the known-diffs count before its verdict line (the real file lists the four bashrs diffs)
 out="$(bash "$R" 2>&1)"
-if grep -qx 'known-diffs: 3' <<<"$out" && grep -qx 'PASS replay' <<<"$out"; then echo "ok   known-diffs count prints 3 before PASS"; else echo "FAIL selftest: known-diffs count of 3 not printed"; exit 1; fi
+if grep -qx 'known-diffs: 4' <<<"$out" && grep -qx 'PASS replay' <<<"$out"; then echo "ok   known-diffs count prints 4 before PASS"; else echo "FAIL selftest: known-diffs count of 4 not printed"; exit 1; fi
 : >"$T/known0.tsv"
 out="$(SC_KNOWN="$T/known0.tsv" bash "$R" 2>&1)"
 if grep -qx 'known-diffs: 0' <<<"$out"; then echo "ok   empty known-diffs file prints 0"; else echo "FAIL selftest: empty known-diffs file did not print 0"; exit 1; fi
@@ -31,7 +31,7 @@ out="$(BASHRS="$T/bstub/bashrs" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && grep -qxF 'bashrs SC2086 matched 1/2' <<<"$out" && grep -qx 'FAIL replay' <<<"$out"; then echo "ok   bashrs stub that prints nothing for unquoted-var.sh FAILS the bashrs comparison"; else echo "FAIL selftest: bashrs planted drop was not caught"; exit 1; fi
 # #1104: a known-diffs row that no longer differs is stale and fails the replay
 cp "$HERE/known-diffs.tsv" "$T/stale.tsv"; printf 'backticks.sh\tSC2006\t#635\tplanted stale row\n' >>"$T/stale.tsv"
-sed 's/^known-diffs: [0-9]*$/known-diffs: 4/' "$HERE/README.md" >"$T/readme-stale.md"
+sed 's/^known-diffs: [0-9]*$/known-diffs: 5/' "$HERE/README.md" >"$T/readme-stale.md"
 out="$(SC_KNOWN="$T/stale.tsv" SC_README="$T/readme-stale.md" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && grep -qxF 'bashrs stale known-diff (no longer differs): backticks.sh SC2006' <<<"$out"; then echo "ok   a stale known-diffs row FAILS the replay"; else echo "FAIL selftest: stale known-diffs row not caught"; exit 1; fi
 # RA-3 step 2: a known-diffs issue column that is not #N is a bad row and fails the replay

@@ -2,3 +2,4 @@ file	SCcode	issue	reason
 unused-var.sh	SC1010	#635	shellcheck 0.8.0 reports the parse warning on echo done (use semicolon before done); bashrs does not report it
 unquoted-test-arg.sh	SC2208	#635	bashrs-only test-quoting rule; shellcheck 0.8.0 has no such code
 unquoted-test-arg.sh	SC2307	#635	bashrs-only test word-splitting rule; shellcheck 0.8.0 has no such code
+uncalled-arg.sh	SC2119	#1105	reason: SC2119 (call without arguments to a function that uses them) is not implemented in bashrs; the corpus file exists to measure SC2120
