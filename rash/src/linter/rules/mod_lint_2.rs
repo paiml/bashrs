@@ -302,7 +302,8 @@ fn lint_shell_filtered(
     apply_rule!("SC2116", sc2116::check); // Universal - useless echo $(cmd)
 
     // Batch 4: Bash-specific function analysis (NotSh - bash/zsh/ksh only)
-    // apply_rule!("SC2120", sc2120::check); // NotSh - function references $1 but none passed (has false positives; PMAT-249 tracks the gap.)
+    // SC2120 is not applied here on purpose: lint_shell (the CLI path) applies it via apply!,
+    // and turning it on in this shell-filtered path would change lint_shell_with_path output (#1105).
     apply_rule!("SC2128", sc2128::check); // NotSh - array expansion without index
 
     // Batch 5: CRITICAL word splitting (Universal - HIGHEST PRIORITY)

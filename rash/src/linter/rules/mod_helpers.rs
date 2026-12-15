@@ -184,7 +184,7 @@ pub mod sc2116;
 pub mod sc2117;
 pub mod sc2118;
 // pub mod sc2119;  // Requires AST parsing for proper function analysis (has false positives); PMAT-249 tracks the gap.
-// pub mod sc2120;  // Requires AST parsing for proper function analysis (has false positives); PMAT-249 tracks the gap.
+// SC2120 is declared live in rules/mod.rs: it stays silent on every form it cannot classify (#1105).
 pub mod sc2121;
 pub mod sc2122;
 pub mod sc2123;

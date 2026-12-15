@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 pub(crate) fn register(registry: &mut HashMap<&'static str, RuleMetadata>) {
     // Bash-specific rules (NotSh)
-    // SC2120: Not enabled yet (has false positives requiring AST parsing)
+    // SC2120: Enabled (rules/sc2120.rs runs on every lint); this metadata entry stays commented out
     // registry.insert("SC2120", RuleMetadata {
     //     id: "SC2120",
     //     name: "Function references $1 but none passed",

@@ -2,6 +2,8 @@ backticks.sh	SC2006	1
 cd-no-guard.sh	SC2164	1
 local-assign.sh	SC2155	1
 read-no-r.sh	SC2162	1
+uncalled-arg.sh	SC2119	1
+uncalled-arg.sh	SC2120	1
 unquoted-cmdsub.sh	SC2046	1
 unquoted-test-arg.sh	SC2086	1
 unquoted-test-arg.sh	SC2154	1

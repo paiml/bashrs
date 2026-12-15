@@ -14,4 +14,4 @@ Not wired into CI (no CI or gate change in this PR).
 
 `known-diffs.tsv` rows are accepted differences, one ticket each (RA-3). `replay.sh` checks the line below against its own row count and fails when they differ.
 
-known-diffs: 3
+known-diffs: 4
