@@ -4,7 +4,7 @@ use super::config::{ComplyConfig, Scope};
 use super::discovery::{self, Artifact};
 use super::rules::{self, RuleId, RuleResult};
 use super::scoring::{self, ProjectScore};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Run compliance check for a project
 pub fn run_check(project_path: &Path, scope: Option<Scope>, config: &ComplyConfig) -> ProjectScore {
@@ -48,7 +48,7 @@ fn collect_artifacts(
     config: &ComplyConfig,
 ) -> Vec<Artifact> {
     match scope {
-        Some(Scope::Project) => discovery::discover(project_path, Scope::Project),
+        Some(Scope::Project) => project_artifacts(project_path, config),
         Some(Scope::User) => {
             if config.scopes.user {
                 discovery::discover(project_path, Scope::User)
@@ -66,7 +66,7 @@ fn collect_artifacts(
         None => {
             let mut artifacts = Vec::new();
             if config.scopes.project {
-                artifacts.extend(discovery::discover(project_path, Scope::Project));
+                artifacts.extend(project_artifacts(project_path, config));
             }
             if config.scopes.user {
                 artifacts.extend(discovery::discover(project_path, Scope::User));
@@ -76,6 +76,100 @@ fn collect_artifacts(
             }
             artifacts
         }
+    }
+}
+
+/// Project-scope artifacts: glob discovery plus the `[project].artifacts` list
+fn project_artifacts(project_path: &Path, config: &ComplyConfig) -> Vec<Artifact> {
+    let mut artifacts = discovery::discover(project_path, Scope::Project);
+    let listed = listed_artifacts(project_path, &config.project.artifacts, &artifacts);
+    for warning in &listed.warnings {
+        eprintln!("warning: {warning}");
+    }
+    artifacts.extend(listed.artifacts);
+    artifacts
+}
+
+/// Result of resolving the `[project].artifacts` list
+#[derive(Debug, Default)]
+struct ListedArtifacts {
+    /// Listed files to check, not already found by glob discovery
+    artifacts: Vec<Artifact>,
+    /// One message per listed entry that was not checked
+    warnings: Vec<String>,
+}
+
+/// Resolve each `[project].artifacts` entry against the project root.
+///
+/// Entries that are absolute, contain `..`, resolve outside the root through
+/// a symlink, are missing, or have no recognised shell kind are reported in
+/// `warnings`, never dropped silently.
+fn listed_artifacts(
+    project_path: &Path,
+    entries: &[String],
+    discovered: &[Artifact],
+) -> ListedArtifacts {
+    let mut out = ListedArtifacts::default();
+    for entry in entries {
+        let Some(rel) = normalize_listed_path(entry) else {
+            out.warnings.push(format!(
+                "[project].artifacts entry '{entry}' must be a relative path inside the project; skipped"
+            ));
+            continue;
+        };
+        let full = project_path.join(&rel);
+        if !full.is_file() {
+            out.warnings.push(format!(
+                "[project].artifacts entry '{entry}' not found; skipped"
+            ));
+            continue;
+        }
+        if !resolves_inside(project_path, &full) {
+            out.warnings.push(format!(
+                "[project].artifacts entry '{entry}' resolves outside the project; skipped"
+            ));
+            continue;
+        }
+        let already = discovered
+            .iter()
+            .chain(out.artifacts.iter())
+            .any(|a| a.path == rel);
+        if already {
+            continue;
+        }
+        match discovery::classify(&full) {
+            Some(kind) => out.artifacts.push(Artifact::new(rel, Scope::Project, kind)),
+            None => out.warnings.push(format!(
+                "[project].artifacts entry '{entry}' has no recognised shell kind; skipped"
+            )),
+        }
+    }
+    out
+}
+
+/// Lexically normalise a listed path to a relative path of normal components.
+/// Returns `None` for absolute paths, `..`, or an empty path.
+fn normalize_listed_path(entry: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in Path::new(entry).components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) | Component::ParentDir => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// True when the canonical target of `full` lies inside the canonical root
+fn resolves_inside(project_path: &Path, full: &Path) -> bool {
+    match (project_path.canonicalize(), full.canonicalize()) {
+        (Ok(root), Ok(target)) => target.starts_with(root),
+        _ => false,
     }
 }
 
@@ -367,4 +461,96 @@ pub(crate) fn apply_suppressions(
 
     result.passed = result.violations.is_empty();
     result
+}
+
+#[cfg(test)]
+mod listed_artifact_tests {
+    use super::collect_artifacts;
+    use crate::comply::config::{ComplyConfig, Scope};
+    use std::fs;
+    use std::path::Path;
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().expect("parent dir")).expect("create dir");
+        fs::write(path, body).expect("write file");
+    }
+
+    fn config_listing(entries: &[&str]) -> ComplyConfig {
+        let mut config = ComplyConfig::new_default("test");
+        config.project.artifacts = entries.iter().map(|e| e.to_string()).collect();
+        config
+    }
+
+    #[test]
+    fn check_includes_project_artifacts_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "tools/deploy", "#!/bin/sh\necho deploy\n");
+        let config = config_listing(&["tools/deploy"]);
+
+        let found = collect_artifacts(dir.path(), Some(Scope::Project), &config);
+
+        assert!(
+            found.iter().any(|a| a.path == Path::new("tools/deploy")),
+            "listed artifact not collected: {found:?}"
+        );
+    }
+
+    #[test]
+    fn check_dedupes_listed_and_discovered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "scripts/build.sh", "#!/bin/sh\necho build\n");
+        let config = config_listing(&["scripts/build.sh", "./scripts/build.sh"]);
+
+        let found = collect_artifacts(dir.path(), Some(Scope::Project), &config);
+
+        let count = found
+            .iter()
+            .filter(|a| a.path == Path::new("scripts/build.sh"))
+            .count();
+        assert_eq!(
+            count, 1,
+            "listed and discovered artifact must appear once: {found:?}"
+        );
+    }
+
+    #[test]
+    fn check_warns_on_missing_listed_artifact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = config_listing(&["tools/missing"]);
+        let listed = super::listed_artifacts(dir.path(), &config.project.artifacts, &[]);
+
+        assert!(
+            listed.artifacts.is_empty(),
+            "missing file must not be collected"
+        );
+        assert_eq!(
+            listed.warnings.len(),
+            1,
+            "missing file must be reported: {listed:?}"
+        );
+        assert!(listed.warnings[0].contains("tools/missing"));
+    }
+
+    #[test]
+    fn check_rejects_path_escaping_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The file exists, but one level above the project root
+        write(dir.path(), "escape_probe.sh", "#!/bin/sh\n");
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).expect("create project root");
+        let config = config_listing(&["../escape_probe.sh", "/etc/passwd"]);
+
+        let listed = super::listed_artifacts(&root, &config.project.artifacts, &[]);
+
+        assert!(
+            listed.artifacts.is_empty(),
+            "escaping path must not be collected"
+        );
+        assert_eq!(
+            listed.warnings.len(),
+            2,
+            "both entries must be reported: {listed:?}"
+        );
+    }
 }
