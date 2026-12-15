@@ -1401,7 +1401,8 @@ golden-compare: ## Compare execution against golden trace (requires TRACE=name C
 	@# One shell for the whole compare: the mktemp directory is shared by every
 	@# step. It is removed only on a match; a mismatch keeps the diff for reading.
 	@D=$$(mktemp -d) || exit 1; \
-	renacer --format json --summary -- $(CMD) > "$$D/$(TRACE).json" 2>&1; \
+	renacer --format json --summary -- $(CMD) > "$$D/$(TRACE).json" 2>&1 \
+		|| { echo "❌ renacer failed for $(TRACE); trace not compared"; exit 1; }; \
 	echo "   Comparing traces..."; \
 	if diff -u rash/tests/golden_traces/$(TRACE).json "$$D/$(TRACE).json" > "$$D/$(TRACE).diff"; then \
 		echo "✅ Trace matches golden: $(TRACE)"; \
