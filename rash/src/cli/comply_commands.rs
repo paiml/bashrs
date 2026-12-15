@@ -21,7 +21,16 @@ pub(crate) fn handle_comply_command(command: ComplyCommands) -> Result<()> {
             failures_only,
             min_score,
             format,
-        } => comply_check_command(&path, scope, strict, failures_only, min_score, format),
+            output,
+        } => comply_check_command(
+            &path,
+            scope,
+            strict,
+            failures_only,
+            min_score,
+            format,
+            output.as_deref(),
+        ),
         ComplyCommands::Status { path, format } => comply_status_command(&path, format),
         ComplyCommands::Track { command } => handle_comply_track_command(command),
         ComplyCommands::Rules { format } => comply_rules_command(format),
@@ -137,6 +146,7 @@ fn comply_check_command(
     failures_only: bool,
     min_score: Option<u32>,
     format: ComplyFormat,
+    output: Option<&Path>,
 ) -> Result<()> {
     use crate::comply::{runner, scoring::Grade};
 
@@ -145,7 +155,19 @@ fn comply_check_command(
     let has_config = crate::comply::config::ComplyConfig::exists(path);
     let config = comply_load_or_default(path);
     let score = runner::run_check(path, comply_scope_filter(scope), &config);
-    comply_output_score(&score, format, failures_only);
+    // #1106: `-o FILE` takes the same bytes stdout would carry; a write failure is an error.
+    let rendered = comply_render_score(&score, format, failures_only);
+    if let Some(out_path) = output {
+        std::fs::write(out_path, &rendered).map_err(|e| {
+            Error::Internal(format!(
+                "Failed to write report to {}: {e}",
+                out_path.display()
+            ))
+        })?;
+        println!("Report written to {}", out_path.display());
+    } else {
+        print!("{rendered}");
+    }
 
     // An empty input set is "no verdict", never a pass: exit 2 (UG-11f, #846).
     // Returned as an error rather than process::exit so the handler stays
@@ -425,21 +447,32 @@ fn comply_output_score(
     format: ComplyFormat,
     failures_only: bool,
 ) {
+    print!("{}", comply_render_score(score, format, failures_only));
+}
+
+/// The exact text `comply check` prints for a score (#1106: also what `-o FILE` writes).
+fn comply_render_score(
+    score: &crate::comply::scoring::ProjectScore,
+    format: ComplyFormat,
+    failures_only: bool,
+) -> String {
     use crate::comply::runner;
+    use std::fmt::Write as _;
     match format {
         ComplyFormat::Text => {
             if failures_only {
-                print!("{}", runner::format_human_failures_only(score));
+                runner::format_human_failures_only(score)
             } else {
-                print!("{}", runner::format_human(score));
+                runner::format_human(score)
             }
         }
-        ComplyFormat::Json => println!("{}", runner::format_json(score)),
+        ComplyFormat::Json => format!("{}\n", runner::format_json(score)),
         ComplyFormat::Markdown => {
-            println!("# Compliance Report\n");
-            println!("**Score**: {:.0}/100 ({})\n", score.score, score.grade);
-            println!("| Artifact | Score | Grade | Status |");
-            println!("|----------|-------|-------|--------|");
+            let mut out = String::new();
+            let _ = writeln!(out, "# Compliance Report\n");
+            let _ = writeln!(out, "**Score**: {:.0}/100 ({})\n", score.score, score.grade);
+            let _ = writeln!(out, "| Artifact | Score | Grade | Status |");
+            let _ = writeln!(out, "|----------|-------|-------|--------|");
             for a in &score.artifact_scores {
                 if failures_only && a.violations == 0 {
                     continue;
@@ -449,11 +482,13 @@ fn comply_output_score(
                 } else {
                     "NON-COMPLIANT"
                 };
-                println!(
+                let _ = writeln!(
+                    out,
                     "| {} | {:.0} | {} | {} |",
                     a.artifact_name, a.score, a.grade, status
                 );
             }
+            out
         }
     }
 }
