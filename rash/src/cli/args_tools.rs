@@ -45,6 +45,10 @@ pub enum ComplyCommands {
         /// Output format
         #[arg(short, long, value_enum, default_value = "text")]
         format: ComplyFormat,
+
+        /// Write the report to FILE instead of stdout (#1106)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
     },
 
     /// Show current compliance status (alias for check)

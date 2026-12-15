@@ -233,6 +233,7 @@ fn test_cov_comply_check_default() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     // Check command should succeed (may have low score but no error)
     let _ = result;
@@ -252,6 +253,7 @@ fn test_cov_comply_check_json() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Json,
+            output: None,
         });
     let _ = result;
 }
@@ -270,6 +272,7 @@ fn test_cov_comply_check_markdown() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Markdown,
+            output: None,
         });
     let _ = result;
 }
@@ -288,6 +291,7 @@ fn test_cov_comply_check_failures_only() {
             failures_only: true,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let _ = result;
 }
@@ -306,6 +310,7 @@ fn test_cov_comply_check_min_score() {
             failures_only: false,
             min_score: Some(100), // Intentionally high — may fail
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     // High min_score on empty project will likely fail — that's fine for coverage
     let _ = result;
@@ -361,6 +366,7 @@ fn test_cov_comply_check_strict_empty_dir_is_no_verdict() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let err = result.expect_err("strict check over zero artifacts must not pass");
     assert!(
@@ -382,6 +388,7 @@ fn test_cov_comply_check_empty_dir_non_strict_unchanged() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let err = result.expect_err("non-strict check over zero artifacts must be no verdict");
     assert!(

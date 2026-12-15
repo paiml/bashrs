@@ -46,6 +46,48 @@ fn create_violation_project() -> TempDir {
 // comply check
 // ═══════════════════════════════════════════════════════════════
 
+/// #1106: `comply check -o FILE` writes the report to FILE, not stdout.
+#[test]
+fn test_comply_check_output_writes_file() {
+    let dir = create_test_project();
+    let out_dir = TempDir::new().expect("Failed to create temp dir");
+    let out = out_dir.path().join("r.json");
+    bashrs_cmd()
+        .arg("comply")
+        .arg("check")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("-f")
+        .arg("json")
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"grade\"").not());
+    let written = fs::read_to_string(&out).expect("report file must exist");
+    assert!(
+        written.contains("\"grade\""),
+        "report file lacks grade: {written}"
+    );
+}
+
+/// #1106: a report that cannot be written is a non-zero exit with a clear message.
+#[test]
+fn test_comply_check_output_unwritable_fails() {
+    let dir = create_test_project();
+    let missing = dir.path().join("no-such-dir").join("r.json");
+    bashrs_cmd()
+        .arg("comply")
+        .arg("check")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--output")
+        .arg(&missing)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Failed to write report"));
+}
+
 #[test]
 fn test_COMPLY_CLI_001_check_clean_project() {
     let dir = create_test_project();
