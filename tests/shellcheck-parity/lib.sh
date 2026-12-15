@@ -20,3 +20,23 @@ measure() {
       | sort | uniq -c | awk -v n="$name" '{print n "\t" $2 "\t" $1}'
   done
 }
+
+# bashrs binary for measure_bashrs: BASHRS names it (default: bashrs on PATH). Not hard-coded to any host.
+BASHRS="${BASHRS:-bashrs}"
+
+# Print the bashrs version line and fail (exit 2, UNMEASURED) when the binary is not runnable.
+check_bashrs() {
+  command -v "$BASHRS" >/dev/null 2>&1 || { echo "UNMEASURED: bashrs not found (set BASHRS to the built binary)"; exit 2; }
+  ver="$("$BASHRS" --version 2>/dev/null | head -n 1)"
+  echo "bashrs: ${ver}"
+}
+
+# Emit "file<TAB>SCcode<TAB>count" for every corpus file, sorted, from bashrs lint (#1104).
+# Only SC-codes are counted: bashrs's own BRS/DET/IDEM/REL codes are not shellcheck rules.
+measure_bashrs() {
+  for f in "$CORPUS"/*.sh; do
+    name="$(basename "$f")"
+    "$BASHRS" lint --format json "$f" 2>/dev/null | grep -o '"code": "SC[0-9]*"' \
+      | sed 's/.*"\(SC[0-9]*\)"/\1/' | sort | uniq -c | awk -v n="$name" '{print n "\t" $2 "\t" $1}'
+  done
+}
