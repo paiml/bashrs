@@ -88,3 +88,54 @@ fn sc2120_silent_for_name_inside_multiline_double_quotes() {
         "show() { echo \"$1\"; }\necho \"usage:\nshow\n\"\n"
     ));
 }
+
+#[test]
+fn sc2120_silent_for_backslash_heredoc_delimiter() {
+    // `<<\EOF` opens a heredoc too; its body line `show` is text, not a call.
+    assert!(!has_sc2120(
+        "show() { echo \"$1\"; }\ncat <<\\EOF\nshow\nEOF\n"
+    ));
+}
+
+#[test]
+fn sc2120_silent_for_backslash_continuation_line() {
+    // The `f` on the continuation line is an argument of `echo`, not a command.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\necho hi \\\n  f\n"));
+}
+
+#[test]
+fn sc2120_silent_for_escaped_dollar_reads() {
+    // `\$1` and `\$@` are literal text; only an unescaped `$` reads a parameter.
+    assert!(!has_sc2120("f() { echo \"price \\$1\"; }\nf\n"));
+    assert!(!has_sc2120("f() { echo \"cost: \\$@\"; }\nf\n"));
+    assert!(!has_sc2120("f() { awk \"{print \\$1}\" file.txt; }\nf\n"));
+}
+
+#[test]
+fn sc2120_silent_for_pid_followed_by_digit() {
+    // `$$` is the shell pid; the `1` after it is literal text, not `$1`.
+    assert!(!has_sc2120("f() { echo \"$$1\"; }\nf\n"));
+}
+
+#[test]
+fn sc2120_fd_redirect_before_word_is_an_argument() {
+    // `2>&1` and `>&2` are redirections, so the word after them is an argument.
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf 2>&1 x\n"));
+    assert!(!has_sc2120("f() { echo \"$1\"; }\nf >&2 foo\n"));
+}
+
+#[test]
+fn sc2120_silent_when_braces_are_inside_double_quotes() {
+    // A brace in quoted text does not close the body, so the later `$1` is not the outer's.
+    assert!(!has_sc2120("f() { echo \"{\"; }\necho \"$1\"\nf\n"));
+    assert!(!has_sc2120(
+        "f() {\n  g() { echo \"}\" ; echo \"$1\"; }\n  g x\n}\nf\n"
+    ));
+}
+
+#[test]
+fn sc2120_still_reports_bare_call_after_real_reads() {
+    // Positive control: the escaped and pid forms are not reads, but the real `$1` is.
+    assert!(has_sc2120("f() { echo \"price \\$1\"; echo \"$1\"; }\nf\n"));
+    assert!(has_sc2120("f() { echo \"$$ $1\"; }\nf\n"));
+}

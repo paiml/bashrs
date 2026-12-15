@@ -16,9 +16,18 @@ static FUNCTION_DEF: Lazy<Regex> = Lazy::new(|| {
         .unwrap()
 });
 
-/// A read of a positional parameter: $1..$9, ${10}, $@, $*, $#.
+/// A `$` and what follows it: group 1 is `$` for the pid `$$`, which is not a read. The reads are
+/// $1..$9, ${10}, $@, $*, $#.
 static ARG_REFERENCE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\$(?:[@*#]|\{[@*#]\}|[1-9]|\{[1-9]\d*\})").unwrap());
+    Lazy::new(|| Regex::new(r"\$(\$|[@*#]|\{[@*#]\}|[1-9]|\{[1-9]\d*\})").unwrap());
+
+/// A heredoc delimiter the tracker follows: a plain word, optionally in one pair of quotes.
+static HEREDOC_WORD: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"^(?:"[A-Za-z_]\w*"|'[A-Za-z_]\w*'|[A-Za-z_]\w*)"#).unwrap());
+
+/// A redirection that duplicates or merges a descriptor (`2>&1`, `>&2`, `&>file`). Its `&` is not
+/// a command separator.
+static FD_DUP: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d*[<>]&[\w-]*|&>>?[^\s;&|()`]*").unwrap());
 
 /// The head of a function defined inside a body: `name() {` or `function name {`.
 static NESTED_DEF: Lazy<Regex> = Lazy::new(|| {
@@ -39,6 +48,10 @@ struct Quoting {
     single: bool,
     double: bool,
     escaped: bool,
+    /// Open `${` expansions inside double quotes, whose closing `}` is still to come.
+    expansions: usize,
+    /// A brace the brace count cannot follow: one in double quotes outside `${`.
+    odd: bool,
 }
 
 impl Quoting {
@@ -54,9 +67,22 @@ impl Quoting {
         }
         true
     }
+
+    /// Track `${` inside double quotes; any other brace there makes the file too odd to scan.
+    fn brace_in_quotes(&mut self, ch: char, prev: Option<char>) {
+        if !self.double {
+            return;
+        }
+        match ch {
+            '{' if prev == Some('$') => self.expansions += 1,
+            '}' if self.expansions > 0 => self.expansions -= 1,
+            '{' | '}' => self.odd = true,
+            _ => {}
+        }
+    }
 }
 
-/// Blank single-quoted text and cut a trailing comment, so only code is read.
+/// Blank single-quoted text, escaped braces and a trailing comment, so only code is read.
 /// `quoting` comes in with the double-quote state of the previous line.
 fn code_of(line: &str, quoting: &mut Quoting) -> String {
     let mut out = String::new();
@@ -68,12 +94,70 @@ fn code_of(line: &str, quoting: &mut Quoting) -> String {
         }
         if quoting.escaped {
             quoting.escaped = false;
-        } else if !quoting.step(ch, out.chars().last()) {
+            out.push(if matches!(ch, '{' | '}') { ' ' } else { ch });
+            continue;
+        }
+        let prev = out.chars().last();
+        if !quoting.step(ch, prev) {
             break;
         }
+        quoting.brace_in_quotes(ch, prev);
         out.push(ch);
     }
+    if quoting.expansions > 0 {
+        quoting.odd = true;
+    }
     out
+}
+
+/// True when a positional parameter is read: a `$1`, `$@`, `$#` and the like that is not the pid
+/// `$$` and is not escaped (an odd run of backslashes before the `$`).
+fn reads_argument(text: &str) -> bool {
+    ARG_REFERENCE.captures_iter(text).any(|c| {
+        let Some(whole) = c.get(0) else {
+            return false;
+        };
+        let is_pid = c.get(1).is_some_and(|g| g.as_str() == "$");
+        let backslashes = text[..whole.start()]
+            .chars()
+            .rev()
+            .take_while(|&ch| ch == '\\')
+            .count();
+        !is_pid && backslashes % 2 == 0
+    })
+}
+
+/// True when a `<<` on this line starts a heredoc the tracker cannot follow: a delimiter that is
+/// not a plain (optionally quoted) word, or a `<<` after a quote on the same line.
+fn odd_heredoc(raw: &str) -> bool {
+    if raw.trim_start().starts_with('#') {
+        return false;
+    }
+    raw.match_indices("<<").any(|(at, _)| {
+        let before = &raw[..at];
+        let after = &raw[at + 2..];
+        if after.starts_with('<') || before.ends_with('<') {
+            return false;
+        }
+        before.contains(['"', '\''])
+            || !HEREDOC_WORD.is_match(after.trim_start_matches(['-', ' ', '\t']))
+    })
+}
+
+/// True when every `}` closes an earlier `{`, and every `{` is closed by the end of the code.
+fn braces_balanced(code: &[String]) -> bool {
+    let mut depth = 0usize;
+    for ch in code.iter().flat_map(|line| line.chars()) {
+        match ch {
+            '{' => depth += 1,
+            '}' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Scan `text` for the brace that closes a body; `depth` carries the nesting.
@@ -156,19 +240,24 @@ fn code_lines(source: &str) -> Option<(Vec<String>, Vec<bool>)> {
             in_string.push(false);
             continue;
         }
+        // A backslash continuation can join a name to the line before it: not modelled.
+        if raw.ends_with('\\') || odd_heredoc(raw) {
+            return None;
+        }
         let mut quoting = Quoting {
             double,
             ..Quoting::default()
         };
         code.push(code_of(raw, &mut quoting));
-        if quoting.single {
+        if quoting.single || quoting.odd {
             return None;
         }
         in_string.push(double);
         double = quoting.double;
         pending.extend(heredocs_started(raw));
     }
-    pending.is_empty().then_some((code, in_string))
+    let closed = pending.is_empty() && !double && braces_balanced(&code);
+    closed.then_some((code, in_string))
 }
 
 /// The text of the body opened by the `{` that ends at byte `from` on line `start`.
@@ -224,7 +313,8 @@ fn classify(line: &str, end: usize) -> Call {
     if rest.starts_with(|c: char| !(c.is_whitespace() || ";&|`<>".contains(c))) {
         return Call::Unknown;
     }
-    let cmd = rest
+    let plain = FD_DUP.replace_all(rest, " ");
+    let cmd = plain
         .split(|c: char| ";&|()`".contains(c))
         .next()
         .unwrap_or("");
@@ -279,7 +369,7 @@ fn definitions(code: &[String], in_string: &[bool]) -> Vec<Function> {
             name: name.as_str().to_string(),
             line: i + 1,
             header: (i, name.start()),
-            uses_args: ARG_REFERENCE.is_match(&strip_nested(&body)),
+            uses_args: reads_argument(&strip_nested(&body)),
             ..Default::default()
         });
     }
