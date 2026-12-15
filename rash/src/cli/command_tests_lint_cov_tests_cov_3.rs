@@ -156,6 +156,7 @@ fn test_cov_comply_check_scope_user() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let _ = result;
 }
@@ -172,6 +173,7 @@ fn test_cov_comply_check_scope_system() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let _ = result;
 }
@@ -188,6 +190,7 @@ fn test_cov_comply_check_scope_all() {
             failures_only: false,
             min_score: None,
             format: crate::cli::args::ComplyFormat::Text,
+            output: None,
         });
     let _ = result;
 }
