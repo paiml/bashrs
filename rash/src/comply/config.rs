@@ -189,7 +189,7 @@ fn iso8601_utc(secs: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod iso8601_tests {
     use super::*;
 
     #[test]
