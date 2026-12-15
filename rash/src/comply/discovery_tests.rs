@@ -472,3 +472,22 @@ fn test_classify_dockerfile_multi_stage() {
         Some(ArtifactKind::Dockerfile)
     );
 }
+
+// ============================================================================
+// Project discovery: husky hooks (bashrs#1109)
+// ============================================================================
+
+#[test]
+fn discover_project_includes_husky_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".husky")).unwrap();
+    std::fs::write(
+        dir.path().join(".husky/pre-commit"),
+        "#!/bin/sh\nnpx lint-staged\n",
+    )
+    .unwrap();
+    let found = discover(dir.path(), Scope::Project);
+    assert_eq!(found.len(), 1, "expected one artifact, got {found:?}");
+    assert_eq!(found[0].path, PathBuf::from(".husky/pre-commit"));
+    assert_eq!(found[0].kind, ArtifactKind::ShellScript);
+}
