@@ -124,11 +124,21 @@ impl ComplyConfig {
         }
     }
 
-    /// Load from .bashrs/comply.toml
+    /// Load from .bashrs/comply.toml.
+    ///
+    /// A missing file is `None` with no output. A file that exists but does not
+    /// parse is reported on stderr (path and toml error) and is also `None`, so
+    /// the caller falls back to defaults visibly rather than silently.
     pub fn load(project_path: &Path) -> Option<Self> {
         let config_path = project_path.join(".bashrs").join("comply.toml");
-        let content = std::fs::read_to_string(config_path).ok()?;
-        toml::from_str(&content).ok()
+        let content = std::fs::read_to_string(&config_path).ok()?;
+        match toml::from_str(&content) {
+            Ok(config) => Some(config),
+            Err(e) => {
+                eprintln!("warning: ignoring {}: {e}", config_path.display());
+                None
+            }
+        }
     }
 
     /// Save to .bashrs/comply.toml
@@ -160,4 +170,51 @@ fn chrono_now() -> String {
     let secs = duration.as_secs();
     // Simple UTC timestamp format
     format!("{secs}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Set on the child process so it runs `load` directly and its stderr is
+    /// the real process stderr (libtest captures `eprintln!` in-process).
+    const CHILD_DIR_ENV: &str = "BASHRS_COMPLY_LOAD_CHILD_DIR";
+
+    #[test]
+    fn load_warns_on_unparseable_comply_toml() {
+        if let Ok(dir) = std::env::var(CHILD_DIR_ENV) {
+            assert!(ComplyConfig::load(Path::new(&dir)).is_none());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".bashrs")).unwrap();
+        let config_path = ComplyConfig::config_path(dir.path());
+        std::fs::write(&config_path, "not = [valid\n").unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "comply::config::tests::load_warns_on_unparseable_comply_toml",
+                "--nocapture",
+            ])
+            .env(CHILD_DIR_ENV, dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child failed: {stderr}");
+        assert!(
+            stderr.contains(&config_path.display().to_string()),
+            "stderr must name the path: {stderr}"
+        );
+        assert!(
+            stderr.contains("parse error"),
+            "stderr must carry the toml error: {stderr}"
+        );
+    }
+
+    #[test]
+    fn load_missing_file_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ComplyConfig::load(dir.path()).is_none());
+    }
 }
