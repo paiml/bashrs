@@ -1398,19 +1398,21 @@ golden-compare: ## Compare execution against golden trace (requires TRACE=name C
 	fi
 	@echo "🔍 Comparing against golden trace: $(TRACE)"
 	@echo "   Command: $(CMD)"
-	@mkdir -p /tmp/bashrs-golden-compare
-	@renacer --format json --summary -- $(CMD) > /tmp/bashrs-golden-compare/$(TRACE).json 2>&1
-	@echo "   Comparing traces..."
-	@if diff -u rash/tests/golden_traces/$(TRACE).json /tmp/bashrs-golden-compare/$(TRACE).json > /tmp/bashrs-golden-compare/$(TRACE).diff; then \
+	@# One shell for the whole compare: the mktemp directory is shared by every
+	@# step. It is removed only on a match; a mismatch keeps the diff for reading.
+	@D=$$(mktemp -d) || exit 1; \
+	renacer --format json --summary -- $(CMD) > "$$D/$(TRACE).json" 2>&1; \
+	echo "   Comparing traces..."; \
+	if diff -u rash/tests/golden_traces/$(TRACE).json "$$D/$(TRACE).json" > "$$D/$(TRACE).diff"; then \
 		echo "✅ Trace matches golden: $(TRACE)"; \
-		rm -rf /tmp/bashrs-golden-compare; \
+		rm -rf "$$D"; \
 	else \
 		echo "❌ Trace differs from golden: $(TRACE)"; \
 		echo ""; \
 		echo "Differences:"; \
-		cat /tmp/bashrs-golden-compare/$(TRACE).diff | head -50; \
+		cat "$$D/$(TRACE).diff" | head -50; \
 		echo ""; \
-		echo "💡 Full diff: /tmp/bashrs-golden-compare/$(TRACE).diff"; \
+		echo "💡 Full diff: $$D/$(TRACE).diff"; \
 		echo "💡 If change is intentional, recapture: make golden-capture TRACE=$(TRACE) CMD='...'"; \
 		exit 1; \
 	fi
@@ -1436,7 +1438,6 @@ golden-list: ## List all captured golden traces
 golden-clean: ## Remove all golden traces
 	@echo "🧹 Cleaning golden traces..."
 	@rm -rf rash/tests/golden_traces
-	@rm -rf /tmp/bashrs-golden-compare
 	@echo "✅ Golden traces removed"
 
 # Runner-label rule: pull-request jobs never run on clean-room; release jobs keep it.
