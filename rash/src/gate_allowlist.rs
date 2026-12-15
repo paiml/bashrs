@@ -62,6 +62,17 @@ const RUNNERS: &[&str] = &[
     "unbuffer",
 ];
 
+/// Verbs that run a program named in their arguments: (bin, subcommand, verb).
+/// A subcommand of `None` means the verb may appear anywhere in the bin's words.
+const PROGRAM_VERBS: &[(&str, Option<&str>, &str)] = &[
+    ("git", Some("bisect"), "run"),
+    ("git", Some("submodule"), "foreach"),
+    ("cargo", None, "run"),
+    ("go", None, "run"),
+    ("docker", None, "run"),
+    ("docker", None, "exec"),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AllowlistError {
     #[error("allowlist yaml: {0}")]
@@ -98,6 +109,12 @@ pub enum AllowlistError {
     },
     #[error("step `{step}` arg {index}: a param is allowed only as a flag value or after `--`")]
     Param { step: String, index: usize },
+    #[error("step `{step}`: bin `{bin}` runs the program named in its arguments through `{verb}`, which is refused")]
+    ProgramVerb {
+        step: String,
+        bin: String,
+        verb: String,
+    },
 }
 
 use AllowlistError as E;
@@ -222,12 +239,39 @@ fn check_flag(
     }
 }
 
+/// Refuse a step whose words name a program-running verb, listed or not.
+/// Words are the literal args before the first `--`; a param is skipped here
+/// and refused by the flag scan, so a verb after `--features {param}` still counts.
+fn check_verbs(s: &Step) -> Result<(), AllowlistError> {
+    let words: Vec<&str> = s
+        .args
+        .iter()
+        .take_while(|a| !matches!(a, Arg::Literal(w) if w == "--"))
+        .filter_map(|a| match a {
+            Arg::Literal(w) => Some(w.as_str()),
+            Arg::Param { .. } => None,
+        })
+        .collect();
+    for (bin, sub, verb) in PROGRAM_VERBS {
+        let sub_ok = sub.is_none_or(|w| words.first() == Some(&w));
+        if *bin == s.bin && sub_ok && words.contains(verb) {
+            return Err(E::ProgramVerb {
+                step: s.id.clone(),
+                bin: s.bin.clone(),
+                verb: verb.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn check_step(s: &Step, list: &Allowlist) -> Result<(), AllowlistError> {
     let spec = list.bins.get(&s.bin).ok_or_else(|| E::UnknownBin {
         step: s.id.clone(),
         bin: s.bin.clone(),
     })?;
     let (start, sets) = flag_sets(s, spec)?;
+    check_verbs(s)?;
     let mut after_dd = false;
     let mut i = start;
     while i < s.args.len() {
@@ -329,6 +373,48 @@ mod tests {
             run("jq", "[{param: p}]"),
             Err(E::Param { index: 0, .. })
         ));
+    }
+
+    const VERB_LIST: &str = "schema: gate-allowlist/v1\nbins:\n  git:\n    subcommands:\n      bisect: {flags: []}\n      submodule: {flags: []}\n  cargo: {flags: [\"--\", \"--release\"]}\n  go: {flags: []}\n  docker: {flags: []}\n";
+
+    fn run_verbs(bin: &str, args: &str) -> Result<(), AllowlistError> {
+        check_contract(&contract(bin, args), &parse_allowlist(VERB_LIST).unwrap())
+    }
+
+    #[test]
+    fn refuses_program_verbs_even_when_bin_is_listed() {
+        for (bin, args) in [
+            ("git", "[bisect, run, curl, x]"),
+            ("git", "[submodule, foreach, curl]"),
+            ("cargo", "[run, curl, x]"),
+            ("cargo", "[--release, run, curl]"),
+            ("go", "[run, x]"),
+            ("docker", "[run, x]"),
+            ("docker", "[exec, x]"),
+        ] {
+            assert!(
+                run_verbs(bin, args).is_err(),
+                "{bin} {args} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn program_verb_refusal_names_step_and_bin() {
+        let msg = run_verbs("git", "[bisect, run, curl, x]")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("`s`") && msg.contains("`git`"), "{msg}");
+    }
+
+    #[test]
+    fn accepts_benign_verb_uses() {
+        assert_eq!(run_verbs("git", "[bisect, start]"), Ok(()));
+        assert_eq!(run_verbs("git", "[bisect, good]"), Ok(()));
+        assert_eq!(run_verbs("git", "[bisect, bad]"), Ok(()));
+        assert_eq!(run_verbs("git", "[submodule, status]"), Ok(()));
+        assert_eq!(run_verbs("cargo", "[test, --release]"), Ok(()));
+        assert_eq!(run_verbs("cargo", "[test, --, run]"), Ok(()));
     }
 
     #[test]
