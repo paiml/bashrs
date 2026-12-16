@@ -49,6 +49,12 @@ fn test_1069_valid_contract_writes_the_generated_script() {
         bashrs::action_build::generate(&bashrs::action_contract::parse(GOOD).unwrap()).unwrap();
     assert_eq!(std::fs::read_to_string(&out).unwrap(), want);
     assert_eq!(entries(d.path()), ["bundle.sh", "bundle.yaml"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+    }
 }
 
 #[test]
@@ -58,7 +64,9 @@ fn test_1069_empty_guard_refused_with_named_problem_and_no_file() {
     let out = d.path().join("bundle.sh");
     build(&c, &out)
         .failure()
-        .stderr(predicates::str::contains("guarded_by"));
+        .stderr(predicates::str::contains("guarded_by"))
+        .stderr(predicates::str::contains("error: "))
+        .stderr(predicates::str::contains("bundle.yaml"));
     assert!(!out.exists());
     assert_eq!(entries(d.path()), ["bundle.yaml"]);
 }
