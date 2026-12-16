@@ -118,6 +118,8 @@ use score_commands::score_command;
 use test_commands::test_command;
 
 // Gate, make, devcontainer, config, comply command modules
+#[path = "action_commands.rs"]
+mod action_cmds;
 #[path = "comply_commands.rs"]
 mod comply_cmds;
 #[path = "config_commands.rs"]
@@ -314,6 +316,9 @@ fn dispatch_command(
         Commands::Devcontainer { command: cmd } => {
             devcontainer_cmds::handle_devcontainer_command(cmd)
         }
+        Commands::Action {
+            action: crate::cli::args::ActionAction::Build { contract, output },
+        } => action_cmds::handle_action_build(&contract, &output),
         Commands::Config { command: cmd } => config_cmds::handle_config_command(cmd),
         Commands::Update { check } => super::update_check::handle_update_command(check),
         Commands::Ext(CommandsExt::Installer { command: cmd }) => {

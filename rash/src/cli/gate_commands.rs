@@ -41,7 +41,7 @@ pub(crate) fn handle_gate_build(contract: &Path, output: &Path) -> Result<()> {
 
 /// Write `bytes` to a sibling temp file, mark it executable, rename over `path`.
 /// The temp file is removed on every error path.
-fn write_executable_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_executable_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let name = path.file_name().unwrap_or_default().to_string_lossy();

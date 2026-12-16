@@ -54,6 +54,21 @@ pub enum GateAction {
     },
 }
 
+/// Subcommands of `bashrs action` (#1069).
+#[derive(Subcommand)]
+pub enum ActionAction {
+    /// Generate a work-step script from a typed action contract
+    Build {
+        /// Action contract file (action-contract/v1)
+        #[arg(value_name = "CONTRACT")]
+        contract: PathBuf,
+
+        /// Output script path
+        #[arg(short, long, value_name = "SCRIPT")]
+        output: PathBuf,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Transpile Rust source to shell script
@@ -402,6 +417,12 @@ pub enum Commands {
 
         #[command(subcommand)]
         action: Option<GateAction>,
+    },
+
+    /// Generate work-step scripts from typed action contracts (#1069)
+    Action {
+        #[command(subcommand)]
+        action: ActionAction,
     },
 
     /// Run bash script tests (NEW in v6.10.0 - Bash Quality Tools)
