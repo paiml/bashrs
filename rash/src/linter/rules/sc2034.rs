@@ -34,6 +34,38 @@ static ASSIGN_PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)=").unwrap());
 static USE_PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?").unwrap());
+/// `${arr[idx]}`: a bare name inside an array subscript of an expansion is read
+/// as an arithmetic variable, so it is a use (shellcheck parity).
+static SUBSCRIPT_USE_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[([A-Za-z_][A-Za-z0-9_]*)\]").unwrap()
+});
+/// Plain shell word: the only unquoted, unexpanded text the line grammar allows.
+const WORD: &str = r"[A-Za-z0-9_./-]+";
+/// Expansions the line grammar allows: `$NAME`, `${NAME}`, `${NAME[C]}`, `${#NAME[@]}`.
+const DOLLAR_FORM: &str = r"\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\[(?:[A-Za-z0-9_]+|@|\*)\]\}|\$\{#[A-Za-z_][A-Za-z0-9_]*\[@\]\}";
+
+/// Line grammar (see `line_is_modelled`). Each piece is anchored by its caller.
+static COMMENT_LINE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"^[ \t]*#[\x20-\x7e\t]*$").unwrap());
+static ASSIGN_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^[A-Za-z_][A-Za-z0-9_]*=(?:{WORD}|\({WORD}(?:[ \t]+{WORD})*\))$"
+    ))
+    .unwrap()
+});
+static DECLARE_LINE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"^declare -[aA] [A-Za-z_][A-Za-z0-9_]*$").unwrap());
+/// A simple command: a plain first word (captured), then plain words, `$` forms
+/// or double-quoted strings of letters, digits, space, `_./:-` and `$` forms.
+static COMMAND_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    let token = format!(r#"(?:{WORD}|{DOLLAR_FORM}|"(?:[A-Za-z0-9 _./:-]|{DOLLAR_FORM})*")"#);
+    Regex::new(&format!(r"^({WORD})(?:[ \t]+{token})*$")).unwrap()
+});
+/// Reserved words that may not be a command word.
+const RESERVED_WORDS: &[&str] = &[
+    "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
+    "select", "then", "time", "until", "while",
+];
 
 /// Incremental tokeniser state for `split_commands`.
 #[derive(Default)]
@@ -231,6 +263,44 @@ fn mark_exported(line: &str, used: &mut HashSet<String>) {
     }
 }
 
+/// True if a line is in the grammar: a blank line, a comment line, `NAME=WORD` or
+/// `NAME=(WORD ...)`, `declare -a|-A NAME`, or a simple command (not starting with
+/// a reserved word). A line ending in a backslash is never in the grammar.
+fn line_is_modelled(line: &str) -> bool {
+    if line.trim_matches([' ', '\t']).is_empty() {
+        return true;
+    }
+    if COMMENT_LINE.is_match(line) {
+        return !line.ends_with('\\');
+    }
+    if ASSIGN_LINE.is_match(line) || DECLARE_LINE.is_match(line) {
+        return true;
+    }
+    COMMAND_LINE
+        .captures(line)
+        .is_some_and(|c| !RESERVED_WORDS.contains(&&c[1]))
+}
+
+/// Subscript reads (`${arr[name]}`) count only while every line so far is in the
+/// grammar, this line included. The first line outside it turns counting off for
+/// the rest of the file. Lines are split on `\n` only, so a CR fails the grammar.
+fn mark_subscript_reads(source: &str, used: &mut HashSet<String>) {
+    let mut modelled = true;
+    for line in source.split('\n') {
+        modelled = modelled && line_is_modelled(line);
+        if !modelled {
+            return;
+        }
+        // A comment line is in the grammar but bash never expands it.
+        if COMMENT_LINE.is_match(line) {
+            continue;
+        }
+        for cap in SUBSCRIPT_USE_PATTERN.captures_iter(line) {
+            used.insert(cap.get(1).unwrap().as_str().to_string());
+        }
+    }
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
@@ -264,6 +334,8 @@ pub fn check(source: &str) -> LintResult {
             used.insert(var_name);
         }
     }
+
+    mark_subscript_reads(source, &mut used);
 
     // Second pass: find unused variables
     for (var_name, line_num) in &assigned {
@@ -395,6 +467,204 @@ echo "Hello"
 "#;
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// Regression (shellcheck 0.8.0 reports nothing here): a bare name used as an
+    /// array subscript inside `${…}` is read, so `idx` is not unused.
+    #[test]
+    fn test_sc2034_subscript_index_is_used() {
+        let script = "items=(one two)\nidx=1\necho \"${items[idx]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `idx` here; the subscript
+    /// fix must not hide it because the subscript reads a literal, not `idx`.
+    #[test]
+    fn test_sc2034_subscript_literal_still_reports_unused() {
+        let script = "items=(one two)\nidx=1\necho \"${items[0]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'idx'"));
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `mode` here.
+    #[test]
+    fn test_sc2034_plain_unused_still_reports() {
+        let script = "mode=fast\necho \"running\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'mode'"));
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `j` (the subscript names
+    /// `k`, which is never assigned, so it is not a use of `j`).
+    #[test]
+    fn test_sc2034_other_subscript_name_does_not_mark_used() {
+        let script = "j=1\necho \"${items[k]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'j'"));
+    }
+
+    /// Parity control: the subscript read clears `idx` but `unused` still reports.
+    #[test]
+    fn test_sc2034_subscript_use_does_not_hide_other_unused() {
+        let script = "idx=1\nunused=2\necho \"${items[idx]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'unused'"));
+    }
+
+    /// Regression (review of #1133): a subscript name inside text that bash does
+    /// not expand (single quotes, heredoc, escapes, comments, ANSI-C quotes) is not
+    /// a use, so `idx` still reports, as shellcheck and main do.
+    #[test]
+    fn test_sc2034_unexpanded_subscript_text_still_reports() {
+        let scripts = [
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho '${items[idx]}'\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho ok # ${items[idx]}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\ncat <<'EOF'\n${items[idx]}\nEOF\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \\${items[idx]}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"\\${items[idx]}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho '\n${items[idx]}\n'\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho $'a\\'${items[idx]}'\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Live expansions still count: unquoted and double-quoted subscripts.
+    #[test]
+    fn test_sc2034_live_subscript_still_counts() {
+        assert!(unused_names("items=(a b)\nidx=1\necho ${items[idx]}\n").is_empty());
+        assert!(unused_names("items=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Regression (review of #1133, head cdb59b0): 14 scripts where bash does
+    /// not expand `${items[idx]}`, or where the scanner cannot model the text
+    /// before it. Shellcheck and main report `idx` unused in each.
+    #[test]
+    fn test_sc2034_fail_closed_scripts_still_report() {
+        let scripts = [
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo '${items[idx]}')"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo 'a"b')"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo hi # ${items[idx]}
+)"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+(echo a)# ${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo $${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$${items[idx]}"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo foo \
+# ${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "it's")"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "x" '${items[idx]}')"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+x="$(printf '%s' '${items[idx]}')"
+echo "$x"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+case a in a)# ${items[idx]}
+echo ok;; esac
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "a b's")"
+echo ok '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "${x:-"it's"}"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "${x:-$(echo '${items[idx]}')}"
+"##,
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Positive control: a live use with a shebang line counts (no stop yet).
+    #[test]
+    fn test_sc2034_shebang_live_use_counts() {
+        assert!(
+            unused_names("#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty()
+        );
+    }
+
+    /// A live use before the first unmodelled construct still counts.
+    #[test]
+    fn test_sc2034_use_before_stop_counts() {
+        assert!(unused_names(
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\necho \"$(date)\"\n"
+        )
+        .is_empty());
+    }
+
+    /// A live use after the first unmodelled construct is not counted: main's
+    /// behaviour, so `idx` reports.
+    #[test]
+    fn test_sc2034_use_after_stop_does_not_count() {
+        let names = unused_names(
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"$(date)\"\necho \"${items[idx]}\"\n",
+        );
+        assert!(names.iter().any(|m| m.contains("'idx'")), "{names:?}");
     }
 
     #[test]
@@ -578,5 +848,204 @@ echo "Hello"
         assert!(r.iter().any(|m| m.contains("'y'")), "{r:?}");
         let r = unused_names("x=1\ny=2\nexport x=a#b y\n");
         assert!(!r.iter().any(|m| m.contains("'x'")), "{r:?}");
+    }
+
+    /// Regression (review of #1133 at d43a8de): a braced body that is not
+    /// `#?NAME` or `#?NAME[CONTENT]` with a closing `]` is not a use, so `idx`
+    /// still reports in each of these ten scripts.
+    #[test]
+    fn test_sc2034_malformed_subscript_braces_still_report() {
+        let scripts = [
+            "#!/bin/bash\r\nitems=(a b)\r\nidx=1\r\necho \"${items[idx}\"\r\n",
+            "#!/bin/bash\nidx=1\necho \"${items[idx}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho ${items[idx}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx[}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx@}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx*}\"\n",
+            "#!/bin/bash\nidx=1\nx=([1 #']=a\necho ${items[idx]}\n']=b)\necho \"$x\"\n",
+            "#!/bin/bash\nidx=1\necho 'a\nb' \"${items[idx}\" 'c'\n",
+            "#!/bin/bash\nf() {\nidx=1\necho \"value: ${items[idx}\"\n}\nf\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Control for the `=(` stop: a closed plain array literal does not end the
+    /// scan, so the later closed subscript still counts (the literal reading of
+    /// "stop at every `=(`" would fail this and the issue #635 regressions).
+    #[test]
+    fn test_sc2034_closed_array_literal_still_counts() {
+        assert!(unused_names("items=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Control: a closed `${items[idx]}` still counts as a use.
+    #[test]
+    fn test_sc2034_closed_subscript_still_counts() {
+        assert!(unused_names("#!/bin/bash\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Regression (review of #1133 at 0a39be5): each script has a line outside the
+    /// modelled grammar before the only `${items[idx]}`, so `idx` reports.
+    #[test]
+    fn test_sc2034_repro_min01_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ (#'
+${items[idx]}') ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min02_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x == @(#'
+${items[idx]}') ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min03_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ a|#'
+${items[idx]}' ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min04_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+echo "${items[idx]}" )
+"##,
+            "idx"
+        ));
+    }
+
+    /// A plain `$idx` after an unmodelled line is a read on its own (the plain-use
+    /// pass does not depend on the grammar), so this is not reported.
+    #[test]
+    fn test_sc2034_repro_min05_plain_read_after_stop_not_reported() {
+        assert!(!flags(
+            r##"#!/bin/bash
+idx=1
+echo "$(date)"
+echo "$idx"
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min06_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ (#"a
+'b") ]]
+echo '${items[idx]}'
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min07_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+a[1 #'
+echo ${items[idx]}
+']=1
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min08_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+echo a=(b) "${items[idx]}"
+"##,
+            "idx"
+        ));
+    }
+
+    /// Supported read: blank line, comment, assignments, array literal and a
+    /// simple command with a braced subscript are all in the grammar, so it counts.
+    #[test]
+    fn test_sc2034_supported_read_is_counted() {
+        assert!(!flags(
+            "#!/bin/bash\n\n# pick one\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\n",
+            "idx"
+        ));
+    }
+
+    /// One unsupported line (`'x'`) before the read turns counting off for the rest
+    /// of the file, so `idx` reports.
+    #[test]
+    fn test_sc2034_read_after_one_unsupported_line_not_counted() {
+        assert!(flags(
+            "items=(a b)\nidx=1\necho 'x'\necho \"${items[idx]}\"\n",
+            "idx"
+        ));
+    }
+
+    /// A read before the first unsupported line is counted; the later line does not
+    /// undo it.
+    #[test]
+    fn test_sc2034_read_before_unsupported_line_counted() {
+        assert!(!flags(
+            "items=(a b)\nidx=1\necho \"${items[idx]}\"\necho 'x'\n",
+            "idx"
+        ));
+    }
+
+    /// Regression (review of #1133): a full-line comment is a modelled line, but
+    /// bash does not expand it, so a subscript inside it is not a read of `idx`.
+    #[test]
+    fn test_sc2034_subscript_in_comment_line_reports() {
+        let scripts = [
+            "#!/bin/bash\nidx=1\n# ${items[idx]}\n",
+            "#!/bin/bash\nidx=1\n# echo \"${items[idx]}\"\n",
+            "#!/bin/bash\nidx=1\n    # ${items[idx]}\n",
+            "#!/bin/bash\nidx=1\n\t# ${items[idx]}\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Control: a comment line before a real supported read does not hide the read,
+    /// so `idx` is not reported.
+    #[test]
+    fn test_sc2034_comment_before_real_read_still_counts() {
+        assert!(!flags(
+            "#!/bin/bash\nitems=(a b)\nidx=1\n# ${items[idx]}\necho \"${items[idx]}\"\n",
+            "idx"
+        ));
     }
 }
