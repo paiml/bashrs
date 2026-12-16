@@ -236,108 +236,170 @@ fn mark_exported(line: &str, used: &mut HashSet<String>) {
     }
 }
 
-/// The source with every byte that bash would not expand replaced by a space
-/// (newlines kept, so line numbers still align). Expanded text is unquoted or
-/// inside double quotes, not backslash-escaped, and not in a `#` comment; single
-/// quotes, including ones spanning lines, are never expanded.
-///
-/// Returns `None` for files containing heredocs (`<<`), ANSI-C quotes (`$'`) or
-/// backticks, which this scanner does not model: the caller then counts no
-/// subscript reads, the safe direction.
-fn live_text(source: &str) -> Option<String> {
-    if source.contains("<<") || source.contains("$'") || source.contains('`') {
-        return None;
-    }
-    let mut scanner = LiveScanner::new(source.len());
-    let mut chars = source.chars();
-    while let Some(c) = chars.next() {
-        scanner.step(c, &mut chars);
-    }
-    Some(scanner.out)
+/// The source with every byte bash would not expand replaced by a space
+/// (newlines kept, so line numbers still align), cut at the first construct the
+/// model does not cover. Text after the cut is dropped, so no read after it counts.
+fn live_text(source: &str) -> String {
+    Model::new(source).run()
 }
 
-/// Quote, comment and escape state for `live_text`, one method per token class.
-struct LiveScanner {
+/// Fail-closed model of the text bash expands. Scanning stops at the first
+/// construct it is not sure of (see `step`).
+struct Model<'a> {
+    chars: std::str::Chars<'a>,
     out: String,
-    quote: Option<char>,
-    comment: bool,
+    /// The last source char consumed; a `#` is a comment only after a blank or operator.
     prev: char,
+    /// The open quote, `'` or `"`, if any.
+    quote: Option<char>,
+    /// Length of `out` when the open quote began; cut here if it never closes.
+    open_at: usize,
+    /// Inside a `#` comment, which runs to the newline.
+    comment: bool,
 }
 
-impl LiveScanner {
-    fn new(capacity: usize) -> Self {
+impl<'a> Model<'a> {
+    fn new(source: &'a str) -> Self {
         Self {
-            out: String::with_capacity(capacity),
-            quote: None,
-            comment: false,
+            chars: source.chars(),
+            out: String::with_capacity(source.len()),
             prev: '\n',
+            quote: None,
+            open_at: 0,
+            comment: false,
         }
     }
 
-    fn step(&mut self, c: char, chars: &mut std::str::Chars<'_>) {
-        if c == '\n' {
-            self.newline();
-        } else if self.comment {
-            self.out.push(' ');
-        } else if c == '\\' && self.quote != Some('\'') {
-            self.escape(chars);
-        } else {
-            let live = self.is_live(c);
-            self.out.push(if live { c } else { ' ' });
-            self.prev = c;
+    fn run(mut self) -> String {
+        while let Some(c) = self.chars.next() {
+            if !self.step(c) {
+                return self.out;
+            }
+        }
+        // An unterminated quote: its text is not modelled, so cut at its opening quote.
+        if self.quote.is_some() {
+            self.out.truncate(self.open_at);
+        }
+        self.out
+    }
+
+    /// Consume one source char. Returns false at the first construct outside the model.
+    fn step(&mut self, c: char) -> bool {
+        if self.comment {
+            // Comment text is never expanded and no rule applies inside it.
+            self.comment = c != '\n';
+            self.emit(c, false);
+            return true;
+        }
+        match self.quote {
+            Some('\'') => self.single(c),
+            Some(_) => self.double(c),
+            None => self.unquoted(c),
         }
     }
 
-    /// A newline ends a comment and is always kept.
-    fn newline(&mut self) {
-        self.comment = false;
-        self.out.push('\n');
-        self.prev = '\n';
+    fn emit(&mut self, c: char, live: bool) {
+        self.out.push(if live || c == '\n' { c } else { ' ' });
+        self.prev = c;
     }
 
-    /// An escape masks itself and the next char; `\`+newline keeps the newline.
-    fn escape(&mut self, chars: &mut std::str::Chars<'_>) {
-        self.out.push(' ');
-        match chars.next() {
-            Some('\n') => self.out.push('\n'),
-            Some(_) => self.out.push(' '),
-            None => {}
+    /// Single-quoted text is never expanded; only the closing quote matters.
+    fn single(&mut self, c: char) -> bool {
+        if c == '\'' {
+            self.quote = None;
         }
-        // An escaped char never starts a comment, so `\ #` is not a comment.
-        self.prev = 'x';
+        self.emit(c, false);
+        true
     }
 
-    /// Whether an ordinary char is expanded by bash; also updates quote and comment state.
-    fn is_live(&mut self, c: char) -> bool {
-        match (self.quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => {
+    /// Inside `"..."`: `"` closes, `$` must start a modelled expansion, `\` and backtick stop.
+    fn double(&mut self, c: char) -> bool {
+        match c {
+            '"' => {
                 self.quote = None;
-                false
+                self.emit(c, false);
+                true
             }
-            (Some('\''), _) => false,
-            (None, '\'' | '"') => {
-                self.quote = Some(c);
-                false
+            '$' => self.dollar(),
+            '\\' | '`' => false,
+            _ => {
+                self.emit(c, true);
+                true
             }
-            (None, '#') if self.comment_can_start() => {
-                self.comment = true;
-                false
-            }
-            _ => true,
         }
     }
 
-    /// A `#` starts a comment only at the start of a word.
+    /// Unquoted text: a quote opens, `$` must start a modelled expansion, a
+    /// `#` comment needs a word start, and `\`, backtick, `<`, `>` and any
+    /// other `#` stop. Every other char is live.
+    fn unquoted(&mut self, c: char) -> bool {
+        match c {
+            '\'' | '"' => {
+                self.open_at = self.out.len();
+                self.quote = Some(c);
+                self.emit(c, false);
+                true
+            }
+            '$' => self.dollar(),
+            '#' if self.comment_can_start() => {
+                self.comment = true;
+                self.emit(c, false);
+                true
+            }
+            '#' | '\\' | '`' | '<' | '>' => false,
+            _ => {
+                self.emit(c, true);
+                true
+            }
+        }
+    }
+
+    /// A `#` starts a comment only at a word start: line start, or after a blank, `;`, `&`, `|`, `(`.
     fn comment_can_start(&self) -> bool {
         matches!(self.prev, '\n' | ' ' | '\t' | ';' | '&' | '|' | '(')
+    }
+
+    /// `$` (already consumed) must begin `$NAME` or `${...}`; `$$`, `$(`, `$'`, `$"`, `$?` stop.
+    fn dollar(&mut self) -> bool {
+        let rest = self.chars.as_str();
+        match rest.chars().next() {
+            Some(n) if n == '_' || n.is_ascii_alphabetic() => {
+                self.emit('$', true);
+                true
+            }
+            Some('{') => self.braced(rest),
+            _ => false,
+        }
+    }
+
+    /// `${body}` (with `rest` starting at `{`) is modelled only when the whole
+    /// span is validated first: a non-empty body of letters, digits, `_`, `[`,
+    /// `]`, `@`, `*`, with an optional leading `#`.
+    fn braced(&mut self, rest: &'a str) -> bool {
+        let Some(end) = rest.find('}') else {
+            return false;
+        };
+        let body = &rest[1..end];
+        let inner = body.strip_prefix('#').unwrap_or(body);
+        let modelled = !body.is_empty()
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']' | '@' | '*'));
+        if !modelled {
+            return false;
+        }
+        self.emit('$', true);
+        for ch in rest[..=end].chars() {
+            self.chars.next();
+            self.emit(ch, true);
+        }
+        true
     }
 }
 
 /// Subscript reads count only where the expansion is live (see `live_text`).
 fn mark_subscript_reads(source: &str, used: &mut HashSet<String>) {
-    let Some(live) = live_text(source) else {
-        return;
-    };
+    let live = live_text(source);
     for cap in SUBSCRIPT_USE_PATTERN.captures_iter(&live) {
         used.insert(cap.get(1).unwrap().as_str().to_string());
     }
@@ -586,6 +648,127 @@ echo "Hello"
     fn test_sc2034_live_subscript_still_counts() {
         assert!(unused_names("items=(a b)\nidx=1\necho ${items[idx]}\n").is_empty());
         assert!(unused_names("items=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Regression (review of #1133, head cdb59b0): 14 scripts where bash does
+    /// not expand `${items[idx]}`, or where the scanner cannot model the text
+    /// before it. Shellcheck and main report `idx` unused in each.
+    #[test]
+    fn test_sc2034_fail_closed_scripts_still_report() {
+        let scripts = [
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo '${items[idx]}')"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo 'a"b')"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo hi # ${items[idx]}
+)"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+(echo a)# ${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo $${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$${items[idx]}"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo foo \
+# ${items[idx]}
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "it's")"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "x" '${items[idx]}')"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+x="$(printf '%s' '${items[idx]}')"
+echo "$x"
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+case a in a)# ${items[idx]}
+echo ok;; esac
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "$(echo "a b's")"
+echo ok '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "${x:-"it's"}"
+echo '${items[idx]}'
+"##,
+            r##"#!/bin/bash
+items=(a b)
+idx=1
+echo "${x:-$(echo '${items[idx]}')}"
+"##,
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Positive control: a live use with a shebang line counts (no stop yet).
+    #[test]
+    fn test_sc2034_shebang_live_use_counts() {
+        assert!(
+            unused_names("#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty()
+        );
+    }
+
+    /// A live use before the first unmodelled construct still counts.
+    #[test]
+    fn test_sc2034_use_before_stop_counts() {
+        assert!(unused_names(
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\necho \"$(date)\"\n"
+        )
+        .is_empty());
+    }
+
+    /// A live use after the first unmodelled construct is not counted: main's
+    /// behaviour, so `idx` reports.
+    #[test]
+    fn test_sc2034_use_after_stop_does_not_count() {
+        let names = unused_names(
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"$(date)\"\necho \"${items[idx]}\"\n",
+        );
+        assert!(names.iter().any(|m| m.contains("'idx'")), "{names:?}");
     }
 
     #[test]
