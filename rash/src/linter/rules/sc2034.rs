@@ -291,6 +291,10 @@ fn mark_subscript_reads(source: &str, used: &mut HashSet<String>) {
         if !modelled {
             return;
         }
+        // A comment line is in the grammar but bash never expands it.
+        if COMMENT_LINE.is_match(line) {
+            continue;
+        }
         for cap in SUBSCRIPT_USE_PATTERN.captures_iter(line) {
             used.insert(cap.get(1).unwrap().as_str().to_string());
         }
@@ -1012,6 +1016,35 @@ echo a=(b) "${items[idx]}"
     fn test_sc2034_read_before_unsupported_line_counted() {
         assert!(!flags(
             "items=(a b)\nidx=1\necho \"${items[idx]}\"\necho 'x'\n",
+            "idx"
+        ));
+    }
+
+    /// Regression (review of #1133): a full-line comment is a modelled line, but
+    /// bash does not expand it, so a subscript inside it is not a read of `idx`.
+    #[test]
+    fn test_sc2034_subscript_in_comment_line_reports() {
+        let scripts = [
+            "#!/bin/bash\nidx=1\n# ${items[idx]}\n",
+            "#!/bin/bash\nidx=1\n# echo \"${items[idx]}\"\n",
+            "#!/bin/bash\nidx=1\n    # ${items[idx]}\n",
+            "#!/bin/bash\nidx=1\n\t# ${items[idx]}\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Control: a comment line before a real supported read does not hide the read,
+    /// so `idx` is not reported.
+    #[test]
+    fn test_sc2034_comment_before_real_read_still_counts() {
+        assert!(!flags(
+            "#!/bin/bash\nitems=(a b)\nidx=1\n# ${items[idx]}\necho \"${items[idx]}\"\n",
             "idx"
         ));
     }
