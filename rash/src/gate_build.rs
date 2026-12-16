@@ -63,7 +63,7 @@ rd() {
 "#;
 
 /// Single-quote a string; the only way contract text enters the script.
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

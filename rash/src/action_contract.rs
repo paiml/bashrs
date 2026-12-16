@@ -38,6 +38,8 @@ pub enum ActionError {
     UndeclaredOutput { step: String, path: String },
     #[error("side_effects.paths: `{path}` must be relative with no `..` or NUL")]
     BadPath { path: String },
+    #[error("contract: {0}")]
+    Shape(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
