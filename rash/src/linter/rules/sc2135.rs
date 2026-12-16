@@ -44,13 +44,14 @@ static FOR_THEN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 enum Tok<'a> {
     /// A plain word: no quotes, `$`, `#`, backslash or other metacharacter.
     Word(&'a str),
-    /// A command separator: `;`, `&&` or `||`.
+    /// A command separator: `;` only. `&&` and `||` are refused by `unmodelled`.
     Sep,
 }
 
 /// Splits a line into words and separators. Returns `None` for any construct
 /// the predicate does not model: quoting, expansion, comments, escapes,
-/// grouping, redirection, `!`, a single `&` or `|`, and runs such as `;;`.
+/// grouping, redirection, `!`, `&&`, `||`, a single `&` or `|`, and runs such
+/// as `;;`.
 fn tokens(line: &str) -> Option<Vec<Tok<'_>>> {
     if unmodelled(line) {
         return None;
@@ -74,24 +75,26 @@ fn tokens(line: &str) -> Option<Vec<Tok<'_>>> {
     Some(out)
 }
 
-/// True when the line holds a construct the predicate does not model.
+/// True when the line holds a construct the predicate does not model. Any line
+/// with `&&` or `||` is refused whole: those operators do not end a condition,
+/// so a reserved word after them must never be read as a keyword.
 fn unmodelled(line: &str) -> bool {
     const UNMODELLED: &[char] = &[
         '\'', '"', '`', '#', '\\', '$', '(', ')', '{', '}', '<', '>', '!',
     ];
     line.contains("[[")
+        || line.contains("&&")
+        || line.contains("||")
         || line.contains(">|")
         || line.contains(">&")
         || line.chars().any(|c| UNMODELLED.contains(&c))
 }
 
-/// Width of the separator at `i` (`;`, `&&`, `||`), or `None` for `;;` and a
-/// lone `&` or `|`.
+/// Width of the separator at `i`: `;` is the only separator. `None` for `;;`
+/// and for a lone `&` or `|`.
 fn separator_width(bytes: &[u8], i: usize) -> Option<usize> {
     match bytes[i] {
-        b';' if bytes.get(i + 1) == Some(&b';') => None,
-        b';' => Some(1),
-        _ if bytes.get(i + 1) == Some(&bytes[i]) => Some(2),
+        b';' if bytes.get(i + 1) != Some(&b';') => Some(1),
         _ => None,
     }
 }
@@ -635,5 +638,35 @@ while true then echo "2"; done
         let code = r#"while read l; do echo "x; then y"; if true; then echo b; fi; done"#;
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2135_reserved_word_after_and_or_still_flagged() {
+        // `&&` and `||` are not command separators for this predicate. A reserved
+        // word right after them is a syntax error (`bash -n` exits 2), so each
+        // line must keep its one SC2135 finding.
+        let cases = [
+            "while true; do if a && then b; fi; done",
+            "while true; do if a || then b; fi; done",
+            "for f in a b; do if a && then b; fi; done",
+            "for f in a b; do if a || then b; fi; done",
+            "while true; do if a; then b; elif c && then d; fi; done",
+            "for f in a; do if a; then b; elif c || then d; fi; done",
+            "while true; do\tif a &&\tthen b; fi; done",
+            "while true; do if a&&then b; fi; done",
+            "while true; do if x; then y; fi; while z; do if a && then b; fi; done; done",
+            "while true; do if x; then y; fi; done; while true; do if a || then b; fi; done",
+            "while true && do if a; then b; fi; done",
+            "while true; do if a; then b; fi && done",
+        ];
+        let bad: Vec<&str> = cases
+            .iter()
+            .copied()
+            .filter(|code| {
+                let result = check(code);
+                result.diagnostics.len() != 1 || !result.diagnostics[0].message.contains("'do'")
+            })
+            .collect();
+        assert!(bad.is_empty(), "not reported as SC2135: {bad:#?}");
     }
 }
