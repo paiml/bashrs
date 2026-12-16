@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The allowlist every `gate build` checks against, relative to the current
 /// directory (#1080). Always read: no flag, variable or default skips it.
-const ALLOWLIST: &str = "contracts/gates/allowlist.yaml";
+pub(crate) const ALLOWLIST: &str = "contracts/gates/allowlist.yaml";
 
 /// `bashrs gate build <contract> -o <script>` (#1076): validate the contract,
 /// check every step against the allowlist (#1080), generate the script, and

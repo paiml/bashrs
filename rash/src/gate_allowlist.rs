@@ -177,7 +177,13 @@ pub fn parse_allowlist(text: &str) -> Result<Allowlist, AllowlistError> {
 
 /// Check every measure step of a contract; the first refusal names step and index.
 pub fn check_contract(c: &GateContract, list: &Allowlist) -> Result<(), AllowlistError> {
-    c.measure.iter().try_for_each(|s| check_step(s, list))
+    check_steps(&c.measure, list)
+}
+
+/// Check a list of steps (a gate's measure steps, or an action's steps) against
+/// the allowlist; the first refusal names the step id.
+pub fn check_steps(steps: &[Step], list: &Allowlist) -> Result<(), AllowlistError> {
+    steps.iter().try_for_each(|s| check_step(s, list))
 }
 
 type Flags<'a> = (&'a BTreeSet<String>, &'a BTreeSet<String>);
