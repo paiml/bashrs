@@ -37,8 +37,12 @@ static USE_PATTERN: std::sync::LazyLock<Regex> =
 /// `${arr[idx]}`: a bare name inside an array subscript of an expansion is read
 /// as an arithmetic variable, so it is a use (shellcheck parity).
 static SUBSCRIPT_USE_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[([A-Za-z_][A-Za-z0-9_]*)\]").unwrap()
 });
+/// A whole `${…}` body the model covers: `#?NAME` or `#?NAME[CONTENT]`, with
+/// CONTENT of letters, digits, `_`, `@`, `*` and the closing `]` last.
+static BRACED_BODY_PATTERN: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"^#?[A-Za-z0-9_]+(\[[A-Za-z0-9_@*]*\])?$").unwrap());
 
 /// Incremental tokeniser state for `split_commands`.
 #[derive(Default)]
@@ -346,12 +350,27 @@ impl<'a> Model<'a> {
                 self.emit(c, false);
                 true
             }
+            '(' if self.prev == '=' && !self.plain_array_literal() => false,
             '#' | '\\' | '`' | '<' | '>' => false,
             _ => {
                 self.emit(c, true);
                 true
             }
         }
+    }
+
+    /// An unquoted `=(` (the `(` is already consumed) stops the scan unless
+    /// the literal closes on the same line and holds only letters, digits, `_`,
+    /// space and tab. A compound array assignment that does not close that way
+    /// may run on, so nothing after it is counted.
+    fn plain_array_literal(&self) -> bool {
+        let rest = self.chars.as_str();
+        let Some(end) = rest.find(')') else {
+            return false;
+        };
+        rest[..end]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '\t'))
     }
 
     /// A `#` starts a comment only at a word start: line start, or after a blank, `;`, `&`, `|`, `(`.
@@ -373,19 +392,12 @@ impl<'a> Model<'a> {
     }
 
     /// `${body}` (with `rest` starting at `{`) is modelled only when the whole
-    /// span is validated first: a non-empty body of letters, digits, `_`, `[`,
-    /// `]`, `@`, `*`, with an optional leading `#`.
+    /// body matches `BRACED_BODY_PATTERN`, checked before anything is emitted.
     fn braced(&mut self, rest: &'a str) -> bool {
         let Some(end) = rest.find('}') else {
             return false;
         };
-        let body = &rest[1..end];
-        let inner = body.strip_prefix('#').unwrap_or(body);
-        let modelled = !body.is_empty()
-            && inner
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']' | '@' | '*'));
-        if !modelled {
+        if !BRACED_BODY_PATTERN.is_match(&rest[1..end]) {
             return false;
         }
         self.emit('$', true);
@@ -952,5 +964,45 @@ echo "${x:-$(echo '${items[idx]}')}"
         assert!(r.iter().any(|m| m.contains("'y'")), "{r:?}");
         let r = unused_names("x=1\ny=2\nexport x=a#b y\n");
         assert!(!r.iter().any(|m| m.contains("'x'")), "{r:?}");
+    }
+
+    /// Regression (review of #1133 at d43a8de): a braced body that is not
+    /// `#?NAME` or `#?NAME[CONTENT]` with a closing `]` is not a use, so `idx`
+    /// still reports in each of these ten scripts.
+    #[test]
+    fn test_sc2034_malformed_subscript_braces_still_report() {
+        let scripts = [
+            "#!/bin/bash\r\nitems=(a b)\r\nidx=1\r\necho \"${items[idx}\"\r\n",
+            "#!/bin/bash\nidx=1\necho \"${items[idx}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho ${items[idx}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx[}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx@}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"${items[idx*}\"\n",
+            "#!/bin/bash\nidx=1\nx=([1 #']=a\necho ${items[idx]}\n']=b)\necho \"$x\"\n",
+            "#!/bin/bash\nidx=1\necho 'a\nb' \"${items[idx}\" 'c'\n",
+            "#!/bin/bash\nf() {\nidx=1\necho \"value: ${items[idx}\"\n}\nf\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Control for the `=(` stop: a closed plain array literal does not end the
+    /// scan, so the later closed subscript still counts (the literal reading of
+    /// "stop at every `=(`" would fail this and the issue #635 regressions).
+    #[test]
+    fn test_sc2034_closed_array_literal_still_counts() {
+        assert!(unused_names("items=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Control: a closed `${items[idx]}` still counts as a use.
+    #[test]
+    fn test_sc2034_closed_subscript_still_counts() {
+        assert!(unused_names("#!/bin/bash\nidx=1\necho \"${items[idx]}\"\n").is_empty());
     }
 }
