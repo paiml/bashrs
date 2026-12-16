@@ -122,8 +122,55 @@ fn check_args(s: &Step) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// An output path passed in argv (`-oPATH`, `-o=PATH`, `--output=PATH`, or
-/// `-o`/`--output` followed by PATH) must be declared in `side_effects.paths`.
+/// Long-option names that are an abbreviation of `output` (3+ letters).
+fn is_output_long_name(name: &str) -> bool {
+    name.len() >= 3 && "output".starts_with(name)
+}
+
+/// A short-option cluster whose last letter is `o`, such as `-ro`. The next
+/// argument is then its value. `-o...` is handled before this rule.
+fn is_clustered_o(a: &str) -> bool {
+    a.len() > 2
+        && a.starts_with('-')
+        && !a.starts_with("--")
+        && a[1..].chars().all(|c| c.is_ascii_alphabetic())
+        && a.ends_with('o')
+}
+
+/// Reads one argv word as an output option. Returns the path it names (if
+/// any) and how many words the option uses, or `None` when it is not one.
+/// `-o`, `-oPATH`, `-o=PATH`, `--output`/`--out`/... and `--out=PATH` forms
+/// are read; so is a clustered `-ro` whose value is the next word.
+///
+/// Left open (#1099): an argument starting with `-o` is always an output
+/// option, so `grep -oE` is refused as an output path `E`.
+fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a str>, usize)> {
+    if let Some(rest) = a.strip_prefix("--") {
+        let (name, inline) = match rest.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (rest, None),
+        };
+        if !is_output_long_name(name) {
+            return None;
+        }
+        return Some(match inline {
+            Some(v) => (Some(v), 1),
+            None => (next, 2),
+        });
+    }
+    if a == "-o" {
+        return Some((next, 2));
+    }
+    if let Some(v) = a.strip_prefix("-o") {
+        return Some((Some(v.strip_prefix('=').unwrap_or(v)), 1));
+    }
+    is_clustered_o(a).then_some((next, 2))
+}
+
+/// An output path passed in argv (`-oPATH`, `-o=PATH`, `--output=PATH`,
+/// `-o`/`--output` followed by PATH, a clustered `-ro PATH`, or an
+/// abbreviated `--out=PATH` / `--out PATH`) must be declared in
+/// `side_effects.paths`.
 fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
     let lits: Vec<&str> = s
         .args
@@ -135,16 +182,10 @@ fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
         .collect();
     let mut i = 0;
     while i < lits.len() {
-        let a = lits[i];
-        let (path, step) = match a {
-            "-o" | "--output" => (lits.get(i + 1).copied(), 2),
-            _ => {
-                let inline = a
-                    .strip_prefix("--output=")
-                    .or_else(|| a.strip_prefix("-o="))
-                    .or_else(|| a.strip_prefix("-o"));
-                (inline, 1)
-            }
+        let next = lits.get(i + 1).copied();
+        let Some((path, step)) = output_option(lits[i], next) else {
+            i += 1;
+            continue;
         };
         if let Some(p) = path.filter(|p| !p.is_empty()) {
             if !declared.iter().any(|d| d == p) {
@@ -348,6 +389,50 @@ mod tests {
             let text = BASE.replacen("[-r, .a]", args, 1);
             assert!(parse(&text).is_ok(), "{args}");
         }
+    }
+
+    #[test]
+    fn refuses_undeclared_clustered_and_abbreviated_output_path() {
+        for args in [
+            "[-ro, out/other.txt]",
+            "[-r, -ro, out/other.txt]",
+            "[--out=out/other.txt]",
+            "[--outp=out/other.txt]",
+            "[--outpu=out/other.txt]",
+            "[--out, out/other.txt]",
+        ] {
+            let text = BASE.replacen("[-r, .a]", args, 1);
+            let e = parse(&text).unwrap_err();
+            assert!(
+                format!("{e:?}").starts_with("UndeclaredOutput"),
+                "{args}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_declared_clustered_and_abbreviated_output_path() {
+        for args in [
+            "[-ro, out/bundle.txt]",
+            "[-r, -ro, out/bundle.txt]",
+            "[--out=out/bundle.txt]",
+            "[--outp=out/bundle.txt]",
+            "[--outpu=out/bundle.txt]",
+            "[--out, out/bundle.txt]",
+            "[-r, -ro]",
+        ] {
+            let text = BASE.replacen("[-r, .a]", args, 1);
+            assert!(parse(&text).is_ok(), "{args}");
+        }
+    }
+
+    #[test]
+    fn grep_style_dash_o_cluster_stays_refused() {
+        // Open question in #1099: `-oE` is read as an inline output path `E`.
+        // Not changed by the clustered rule; this pins the current refusal.
+        let text = BASE.replacen("[-r, .a]", "[-oE, out/bundle.txt]", 1);
+        let e = parse(&text).unwrap_err();
+        assert!(format!("{e:?}").starts_with("UndeclaredOutput"), "{e:?}");
     }
 
     #[test]
