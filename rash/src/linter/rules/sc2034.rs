@@ -34,6 +34,11 @@ static ASSIGN_PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)=").unwrap());
 static USE_PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?").unwrap());
+/// `${arr[idx]}`: a bare name inside an array subscript of an expansion is read
+/// as an arithmetic variable, so it is a use (shellcheck parity).
+static SUBSCRIPT_USE_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+});
 
 /// Incremental tokeniser state for `split_commands`.
 #[derive(Default)]
@@ -263,6 +268,9 @@ pub fn check(source: &str) -> LintResult {
             let var_name = cap.get(1).unwrap().as_str().to_string();
             used.insert(var_name);
         }
+        for cap in SUBSCRIPT_USE_PATTERN.captures_iter(line) {
+            used.insert(cap.get(1).unwrap().as_str().to_string());
+        }
     }
 
     // Second pass: find unused variables
@@ -395,6 +403,53 @@ echo "Hello"
 "#;
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// Regression (shellcheck 0.8.0 reports nothing here): a bare name used as an
+    /// array subscript inside `${…}` is read, so `idx` is not unused.
+    #[test]
+    fn test_sc2034_subscript_index_is_used() {
+        let script = "items=(one two)\nidx=1\necho \"${items[idx]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `idx` here; the subscript
+    /// fix must not hide it because the subscript reads a literal, not `idx`.
+    #[test]
+    fn test_sc2034_subscript_literal_still_reports_unused() {
+        let script = "items=(one two)\nidx=1\necho \"${items[0]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'idx'"));
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `mode` here.
+    #[test]
+    fn test_sc2034_plain_unused_still_reports() {
+        let script = "mode=fast\necho \"running\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'mode'"));
+    }
+
+    /// Parity control: shellcheck reports SC2034 for `j` (the subscript names
+    /// `k`, which is never assigned, so it is not a use of `j`).
+    #[test]
+    fn test_sc2034_other_subscript_name_does_not_mark_used() {
+        let script = "j=1\necho \"${items[k]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'j'"));
+    }
+
+    /// Parity control: the subscript read clears `idx` but `unused` still reports.
+    #[test]
+    fn test_sc2034_subscript_use_does_not_hide_other_unused() {
+        let script = "idx=1\nunused=2\necho \"${items[idx]}\"\n";
+        let result = check(script);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'unused'"));
     }
 
     #[test]
