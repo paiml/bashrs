@@ -68,6 +68,9 @@
 #[allow(unused_macros)]
 mod generated_contracts;
 
+/// Action script generator (`action-contract/v1` to a work-step script)
+#[cfg(not(target_arch = "wasm32"))]
+pub mod action_build;
 /// Typed action contract (`action-contract/v1`): parser and validation
 #[cfg(not(target_arch = "wasm32"))]
 pub mod action_contract;
