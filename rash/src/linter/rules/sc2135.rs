@@ -17,10 +17,12 @@
 // Impact: Syntax error, script will fail
 //
 // Detection is the regex scan that has always been here. The only change is a
-// conservative suppression: a `while`/`for` finding is dropped only when the
-// whole line parses as one simple one-line loop whose every `then` belongs to
-// an `if` inside the loop body (see `parses`). Anything the recognizer does
-// not accept is reported exactly as before.
+// conservative suppression. A `while`/`for` finding is dropped only when BOTH
+// hold: (a) the whole line parses as one simple one-line loop whose every
+// `then` belongs to an `if` inside the loop body (see `parses`), and (b) every
+// line before it in the file is a complete top-level statement on its own (see
+// `line_complete`). The first earlier line that is not turns suppression off
+// for the rest of the file, and those loop lines are reported as before.
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -292,15 +294,55 @@ fn reported(line: &str, kw: &str) -> bool {
     !parses(line, kw)
 }
 
+/// True when `line` is plain words only: bytes from `A-Za-z0-9_./=-`, separated
+/// by spaces or tabs, with no reserved word anywhere among them.
+fn plain_words(line: &str) -> bool {
+    let mut words = line.split([' ', '\t']).filter(|w| !w.is_empty()).peekable();
+    words.peek().is_some()
+        && words.all(|w| {
+            !RESERVED.contains(&w)
+                && w.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'=' | b'-')
+                })
+        })
+}
+
+/// True when `raw` is, on its own, a complete top-level statement or a comment,
+/// so it cannot leave the shell inside an open construct: a blank line, a
+/// comment line (printable ASCII and tabs only), a line of `plain_words`, or one
+/// loop the grammar accepts in full. Any other line is not complete, including
+/// one with a `\`, quote, `$`, bracket, `case` or `for` header, a CR, or a
+/// non-ASCII byte. Only space and tab are blanks, as in `tokens`.
+fn line_complete(raw: &str) -> bool {
+    let body = raw.trim_matches(|c| c == ' ' || c == '\t');
+    if body.is_empty() {
+        return true;
+    }
+    if body.starts_with('#') {
+        return raw
+            .bytes()
+            .all(|b| b == b'\t' || (b' '..=b'~').contains(&b));
+    }
+    plain_words(body) || parses(raw, "while") || parses(raw, "for")
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
     // Split on `\n` rather than `lines()`, which would drop the `\r` of a CRLF
     // ending. `raw` is the line the recognizer sees; `line` is the same text
     // `lines()` gives, so detection and columns are unchanged.
+    // True while every line read so far is `line_complete`. Once one is not,
+    // no later loop line is suppressed.
+    let mut prefix_complete = true;
+
     for (line_num, raw) in source.split('\n').enumerate() {
         let line_num = line_num + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
+        // The loop on this line is judged against the lines before it. This
+        // line's own status only affects the lines after it.
+        let allow_loops = prefix_complete;
+        prefix_complete = prefix_complete && line_complete(raw);
 
         if line.trim_start().starts_with('#') {
             continue;
@@ -323,41 +365,53 @@ pub fn check(source: &str) -> LintResult {
         }
 
         // Check for while ... then
-        if WHILE_THEN.is_match(line) && reported(raw, "while") {
-            if let Some(mat) = WHILE_THEN.find(line) {
-                let start_col = mat.start() + 1;
-                let end_col = mat.end() + 1;
-
-                let diagnostic = Diagnostic::new(
-                    "SC2135",
-                    Severity::Error,
-                    "'while' loops use 'do', not 'then'. Change 'then' to 'do'".to_string(),
-                    Span::new(line_num, start_col, line_num, end_col),
-                );
-
-                result.add(diagnostic);
-            }
-        }
+        loop_then(
+            &mut result,
+            (line_num, raw),
+            allow_loops,
+            ("while", &WHILE_THEN),
+            "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
+        );
 
         // Check for for ... then
-        if FOR_THEN.is_match(line) && reported(raw, "for") {
-            if let Some(mat) = FOR_THEN.find(line) {
-                let start_col = mat.start() + 1;
-                let end_col = mat.end() + 1;
-
-                let diagnostic = Diagnostic::new(
-                    "SC2135",
-                    Severity::Error,
-                    "'for' loops use 'do', not 'then'. Change 'then' to 'do'".to_string(),
-                    Span::new(line_num, start_col, line_num, end_col),
-                );
-
-                result.add(diagnostic);
-            }
-        }
+        loop_then(
+            &mut result,
+            (line_num, raw),
+            allow_loops,
+            ("for", &FOR_THEN),
+            "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
+        );
     }
 
     result
+}
+
+/// Adds the `kw ... then` finding for `raw` (line `line_num`), unless the
+/// earlier lines allow suppression and the whole line parses as one loop.
+fn loop_then(
+    result: &mut LintResult,
+    (line_num, raw): (usize, &str),
+    allow_loops: bool,
+    (kw, pattern): (&str, &Regex),
+    message: &str,
+) {
+    let line = raw.strip_suffix('\r').unwrap_or(raw);
+    if !pattern.is_match(line) || (allow_loops && !reported(raw, kw)) {
+        return;
+    }
+    if let Some(mat) = pattern.find(line) {
+        let start_col = mat.start() + 1;
+        let end_col = mat.end() + 1;
+
+        let diagnostic = Diagnostic::new(
+            "SC2135",
+            Severity::Error,
+            message.to_string(),
+            Span::new(line_num, start_col, line_num, end_col),
+        );
+
+        result.add(diagnostic);
+    }
 }
 
 #[cfg(test)]
@@ -686,5 +740,63 @@ while true then echo "2"; done
             .filter(|code| check(code).diagnostics.is_empty())
             .collect();
         assert!(missed.is_empty(), "not reported: {missed:#?}");
+    }
+
+    fn reports_sc2135(code: &str) -> bool {
+        check(code).diagnostics.iter().any(|d| d.code == "SC2135")
+    }
+
+    #[test]
+    fn test_sc2135_earlier_line_breaks_suppression() {
+        // The eleven scripts from the review of head 96b6b55. In each, the loop
+        // line is a valid one-line loop, but the line before it is not a
+        // complete statement, so bash rejects the file and the finding stays.
+        let cases = [
+            "echo a \\\nwhile true; do if a; then b; fi; done\n",
+            "echo a \\\nfor x in a; do if b; then c; fi; done\n",
+            "x=1 \\\nwhile true; do if a; then b; fi; done\n",
+            ">out \\\nfor x in a; do if b; then c; fi; done\n",
+            "for x in a b\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "for x in a b\nfor x in a; do if b; then c; fi; done\ndo :; done\n",
+            "case x in\nwhile true; do if a; then b; fi; done\nesac\n",
+            "case x in\nfor x in a; do if b; then c; fi; done\nesac\n",
+            "arr=(\nwhile true; do if a; then b; fi; done\n)\n",
+            "arr=(\nfor x in a; do if b; then c; fi; done\n)\n",
+            "select y in a\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+        ];
+        let missed: Vec<&str> = cases
+            .iter()
+            .copied()
+            .filter(|code| !reports_sc2135(code))
+            .collect();
+        assert!(missed.is_empty(), "not reported as SC2135: {missed:#?}");
+    }
+
+    #[test]
+    fn test_sc2135_valid_one_line_loop_stays_suppressed() {
+        // The issue's shape without quotes or `$`: the nested `then` belongs to
+        // its `if`. Controls: alone, after a shebang, after `set -e`.
+        let example = "while read -r cop; do if true; then echo cop; fi; done\n";
+        let cases = [
+            example.to_string(),
+            format!("#!/bin/bash\n{example}"),
+            format!("set -e\n{example}"),
+        ];
+        for code in cases {
+            assert!(!reports_sc2135(&code), "must not report: {code:?}");
+        }
+    }
+
+    #[test]
+    fn test_sc2135_blank_comment_and_plain_lines_keep_suppression() {
+        let example = "while read -r cop; do if true; then echo cop; fi; done\n";
+        let code = format!("# header\n\nexport PATH=/usr/bin\n{example}");
+        assert!(!reports_sc2135(&code), "must not report: {code:?}");
+    }
+
+    #[test]
+    fn test_sc2135_crlf_earlier_line_breaks_suppression() {
+        let code = "set -e\r\nwhile read -r cop; do if true; then echo cop; fi; done\n";
+        assert!(reports_sc2135(code), "must report: {code:?}");
     }
 }
