@@ -75,7 +75,10 @@ fn is_word_byte(b: u8) -> bool {
 /// quotes, `$`, backticks, `&`, `|`, `#`, `\`, parens, braces, redirects,
 /// globs, non-ASCII, and a bracket glued to other text (`[[`, `a]`).
 fn tokens(line: &str) -> Option<Vec<Tok<'_>>> {
-    let line = line.trim();
+    // Only ASCII space and tab are blanks. `str::trim` would also strip Unicode
+    // White_Space (NBSP, U+3000, U+2028, VT, FF), which bash does not treat as
+    // blank, so those bytes must reach `next_token` and refuse the line.
+    let line = line.trim_matches(|c| c == ' ' || c == '\t');
     let mut out = Vec::new();
     let mut i = 0;
     while i < line.len() {
@@ -292,8 +295,12 @@ fn reported(line: &str, kw: &str) -> bool {
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
-    for (line_num, line) in source.lines().enumerate() {
+    // Split on `\n` rather than `lines()`, which would drop the `\r` of a CRLF
+    // ending. `raw` is the line the recognizer sees; `line` is the same text
+    // `lines()` gives, so detection and columns are unchanged.
+    for (line_num, raw) in source.split('\n').enumerate() {
         let line_num = line_num + 1;
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
 
         if line.trim_start().starts_with('#') {
             continue;
@@ -316,7 +323,7 @@ pub fn check(source: &str) -> LintResult {
         }
 
         // Check for while ... then
-        if WHILE_THEN.is_match(line) && reported(line, "while") {
+        if WHILE_THEN.is_match(line) && reported(raw, "while") {
             if let Some(mat) = WHILE_THEN.find(line) {
                 let start_col = mat.start() + 1;
                 let end_col = mat.end() + 1;
@@ -333,7 +340,7 @@ pub fn check(source: &str) -> LintResult {
         }
 
         // Check for for ... then
-        if FOR_THEN.is_match(line) && reported(line, "for") {
+        if FOR_THEN.is_match(line) && reported(raw, "for") {
             if let Some(mat) = FOR_THEN.find(line) {
                 let start_col = mat.start() + 1;
                 let end_col = mat.end() + 1;
@@ -616,6 +623,48 @@ while true then echo "2"; done
             })
             .collect();
         assert!(bad.is_empty(), "not reported as SC2135: {bad:#?}");
+    }
+
+    #[test]
+    fn test_sc2135_edge_whitespace_and_cr_still_reported() {
+        // Only ASCII space and tab are blanks, and the recognizer sees the raw
+        // line. A VT, FF, NBSP, ideographic space, U+2028 or CR at a line edge
+        // is a byte no token may start or end with, so `bash -n` rejects these
+        // lines and the finding must stay.
+        let cases = [
+            "while true; do if a; then b; fi; done\u{b}",
+            "while true; do if a; then b; fi; done\u{c}",
+            "\u{a0}while true; do if a; then b; fi; done",
+            "while true; do if a; then b; fi; done\u{a0}",
+            "\u{3000}while true; do if a; then b; fi; done",
+            "while true; do if a; then b; fi; done\u{2028}",
+            "while true; do if a; then b; fi; done\r\n",
+            "\u{a0}for x in a; do if b; then c; fi; done",
+            "for x in a; do if b; then c; fi; done\r\n",
+        ];
+        let missed: Vec<&str> = cases
+            .iter()
+            .copied()
+            .filter(|code| check(code).diagnostics.is_empty())
+            .collect();
+        assert!(missed.is_empty(), "not reported: {missed:#?}");
+    }
+
+    #[test]
+    fn test_sc2135_ascii_blank_edges_not_reported() {
+        // Spaces and tabs at the line edges are blanks: the loop still parses.
+        let cases = [
+            "  while true; do if a; then b; fi; done",
+            "\twhile true; do if a; then b; fi; done\t",
+            " for x in a; do if b; then c; fi; done ",
+            "\t for x in a; do if b; then c; fi; done\t\t",
+        ];
+        for code in cases {
+            assert!(
+                check(code).diagnostics.is_empty(),
+                "must not report: {code:?}"
+            );
+        }
     }
 
     #[test]
