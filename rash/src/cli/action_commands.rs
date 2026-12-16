@@ -42,8 +42,27 @@ fn handle_action_build_with(contract: &Path, output: &Path, allow_path: &Path) -
 mod tests {
     use super::*;
 
-    /// A step naming a binary off the allowlist must stop the build: the check
-    /// lives in `handle_action_build_with`, so removing it makes this write a file.
+    /// A three-step contract whose step at `refused` names `rm` (off the
+    /// allowlist); the other steps name `m`, which is listed.
+    fn three_steps_refusing_at(refused: usize) -> String {
+        let steps: String = (0..3)
+            .map(|i| {
+                if i == refused {
+                    format!("  - {{id: s{i}, bin: rm, args: [-rf, x], timeout_s: 10}}\n")
+                } else {
+                    format!("  - {{id: s{i}, bin: m, args: [-x], timeout_s: 10}}\n")
+                }
+            })
+            .collect();
+        format!(
+            "schema: action-contract/v1\ndoes: build the bundle\nsteps:\n{steps}guarded_by: [ship-gate]\n"
+        )
+    }
+
+    /// A step naming a binary off the allowlist must stop the build, whichever
+    /// step it is: the check lives in `handle_action_build_with`, so removing it
+    /// makes this write a file. The refused step is first, middle and last, so a
+    /// check that looks at only one step fails here.
     #[test]
     fn action_unlisted_step_is_refused_before_any_file_is_written() {
         let d = tempfile::TempDir::new().unwrap();
@@ -53,15 +72,18 @@ mod tests {
             "schema: gate-allowlist/v1\nbins:\n  m: {flags: [\"-x\"]}\n",
         )
         .unwrap();
-        let c = d.path().join("bundle.yaml");
-        std::fs::write(
-            &c,
-            "schema: action-contract/v1\ndoes: build the bundle\nsteps:\n  - {id: s, bin: rm, args: [-rf, x], timeout_s: 10}\nguarded_by: [ship-gate]\n",
-        )
-        .unwrap();
-        let out = d.path().join("bundle.sh");
-        let err = handle_action_build_with(&c, &out, &allow).unwrap_err();
-        assert!(err.to_string().contains("`rm`"), "{err}");
-        assert!(!out.exists());
+        for refused in 0..3 {
+            let c = d.path().join(format!("bundle-{refused}.yaml"));
+            std::fs::write(&c, three_steps_refusing_at(refused)).unwrap();
+            let out = d.path().join(format!("bundle-{refused}.sh"));
+            let err = handle_action_build_with(&c, &out, &allow).unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("`rm`"), "position {refused}: {msg}");
+            assert!(
+                msg.contains(&format!("`s{refused}`")),
+                "position {refused}: {msg}"
+            );
+            assert!(!out.exists(), "position {refused}");
+        }
     }
 }
