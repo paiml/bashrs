@@ -18,9 +18,9 @@
 //
 // Detection is the regex scan that has always been here. The only change is a
 // conservative suppression: a `while`/`for` finding is dropped only when the
-// whole line is a simple one-line loop whose every `then` belongs to an `if`
-// inside the loop body (see `loop_owns_all_then`). Anything the predicate does
-// not model is reported exactly as before.
+// whole line parses as one simple one-line loop whose every `then` belongs to
+// an `if` inside the loop body (see `parses`). Anything the recognizer does
+// not accept is reported exactly as before.
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -40,305 +40,253 @@ static FOR_THEN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(r"\bfor\b[^\n]*\bthen\b").unwrap()
 });
 
-/// One lexical token of a line the predicate accepts.
+/// One lexical token of a line the recognizer accepts.
+#[derive(Clone, Copy)]
 enum Tok<'a> {
-    /// A plain word: no quotes, `$`, `#`, backslash or other metacharacter.
+    /// A plain word from the conservative character set.
     Word(&'a str),
-    /// A command separator: `;` only. `&&` and `||` are refused by `unmodelled`.
-    Sep,
+    /// The `;` command separator.
+    Semi,
 }
 
-/// Splits a line into words and separators. Returns `None` for any construct
-/// the predicate does not model: quoting, expansion, comments, escapes,
-/// grouping, redirection, `!`, `&&`, `||`, a single `&` or `|`, and runs such
-/// as `;;`.
+/// Nesting cap for `loop`, `if` and their lists. Deeper lines are reported.
+const MAX_DEPTH: usize = 16;
+
+/// Words the recognizer refuses wherever they appear as plain words. The
+/// keywords the grammar uses (`while`, `do`, `then`, ...) are matched by their
+/// own productions before `words` runs, so a `then` is accepted only where
+/// `clause` expects it.
+const RESERVED: &[&str] = &[
+    "if", "then", "elif", "else", "fi", "do", "done", "case", "esac", "while", "until", "for",
+    "select", "in", "function", "time", "coproc", "and", "!", "{", "}", "[[", "]]",
+];
+
+/// Plain word bytes. Brackets are listed only so that a standalone `[` or `]`
+/// (the `test` command) can be read; see `tokens`.
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'_' | b'-' | b'.' | b'/' | b':' | b'=' | b'+' | b',' | b'@' | b'%' | b'[' | b']'
+        )
+}
+
+/// Splits a line into plain words and `;`. Returns `None` for any other byte:
+/// quotes, `$`, backticks, `&`, `|`, `#`, `\`, parens, braces, redirects,
+/// globs, non-ASCII, and a bracket glued to other text (`[[`, `a]`).
 fn tokens(line: &str) -> Option<Vec<Tok<'_>>> {
-    if unmodelled(line) {
-        return None;
-    }
-    let bytes = line.as_bytes();
+    let line = line.trim();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        if matches!(bytes[i], b' ' | b'\t') {
-            i += 1;
-        } else if matches!(bytes[i], b';' | b'&' | b'|') {
-            i += separator_width(bytes, i)?;
-            out.push(Tok::Sep);
-        } else {
-            let s = i;
-            i = word_end(bytes, s);
-            // Only ASCII bytes split the slice, so both ends are char boundaries.
-            out.push(Tok::Word(&line[s..i]));
-        }
+    while i < line.len() {
+        let (tok, next) = next_token(line, i)?;
+        out.extend(tok);
+        i = next;
     }
     Some(out)
 }
 
-/// True when the line holds a construct the predicate does not model. Any line
-/// with `&&` or `||` is refused whole: those operators do not end a condition,
-/// so a reserved word after them must never be read as a keyword.
-fn unmodelled(line: &str) -> bool {
-    const UNMODELLED: &[char] = &[
-        '\'', '"', '`', '#', '\\', '$', '(', ')', '{', '}', '<', '>', '!',
-    ];
-    line.contains("[[")
-        || line.contains("&&")
-        || line.contains("||")
-        || line.contains(">|")
-        || line.contains(">&")
-        || line.chars().any(|c| UNMODELLED.contains(&c))
-}
-
-/// Width of the separator at `i`: `;` is the only separator. `None` for `;;`
-/// and for a lone `&` or `|`.
-fn separator_width(bytes: &[u8], i: usize) -> Option<usize> {
+/// Reads the token that starts at byte `i` of `line`. Returns the token (`None`
+/// for blanks) and the byte offset after it, or `None` for a byte no token
+/// may start with.
+fn next_token(line: &str, i: usize) -> Option<(Option<Tok<'_>>, usize)> {
+    let bytes = line.as_bytes();
     match bytes[i] {
-        b';' if bytes.get(i + 1) != Some(&b';') => Some(1),
+        b' ' | b'\t' => Some((None, i + 1)),
+        b';' => Some((Some(Tok::Semi), i + 1)),
+        b if is_word_byte(b) => {
+            let end = word_end(bytes, i);
+            let word = &line[i..end];
+            if has_bracket(word) && word != "[" && word != "]" {
+                return None;
+            }
+            Some((Some(Tok::Word(word)), end))
+        }
         _ => None,
     }
 }
 
-/// End of the plain word that starts at `s`.
-fn word_end(bytes: &[u8], s: usize) -> usize {
-    let mut i = s;
-    while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b';' | b'&' | b'|') {
-        i += 1;
+/// Offset just past the run of plain word bytes that starts at `start`.
+fn word_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
     }
-    i
+    end
 }
 
-/// Where an `if`/`elif` clause is: its condition, the `then` it must be
-/// followed by, or its body.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IfPh {
-    /// After `if`/`elif`, reading the condition.
-    Cond,
-    /// The condition has ended with a separator; only `then` may follow.
-    Then,
-    /// The `then` is consumed; the body is open.
-    Body,
+/// True when `word` contains a `[` or `]`.
+fn has_bracket(word: &str) -> bool {
+    word.bytes().any(|b| b == b'[' || b == b']')
 }
 
-struct IfFrame {
-    ph: IfPh,
-    else_seen: bool,
+/// True for a `for` loop variable: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_name(w: &str) -> bool {
+    let mut chars = w.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LoopPh {
-    /// After `while`/`until`/`for`, before the loop's `do`.
-    Head,
-    /// After `do`, before `done`.
-    Body,
+/// Recursive-descent recognizer for the grammar:
+///
+/// ```text
+/// line  := loop ';'? END
+/// loop  := ( 'while' cmd ';' | 'for' NAME 'in' WORD* ';' ) 'do' list 'done'
+/// list  := ( item ';' )+
+/// item  := cmd | loop | if
+/// if    := 'if' cmd ';' 'then' list ( 'elif' cmd ';' 'then' list )* ( 'else' list )? 'fi'
+/// cmd   := WORD+
+/// ```
+///
+/// Each method consumes tokens and returns `false` on any other shape. A list
+/// stops only at `done`, `fi`, `elif` or `else`, and the construct that owns
+/// that keyword must consume it, so a closer can never act on an outer
+/// construct. Every method returns `false` on any shape it does not accept.
+struct Parser<'t, 'a> {
+    toks: &'t [Tok<'a>],
+    pos: usize,
 }
 
-struct LoopFrame {
-    ph: LoopPh,
-    /// Number of open `if` frames when this loop opened.
-    if_depth: usize,
-}
+impl<'t, 'a> Parser<'t, 'a> {
+    fn peek_word(&self) -> Option<&'a str> {
+        match self.toks.get(self.pos) {
+            Some(Tok::Word(w)) => Some(*w),
+            _ => None,
+        }
+    }
 
-#[derive(Clone, Copy)]
-enum Prev<'a> {
-    Start,
-    Sep,
-    Word(&'a str),
-}
+    fn eat_word(&mut self, kw: &str) -> bool {
+        if self.peek_word() == Some(kw) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
 
-/// Reserved words the predicate does not model in an argument position, or at
-/// all. `then` is absent on purpose: it is handled by `Walk::own_then`.
-const RESERVED: &[&str] = &[
-    "while", "until", "for", "do", "done", "if", "elif", "else", "fi", "case", "esac", "select",
-    "function", "coproc",
-];
+    fn eat_semi(&mut self) -> bool {
+        if matches!(self.toks.get(self.pos), Some(Tok::Semi)) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
 
-/// Shell state for one line, walked token by token. Every method returns
-/// `false` on a shape it does not accept.
-struct Walk<'a> {
-    ifs: Vec<IfFrame>,
-    loops: Vec<LoopFrame>,
-    seen_then: bool,
-    prev: Prev<'a>,
-}
-
-impl<'a> Walk<'a> {
-    fn separator(&mut self) -> bool {
-        match self.prev {
-            Prev::Start | Prev::Sep => return false,
-            // A separator may not follow a keyword that needs a clause.
-            Prev::Word("if" | "elif" | "while" | "until" | "for" | "do" | "then" | "else") => {
+    /// Consumes plain words up to the next token that is not a word. Refuses
+    /// any reserved word and returns `false` when fewer than `min` words
+    /// were read.
+    fn words(&mut self, min: usize) -> bool {
+        let start = self.pos;
+        while let Some(w) = self.peek_word() {
+            if RESERVED.contains(&w) {
                 return false;
             }
-            Prev::Word(_) => {}
+            self.pos += 1;
         }
-        if let Some(top) = self.ifs.last_mut() {
-            if top.ph == IfPh::Cond {
-                top.ph = IfPh::Then;
-            }
-        }
-        self.prev = Prev::Sep;
-        true
+        self.pos - start >= min
     }
 
-    fn word(&mut self, idx: usize, kw: &str, w: &'a str) -> bool {
-        if idx == 0 && w != kw {
-            return false;
-        }
-        // Nothing but `then` may follow a condition's separator.
-        if self.awaiting_then() && w != "then" {
-            return false;
-        }
-        let after_sep = matches!(self.prev, Prev::Start | Prev::Sep);
-        let cmd = after_sep || matches!(self.prev, Prev::Word("do" | "then" | "else"));
-        if !self.keyword(w, after_sep, cmd) {
-            return false;
-        }
-        self.prev = Prev::Word(w);
-        true
-    }
-
-    /// Applies a word that is a keyword in its position, or a reserved word the
-    /// shell would read as an argument (refused). Other words pass.
-    fn keyword(&mut self, w: &str, after_sep: bool, cmd: bool) -> bool {
-        match w {
-            "while" | "until" | "for" if cmd => self.open_loop(),
-            "do" if after_sep => self.open_body(),
-            "done" if after_sep => self.close_loop(),
-            "if" if cmd => self.open_if(),
-            "elif" if after_sep => self.elif_clause(),
-            "else" if after_sep => self.else_clause(),
-            "then" => self.own_then(),
-            "fi" if after_sep => self.close_if(),
-            _ => !RESERVED.contains(&w),
-        }
-    }
-
-    fn awaiting_then(&self) -> bool {
-        matches!(self.ifs.last(), Some(top) if top.ph == IfPh::Then)
-    }
-
-    fn in_body(&self) -> bool {
-        matches!(self.loops.last(), Some(l) if l.ph == LoopPh::Body)
-    }
-
-    fn open_loop(&mut self) -> bool {
-        self.loops.push(LoopFrame {
-            ph: LoopPh::Head,
-            if_depth: self.ifs.len(),
-        });
-        true
-    }
-
-    fn open_body(&mut self) -> bool {
-        match self.loops.last_mut() {
-            Some(l) if l.ph == LoopPh::Head => {
-                l.ph = LoopPh::Body;
+    fn name(&mut self) -> bool {
+        match self.peek_word() {
+            Some(w) if is_name(w) && !RESERVED.contains(&w) => {
+                self.pos += 1;
                 true
             }
             _ => false,
         }
     }
 
-    fn close_loop(&mut self) -> bool {
-        let closes = matches!(
-            self.loops.last(),
-            Some(l) if l.ph == LoopPh::Body && l.if_depth == self.ifs.len()
-        );
-        if closes {
-            self.loops.pop();
-        }
-        closes
-    }
-
-    fn open_if(&mut self) -> bool {
-        self.ifs.push(IfFrame {
-            ph: IfPh::Cond,
-            else_seen: false,
-        });
-        true
-    }
-
-    fn elif_clause(&mut self) -> bool {
-        match self.ifs.last_mut() {
-            Some(top) if top.ph == IfPh::Body && !top.else_seen => {
-                top.ph = IfPh::Cond;
-                true
+    /// `list := ( item ';' )+`, ended by `done`, `fi`, `elif`, `else` or the end.
+    fn list(&mut self, depth: usize) -> bool {
+        let mut items = 0;
+        while self.pos < self.toks.len() {
+            if matches!(self.peek_word(), Some("done" | "fi" | "elif" | "else")) {
+                break;
             }
-            _ => false,
-        }
-    }
-
-    fn else_clause(&mut self) -> bool {
-        match self.ifs.last_mut() {
-            Some(top) if top.ph == IfPh::Body && !top.else_seen => {
-                top.else_seen = true;
-                true
+            if !self.item(depth) || !self.eat_semi() {
+                return false;
             }
-            _ => false,
+            items += 1;
+        }
+        items > 0
+    }
+
+    fn item(&mut self, depth: usize) -> bool {
+        match self.peek_word() {
+            Some("while" | "for") => self.loop_stmt(depth),
+            Some("if") => self.if_stmt(depth),
+            _ => self.words(1),
         }
     }
 
-    /// A `then` is owned only right after a condition's separator, by the `if`
-    /// or `elif` whose condition was just read, inside a loop body.
-    fn own_then(&mut self) -> bool {
-        if !matches!(self.prev, Prev::Sep) || !self.in_body() {
+    /// `loop := ( 'while' cmd ';' | 'for' NAME 'in' WORD* ';' ) 'do' list 'done'`
+    fn loop_stmt(&mut self, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
             return false;
         }
-        match self.ifs.last_mut() {
-            Some(top) if top.ph == IfPh::Then => {
-                top.ph = IfPh::Body;
-                self.seen_then = true;
-                true
-            }
-            _ => false,
-        }
+        let kw = match self.peek_word() {
+            Some(k @ ("while" | "for")) => k,
+            _ => return false,
+        };
+        self.pos += 1;
+        let head = if kw == "while" {
+            self.words(1) && self.eat_semi()
+        } else {
+            self.name() && self.eat_word("in") && self.words(0) && self.eat_semi()
+        };
+        head && self.eat_word("do") && self.list(depth + 1) && self.eat_word("done")
     }
 
-    fn close_if(&mut self) -> bool {
-        let closes = matches!(self.ifs.last(), Some(top) if top.ph == IfPh::Body);
-        if closes {
-            self.ifs.pop();
+    /// `if := 'if' cmd ';' 'then' list ( 'elif' cmd ';' 'then' list )* ( 'else' list )? 'fi'`
+    fn if_stmt(&mut self, depth: usize) -> bool {
+        if depth >= MAX_DEPTH || !self.eat_word("if") {
+            return false;
         }
-        closes
+        if !self.clause(depth) {
+            return false;
+        }
+        while self.eat_word("elif") {
+            if !self.clause(depth) {
+                return false;
+            }
+        }
+        if self.eat_word("else") && !self.list(depth + 1) {
+            return false;
+        }
+        self.eat_word("fi")
+    }
+
+    /// `cmd ';' 'then' list`, the head and body of one `if` or `elif`.
+    fn clause(&mut self, depth: usize) -> bool {
+        self.words(1) && self.eat_semi() && self.eat_word("then") && self.list(depth + 1)
     }
 }
 
-/// True when the one-line loop `kw` (`while` or `for`) on `line` is a plain
-/// shell line in which every `then` is owned by an `if`/`elif` inside the
-/// loop body, and that `if` closes before the loop does.
-///
-/// Conservative by construction: any line with quotes, expansions, comments,
-/// grouping, redirection or an unrecognised reserved word returns `false`, and
-/// so does any line where a reserved word appears where the shell would not
-/// read it as one. The loop must be the first word and must close on the same
-/// line.
-fn loop_owns_all_then(line: &str, kw: &str) -> bool {
+/// True when the whole of `line` is one loop `kw` (`while` or `for`) as the
+/// grammar on `Parser` describes, with no text after it but an optional `;`.
+/// Every `then` in such a line belongs to an `if` inside the loop body.
+fn parses(line: &str, kw: &str) -> bool {
     let Some(toks) = tokens(line) else {
         return false;
     };
-    let mut walk = Walk {
-        ifs: Vec::new(),
-        loops: Vec::new(),
-        seen_then: false,
-        prev: Prev::Start,
-    };
-    for (idx, tok) in toks.iter().enumerate() {
-        let ok = match tok {
-            Tok::Sep => walk.separator(),
-            Tok::Word(w) => walk.word(idx, kw, w),
-        };
-        if !ok {
-            return false;
-        }
+    if !matches!(toks.first(), Some(Tok::Word(w)) if *w == kw) {
+        return false;
     }
-    walk.seen_then && walk.loops.is_empty() && walk.ifs.is_empty()
+    let mut p = Parser {
+        toks: toks.as_slice(),
+        pos: 0,
+    };
+    if !p.loop_stmt(0) {
+        return false;
+    }
+    p.eat_semi();
+    p.pos == toks.len()
 }
 
-/// Reports a `while`/`for` finding unless the line is proven to be a simple
-/// one-line loop whose `then`s all belong to nested `if`s.
+/// Reports a `while`/`for` finding unless the whole line parses as one loop.
 fn reported(line: &str, kw: &str) -> bool {
-    !loop_owns_all_then(line, kw)
+    !parses(line, kw)
 }
 
 pub fn check(source: &str) -> LintResult {
@@ -668,5 +616,26 @@ while true then echo "2"; done
             })
             .collect();
         assert!(bad.is_empty(), "not reported as SC2135: {bad:#?}");
+    }
+
+    #[test]
+    fn test_sc2135_review_1132_inputs_reported() {
+        // Invalid bash that main reports and the head at 9abef36 did not.
+        let cases = [
+            "while x; do if a; then while b; do c; elif d; then e; done; fi; done",
+            "while x; do if a; then while b; do c; else d; done; fi; done",
+            "while x; do if a; then while b; do c; fi; if d; then e; done; fi; done",
+            "while true; do if a; then b; fi; done x",
+            "while true; do if a; then b; fi x; done",
+            "while true; do if a; then in; fi; done",
+            "for x y; do if a; then b; fi; done",
+            "for x; in a; do if a; then b; fi; done",
+        ];
+        let missed: Vec<&str> = cases
+            .iter()
+            .copied()
+            .filter(|code| check(code).diagnostics.is_empty())
+            .collect();
+        assert!(missed.is_empty(), "not reported: {missed:#?}");
     }
 }
