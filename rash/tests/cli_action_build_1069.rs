@@ -77,6 +77,7 @@ fn test_1069_missing_contract_refused_with_no_file() {
     let out = d.path().join("bundle.sh");
     build(&d.path().join("nope.yaml"), &out)
         .failure()
+        .stderr(predicates::str::contains("error: "))
         .stderr(predicates::str::contains("nope.yaml"));
     assert!(!out.exists());
     assert!(entries(d.path()).is_empty());
