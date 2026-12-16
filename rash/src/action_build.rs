@@ -111,8 +111,11 @@ mod tests {
         child.wait().ok().and_then(|s| s.code()).unwrap_or(-1)
     }
 
+    /// A fresh, empty scratch directory. Files left by an earlier process
+    /// with the same pid are removed first, so a test never passes on them.
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("bashrs-action-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -125,7 +128,9 @@ mod tests {
         let yaml = "schema: action-contract/v1\ndoes: read stdin\nsteps:\n  - id: reader\n    bin: sh\n    args: [-c, 'read -r x']\n    timeout_s: 10\nguarded_by: [ship-gate]\n";
         let script = generate(&parse(yaml).unwrap()).unwrap();
         let dir = scratch("stdin");
-        assert_eq!(run_with_stdin(&script, &dir, b"x\n"), 1, "{script}");
+        let code = run_with_stdin(&script, &dir, b"x\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(code, 1, "{script}");
     }
 
     /// `touch` creates a file named by each argument, so the file names show
@@ -135,9 +140,14 @@ mod tests {
         let yaml = "schema: action-contract/v1\ndoes: pass literal args\nsteps:\n  - id: quote\n    bin: touch\n    args: [\"it's\"]\n    timeout_s: 10\n  - id: break\n    bin: touch\n    args: [\"' touch PWNED '\"]\n    timeout_s: 10\nguarded_by: [ship-gate]\n";
         let script = generate(&parse(yaml).unwrap()).unwrap();
         let dir = scratch("hostile");
-        assert_eq!(run_with_stdin(&script, &dir, b""), 0, "{script}");
-        assert!(dir.join("it's").exists());
-        assert!(dir.join("' touch PWNED '").exists());
-        assert!(!dir.join("PWNED").exists());
+        let code = run_with_stdin(&script, &dir, b"");
+        let quote = dir.join("it's").exists();
+        let spaces = dir.join("' touch PWNED '").exists();
+        let pwned = dir.join("PWNED").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(code, 0, "{script}");
+        assert!(quote, "argv lost the quote: {script}");
+        assert!(spaces, "argv lost the quote or spaces: {script}");
+        assert!(!pwned, "{script}");
     }
 }
