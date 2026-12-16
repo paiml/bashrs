@@ -94,6 +94,32 @@ mod tests {
         assert!(generate(&c).is_err());
     }
 
+    /// `push_step` writes the step's argv as a shell array and a timed run
+    /// with stdin closed. The binary and each literal arg are single-quoted
+    /// in order.
+    #[test]
+    fn push_step_writes_the_argv_array_and_the_timed_run() {
+        let mut o = String::new();
+        let args = [Arg::Literal("-c".into()), Arg::Literal("exit 0".into())];
+        push_step(&mut o, 2, "sh", &args, 10);
+        assert_eq!(
+            o,
+            "# step 2\na2=('sh' '-c' 'exit 0')\ntimeout -k 1 10 \"${a2[@]}\" </dev/null\n"
+        );
+    }
+
+    /// A `Param` arg is skipped by `push_step`. Validation refuses params
+    /// before generation, so none reaches it in practice.
+    #[test]
+    fn push_step_skips_param_args() {
+        let mut o = String::new();
+        let args = [Arg::Param {
+            param: "target".into(),
+        }];
+        push_step(&mut o, 0, "ls", &args, 5);
+        assert!(o.contains("a0=('ls')\n"), "{o}");
+    }
+
     /// Runs the script from a file in `dir`, feeding `input` on its stdin.
     fn run_with_stdin(script: &str, dir: &std::path::Path, input: &[u8]) -> i32 {
         use std::io::Write;
