@@ -236,6 +236,113 @@ fn mark_exported(line: &str, used: &mut HashSet<String>) {
     }
 }
 
+/// The source with every byte that bash would not expand replaced by a space
+/// (newlines kept, so line numbers still align). Expanded text is unquoted or
+/// inside double quotes, not backslash-escaped, and not in a `#` comment; single
+/// quotes, including ones spanning lines, are never expanded.
+///
+/// Returns `None` for files containing heredocs (`<<`), ANSI-C quotes (`$'`) or
+/// backticks, which this scanner does not model: the caller then counts no
+/// subscript reads, the safe direction.
+fn live_text(source: &str) -> Option<String> {
+    if source.contains("<<") || source.contains("$'") || source.contains('`') {
+        return None;
+    }
+    let mut scanner = LiveScanner::new(source.len());
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        scanner.step(c, &mut chars);
+    }
+    Some(scanner.out)
+}
+
+/// Quote, comment and escape state for `live_text`, one method per token class.
+struct LiveScanner {
+    out: String,
+    quote: Option<char>,
+    comment: bool,
+    prev: char,
+}
+
+impl LiveScanner {
+    fn new(capacity: usize) -> Self {
+        Self {
+            out: String::with_capacity(capacity),
+            quote: None,
+            comment: false,
+            prev: '\n',
+        }
+    }
+
+    fn step(&mut self, c: char, chars: &mut std::str::Chars<'_>) {
+        if c == '\n' {
+            self.newline();
+        } else if self.comment {
+            self.out.push(' ');
+        } else if c == '\\' && self.quote != Some('\'') {
+            self.escape(chars);
+        } else {
+            let live = self.is_live(c);
+            self.out.push(if live { c } else { ' ' });
+            self.prev = c;
+        }
+    }
+
+    /// A newline ends a comment and is always kept.
+    fn newline(&mut self) {
+        self.comment = false;
+        self.out.push('\n');
+        self.prev = '\n';
+    }
+
+    /// An escape masks itself and the next char; `\`+newline keeps the newline.
+    fn escape(&mut self, chars: &mut std::str::Chars<'_>) {
+        self.out.push(' ');
+        match chars.next() {
+            Some('\n') => self.out.push('\n'),
+            Some(_) => self.out.push(' '),
+            None => {}
+        }
+        // An escaped char never starts a comment, so `\ #` is not a comment.
+        self.prev = 'x';
+    }
+
+    /// Whether an ordinary char is expanded by bash; also updates quote and comment state.
+    fn is_live(&mut self, c: char) -> bool {
+        match (self.quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => {
+                self.quote = None;
+                false
+            }
+            (Some('\''), _) => false,
+            (None, '\'' | '"') => {
+                self.quote = Some(c);
+                false
+            }
+            (None, '#') if self.comment_can_start() => {
+                self.comment = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// A `#` starts a comment only at the start of a word.
+    fn comment_can_start(&self) -> bool {
+        matches!(self.prev, '\n' | ' ' | '\t' | ';' | '&' | '|' | '(')
+    }
+}
+
+/// Subscript reads count only where the expansion is live (see `live_text`).
+fn mark_subscript_reads(source: &str, used: &mut HashSet<String>) {
+    let Some(live) = live_text(source) else {
+        return;
+    };
+    for cap in SUBSCRIPT_USE_PATTERN.captures_iter(&live) {
+        used.insert(cap.get(1).unwrap().as_str().to_string());
+    }
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
@@ -268,10 +375,9 @@ pub fn check(source: &str) -> LintResult {
             let var_name = cap.get(1).unwrap().as_str().to_string();
             used.insert(var_name);
         }
-        for cap in SUBSCRIPT_USE_PATTERN.captures_iter(line) {
-            used.insert(cap.get(1).unwrap().as_str().to_string());
-        }
     }
+
+    mark_subscript_reads(source, &mut used);
 
     // Second pass: find unused variables
     for (var_name, line_num) in &assigned {
@@ -450,6 +556,36 @@ echo "Hello"
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 1);
         assert!(result.diagnostics[0].message.contains("'unused'"));
+    }
+
+    /// Regression (review of #1133): a subscript name inside text that bash does
+    /// not expand (single quotes, heredoc, escapes, comments, ANSI-C quotes) is not
+    /// a use, so `idx` still reports, as shellcheck and main do.
+    #[test]
+    fn test_sc2034_unexpanded_subscript_text_still_reports() {
+        let scripts = [
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho '${items[idx]}'\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho ok # ${items[idx]}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\ncat <<'EOF'\n${items[idx]}\nEOF\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \\${items[idx]}\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho \"\\${items[idx]}\"\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho '\n${items[idx]}\n'\n",
+            "#!/bin/bash\nitems=(a b)\nidx=1\necho $'a\\'${items[idx]}'\n",
+        ];
+        for script in scripts {
+            let names = unused_names(script);
+            assert!(
+                names.iter().any(|m| m.contains("'idx'")),
+                "script:\n{script}\nreported: {names:?}"
+            );
+        }
+    }
+
+    /// Live expansions still count: unquoted and double-quoted subscripts.
+    #[test]
+    fn test_sc2034_live_subscript_still_counts() {
+        assert!(unused_names("items=(a b)\nidx=1\necho ${items[idx]}\n").is_empty());
+        assert!(unused_names("items=(a b)\nidx=1\necho \"${items[idx]}\"\n").is_empty());
     }
 
     #[test]
