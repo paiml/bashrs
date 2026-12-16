@@ -39,10 +39,33 @@ static USE_PATTERN: std::sync::LazyLock<Regex> =
 static SUBSCRIPT_USE_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[([A-Za-z_][A-Za-z0-9_]*)\]").unwrap()
 });
-/// A whole `${…}` body the model covers: `#?NAME` or `#?NAME[CONTENT]`, with
-/// CONTENT of letters, digits, `_`, `@`, `*` and the closing `]` last.
-static BRACED_BODY_PATTERN: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"^#?[A-Za-z0-9_]+(\[[A-Za-z0-9_@*]*\])?$").unwrap());
+/// Plain shell word: the only unquoted, unexpanded text the line grammar allows.
+const WORD: &str = r"[A-Za-z0-9_./-]+";
+/// Expansions the line grammar allows: `$NAME`, `${NAME}`, `${NAME[C]}`, `${#NAME[@]}`.
+const DOLLAR_FORM: &str = r"\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\[(?:[A-Za-z0-9_]+|@|\*)\]\}|\$\{#[A-Za-z_][A-Za-z0-9_]*\[@\]\}";
+
+/// Line grammar (see `line_is_modelled`). Each piece is anchored by its caller.
+static COMMENT_LINE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"^[ \t]*#[\x20-\x7e\t]*$").unwrap());
+static ASSIGN_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^[A-Za-z_][A-Za-z0-9_]*=(?:{WORD}|\({WORD}(?:[ \t]+{WORD})*\))$"
+    ))
+    .unwrap()
+});
+static DECLARE_LINE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"^declare -[aA] [A-Za-z_][A-Za-z0-9_]*$").unwrap());
+/// A simple command: a plain first word (captured), then plain words, `$` forms
+/// or double-quoted strings of letters, digits, space, `_./:-` and `$` forms.
+static COMMAND_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    let token = format!(r#"(?:{WORD}|{DOLLAR_FORM}|"(?:[A-Za-z0-9 _./:-]|{DOLLAR_FORM})*")"#);
+    Regex::new(&format!(r"^({WORD})(?:[ \t]+{token})*$")).unwrap()
+});
+/// Reserved words that may not be a command word.
+const RESERVED_WORDS: &[&str] = &[
+    "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
+    "select", "then", "time", "until", "while",
+];
 
 /// Incremental tokeniser state for `split_commands`.
 #[derive(Default)]
@@ -240,180 +263,37 @@ fn mark_exported(line: &str, used: &mut HashSet<String>) {
     }
 }
 
-/// The source with every byte bash would not expand replaced by a space
-/// (newlines kept, so line numbers still align), cut at the first construct the
-/// model does not cover. Text after the cut is dropped, so no read after it counts.
-fn live_text(source: &str) -> String {
-    Model::new(source).run()
+/// True if a line is in the grammar: a blank line, a comment line, `NAME=WORD` or
+/// `NAME=(WORD ...)`, `declare -a|-A NAME`, or a simple command (not starting with
+/// a reserved word). A line ending in a backslash is never in the grammar.
+fn line_is_modelled(line: &str) -> bool {
+    if line.trim_matches([' ', '\t']).is_empty() {
+        return true;
+    }
+    if COMMENT_LINE.is_match(line) {
+        return !line.ends_with('\\');
+    }
+    if ASSIGN_LINE.is_match(line) || DECLARE_LINE.is_match(line) {
+        return true;
+    }
+    COMMAND_LINE
+        .captures(line)
+        .is_some_and(|c| !RESERVED_WORDS.contains(&&c[1]))
 }
 
-/// Fail-closed model of the text bash expands. Scanning stops at the first
-/// construct it is not sure of (see `step`).
-struct Model<'a> {
-    chars: std::str::Chars<'a>,
-    out: String,
-    /// The last source char consumed; a `#` is a comment only after a blank or operator.
-    prev: char,
-    /// The open quote, `'` or `"`, if any.
-    quote: Option<char>,
-    /// Length of `out` when the open quote began; cut here if it never closes.
-    open_at: usize,
-    /// Inside a `#` comment, which runs to the newline.
-    comment: bool,
-}
-
-impl<'a> Model<'a> {
-    fn new(source: &'a str) -> Self {
-        Self {
-            chars: source.chars(),
-            out: String::with_capacity(source.len()),
-            prev: '\n',
-            quote: None,
-            open_at: 0,
-            comment: false,
-        }
-    }
-
-    fn run(mut self) -> String {
-        while let Some(c) = self.chars.next() {
-            if !self.step(c) {
-                return self.out;
-            }
-        }
-        // An unterminated quote: its text is not modelled, so cut at its opening quote.
-        if self.quote.is_some() {
-            self.out.truncate(self.open_at);
-        }
-        self.out
-    }
-
-    /// Consume one source char. Returns false at the first construct outside the model.
-    fn step(&mut self, c: char) -> bool {
-        if self.comment {
-            // Comment text is never expanded and no rule applies inside it.
-            self.comment = c != '\n';
-            self.emit(c, false);
-            return true;
-        }
-        match self.quote {
-            Some('\'') => self.single(c),
-            Some(_) => self.double(c),
-            None => self.unquoted(c),
-        }
-    }
-
-    fn emit(&mut self, c: char, live: bool) {
-        self.out.push(if live || c == '\n' { c } else { ' ' });
-        self.prev = c;
-    }
-
-    /// Single-quoted text is never expanded; only the closing quote matters.
-    fn single(&mut self, c: char) -> bool {
-        if c == '\'' {
-            self.quote = None;
-        }
-        self.emit(c, false);
-        true
-    }
-
-    /// Inside `"..."`: `"` closes, `$` must start a modelled expansion, `\` and backtick stop.
-    fn double(&mut self, c: char) -> bool {
-        match c {
-            '"' => {
-                self.quote = None;
-                self.emit(c, false);
-                true
-            }
-            '$' => self.dollar(),
-            '\\' | '`' => false,
-            _ => {
-                self.emit(c, true);
-                true
-            }
-        }
-    }
-
-    /// Unquoted text: a quote opens, `$` must start a modelled expansion, a
-    /// `#` comment needs a word start, and `\`, backtick, `<`, `>` and any
-    /// other `#` stop. Every other char is live.
-    fn unquoted(&mut self, c: char) -> bool {
-        match c {
-            '\'' | '"' => {
-                self.open_at = self.out.len();
-                self.quote = Some(c);
-                self.emit(c, false);
-                true
-            }
-            '$' => self.dollar(),
-            '#' if self.comment_can_start() => {
-                self.comment = true;
-                self.emit(c, false);
-                true
-            }
-            '(' if self.prev == '=' && !self.plain_array_literal() => false,
-            '#' | '\\' | '`' | '<' | '>' => false,
-            _ => {
-                self.emit(c, true);
-                true
-            }
-        }
-    }
-
-    /// An unquoted `=(` (the `(` is already consumed) stops the scan unless
-    /// the literal closes on the same line and holds only letters, digits, `_`,
-    /// space and tab. A compound array assignment that does not close that way
-    /// may run on, so nothing after it is counted.
-    fn plain_array_literal(&self) -> bool {
-        let rest = self.chars.as_str();
-        let Some(end) = rest.find(')') else {
-            return false;
-        };
-        rest[..end]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '\t'))
-    }
-
-    /// A `#` starts a comment only at a word start: line start, or after a blank, `;`, `&`, `|`, `(`.
-    fn comment_can_start(&self) -> bool {
-        matches!(self.prev, '\n' | ' ' | '\t' | ';' | '&' | '|' | '(')
-    }
-
-    /// `$` (already consumed) must begin `$NAME` or `${...}`; `$$`, `$(`, `$'`, `$"`, `$?` stop.
-    fn dollar(&mut self) -> bool {
-        let rest = self.chars.as_str();
-        match rest.chars().next() {
-            Some(n) if n == '_' || n.is_ascii_alphabetic() => {
-                self.emit('$', true);
-                true
-            }
-            Some('{') => self.braced(rest),
-            _ => false,
-        }
-    }
-
-    /// `${body}` (with `rest` starting at `{`) is modelled only when the whole
-    /// body matches `BRACED_BODY_PATTERN`, checked before anything is emitted.
-    fn braced(&mut self, rest: &'a str) -> bool {
-        let Some(end) = rest.find('}') else {
-            return false;
-        };
-        if !BRACED_BODY_PATTERN.is_match(&rest[1..end]) {
-            return false;
-        }
-        self.emit('$', true);
-        for ch in rest[..=end].chars() {
-            self.chars.next();
-            self.emit(ch, true);
-        }
-        true
-    }
-}
-
-/// Subscript reads count only where the expansion is live (see `live_text`).
+/// Subscript reads (`${arr[name]}`) count only while every line so far is in the
+/// grammar, this line included. The first line outside it turns counting off for
+/// the rest of the file. Lines are split on `\n` only, so a CR fails the grammar.
 fn mark_subscript_reads(source: &str, used: &mut HashSet<String>) {
-    let live = live_text(source);
-    for cap in SUBSCRIPT_USE_PATTERN.captures_iter(&live) {
-        used.insert(cap.get(1).unwrap().as_str().to_string());
+    let mut modelled = true;
+    for line in source.split('\n') {
+        modelled = modelled && line_is_modelled(line);
+        if !modelled {
+            return;
+        }
+        for cap in SUBSCRIPT_USE_PATTERN.captures_iter(line) {
+            used.insert(cap.get(1).unwrap().as_str().to_string());
+        }
     }
 }
 
@@ -1004,5 +884,135 @@ echo "${x:-$(echo '${items[idx]}')}"
     #[test]
     fn test_sc2034_closed_subscript_still_counts() {
         assert!(unused_names("#!/bin/bash\nidx=1\necho \"${items[idx]}\"\n").is_empty());
+    }
+
+    /// Regression (review of #1133 at 0a39be5): each script has a line outside the
+    /// modelled grammar before the only `${items[idx]}`, so `idx` reports.
+    #[test]
+    fn test_sc2034_repro_min01_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ (#'
+${items[idx]}') ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min02_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x == @(#'
+${items[idx]}') ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min03_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ a|#'
+${items[idx]}' ]]
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min04_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+echo "${items[idx]}" )
+"##,
+            "idx"
+        ));
+    }
+
+    /// A plain `$idx` after an unmodelled line is a read on its own (the plain-use
+    /// pass does not depend on the grammar), so this is not reported.
+    #[test]
+    fn test_sc2034_repro_min05_plain_read_after_stop_not_reported() {
+        assert!(!flags(
+            r##"#!/bin/bash
+idx=1
+echo "$(date)"
+echo "$idx"
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min06_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+[[ x =~ (#"a
+'b") ]]
+echo '${items[idx]}'
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min07_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+a[1 #'
+echo ${items[idx]}
+']=1
+"##,
+            "idx"
+        ));
+    }
+
+    #[test]
+    fn test_sc2034_repro_min08_reports() {
+        assert!(flags(
+            r##"#!/bin/bash
+idx=1
+echo a=(b) "${items[idx]}"
+"##,
+            "idx"
+        ));
+    }
+
+    /// Supported read: blank line, comment, assignments, array literal and a
+    /// simple command with a braced subscript are all in the grammar, so it counts.
+    #[test]
+    fn test_sc2034_supported_read_is_counted() {
+        assert!(!flags(
+            "#!/bin/bash\n\n# pick one\nitems=(a b)\nidx=1\necho \"${items[idx]}\"\n",
+            "idx"
+        ));
+    }
+
+    /// One unsupported line (`'x'`) before the read turns counting off for the rest
+    /// of the file, so `idx` reports.
+    #[test]
+    fn test_sc2034_read_after_one_unsupported_line_not_counted() {
+        assert!(flags(
+            "items=(a b)\nidx=1\necho 'x'\necho \"${items[idx]}\"\n",
+            "idx"
+        ));
+    }
+
+    /// A read before the first unsupported line is counted; the later line does not
+    /// undo it.
+    #[test]
+    fn test_sc2034_read_before_unsupported_line_counted() {
+        assert!(!flags(
+            "items=(a b)\nidx=1\necho \"${items[idx]}\"\necho 'x'\n",
+            "idx"
+        ));
     }
 }
