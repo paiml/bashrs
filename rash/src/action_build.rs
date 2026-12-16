@@ -2,8 +2,9 @@
 //!
 //! A validated action contract goes in, a work-step script comes out. Actions
 //! do the work that gates may not, so the script never prints a verdict line:
-//! it runs the steps in order and its exit code is the failing step's code.
-//! The text is a pure function of the contract: no clock, host or path.
+//! it runs the steps in order and stops at the first failing step (see
+//! [`generate`] for its exit code). The text is a pure function of the
+//! contract: no clock, host or path.
 
 use crate::action_contract::{ActionContract, ActionError};
 use crate::gate_build::q;
@@ -15,6 +16,10 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Generate the work-step script for an action. The contract is re-validated,
 /// so a caller cannot hand the generator an unchecked one.
+///
+/// The script's exit code is the failing step's own code. A step stopped by
+/// its timeout exits 124 instead, or 137 when it ignores the termination
+/// signal and is killed.
 pub fn generate(c: &ActionContract) -> Result<String, ActionError> {
     c.validate()?;
     let json = serde_json::to_vec(c).map_err(|e| ActionError::Shape(e.to_string()))?;
@@ -28,8 +33,9 @@ pub fn generate(c: &ActionContract) -> Result<String, ActionError> {
     Ok(o)
 }
 
-/// One step: an argv array, then a timed run with no stdin. Under `set -e` a
-/// failing step ends the script with its own exit code.
+/// One step: an argv array, then a timed run with stdin closed (`/dev/null`),
+/// so no step reads the caller's pipe. Under `set -e` a failing step ends the
+/// script; a step stopped by its timeout ends it with 124 or 137 (see `generate`).
 fn push_step(o: &mut String, i: usize, bin: &str, args: &[Arg], timeout_s: i64) {
     let argv: Vec<String> = std::iter::once(q(bin))
         .chain(args.iter().filter_map(|a| match a {
@@ -86,5 +92,52 @@ mod tests {
         let mut c = parse(BASE).unwrap();
         c.guarded_by.clear();
         assert!(generate(&c).is_err());
+    }
+
+    /// Runs the script from a file in `dir`, feeding `input` on its stdin.
+    fn run_with_stdin(script: &str, dir: &std::path::Path, input: &[u8]) -> i32 {
+        use std::io::Write;
+        let file = dir.join("step.sh");
+        std::fs::write(&file, script).unwrap();
+        let mut child = std::process::Command::new("bash")
+            .arg(&file)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input);
+        drop(stdin);
+        child.wait().ok().and_then(|s| s.code()).unwrap_or(-1)
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bashrs-action-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A step that reads one line from stdin. The caller pipes `x`, so the
+    /// step would succeed (exit 0) if it inherited that pipe. With stdin
+    /// closed it sees end of file and the script stops with its code, 1.
+    #[test]
+    fn steps_get_no_stdin_even_when_the_caller_pipes_some() {
+        let yaml = "schema: action-contract/v1\ndoes: read stdin\nsteps:\n  - id: reader\n    bin: sh\n    args: [-c, 'read -r x']\n    timeout_s: 10\nguarded_by: [ship-gate]\n";
+        let script = generate(&parse(yaml).unwrap()).unwrap();
+        let dir = scratch("stdin");
+        assert_eq!(run_with_stdin(&script, &dir, b"x\n"), 1, "{script}");
+    }
+
+    /// `touch` creates a file named by each argument, so the file names show
+    /// what argv the program received: the quote and the spaces, verbatim.
+    #[test]
+    fn hostile_literal_args_reach_the_program_verbatim() {
+        let yaml = "schema: action-contract/v1\ndoes: pass literal args\nsteps:\n  - id: quote\n    bin: touch\n    args: [\"it's\"]\n    timeout_s: 10\n  - id: break\n    bin: touch\n    args: [\"' touch PWNED '\"]\n    timeout_s: 10\nguarded_by: [ship-gate]\n";
+        let script = generate(&parse(yaml).unwrap()).unwrap();
+        let dir = scratch("hostile");
+        assert_eq!(run_with_stdin(&script, &dir, b""), 0, "{script}");
+        assert!(dir.join("it's").exists());
+        assert!(dir.join("' touch PWNED '").exists());
+        assert!(!dir.join("PWNED").exists());
     }
 }
