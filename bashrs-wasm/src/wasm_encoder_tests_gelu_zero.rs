@@ -62,6 +62,17 @@ mod tests {
         assert!(mean.abs() < 1e-5, "mean = {mean}");
     }
 
+    /// `layer_norm` applies gamma and beta after normalizing. For [1, 3] (mean 2, variance 1)
+    /// the normalized values are -1 and +1 up to the eps term, so gamma [2, 3] and beta [1, -1]
+    /// give [1 - 2, -1 + 3] = [-1, 2] within 1e-4.
+    #[test]
+    fn test_layer_norm_applies_gamma_and_beta() {
+        let mut x = vec![1.0, 3.0];
+        layer_norm(&mut x, &[2.0, 3.0], &[1.0, -1.0]);
+        assert!((x[0] - (-1.0)).abs() < 1e-4, "got {x:?}");
+        assert!((x[1] - 2.0).abs() < 1e-4, "got {x:?}");
+    }
+
     #[test]
     fn test_sigmoid_bounds() {
         assert!((sigmoid(0.0) - 0.5).abs() < 1e-6);
