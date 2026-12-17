@@ -304,6 +304,24 @@ fn test_DIST_014_parse_duration_secs() {
 }
 
 #[test]
+fn test_DIST_024_parse_duration_secs_trim_and_fraction() {
+    // Surrounding whitespace is trimmed before the unit suffix is read.
+    assert_eq!(parse_duration_secs("  30s\t"), Some(30.0));
+    // Fractional amounts are kept for minutes and hours.
+    assert_eq!(parse_duration_secs("1.5m"), Some(90.0));
+    assert_eq!(parse_duration_secs("0.5h"), Some(1800.0));
+}
+
+#[test]
+fn test_DIST_025_parse_duration_secs_rejects_missing_amount() {
+    // A unit with no amount, an empty string, and a non-numeric amount are all rejected.
+    assert_eq!(parse_duration_secs("m"), None);
+    assert_eq!(parse_duration_secs("h"), None);
+    assert_eq!(parse_duration_secs(""), None);
+    assert_eq!(parse_duration_secs("xm"), None);
+}
+
+#[test]
 fn test_DIST_015_sccache_client_new() {
     let client = SccacheClient::new("10.0.0.50:4226");
     assert_eq!(client.server(), "10.0.0.50:4226");
