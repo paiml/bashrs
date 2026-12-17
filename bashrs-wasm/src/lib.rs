@@ -497,4 +497,23 @@ mod tests {
         assert_eq!(parsed["finding_count"], 2);
         assert_eq!(parsed["confidence"], 65.0);
     }
+
+    #[test]
+    fn test_explain_shell_wasm_determinism_without_security_is_unsafe() {
+        let result = explain_shell_wasm("#!/bin/bash\necho $RANDOM\n");
+        let parsed: serde_json::Value = serde_json::from_str(&result).expect("valid JSON");
+        assert_eq!(parsed["summary"], "Found 2 issues: 1 determinism, 1 other");
+        assert_eq!(
+            parsed["recommendation"],
+            "unsafe — non-deterministic or non-idempotent operations detected"
+        );
+    }
+
+    #[test]
+    fn test_explain_shell_wasm_minor_findings_only_recommend_review() {
+        let result = explain_shell_wasm("#!/bin/sh\necho $x\n");
+        let parsed: serde_json::Value = serde_json::from_str(&result).expect("valid JSON");
+        assert_eq!(parsed["summary"], "Found 2 issues: 2 other");
+        assert_eq!(parsed["recommendation"], "review — minor issues detected");
+    }
 }
