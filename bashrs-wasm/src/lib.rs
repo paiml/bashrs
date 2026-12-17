@@ -479,4 +479,22 @@ mod tests {
             .iter()
             .any(|i| i["code"].as_str().unwrap().starts_with("SEC")));
     }
+
+    fn classify_json(source: &str) -> serde_json::Value {
+        serde_json::from_str(&classify_shell_wasm(source)).expect("valid JSON")
+    }
+
+    #[test]
+    fn test_classify_shell_wasm_clean_script_full_confidence() {
+        let parsed = classify_json("#!/bin/sh\necho hello\n");
+        assert_eq!(parsed["finding_count"], 0);
+        assert_eq!(parsed["confidence"], 95.0);
+    }
+
+    #[test]
+    fn test_classify_shell_wasm_security_findings_lower_confidence() {
+        let parsed = classify_json("#!/bin/bash\neval \"$1\"\n");
+        assert_eq!(parsed["finding_count"], 2);
+        assert_eq!(parsed["confidence"], 65.0);
+    }
 }
