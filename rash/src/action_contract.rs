@@ -448,4 +448,16 @@ mod tests {
         assert!(format!("{e:?}").starts_with("DuplicateId"), "{e:?}");
         assert!(format!("{e}").contains("Build"), "{e}");
     }
+
+    /// `is_clustered_o` is the clustered `-ro` rule: a letters-only cluster of 3+ characters
+    /// that starts with `-` and ends in `o`. `-o` (2 characters) is read by `output_option`
+    /// before this rule, so it is not a cluster here.
+    #[test]
+    fn is_clustered_o_needs_short_alpha_cluster_ending_in_o() {
+        assert!(is_clustered_o("-ro"));
+        assert!(!is_clustered_o("-o"), "a 2-character word is not a cluster");
+        assert!(!is_clustered_o("-rx"), "a cluster must end in o");
+        assert!(!is_clustered_o("-1o"), "a cluster must be letters only");
+        assert!(!is_clustered_o("rxo"), "a cluster must start with -");
+    }
 }
