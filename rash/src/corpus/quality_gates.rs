@@ -458,3 +458,33 @@ fn days_since(date_str: &str) -> Option<u32> {
 #[cfg(test)]
 #[path = "quality_gates_tests_make_score.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+mod days_since_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn test_days_since_future_date_clamps_to_zero() {
+        // A date after today yields 0, never a negative (wrapped) count.
+        assert_eq!(days_since("9999-12-31"), Some(0));
+    }
+
+    #[test]
+    fn test_days_since_epoch_is_decades_ago() {
+        // 1970-01-01 is more than 20,000 days before any date this suite runs on.
+        let days = days_since("1970-01-01").expect("valid date");
+        assert!(days > 20_000, "got {days}");
+    }
+
+    #[test]
+    fn test_days_since_rejects_extra_date_part() {
+        assert_eq!(days_since("2026-02-08-01"), None);
+        assert_eq!(days_since("2026-02"), None);
+    }
+
+    #[test]
+    fn test_days_since_rejects_non_numeric_part() {
+        assert_eq!(days_since("2026-ab-01"), None);
+        assert_eq!(days_since("20x6-02-08"), None);
+    }
+}
