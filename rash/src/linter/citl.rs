@@ -427,4 +427,47 @@ mod tests {
         // ShellCheck rules
         assert!(CitlDiagnostic::classify_oip_category("SC2086").is_some());
     }
+
+    /// `classify_by_prefix` maps the MAKE, DOCKER and CONFIG prefixes to their own categories.
+    /// test_issue_83_oip_category_classification does not reach these branches.
+    #[test]
+    fn test_classify_by_prefix_makefile_dockerfile_config() {
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("MAKE001"),
+            Some("makefile".to_string())
+        );
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("DOCKER001"),
+            Some("dockerfile".to_string())
+        );
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("CONFIG001"),
+            Some("config".to_string())
+        );
+    }
+
+    /// A code with no known prefix, or an empty code, maps to no category.
+    #[test]
+    fn test_classify_by_prefix_unknown_prefix_is_none() {
+        assert_eq!(CitlDiagnostic::classify_by_prefix("XYZ001"), None);
+        assert_eq!(CitlDiagnostic::classify_by_prefix(""), None);
+    }
+
+    /// The SC2 branch maps by ShellCheck number: 2000-2099 is quoting, 2100-2199 is variables,
+    /// and 2200 and above fall through to shellcheck.
+    #[test]
+    fn test_classify_by_prefix_shellcheck_number_ranges() {
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("SC2086"),
+            Some("quoting".to_string())
+        );
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("SC2154"),
+            Some("variables".to_string())
+        );
+        assert_eq!(
+            CitlDiagnostic::classify_by_prefix("SC2200"),
+            Some("shellcheck".to_string())
+        );
+    }
 }
