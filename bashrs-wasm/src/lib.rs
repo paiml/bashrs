@@ -574,4 +574,38 @@ mod tests {
         let diags = parsed["diagnostics"].as_array().expect("array");
         assert_eq!(parsed["count"], diags.len());
     }
+
+    fn lint_shell_json(source: &str) -> serde_json::Value {
+        serde_json::from_str(&lint_shell_wasm(source)).expect("valid JSON")
+    }
+
+    #[test]
+    fn test_lint_shell_wasm_security_finding_reports_its_line() {
+        let parsed = lint_shell_json("#!/bin/bash\necho ok\neval \"$1\"\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        let sec = diags
+            .iter()
+            .find(|d| d["code"].as_str().unwrap_or("").starts_with("SEC"))
+            .expect("SEC finding");
+        assert_eq!(sec["line"], 3);
+    }
+
+    #[test]
+    fn test_lint_shell_wasm_security_finding_has_debug_severity_name() {
+        let parsed = lint_shell_json("#!/bin/bash\necho ok\neval \"$1\"\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        let sec = diags
+            .iter()
+            .find(|d| d["code"].as_str().unwrap_or("").starts_with("SEC"))
+            .expect("SEC finding");
+        assert_eq!(sec["severity"], "Error");
+    }
+
+    #[test]
+    fn test_lint_shell_wasm_count_matches_diagnostics_length() {
+        let parsed = lint_shell_json("#!/bin/bash\necho ok\neval \"$1\"\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        assert!(!diags.is_empty());
+        assert_eq!(parsed["count"], diags.len());
+    }
 }
