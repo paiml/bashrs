@@ -31,6 +31,26 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-5);
     }
 
+    /// `softmax` subtracts the row max before `exp`, so a large common offset must not overflow.
+    /// Without that subtraction, exp(1000) is inf and every output is NaN.
+    #[test]
+    fn test_softmax_large_equal_inputs_stay_finite() {
+        let mut x = vec![1000.0, 1000.0];
+        softmax(&mut x);
+        assert!((x[0] - 0.5).abs() < 1e-6, "got {x:?}");
+        assert!((x[1] - 0.5).abs() < 1e-6, "got {x:?}");
+    }
+
+    /// Two distinct inputs get the exact ratio of e^x: softmax([0, 1]) = [1/(1+e), e/(1+e)].
+    #[test]
+    fn test_softmax_two_values_exact_ratio() {
+        let mut x = vec![0.0, 1.0];
+        softmax(&mut x);
+        let e = std::f32::consts::E;
+        assert!((x[0] - 1.0 / (1.0 + e)).abs() < 1e-6, "got {x:?}");
+        assert!((x[1] - e / (1.0 + e)).abs() < 1e-6, "got {x:?}");
+    }
+
     #[test]
     fn test_layer_norm() {
         let mut x = vec![1.0, 2.0, 3.0, 4.0];
