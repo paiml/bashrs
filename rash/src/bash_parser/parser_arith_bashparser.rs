@@ -217,3 +217,29 @@ impl BashParser {
         }
     }
 }
+
+#[cfg(test)]
+mod tokenize_arith_number_tests {
+    use crate::bash_parser::parser::BashParser;
+    use crate::bash_parser::parser_arith::ArithToken;
+
+    fn tokens(input: &str) -> Vec<ArithToken> {
+        let parser = BashParser::new("true").expect("parser");
+        parser.tokenize_arithmetic(input).expect("tokenize")
+    }
+
+    #[test]
+    fn octal_with_invalid_digit_falls_back_to_decimal() {
+        assert_eq!(tokens("089"), vec![ArithToken::Number(89)]);
+    }
+
+    #[test]
+    fn hex_prefix_accepts_uppercase_x() {
+        assert_eq!(tokens("0X1F"), vec![ArithToken::Number(31)]);
+    }
+
+    #[test]
+    fn base_notation_reads_value_in_declared_base() {
+        assert_eq!(tokens("16#FF"), vec![ArithToken::Number(255)]);
+    }
+}
