@@ -446,3 +446,25 @@ fn generate_declare_posix(args: &[BashExpr], redirects: &[Redirect]) -> String {
 }
 
 include!("codegen_generate_arith.rs");
+
+#[cfg(test)]
+mod strip_quotes_tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_quotes_removes_double_quotes() {
+        assert_eq!(strip_quotes("\"abc\""), "abc");
+    }
+
+    #[test]
+    fn test_strip_quotes_removes_single_quotes() {
+        assert_eq!(strip_quotes("'abc'"), "abc");
+    }
+
+    #[test]
+    fn test_strip_quotes_keeps_inner_and_unquoted_text() {
+        assert_eq!(strip_quotes("abc"), "abc");
+        assert_eq!(strip_quotes("a'b"), "a'b");
+        assert_eq!(strip_quotes("\"a'b\""), "a'b");
+    }
+}
