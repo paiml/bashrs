@@ -389,4 +389,30 @@ mod tests {
             );
         }
     }
+
+    /// `forward_batched` maps each [in] row of the input to its own [out] row.
+    #[test]
+    fn test_forward_batched_two_rows_exact_output() {
+        let linear = Linear {
+            weight: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], // [3, 2] row-major
+            bias: vec![0.5, -1.0, 2.0],
+            out_features: 3,
+            in_features: 2,
+        };
+        let output = linear.forward_batched(&[1.0, 2.0, 3.0, -1.0], 2);
+        assert_eq!(output, vec![5.5, 10.0, 19.0, 1.5, 4.0, 11.0]);
+    }
+
+    /// With a batch of one row, `forward_batched` gives the same result as `forward`.
+    #[test]
+    fn test_forward_batched_one_row_matches_forward() {
+        let linear = Linear {
+            weight: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], // [3, 2] row-major
+            bias: vec![0.5, -1.0, 2.0],
+            out_features: 3,
+            in_features: 2,
+        };
+        let input = [1.0, 2.0];
+        assert_eq!(linear.forward_batched(&input, 1), linear.forward(&input));
+    }
 }
