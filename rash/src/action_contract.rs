@@ -461,3 +461,41 @@ mod tests {
         assert!(!is_clustered_o("rxo"), "a cluster must start with -");
     }
 }
+
+#[cfg(test)]
+mod output_long_name_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_exactly_three_or_more_letters_of_output() {
+        assert!(
+            is_output_long_name("out"),
+            "3 letters is the shortest prefix"
+        );
+        assert!(
+            is_output_long_name("output"),
+            "the full word is a prefix of itself"
+        );
+        assert!(
+            !is_output_long_name("ou"),
+            "2 letters is too short to name the option"
+        );
+        assert!(!is_output_long_name(""), "an empty name is not an option");
+    }
+
+    #[test]
+    fn refuses_names_that_are_not_a_prefix_of_output() {
+        assert!(
+            !is_output_long_name("put"),
+            "a substring of output is not a prefix"
+        );
+        assert!(
+            !is_output_long_name("outx"),
+            "a name must follow output's letters"
+        );
+        assert!(
+            !is_output_long_name("outputs"),
+            "a name longer than output is not one"
+        );
+    }
+}
