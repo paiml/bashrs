@@ -541,4 +541,37 @@ mod tests {
         assert_eq!(apt["line"], 2);
         assert_eq!(apt["severity"], "Warning");
     }
+
+    fn lint_makefile_json(source: &str) -> serde_json::Value {
+        serde_json::from_str(&lint_makefile_wasm(source)).expect("valid JSON")
+    }
+
+    #[test]
+    fn test_lint_makefile_wasm_unquoted_variable_reports_line_two() {
+        let parsed = lint_makefile_json("all:\n\trm -rf $(DIR)\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        let unquoted = diags
+            .iter()
+            .find(|d| d["code"] == "MAKE003")
+            .expect("MAKE003 finding");
+        assert_eq!(unquoted["line"], 2);
+    }
+
+    #[test]
+    fn test_lint_makefile_wasm_unquoted_variable_has_warning_severity() {
+        let parsed = lint_makefile_json("all:\n\trm -rf $(DIR)\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        let unquoted = diags
+            .iter()
+            .find(|d| d["code"] == "MAKE003")
+            .expect("MAKE003 finding");
+        assert_eq!(unquoted["severity"], "Warning");
+    }
+
+    #[test]
+    fn test_lint_makefile_wasm_count_matches_diagnostics_length() {
+        let parsed = lint_makefile_json("all:\n\trm -rf $(DIR)\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        assert_eq!(parsed["count"], diags.len());
+    }
 }
