@@ -180,6 +180,14 @@ mod tests {
     }
 
     #[test]
+    fn parse_version_strips_build_metadata_and_whitespace() {
+        assert_eq!(parse_version("1.2.3+build.7"), Some((1, 2, 3)));
+        assert_eq!(parse_version("v1.2.3+build"), Some((1, 2, 3)));
+        assert_eq!(parse_version("  v10.20.30 \n"), Some((10, 20, 30)));
+        assert_eq!(parse_version("-1.2.3"), None);
+    }
+
+    #[test]
     fn newer_is_available() {
         assert_eq!(
             compare("6.65.0", "v6.66.0").unwrap(),
