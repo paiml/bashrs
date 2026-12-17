@@ -456,6 +456,11 @@ mod tests {
     }
 
     #[test]
+    fn test_bashrs_version_equals_package_version() {
+        assert_eq!(bashrs_version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
     fn test_explain_shell_wasm_safe() {
         let result = explain_shell_wasm("#!/bin/sh\necho hello\n");
         let parsed: serde_json::Value = serde_json::from_str(&result).expect("valid JSON");
