@@ -314,3 +314,36 @@ fn calculate_safety_score(source: &str) -> f64 {
 /// Calculate maintainability score (0.0-10.0)
 
 include!("mod_calculate.rs");
+
+#[cfg(test)]
+mod nesting_score_tests {
+    use super::calculate_nesting_score;
+
+    #[test]
+    fn test_nesting_score_depth_zero_and_one_share_full_score() {
+        assert_eq!(calculate_nesting_score(0), 10.0);
+        assert_eq!(calculate_nesting_score(1), 10.0);
+    }
+
+    #[test]
+    fn test_nesting_score_depth_two_is_nine() {
+        assert_eq!(calculate_nesting_score(2), 9.0);
+    }
+
+    #[test]
+    fn test_nesting_score_depth_three_is_seven() {
+        assert_eq!(calculate_nesting_score(3), 7.0);
+    }
+
+    #[test]
+    fn test_nesting_score_depth_four_is_five_and_five_falls_to_default() {
+        assert_eq!(calculate_nesting_score(4), 5.0);
+        assert_eq!(calculate_nesting_score(5), 3.0);
+    }
+
+    #[test]
+    fn test_nesting_score_deep_nesting_uses_floor_score() {
+        assert_eq!(calculate_nesting_score(6), 3.0);
+        assert_eq!(calculate_nesting_score(i32::MAX), 3.0);
+    }
+}
