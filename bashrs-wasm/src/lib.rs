@@ -516,4 +516,29 @@ mod tests {
         assert_eq!(parsed["summary"], "Found 2 issues: 2 other");
         assert_eq!(parsed["recommendation"], "review — minor issues detected");
     }
+
+    fn lint_dockerfile_json(source: &str) -> serde_json::Value {
+        serde_json::from_str(&lint_dockerfile_wasm(source)).expect("valid JSON")
+    }
+
+    #[test]
+    fn test_lint_dockerfile_wasm_unpinned_base_image_reports_line_one() {
+        let parsed = lint_dockerfile_json("FROM alpine:3.19\nUSER app\n");
+        assert_eq!(parsed["count"], 1);
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        assert_eq!(diags[0]["code"], "DOCKER002");
+        assert_eq!(diags[0]["line"], 1);
+    }
+
+    #[test]
+    fn test_lint_dockerfile_wasm_apt_install_without_cleanup_has_warning_severity() {
+        let parsed = lint_dockerfile_json("FROM alpine:3.19\nRUN apt-get install curl\n");
+        let diags = parsed["diagnostics"].as_array().expect("array");
+        let apt = diags
+            .iter()
+            .find(|d| d["code"] == "DOCKER003")
+            .expect("DOCKER003 finding");
+        assert_eq!(apt["line"], 2);
+        assert_eq!(apt["severity"], "Warning");
+    }
 }
