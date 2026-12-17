@@ -531,3 +531,7 @@ mod tests_layer_len;
 #[cfg(test)]
 #[path = "wasm_encoder_tests_tokenize.rs"]
 mod tests_tokenize;
+
+#[cfg(test)]
+#[path = "wasm_encoder_tests_probe_json.rs"]
+mod tests_probe_json;
