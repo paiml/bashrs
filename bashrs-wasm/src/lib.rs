@@ -626,4 +626,41 @@ mod tests {
             "unsafe — non-deterministic or non-idempotent operations detected"
         );
     }
+
+    /// An idempotency-only finding labels the script unsafe and weighs 1.5 in the confidence
+    /// score: 95 - 1.5 * 5 = 87.5 for a single finding.
+    #[test]
+    fn test_classify_shell_wasm_idempotency_only_is_unsafe_with_weight_1_5() {
+        let parsed = classify_json("#!/bin/sh\nmkdir /opt/app\n");
+        assert_eq!(parsed["label"], "unsafe");
+        assert_eq!(parsed["has_idempotency"], true);
+        assert_eq!(parsed["has_security"], false);
+        assert_eq!(parsed["has_determinism"], false);
+        assert_eq!(parsed["finding_count"], 1);
+        assert_eq!(parsed["confidence"], 87.5);
+    }
+
+    /// A determinism finding (weight 2.0) plus a non-security, non-determinism finding
+    /// (weight 1.0) gives severity 3.0, so confidence is 95 - 3.0 * 5 = 80.0.
+    #[test]
+    fn test_classify_shell_wasm_determinism_plus_other_scores_80() {
+        let parsed = classify_json("#!/bin/bash\necho $RANDOM\n");
+        assert_eq!(parsed["label"], "unsafe");
+        assert_eq!(parsed["has_determinism"], true);
+        assert_eq!(parsed["finding_count"], 2);
+        assert_eq!(parsed["confidence"], 80.0);
+    }
+
+    /// Two findings that are neither security, determinism nor idempotency are labelled safe,
+    /// and each weighs 1.0: confidence is 95 - 2.0 * 5 = 85.0.
+    #[test]
+    fn test_classify_shell_wasm_two_other_findings_stay_safe_at_85() {
+        let parsed = classify_json("#!/bin/sh\necho $x\n");
+        assert_eq!(parsed["label"], "safe");
+        assert_eq!(parsed["has_security"], false);
+        assert_eq!(parsed["has_determinism"], false);
+        assert_eq!(parsed["has_idempotency"], false);
+        assert_eq!(parsed["finding_count"], 2);
+        assert_eq!(parsed["confidence"], 85.0);
+    }
 }
