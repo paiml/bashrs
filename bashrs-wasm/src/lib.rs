@@ -613,4 +613,17 @@ mod tests {
         assert!(!diags.is_empty());
         assert_eq!(parsed["count"], diags.len());
     }
+
+    /// A script whose only finding is idempotency-class (no SEC or DET code) must be summarised
+    /// as idempotency, and its recommendation must be the non-idempotent `unsafe` text.
+    #[test]
+    fn test_explain_shell_wasm_idempotency_only_recommends_unsafe() {
+        let result = explain_shell_wasm("#!/bin/sh\nmkdir /opt/app\n");
+        let parsed: serde_json::Value = serde_json::from_str(&result).expect("valid JSON");
+        assert_eq!(parsed["summary"], "Found 1 issues: 1 idempotency");
+        assert_eq!(
+            parsed["recommendation"],
+            "unsafe — non-deterministic or non-idempotent operations detected"
+        );
+    }
 }
