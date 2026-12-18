@@ -177,4 +177,56 @@ mod tests {
         let result = tester.verify_coverage();
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn test_coverage_at_target_verifies_ok() {
+        let mut tester = CoverageTester::with_target(85.0);
+        tester.set_module_coverage("ast".to_string(), 90.0);
+        tester.set_module_coverage("emitter".to_string(), 80.0);
+
+        assert_eq!(tester.verify_coverage().unwrap(), 85.0);
+    }
+
+    #[test]
+    fn test_coverage_at_threshold_is_not_low() {
+        let mut tester = CoverageTester::new();
+        tester.set_module_coverage("edge".to_string(), 80.0);
+
+        assert!(tester.get_low_coverage_modules(80.0).is_empty());
+    }
+
+    #[test]
+    fn test_coverage_at_target_report_marks_check() {
+        let mut tester = CoverageTester::with_target(85.0);
+        tester.set_module_coverage("edge".to_string(), 85.0);
+
+        assert!(tester.generate_coverage_report().contains("✓ edge: 85.0%"));
+    }
+
+    #[test]
+    fn test_coverage_error_text_below_target() {
+        let mut tester = CoverageTester::with_target(90.0);
+        tester.set_module_coverage("ast".to_string(), 70.0);
+        tester.set_module_coverage("emitter".to_string(), 60.0);
+
+        assert_eq!(
+            tester.verify_coverage().unwrap_err().to_string(),
+            "Verification error: Coverage 65.0% below target 90.0%"
+        );
+    }
+
+    #[test]
+    fn test_coverage_single_module_is_its_own_average() {
+        let mut tester = CoverageTester::new();
+        tester.set_module_coverage("solo".to_string(), 42.5);
+
+        assert_eq!(tester.calculate_total_coverage(), 42.5);
+    }
+
+    #[test]
+    fn test_coverage_empty_default_below_higher_target_fails() {
+        let tester = CoverageTester::with_target(90.0);
+
+        assert!(tester.verify_coverage().is_err());
+    }
 }
