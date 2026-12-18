@@ -391,18 +391,19 @@ mod first_heredoc_start_tests {
     /// the `<<EOF`, not at the `<<<`, and the delimiter is EOF without tab stripping.
     #[test]
     fn test_first_heredoc_start_skips_herestring_before_heredoc() {
-        let line = "grep . <<<\"$x\" && cat <<EOF";
+        let line = "grep . <<<'x' && cat <<EOF";
         let open = first_heredoc_start(line).expect("the heredoc must be found");
         assert_eq!(open.start, line.rfind("<<EOF").unwrap());
         assert_eq!(open.delimiter, "EOF");
         assert!(!open.strips_tabs);
     }
 
-    /// A line whose only `<<` is a herestring opens no heredoc. A bare word after `<<<` would
-    /// match the heredoc pattern at its second `<`, so that form is the one that needs the skip.
+    /// A line whose only `<<` is a herestring opens no heredoc. A quoted word or a bare word
+    /// after `<<<` would match the heredoc pattern at its second `<` without the skip, so these
+    /// are the forms that need it.
     #[test]
     fn test_first_heredoc_start_herestring_only_opens_nothing() {
-        assert!(first_heredoc_start("grep . <<<\"$x\"").is_none());
+        assert!(first_heredoc_start("grep . <<<'hello'").is_none());
         assert!(first_heredoc_start("grep . <<<word").is_none());
     }
 
