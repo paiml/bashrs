@@ -21,51 +21,6 @@
 
 use std::collections::HashSet;
 
-/// Parse the opening delimiter of a quoted heredoc, if this token starts one.
-///
-/// Returns the delimiter without quotes. Handles `<<'X'`, `<< 'X'`, `<<-'X'`
-/// and the double-quoted forms.
-fn parse_quoted_delimiter(rest: &str) -> Option<String> {
-    let rest = rest.strip_prefix('-').unwrap_or(rest);
-    let rest = rest.trim_start();
-    let quote = rest.chars().next()?;
-    if quote != '\'' && quote != '"' {
-        // Unquoted heredoc: body IS expanded, so it is genuinely shell. Skip.
-        return None;
-    }
-    let after = &rest[quote.len_utf8()..];
-    let end = after.find(quote)?;
-    let delim = &after[..end];
-    if delim.is_empty() {
-        return None;
-    }
-    Some(delim.to_string())
-}
-
-/// Every `<<`-opener on a line, in order. A single command may open more than
-/// one (`cmd <<'A' <<'B'`), and POSIX consumes their bodies in that order.
-fn quoted_openers_on_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'<' {
-            // `<<<` is a here-STRING, not a heredoc — it has no body.
-            if bytes.get(i + 2) == Some(&b'<') {
-                i += 3;
-                continue;
-            }
-            if let Some(delim) = parse_quoted_delimiter(&line[i + 2..]) {
-                out.push(delim);
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 /// 1-based line numbers that fall inside a **quoted** heredoc body.
 ///
 /// The opening line itself is excluded — it is real shell and rules should
@@ -149,32 +104,5 @@ mod tests {
         assert!(r.contains(&2), "first body");
         assert!(r.contains(&4), "second body");
         assert!(!r.contains(&6), "code after both is linted");
-    }
-
-    #[test]
-    fn parse_quoted_delimiter_returns_the_unquoted_word() {
-        assert_eq!(parse_quoted_delimiter("'EOF'"), Some("EOF".to_string()));
-        assert_eq!(parse_quoted_delimiter("\"EOF\""), Some("EOF".to_string()));
-        assert_eq!(parse_quoted_delimiter("'a b'"), Some("a b".to_string()));
-    }
-
-    #[test]
-    fn parse_quoted_delimiter_skips_dash_and_leading_space() {
-        assert_eq!(parse_quoted_delimiter("-'EOF'"), Some("EOF".to_string()));
-        assert_eq!(parse_quoted_delimiter(" 'EOF'"), Some("EOF".to_string()));
-        assert_eq!(parse_quoted_delimiter("- \"EOF\""), Some("EOF".to_string()));
-    }
-
-    #[test]
-    fn parse_quoted_delimiter_rejects_unquoted_empty_and_unterminated() {
-        assert_eq!(
-            parse_quoted_delimiter("EOF"),
-            None,
-            "unquoted body is expanded"
-        );
-        assert_eq!(parse_quoted_delimiter(""), None);
-        assert_eq!(parse_quoted_delimiter("-"), None);
-        assert_eq!(parse_quoted_delimiter("''"), None, "empty delimiter");
-        assert_eq!(parse_quoted_delimiter("'EOF"), None, "no closing quote");
     }
 }
