@@ -218,6 +218,9 @@ fn has_cycle_from(edges: &[(&str, &[&str])], start: &str) -> bool {
     ast.has_cycle(&graph, start, &mut visited, &mut rec_stack)
 }
 
+// These tests call the private `RestrictedAst::has_cycle` method directly. That compiles because
+// this file is a child module of `ast::restricted`: `restricted.rs` `include!`s `restricted_expr.rs`,
+// which mounts this file as `tests_extracted`, and a child module may use its parent's private items.
 #[test]
 fn test_has_cycle_self_loop_is_a_cycle() {
     assert!(has_cycle_from(&[("a", &["a"])], "a"));
