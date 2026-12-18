@@ -254,3 +254,35 @@ mod nesting_tests {
         assert_eq!(check(code).diagnostics.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod pinned_behaviour_tests {
+    use super::*;
+
+    #[test]
+    fn tokens_splits_on_blanks_and_shell_operator_characters() {
+        // `)` and `;` separate words; the empty pieces between them are dropped.
+        assert_eq!(tokens("a) break ;; esac"), vec!["a", "break", "esac"]);
+        assert_eq!(tokens("x|y&z`w`(v)"), vec!["x", "y", "z", "w", "v"]);
+    }
+
+    #[test]
+    fn tokens_keeps_dash_and_equals_inside_one_word() {
+        // `-` and `=` are not separators, so `--do=1` is a single token.
+        assert_eq!(tokens("--do=1 x"), vec!["--do=1", "x"]);
+    }
+
+    #[test]
+    fn tokens_of_a_blank_line_is_empty() {
+        assert!(tokens("   ").is_empty());
+    }
+
+    #[test]
+    fn is_function_start_matches_brace_and_keyword_forms() {
+        assert!(is_function_start("foo() {"));
+        assert!(is_function_start("    bar() {"));
+        assert!(is_function_start("function baz"));
+        // A name with empty parentheses and no opening brace is not a start.
+        assert!(!is_function_start("foo()"));
+    }
+}
