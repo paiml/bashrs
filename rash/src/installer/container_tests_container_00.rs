@@ -196,6 +196,110 @@ fn test_CONTAINER_017_container_config_builder() {
 }
 
 #[test]
+fn matrix_summary_format_under_a_minute_shows_seconds() {
+    let summary = MatrixSummary {
+        total: 3,
+        passed: 3,
+        failed: 0,
+        skipped: 0,
+        total_duration: Duration::from_secs(59),
+        parallelism: 2,
+    };
+
+    assert_eq!(
+        summary.format(),
+        "  Summary: 3/3 passed\n  Total time: 59s (parallel execution, 2 workers)\n"
+    );
+}
+
+#[test]
+fn matrix_summary_format_at_exactly_sixty_seconds_shows_minutes() {
+    let summary = MatrixSummary {
+        total: 3,
+        passed: 3,
+        failed: 0,
+        skipped: 0,
+        total_duration: Duration::from_secs(60),
+        parallelism: 2,
+    };
+
+    assert_eq!(
+        summary.format(),
+        "  Summary: 3/3 passed\n  Total time: 1m 00s (parallel execution, 2 workers)\n"
+    );
+}
+
+#[test]
+fn matrix_summary_format_omits_zero_failed_and_lists_failed_only() {
+    let summary = MatrixSummary {
+        total: 4,
+        passed: 2,
+        failed: 2,
+        skipped: 0,
+        total_duration: Duration::from_secs(5),
+        parallelism: 4,
+    };
+
+    assert_eq!(
+        summary.format(),
+        "  Summary: 2/4 passed, 2 failed\n  Total time: 5s (parallel execution, 4 workers)\n"
+    );
+}
+
+#[test]
+fn matrix_summary_format_lists_skipped_without_failed() {
+    let summary = MatrixSummary {
+        total: 4,
+        passed: 3,
+        failed: 0,
+        skipped: 1,
+        total_duration: Duration::from_secs(5),
+        parallelism: 4,
+    };
+
+    assert_eq!(
+        summary.format(),
+        "  Summary: 3/4 passed, 1 skipped\n  Total time: 5s (parallel execution, 4 workers)\n"
+    );
+}
+
+#[test]
+fn matrix_summary_all_passed_with_only_skipped_and_rate() {
+    let summary = MatrixSummary {
+        total: 4,
+        passed: 3,
+        failed: 0,
+        skipped: 1,
+        total_duration: Duration::ZERO,
+        parallelism: 1,
+    };
+
+    assert!(summary.all_passed());
+    assert!((summary.success_rate() - 75.0).abs() < 0.01);
+}
+
+#[test]
+fn matrix_summary_zero_total_has_zero_success_rate() {
+    let summary = MatrixSummary {
+        total: 0,
+        passed: 0,
+        failed: 0,
+        skipped: 0,
+        total_duration: Duration::ZERO,
+        parallelism: 1,
+    };
+
+    assert_eq!(summary.success_rate(), 0.0);
+}
+
+#[test]
+fn matrix_summary_truncate_keeps_short_and_cuts_long_strings() {
+    assert_eq!(truncate("hello", 5), "hello");
+    assert_eq!(truncate("hello world", 8), "hello...");
+    assert_eq!(truncate("abcdef", 2), "...");
+}
+
+#[test]
 fn test_CONTAINER_018_escape_json() {
     assert_eq!(escape_json("hello"), "hello");
     assert_eq!(escape_json("line1\nline2"), "line1\\nline2");
