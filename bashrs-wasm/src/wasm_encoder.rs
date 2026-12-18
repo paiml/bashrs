@@ -535,3 +535,50 @@ mod tests_tokenize;
 #[cfg(test)]
 #[path = "wasm_encoder_tests_probe_json.rs"]
 mod tests_probe_json;
+
+#[cfg(test)]
+mod tests_residual_layer_norm {
+    use super::*;
+
+    fn unit_layer_norm() -> LayerNormParams {
+        LayerNormParams {
+            gamma: vec![1.0; HIDDEN_SIZE],
+            beta: vec![0.0; HIDDEN_SIZE],
+        }
+    }
+
+    /// The residual is added before normalizing. With x = 0 and residual alternating +1 and -1
+    /// (mean 0, variance 1), the output is about +1 at even indices and -1 at odd ones.
+    #[test]
+    fn test_residual_and_layer_norm_adds_residual_before_normalizing() {
+        let x = vec![0.0_f32; HIDDEN_SIZE];
+        let residual: Vec<f32> = (0..HIDDEN_SIZE)
+            .map(|j| if j % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let out = residual_and_layer_norm(&x, &residual, &unit_layer_norm(), 1);
+        assert_eq!(out.len(), HIDDEN_SIZE);
+        assert!(out[0] > 0.99 && out[0] < 1.01, "got {}", out[0]);
+        assert!(out[1] < -0.99 && out[1] > -1.01, "got {}", out[1]);
+    }
+
+    /// Each position is normalized over its own slice. Position 1 is constant (variance 0), so
+    /// it comes out as zeros, and position 0's spread must not leak into it.
+    #[test]
+    fn test_residual_and_layer_norm_positions_are_independent() {
+        let mut x = vec![0.0_f32; 2 * HIDDEN_SIZE];
+        for v in &mut x[HIDDEN_SIZE..] {
+            *v = 5.0;
+        }
+        let mut residual = vec![0.0_f32; 2 * HIDDEN_SIZE];
+        for (j, v) in residual[..HIDDEN_SIZE].iter_mut().enumerate() {
+            *v = if j % 2 == 0 { 1.0 } else { -1.0 };
+        }
+        let out = residual_and_layer_norm(&x, &residual, &unit_layer_norm(), 2);
+        assert_eq!(out.len(), 2 * HIDDEN_SIZE);
+        assert!(out[0] > 0.99, "got {}", out[0]);
+        assert!(
+            out[HIDDEN_SIZE..].iter().all(|v| v.abs() < 1e-3),
+            "constant position must normalize to zero"
+        );
+    }
+}
