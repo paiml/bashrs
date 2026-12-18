@@ -390,3 +390,31 @@ mod sc2164_set_e_tests_652 {
         assert!(r.violations.iter().any(|v| v.message.contains("SC2164")));
     }
 }
+
+#[cfg(test)]
+mod sc2162_read_without_r_tests {
+    use super::is_read_without_r;
+
+    #[test]
+    fn plain_and_prompted_read_without_r_are_flagged() {
+        assert!(is_read_without_r("read line"));
+        assert!(is_read_without_r("read -p prompt line"));
+    }
+
+    #[test]
+    fn read_with_r_flag_is_not_flagged() {
+        assert!(!is_read_without_r("read -r line"));
+        assert!(!is_read_without_r("read -rs line"));
+    }
+
+    #[test]
+    fn piped_read_is_checked_on_its_own_flags() {
+        assert!(is_read_without_r("cat f | read line"));
+        assert!(!is_read_without_r("cat f | read -r line"));
+    }
+
+    #[test]
+    fn echo_of_read_word_is_not_flagged() {
+        assert!(!is_read_without_r("echo read line"));
+    }
+}
