@@ -131,3 +131,56 @@ fn generate_stmt_assignment(name: &str, value: &BashExpr, exported: bool) -> Str
 /// Generate a function definition: name() { body }
 
 include!("generators_generate.rs");
+
+#[cfg(test)]
+mod generate_purified_bash_tests {
+    use crate::bash_parser::ast::{AstMetadata, BashAst, BashExpr, BashStmt, Span};
+
+    use super::generate_purified_bash;
+
+    fn ast_with(statements: Vec<BashStmt>) -> BashAst {
+        BashAst {
+            statements,
+            metadata: AstMetadata {
+                source_file: None,
+                line_count: 1,
+                parse_time_ms: 0,
+            },
+        }
+    }
+
+    fn command(name: &str) -> BashStmt {
+        BashStmt::Command {
+            name: name.to_string(),
+            args: vec![],
+            redirects: vec![],
+            span: Span::dummy(),
+        }
+    }
+
+    #[test]
+    fn empty_ast_emits_only_posix_shebang() {
+        assert_eq!(generate_purified_bash(&ast_with(vec![])), "#!/bin/sh\n");
+    }
+
+    #[test]
+    fn each_statement_is_followed_by_newline() {
+        let ast = ast_with(vec![command("ls"), command("pwd")]);
+        assert_eq!(generate_purified_bash(&ast), "#!/bin/sh\nls\npwd\n");
+    }
+
+    #[test]
+    fn exported_assignment_gets_export_prefix() {
+        let ast = ast_with(vec![BashStmt::Assignment {
+            name: "PATH".to_string(),
+            index: None,
+            value: BashExpr::Literal("/usr/bin".to_string()),
+            exported: true,
+            span: Span::dummy(),
+        }]);
+        assert_eq!(
+            generate_purified_bash(&ast),
+            "#!/bin/sh\nexport PATH=/usr/bin\n"
+        );
+    }
+}
