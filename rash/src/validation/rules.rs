@@ -339,4 +339,14 @@ mod has_live_backtick_tests {
     fn backslash_inside_single_quotes_does_not_escape_closing_quote() {
         assert!(has_live_backtick("echo '\\' `date`"));
     }
+
+    #[test]
+    fn single_quote_inside_double_quotes_does_not_open_single_span() {
+        assert!(has_live_backtick("echo \"'\" `date`"));
+    }
+
+    #[test]
+    fn double_quote_inside_single_quotes_does_not_open_double_span() {
+        assert!(has_live_backtick("echo '\"' `date`"));
+    }
 }
