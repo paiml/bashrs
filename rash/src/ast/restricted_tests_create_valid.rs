@@ -200,6 +200,64 @@ fn test_type_is_allowed_option() {
     assert!(option_type.is_allowed());
 }
 
+// ===== RestrictedAst::has_cycle (DFS over the call graph) =====
+
+fn has_cycle_from(edges: &[(&str, &[&str])], start: &str) -> bool {
+    let graph: std::collections::HashMap<String, Vec<String>> = edges
+        .iter()
+        .map(|(from, to)| {
+            (
+                from.to_string(),
+                to.iter().map(|t| t.to_string()).collect(),
+            )
+        })
+        .collect();
+    let ast = create_valid_ast();
+    let mut visited = std::collections::HashSet::new();
+    let mut rec_stack = std::collections::HashSet::new();
+    ast.has_cycle(&graph, start, &mut visited, &mut rec_stack)
+}
+
+// These tests call the private `RestrictedAst::has_cycle` method directly. That compiles because
+// this file is a child module of `ast::restricted`: `restricted.rs` `include!`s `restricted_expr.rs`,
+// which mounts this file as `tests_extracted`, and a child module may use its parent's private items.
+#[test]
+fn test_has_cycle_self_loop_is_a_cycle() {
+    assert!(has_cycle_from(&[("a", &["a"])], "a"));
+}
+
+#[test]
+fn test_has_cycle_two_node_loop_is_a_cycle() {
+    assert!(has_cycle_from(&[("a", &["b"]), ("b", &["a"])], "a"));
+}
+
+#[test]
+fn test_has_cycle_chain_without_back_edge_is_not_a_cycle() {
+    assert!(!has_cycle_from(
+        &[("a", &["b"]), ("b", &["c"]), ("c", &[])],
+        "a"
+    ));
+}
+
+#[test]
+fn test_has_cycle_diamond_shared_callee_is_not_a_cycle() {
+    let edges: &[(&str, &[&str])] = &[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]), ("d", &[])];
+    assert!(!has_cycle_from(edges, "a"));
+}
+
+#[test]
+fn test_has_cycle_start_missing_from_graph_is_not_a_cycle() {
+    assert!(!has_cycle_from(&[("a", &["b"])], "x"));
+}
+
+#[test]
+fn test_has_cycle_ignores_loop_unreachable_from_start() {
+    assert!(!has_cycle_from(
+        &[("a", &["b"]), ("b", &[]), ("c", &["c"])],
+        "a"
+    ));
+}
+
 // ===== Statement validation tests =====
 
 
