@@ -89,4 +89,29 @@ mod tests {
         let result = check(dockerfile);
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    #[test]
+    fn test_DOCKER006_add_tgz_and_zip_archives_allowed() {
+        assert_eq!(check("ADD bundle.tgz /opt/\n").diagnostics.len(), 0);
+        assert_eq!(check("ADD bundle.zip /opt/\n").diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_DOCKER006_add_http_url_allowed() {
+        let dockerfile = "ADD http://example.com/a.bin /app/\n";
+        let result = check(dockerfile);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_DOCKER006_reports_indented_add_with_its_line_and_span() {
+        let dockerfile = "FROM alpine\n    ADD app.py /app/\n";
+        let result = check(dockerfile);
+        assert_eq!(result.diagnostics.len(), 1);
+        let span = &result.diagnostics[0].span;
+        assert_eq!(span.start_line, 2);
+        assert_eq!(span.start_col, 1);
+        assert_eq!(span.end_col, 16);
+        assert_eq!(check("ADD a.txt /a/\nADD b.txt /b/\n").diagnostics.len(), 2);
+    }
 }
