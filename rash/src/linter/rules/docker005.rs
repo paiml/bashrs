@@ -63,4 +63,41 @@ mod tests {
         let result = check(dockerfile);
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    #[test]
+    fn test_flags_each_offending_line_with_its_line_number() {
+        let dockerfile = "FROM debian\nRUN apt-get update\nRUN apt-get install -y curl\nRUN apt-get install -y git\n";
+        let result = check(dockerfile);
+        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.diagnostics[0].span.start_line, 3);
+        assert_eq!(result.diagnostics[1].span.start_line, 4);
+    }
+
+    #[test]
+    fn test_span_end_column_is_trimmed_line_length() {
+        let line = "RUN apt-get install -y curl";
+        let result = check(&format!("    {line}\n"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].span.start_col, 1);
+        assert_eq!(result.diagnostics[0].span.end_col, line.len());
+    }
+
+    #[test]
+    fn test_span_end_column_is_capped_at_80() {
+        let packages = "p".repeat(120);
+        let result = check(&format!("RUN apt-get install -y {packages}\n"));
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].span.end_col, 80);
+    }
+
+    #[test]
+    fn test_other_apt_get_commands_are_not_flagged() {
+        let result = check("RUN apt-get update\nRUN apt-get remove -y curl\n");
+        assert!(result.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn test_empty_source_reports_nothing() {
+        assert!(check("").diagnostics.is_empty());
+    }
 }
