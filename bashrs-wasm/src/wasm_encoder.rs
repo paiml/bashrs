@@ -582,3 +582,59 @@ mod tests_residual_layer_norm {
         );
     }
 }
+
+#[cfg(test)]
+mod tests_multi_head_attention {
+    use super::*;
+
+    /// With one position the only softmax weight is 1, so each output equals its value row.
+    /// Values are j * 0.001 across all 768 dimensions.
+    #[test]
+    fn test_multi_head_attention_single_position_returns_value() {
+        let q = vec![0.5_f32; HIDDEN_SIZE];
+        let k = vec![0.5_f32; HIDDEN_SIZE];
+        let v: Vec<f32> = (0..HIDDEN_SIZE).map(|j| j as f32 * 0.001).collect();
+        let out = multi_head_attention(&q, &k, &v, 1);
+        assert_eq!(out.len(), HIDDEN_SIZE);
+        for (j, (o, e)) in out.iter().zip(&v).enumerate() {
+            assert!((o - e).abs() < 1e-6, "index {j}: got {o}, want {e}");
+        }
+    }
+
+    /// Zero queries give all-zero scores, so each position takes the plain mean of the two value
+    /// rows. Value rows are all 1.0 and all 3.0, so every output is 2.0.
+    #[test]
+    fn test_multi_head_attention_zero_query_averages_values() {
+        let q = vec![0.0_f32; 2 * HIDDEN_SIZE];
+        let k = vec![0.7_f32; 2 * HIDDEN_SIZE];
+        let mut v = vec![1.0_f32; HIDDEN_SIZE];
+        v.extend(vec![3.0_f32; HIDDEN_SIZE]);
+        let out = multi_head_attention(&q, &k, &v, 2);
+        assert_eq!(out.len(), 2 * HIDDEN_SIZE);
+        assert!(
+            out.iter().all(|x| (x - 2.0).abs() < 1e-5),
+            "got {:?}",
+            &out[..4]
+        );
+    }
+
+    /// Queries of all 1.0 and keys of 0.0 and 1.0 give raw dot products 0 and 64 per head.
+    /// Scaled by 1/sqrt(64) = 1/8 they are 0 and 8, so row 0 puts weight e^8/(1+e^8) on the
+    /// second value row, which is all 1.0. Without the scale the weight is about 1.0.
+    #[test]
+    fn test_multi_head_attention_scaled_dot_product_weights() {
+        let q = vec![1.0_f32; 2 * HIDDEN_SIZE];
+        let mut k = vec![0.0_f32; HIDDEN_SIZE];
+        k.extend(vec![1.0_f32; HIDDEN_SIZE]);
+        let mut v = vec![0.0_f32; HIDDEN_SIZE];
+        v.extend(vec![1.0_f32; HIDDEN_SIZE]);
+        let out = multi_head_attention(&q, &k, &v, 2);
+        let want = 1.0 / (1.0 + (-8.0_f32).exp());
+        assert!((out[0] - want).abs() < 1e-4, "got {}, want {want}", out[0]);
+        assert!(
+            (out[HIDDEN_SIZE - 1] - want).abs() < 1e-4,
+            "last dimension of row 0: got {}, want {want}",
+            out[HIDDEN_SIZE - 1]
+        );
+    }
+}
