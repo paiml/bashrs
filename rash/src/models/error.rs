@@ -56,3 +56,55 @@ pub enum Error {
         source_code: Option<String>,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stage_errors_display_their_prefix() {
+        assert_eq!(
+            Error::Validation("m".into()).to_string(),
+            "AST validation error: m"
+        );
+        assert_eq!(
+            Error::ValidationError("r".into()).to_string(),
+            "Validation error: r"
+        );
+        assert_eq!(
+            Error::IrGeneration("n".into()).to_string(),
+            "IR generation error: n"
+        );
+        assert_eq!(
+            Error::Verification("u".into()).to_string(),
+            "Verification error: u"
+        );
+        assert_eq!(
+            Error::Emission("e".into()).to_string(),
+            "Code emission error: e"
+        );
+        assert_eq!(
+            Error::Unsupported("f".into()).to_string(),
+            "Unsupported feature: f"
+        );
+        assert_eq!(Error::Internal("c".into()).to_string(), "Internal error: c");
+    }
+
+    #[test]
+    fn test_command_failed_display_is_message_only() {
+        let err = Error::CommandFailed {
+            message: "exited 2".into(),
+        };
+        assert_eq!(err.to_string(), "exited 2");
+    }
+
+    #[test]
+    fn test_with_context_display_shows_inner_text_only() {
+        let err = Error::WithContext {
+            inner: Box::new(Error::Internal("x".into())),
+            file: Some("a.rs".into()),
+            source_code: None,
+        };
+        assert_eq!(err.to_string(), "Internal error: x");
+    }
+}
