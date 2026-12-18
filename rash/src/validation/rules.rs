@@ -315,3 +315,38 @@ pub fn validate_all(snippet: &str) -> RashResult<()> {
 #[cfg(test)]
 #[path = "rules_tests_variable_exp.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+mod has_live_backtick_tests {
+    use super::has_live_backtick;
+
+    #[test]
+    fn backtick_inside_single_quotes_is_not_live() {
+        assert!(!has_live_backtick("echo '`date`'"));
+    }
+
+    #[test]
+    fn backslash_escaped_backtick_is_not_live() {
+        assert!(!has_live_backtick("echo \\`date\\`"));
+    }
+
+    #[test]
+    fn backtick_inside_double_quotes_is_live() {
+        assert!(has_live_backtick("echo \"`date`\""));
+    }
+
+    #[test]
+    fn backslash_inside_single_quotes_does_not_escape_closing_quote() {
+        assert!(has_live_backtick("echo '\\' `date`"));
+    }
+
+    #[test]
+    fn single_quote_inside_double_quotes_does_not_open_single_span() {
+        assert!(has_live_backtick("echo \"'\" `date`"));
+    }
+
+    #[test]
+    fn double_quote_inside_single_quotes_does_not_open_double_span() {
+        assert!(has_live_backtick("echo '\"' `date`"));
+    }
+}
