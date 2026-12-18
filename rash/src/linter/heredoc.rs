@@ -21,51 +21,6 @@
 
 use std::collections::HashSet;
 
-/// Parse the opening delimiter of a quoted heredoc, if this token starts one.
-///
-/// Returns the delimiter without quotes. Handles `<<'X'`, `<< 'X'`, `<<-'X'`
-/// and the double-quoted forms.
-fn parse_quoted_delimiter(rest: &str) -> Option<String> {
-    let rest = rest.strip_prefix('-').unwrap_or(rest);
-    let rest = rest.trim_start();
-    let quote = rest.chars().next()?;
-    if quote != '\'' && quote != '"' {
-        // Unquoted heredoc: body IS expanded, so it is genuinely shell. Skip.
-        return None;
-    }
-    let after = &rest[quote.len_utf8()..];
-    let end = after.find(quote)?;
-    let delim = &after[..end];
-    if delim.is_empty() {
-        return None;
-    }
-    Some(delim.to_string())
-}
-
-/// Every `<<`-opener on a line, in order. A single command may open more than
-/// one (`cmd <<'A' <<'B'`), and POSIX consumes their bodies in that order.
-fn quoted_openers_on_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'<' {
-            // `<<<` is a here-STRING, not a heredoc — it has no body.
-            if bytes.get(i + 2) == Some(&b'<') {
-                i += 3;
-                continue;
-            }
-            if let Some(delim) = parse_quoted_delimiter(&line[i + 2..]) {
-                out.push(delim);
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 /// 1-based line numbers that fall inside a **quoted** heredoc body.
 ///
 /// The opening line itself is excluded — it is real shell and rules should
