@@ -158,3 +158,50 @@ use crate::models::{Error, Result};
 pub fn validate(ast: &RestrictedAst) -> Result<()> {
     ast.validate().map_err(Error::Validation)
 }
+
+#[cfg(test)]
+mod validate_wrapper_tests {
+    use super::*;
+    use crate::models::Error;
+
+    fn function_named(name: &str) -> Function {
+        Function {
+            name: name.to_string(),
+            params: vec![],
+            body: vec![],
+            return_type: Type::Void,
+        }
+    }
+
+    #[test]
+    fn accepts_ast_whose_entry_point_is_defined() {
+        let ast = RestrictedAst {
+            functions: vec![function_named("main")],
+            entry_point: "main".to_string(),
+        };
+        assert!(validate(&ast).is_ok());
+    }
+
+    #[test]
+    fn maps_missing_entry_point_to_validation_error() {
+        let ast = RestrictedAst {
+            functions: vec![function_named("helper")],
+            entry_point: "main".to_string(),
+        };
+        match validate(&ast) {
+            Err(Error::Validation(msg)) => {
+                assert_eq!(msg, "Entry point function 'main' not found")
+            }
+            other => panic!("expected Validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn maps_function_error_to_validation_error() {
+        let ast = RestrictedAst {
+            functions: vec![function_named("")],
+            entry_point: "".to_string(),
+        };
+        assert!(matches!(validate(&ast), Err(Error::Validation(_))));
+    }
+}
