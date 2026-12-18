@@ -382,3 +382,42 @@ mod tests {
         assert_only_eof_is_flagged("echo \"\\$((\" ; cat <<EOF ; echo \"))\"");
     }
 }
+
+#[cfg(test)]
+mod first_heredoc_start_tests {
+    use super::*;
+
+    /// A herestring is skipped and the real heredoc after it is returned: the match starts at
+    /// the `<<EOF`, not at the `<<<`, and the delimiter is EOF without tab stripping.
+    #[test]
+    fn test_first_heredoc_start_skips_herestring_before_heredoc() {
+        let line = "grep . <<<\"$x\" && cat <<EOF";
+        let open = first_heredoc_start(line).expect("the heredoc must be found");
+        assert_eq!(open.start, line.rfind("<<EOF").unwrap());
+        assert_eq!(open.delimiter, "EOF");
+        assert!(!open.strips_tabs);
+    }
+
+    /// A line whose only `<<` is a herestring opens no heredoc. A bare word after `<<<` would
+    /// match the heredoc pattern at its second `<`, so that form is the one that needs the skip.
+    #[test]
+    fn test_first_heredoc_start_herestring_only_opens_nothing() {
+        assert!(first_heredoc_start("grep . <<<\"$x\"").is_none());
+        assert!(first_heredoc_start("grep . <<<word").is_none());
+    }
+
+    /// `<<-` is a heredoc that strips leading tabs from its terminator.
+    #[test]
+    fn test_first_heredoc_start_dash_form_strips_tabs() {
+        let open = first_heredoc_start("cat <<-EOF").expect("the heredoc must be found");
+        assert_eq!(open.start, 4);
+        assert_eq!(open.delimiter, "EOF");
+        assert!(open.strips_tabs);
+    }
+
+    /// Inside `$(( ... ))` the `<<` is a left shift, so no heredoc opens.
+    #[test]
+    fn test_first_heredoc_start_arithmetic_shift_opens_nothing() {
+        assert!(first_heredoc_start("echo $(( 1 << 3 ))").is_none());
+    }
+}
