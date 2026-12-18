@@ -265,4 +265,19 @@ mod tests {
             assert!(!why.is_empty(), "{code} was retired without a reason");
         }
     }
+
+    #[test]
+    fn is_retired_is_true_only_for_withdrawn_codes() {
+        assert!(is_retired("SC2032"));
+        assert!(!is_retired("SC2311"));
+        assert!(!is_retired("BRS0026"));
+    }
+
+    #[test]
+    fn is_parity_is_true_only_for_shared_codes() {
+        assert!(is_parity("SC2086"));
+        assert!(is_parity("SC2310"));
+        assert!(!is_parity("SC2311"));
+        assert!(!is_parity("SC2032"));
+    }
 }
