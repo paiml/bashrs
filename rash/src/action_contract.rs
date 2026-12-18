@@ -499,3 +499,47 @@ mod output_long_name_boundary_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod output_option_reads {
+    use super::output_option;
+
+    #[test]
+    fn long_forms_take_the_path_inline_or_from_the_next_word() {
+        assert_eq!(
+            output_option("--output", Some("out.txt")),
+            Some((Some("out.txt"), 2))
+        );
+        assert_eq!(output_option("--out=a.txt", None), Some((Some("a.txt"), 1)));
+        assert_eq!(output_option("--out", None), Some((None, 2)));
+    }
+
+    #[test]
+    fn short_forms_take_the_path_attached_or_from_the_next_word() {
+        assert_eq!(output_option("-o", Some("f.bin")), Some((Some("f.bin"), 2)));
+        assert_eq!(output_option("-oPATH", None), Some((Some("PATH"), 1)));
+        assert_eq!(output_option("-o=PATH", None), Some((Some("PATH"), 1)));
+    }
+
+    #[test]
+    fn clustered_o_reads_the_next_word_as_its_path() {
+        assert_eq!(
+            output_option("-ro", Some("f.txt")),
+            Some((Some("f.txt"), 2))
+        );
+    }
+
+    #[test]
+    fn other_words_are_not_output_options() {
+        assert_eq!(output_option("-x", Some("f")), None);
+        assert_eq!(output_option("--outside", None), None);
+        assert_eq!(output_option("--ou", None), None);
+        assert_eq!(output_option("plain", None), None);
+    }
+
+    #[test]
+    fn dash_o_followed_by_letters_is_read_as_a_path() {
+        // Documented open case (#1099): `grep -oE` reads `E` as the output path.
+        assert_eq!(output_option("-oE", None), Some((Some("E"), 1)));
+    }
+}
