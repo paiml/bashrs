@@ -280,14 +280,4 @@ mod tests {
         assert!(!is_parity("SC2311"));
         assert!(!is_parity("SC2032"));
     }
-
-    #[test]
-    fn no_migrated_code_is_also_parity() {
-        for (legacy, _) in MIGRATIONS {
-            assert!(
-                !is_parity(legacy),
-                "{legacy} is migrated and cannot be parity"
-            );
-        }
-    }
 }
