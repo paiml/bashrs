@@ -150,4 +150,31 @@ mod tests {
         assert!(r.contains(&4), "second body");
         assert!(!r.contains(&6), "code after both is linted");
     }
+
+    #[test]
+    fn parse_quoted_delimiter_returns_the_unquoted_word() {
+        assert_eq!(parse_quoted_delimiter("'EOF'"), Some("EOF".to_string()));
+        assert_eq!(parse_quoted_delimiter("\"EOF\""), Some("EOF".to_string()));
+        assert_eq!(parse_quoted_delimiter("'a b'"), Some("a b".to_string()));
+    }
+
+    #[test]
+    fn parse_quoted_delimiter_skips_dash_and_leading_space() {
+        assert_eq!(parse_quoted_delimiter("-'EOF'"), Some("EOF".to_string()));
+        assert_eq!(parse_quoted_delimiter(" 'EOF'"), Some("EOF".to_string()));
+        assert_eq!(parse_quoted_delimiter("- \"EOF\""), Some("EOF".to_string()));
+    }
+
+    #[test]
+    fn parse_quoted_delimiter_rejects_unquoted_empty_and_unterminated() {
+        assert_eq!(
+            parse_quoted_delimiter("EOF"),
+            None,
+            "unquoted body is expanded"
+        );
+        assert_eq!(parse_quoted_delimiter(""), None);
+        assert_eq!(parse_quoted_delimiter("-"), None);
+        assert_eq!(parse_quoted_delimiter("''"), None, "empty delimiter");
+        assert_eq!(parse_quoted_delimiter("'EOF"), None, "no closing quote");
+    }
 }
