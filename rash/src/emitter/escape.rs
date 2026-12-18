@@ -359,3 +359,47 @@ mod tests {
         assert!(!is_safe_unquoted(""));
     }
 }
+
+#[cfg(test)]
+mod pinned_variable_bytes {
+    use super::*;
+
+    #[test]
+    fn test_variable_bytes_valid_identifier_is_copied_verbatim() {
+        let mut out = [0u8; 8];
+        assert_eq!(escape_variable_bytes_into(b"HOME_2", &mut out), Some(6));
+        assert_eq!(&out[..6], b"HOME_2");
+    }
+
+    #[test]
+    fn test_variable_bytes_sanitises_invalid_positions() {
+        let mut out = [0u8; 12];
+        assert_eq!(
+            escape_variable_bytes_into(b"invalid-name", &mut out),
+            Some(12)
+        );
+        assert_eq!(&out[..12], b"invalid_name");
+
+        let mut out = [0u8; 4];
+        assert_eq!(escape_variable_bytes_into(b"123x", &mut out), Some(4));
+        assert_eq!(&out[..4], b"_23x");
+    }
+
+    #[test]
+    fn test_variable_bytes_empty_name_writes_nothing() {
+        let mut out = [0xAAu8; 2];
+        assert_eq!(escape_variable_bytes_into(b"", &mut out), Some(0));
+        assert_eq!(out, [0xAA, 0xAA]);
+    }
+
+    #[test]
+    fn test_variable_bytes_refuses_short_buffer_and_non_ascii() {
+        let mut short = [0u8; 3];
+        assert_eq!(escape_variable_bytes_into(b"abcd", &mut short), None);
+        let mut out = [0u8; 16];
+        assert_eq!(
+            escape_variable_bytes_into("héllo".as_bytes(), &mut out),
+            None
+        );
+    }
+}
