@@ -468,3 +468,32 @@ mod strip_quotes_tests {
         assert_eq!(strip_quotes("\"a'b\""), "a'b");
     }
 }
+
+#[cfg(test)]
+mod is_shell_keyword_tests {
+    use super::*;
+
+    #[test]
+    fn test_is_shell_keyword_flags_control_words() {
+        // Asserts: a control-flow word and the closing words are keywords.
+        assert!(is_shell_keyword("if"));
+        assert!(is_shell_keyword("done"));
+    }
+
+    #[test]
+    fn test_is_shell_keyword_flags_coproc_and_select() {
+        // Asserts: the two bash-only keywords in the list are flagged too.
+        assert!(is_shell_keyword("select"));
+        assert!(is_shell_keyword("coproc"));
+    }
+
+    #[test]
+    fn test_is_shell_keyword_ignores_words_and_case() {
+        // Asserts: ordinary words, prefixes of keywords, empty input and
+        // capitalised keywords are not keywords (match is exact and case-sensitive).
+        assert!(!is_shell_keyword("echo"));
+        assert!(!is_shell_keyword("ifx"));
+        assert!(!is_shell_keyword(""));
+        assert!(!is_shell_keyword("If"));
+    }
+}
