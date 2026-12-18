@@ -116,4 +116,51 @@ mod tests {
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 2);
     }
+
+    #[test]
+    fn test_port002_is_posix_sh_accepts_three_shebang_forms() {
+        assert!(is_posix_sh("#!/bin/sh\necho hi"));
+        assert!(is_posix_sh("#! /bin/sh\necho hi"));
+        assert!(is_posix_sh("#!/usr/bin/env sh\necho hi"));
+    }
+
+    #[test]
+    fn test_port002_is_posix_sh_rejects_other_first_lines() {
+        assert!(!is_posix_sh("#!/bin/bash\necho hi"));
+        assert!(!is_posix_sh("echo hi\n#!/bin/sh"));
+        assert!(!is_posix_sh(""));
+    }
+
+    #[test]
+    fn test_port002_flags_local_under_each_sh_shebang_form() {
+        for src in [
+            "#! /bin/sh\nf() {\n    local a=1\n}",
+            "#!/usr/bin/env sh\nf() {\n    local a=1\n}",
+        ] {
+            assert_eq!(check(src).diagnostics.len(), 1, "{src}");
+        }
+    }
+
+    #[test]
+    fn test_port002_span_covers_keyword_of_indented_local() {
+        let result = check("#!/bin/sh\nf() {\n    local x=5\n}");
+        let span = &result.diagnostics[0].span;
+        assert_eq!(span.start_line, 3);
+        assert_eq!(span.start_col, 5);
+        assert_eq!(span.end_col, 10);
+    }
+
+    #[test]
+    fn test_port002_fix_strips_local_without_value() {
+        let result = check("#!/bin/sh\nlocal x");
+        assert_eq!(result.diagnostics.len(), 1);
+        let fix = result.diagnostics[0].fix.as_ref().unwrap();
+        assert_eq!(fix.replacement, "x");
+    }
+
+    #[test]
+    fn test_port002_ignores_names_that_only_start_with_local() {
+        assert_eq!(check("#!/bin/sh\nlocalvar=1").diagnostics.len(), 0);
+        assert_eq!(check("#!/bin/sh\nlocal").diagnostics.len(), 0);
+    }
 }
