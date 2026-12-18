@@ -374,3 +374,48 @@ fn build_format_concat(segments: &[FormatSegment], args: &[Expr]) -> Expr {
 
 
 include!("parser_convert_2.rs");
+
+#[cfg(test)]
+mod macro_arg_splitter_pins {
+    use super::MacroArgSplitter;
+
+    fn inside_string() -> MacroArgSplitter {
+        let mut state = MacroArgSplitter::new();
+        state.in_string = true;
+        state
+    }
+
+    fn feed(state: &mut MacroArgSplitter, text: &str) {
+        for ch in text.chars() {
+            state.process_string_char(ch);
+        }
+    }
+
+    #[test]
+    fn test_unescaped_quote_closes_string() {
+        let mut state = inside_string();
+        state.process_string_char('"');
+        assert!(!state.in_string);
+    }
+
+    #[test]
+    fn test_single_backslash_before_quote_keeps_string_open() {
+        let mut state = inside_string();
+        feed(&mut state, "\\\"");
+        assert!(state.in_string);
+    }
+
+    #[test]
+    fn test_two_backslashes_before_quote_close_string() {
+        let mut state = inside_string();
+        feed(&mut state, "\\\\\"");
+        assert!(!state.in_string);
+    }
+
+    #[test]
+    fn test_backslash_run_resets_after_other_character() {
+        let mut state = inside_string();
+        feed(&mut state, "\\a\"");
+        assert!(!state.in_string);
+    }
+}
