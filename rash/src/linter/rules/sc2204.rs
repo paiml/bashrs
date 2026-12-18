@@ -41,4 +41,39 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 0);
     }
+    #[test]
+    fn test_sc2204_comment_line_is_skipped() {
+        let code = "# if ( test ); then";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2204_command_substitution_line_is_skipped() {
+        let code = "if ( $(date) ); then";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2204_arithmetic_double_paren_line_is_skipped() {
+        let code = "if (( 1 > 0 )); then";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2204_reports_second_line_with_full_span() {
+        let code = "echo ok\nif ( test ); then";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+        let span = &result.diagnostics[0].span;
+        assert_eq!(span.start_line, 2);
+        assert_eq!(span.start_col, 1);
+        assert_eq!(span.end_line, 2);
+        assert_eq!(span.end_col, 18);
+    }
+    #[test]
+    fn test_sc2204_each_offending_line_is_reported() {
+        let code = "if ( a ); then\nif ( b ); then";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 2);
+    }
 }
