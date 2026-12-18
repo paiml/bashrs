@@ -347,3 +347,47 @@ mod nesting_score_tests {
         assert_eq!(calculate_nesting_score(i32::MAX), 3.0);
     }
 }
+
+#[cfg(test)]
+mod safety_predicate_tests {
+    use super::{
+        has_error_handling, has_quoted_variable, has_strict_mode_setting, is_empty_or_comment,
+    };
+
+    #[test]
+    fn test_has_error_handling_recognises_or_return_and_or_exit() {
+        assert!(has_error_handling("cmd || return 1"));
+        assert!(has_error_handling("cmd || exit 2"));
+        assert!(has_error_handling("  cmd || exit 1  "));
+        assert!(!has_error_handling("cmd && return"));
+        assert!(!has_error_handling("cmd | return"));
+    }
+
+    #[test]
+    fn test_has_quoted_variable_needs_double_quote_before_dollar() {
+        assert!(has_quoted_variable("echo \"$HOME\""));
+        assert!(has_quoted_variable("  echo \"$x\"  "));
+        assert!(!has_quoted_variable("echo $HOME"));
+        assert!(!has_quoted_variable("echo '$HOME'"));
+    }
+
+    #[test]
+    fn test_has_strict_mode_setting_matches_e_u_and_pipefail() {
+        assert!(has_strict_mode_setting("set -e"));
+        assert!(has_strict_mode_setting("set -u"));
+        assert!(has_strict_mode_setting("set -o pipefail"));
+        assert!(has_strict_mode_setting("  set -eu"));
+        assert!(!has_strict_mode_setting("set -x"));
+        assert!(!has_strict_mode_setting("set -o errexit"));
+    }
+
+    #[test]
+    fn test_is_empty_or_comment_skips_blank_and_hash_lines() {
+        assert!(is_empty_or_comment(""));
+        assert!(is_empty_or_comment("   "));
+        assert!(is_empty_or_comment("# comment"));
+        assert!(is_empty_or_comment("   # indented"));
+        assert!(!is_empty_or_comment("echo hi"));
+        assert!(!is_empty_or_comment("echo # trailing"));
+    }
+}
