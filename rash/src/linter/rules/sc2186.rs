@@ -41,4 +41,38 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 0);
     }
+    #[test]
+    fn test_sc2186_reports_span_of_offending_line() {
+        let code = "echo a\necho test | cat";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].span.to_string(), "2:1-16");
+    }
+    #[test]
+    fn test_sc2186_comment_line_is_skipped() {
+        let result = check("# echo test | cat");
+        assert!(result.diagnostics.is_empty());
+    }
+    #[test]
+    fn test_sc2186_indented_comment_is_skipped() {
+        let result = check("    # echo test | cat");
+        assert!(result.diagnostics.is_empty());
+    }
+    #[test]
+    fn test_sc2186_each_offending_line_is_reported() {
+        let result = check("echo a | cat\necho b | cat");
+        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.diagnostics[0].span.to_string(), "1:1-13");
+        assert_eq!(result.diagnostics[1].span.to_string(), "2:1-13");
+    }
+    #[test]
+    fn test_sc2186_pipe_without_echo_is_ok() {
+        let result = check("ls | cat");
+        assert!(result.diagnostics.is_empty());
+    }
+    #[test]
+    fn test_sc2186_echo_piped_to_grep_is_ok() {
+        let result = check("echo test | grep t");
+        assert!(result.diagnostics.is_empty());
+    }
 }
