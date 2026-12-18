@@ -139,4 +139,33 @@ export PATH="/usr/local/bin:$PATH""#;
         assert_eq!(issues[0].line, 1);
         assert!(issues[0].command.contains("rbenv"));
     }
+
+    #[test]
+    fn test_calculate_complexity_bucket_boundaries() {
+        // ARRANGE
+        let lines = |n: usize| "x\n".repeat(n);
+
+        // ACT / ASSERT
+        assert_eq!(calculate_complexity(""), 3);
+        assert_eq!(calculate_complexity(&lines(49)), 3);
+        assert_eq!(calculate_complexity(&lines(50)), 5);
+        assert_eq!(calculate_complexity(&lines(99)), 5);
+        assert_eq!(calculate_complexity(&lines(100)), 7);
+        assert_eq!(calculate_complexity(&lines(199)), 7);
+        assert_eq!(calculate_complexity(&lines(200)), 9);
+    }
+
+    #[test]
+    fn test_detect_performance_issues_skips_non_manager_and_no_eval_lines() {
+        // ARRANGE
+        let source = "rbenv init -\neval \"$(ssh-agent -s)\"\neval \"$(pyenv init -)\"";
+
+        // ACT
+        let issues = detect_performance_issues(source);
+
+        // ASSERT
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].line, 3);
+        assert_eq!(issues[0].estimated_cost_ms, 150);
+    }
 }
