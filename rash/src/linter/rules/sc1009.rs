@@ -181,6 +181,27 @@ mod tests {
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 1);
     }
+
+    #[test]
+    fn test_first_word_strips_trailing_semicolon() {
+        assert_eq!(first_word("fi;"), "fi");
+    }
+
+    #[test]
+    fn test_first_word_keeps_word_without_semicolon() {
+        assert_eq!(first_word("fi"), "fi");
+    }
+
+    #[test]
+    fn test_first_word_returns_first_token_of_a_command_line() {
+        assert_eq!(first_word("fi; exit 0"), "fi");
+        assert_eq!(first_word("done   # end"), "done");
+    }
+
+    #[test]
+    fn test_first_word_of_empty_input_is_empty() {
+        assert_eq!(first_word(""), "");
+    }
 }
 
 /// PMAT-251: end-to-end reproducers for GH-238, run through the public
