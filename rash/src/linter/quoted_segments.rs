@@ -233,4 +233,29 @@ mod tests {
     fn test_QS_526_non_literal_head_is_none() {
         assert_eq!(heads("$cmd 'a $X'"), vec![None]);
     }
+
+    #[test]
+    fn test_QS_526_closing_quote_returns_the_first_quote_from_the_offset() {
+        assert_eq!(closing_quote(b"abc'def'", 0, false), Some(3));
+        assert_eq!(closing_quote(b"abc'def'", 4, false), Some(7));
+    }
+
+    #[test]
+    fn test_QS_526_backslash_does_not_escape_outside_ansi_c() {
+        // Bytes: a, backslash, quote. Without ansi-C quoting the quote at 2 closes.
+        assert_eq!(closing_quote(b"a\\'", 0, false), Some(2));
+    }
+
+    #[test]
+    fn test_QS_526_backslash_escapes_the_quote_in_ansi_c() {
+        // Bytes: i, t, backslash, quote, s, quote. The escaped quote at 3 is skipped.
+        assert_eq!(closing_quote(b"it\\'s'", 0, true), Some(5));
+    }
+
+    #[test]
+    fn test_QS_526_closing_quote_is_none_without_a_closing_quote() {
+        assert_eq!(closing_quote(b"abc", 0, false), None);
+        // A trailing backslash in ANSI-C mode skips past the end of the input.
+        assert_eq!(closing_quote(b"a\\", 0, true), None);
+    }
 }
