@@ -263,4 +263,38 @@ mod tests {
             .expect("a fix is still offered");
         assert_eq!(fix.replacement, r#""rm -rf -- \"${TD:?}\"""#);
     }
+
+    #[test]
+    fn test_sc2081_fix_escapes_backslash_in_content() {
+        // Two inputs with different backslash positions: a fixed output fails one.
+        let fix = check(r#"echo 'C:\dir $HOME'"#).diagnostics[0]
+            .fix
+            .clone()
+            .expect("a fix is still offered");
+        assert_eq!(fix.replacement, r#""C:\\dir $HOME""#);
+        let fix = check(r#"echo 'a\\b $x'"#).diagnostics[0]
+            .fix
+            .clone()
+            .expect("a fix is still offered");
+        assert_eq!(fix.replacement, r#""a\\\\b $x""#);
+    }
+
+    #[test]
+    fn test_sc2081_fix_escapes_backtick_in_content() {
+        let fix = check(r#"echo 'x `id` $y'"#).diagnostics[0]
+            .fix
+            .clone()
+            .expect("a fix is still offered");
+        assert_eq!(fix.replacement, r#""x \`id\` $y""#);
+    }
+
+    #[test]
+    fn test_sc2081_fix_escapes_trailing_backslash_before_closing_quote() {
+        // The backslash is the last content character, directly before the closing quote.
+        let fix = check(r#"echo 'a $x\'"#).diagnostics[0]
+            .fix
+            .clone()
+            .expect("a fix is still offered");
+        assert_eq!(fix.replacement, r#""a $x\\""#);
+    }
 }
