@@ -136,6 +136,21 @@ mod tests {
     }
 
     #[test]
+    fn test_is_name_first_byte_is_letter_or_underscore() {
+        assert!(is_name("a"));
+        assert!(is_name("_x"));
+        assert!(!is_name("1a"));
+        assert!(!is_name(""));
+    }
+
+    #[test]
+    fn test_is_name_later_bytes_allow_digits_and_underscore_not_dash() {
+        assert!(is_name("a1_b"));
+        assert!(!is_name("a-b"));
+        assert!(!is_name("a.b"));
+    }
+
+    #[test]
     fn test_gh370_every_assignment_shape() {
         assert_eq!(values("x=1 y=2 cmd"), vec![pair("x", "1"), pair("y", "2")]);
         assert_eq!(values("local -r n=--t"), vec![pair("n", "--t")]);
