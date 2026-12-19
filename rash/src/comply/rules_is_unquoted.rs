@@ -257,7 +257,7 @@ fn check_shellcheck_line(
     }
 
     // SC2162: read without -r (mangles backslashes)
-    if is_read_without_r(trimmed) {
+    if read_lacks_r(trimmed) {
         violations.push(Violation {
             rule: RuleId::ShellCheck,
             line: Some(line_num),
@@ -325,6 +325,23 @@ fn is_bare_cd(trimmed: &str) -> bool {
     !has_error_handling && !is_safe_cd
 }
 
+/// SC2162: read without -r flag
+fn is_read_without_r(trimmed: &str) -> bool {
+    if !trimmed.starts_with("read ") && !trimmed.contains("| read ") {
+        return false;
+    }
+    // Extract the read command portion
+    let read_part = if let Some(pos) = trimmed.find("| read ") {
+        &trimmed[pos + 2..]
+    } else {
+        trimmed
+    };
+    // Check if -r is present (as a flag, not part of a variable name)
+    !read_part
+        .split_whitespace()
+        .any(|w| w == "-r" || w.starts_with("-r") && w.len() > 2 && w.as_bytes()[2] != b' ')
+}
+
 /// SC2181: if [ $? ... ] pattern
 fn is_dollar_question_check(trimmed: &str) -> bool {
     trimmed.contains("$?") && (trimmed.contains("[ $?") || trimmed.contains("[$?"))
@@ -377,7 +394,7 @@ mod sc2164_set_e_tests_652 {
 
 #[cfg(test)]
 mod sc2162_read_without_r_tests {
-    use super::is_read_without_r;
+    use super::read_lacks_r;
 
     #[test]
     fn read_without_r_is_flagged() {
@@ -398,8 +415,11 @@ mod sc2162_read_without_r_tests {
             "read -- -r",
             "echo | read a; read -r b",
             r#"echo \" | read x"#,
+            r#"echo $'\'' | read x"#,
+            "echo `echo 'a` | read x",
+            r#"echo "x | read y"#,
         ];
-        let missed: Vec<&str> = flagged.into_iter().filter(|l| !is_read_without_r(l)).collect();
+        let missed: Vec<&str> = flagged.into_iter().filter(|l| !read_lacks_r(l)).collect();
         assert!(missed.is_empty(), "not flagged: {missed:?}");
     }
 
@@ -419,8 +439,10 @@ mod sc2162_read_without_r_tests {
             r#"echo "x | read y"; read -r z"#,
             r#"echo "a | read b""#,
             "read <f -r x",
+            "read 2>&1 -r x",
+            "read <&3 -r x",
         ];
-        let wrong: Vec<&str> = clear.into_iter().filter(|l| is_read_without_r(l)).collect();
+        let wrong: Vec<&str> = clear.into_iter().filter(|l| read_lacks_r(l)).collect();
         assert!(wrong.is_empty(), "flagged: {wrong:?}");
     }
 }

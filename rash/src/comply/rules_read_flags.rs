@@ -2,10 +2,25 @@
 /// word the letter sits in, or else the next word.
 const READ_ARG_LETTERS: &str = "adinNptu";
 
-/// SC2162: read without -r flag. Each simple command of the line ends at an
-/// unquoted `;`, `|` or `&`. A `read` command is judged when it starts the
-/// line or directly follows a `|`.
-fn is_read_without_r(trimmed: &str) -> bool {
+/// SC2162 entry point. A line with a backtick, backslash, `<`, `>`, `$'` or
+/// `$(`, or with a quote still open at its end, gets the whole-line check
+/// (`is_read_without_r`). Every other line gets the per-command check.
+fn read_lacks_r(trimmed: &str) -> bool {
+    let whole_line = trimmed.contains(['`', '\\', '<', '>'])
+        || trimmed.contains("$'")
+        || trimmed.contains("$(")
+        || quote_open_at_end(trimmed);
+    if whole_line {
+        is_read_without_r(trimmed)
+    } else {
+        read_command_lacks_r(trimmed)
+    }
+}
+
+/// Judges each simple command of a line. A command ends at an unquoted `;`,
+/// `|` or `&`. A `read` command is judged when it starts the line or directly
+/// follows a `|`.
+fn read_command_lacks_r(trimmed: &str) -> bool {
     let mut rest = trimmed;
     let mut judged = true;
     loop {
@@ -26,14 +41,18 @@ fn is_read_without_r(trimmed: &str) -> bool {
     }
 }
 
-/// True when the options of a `read` command (its first word) carry the `r`
-/// flag. The options end at the first operand or at `--`.
+/// True when the options of a `read` command carry the `r` flag. The options
+/// end at the first operand or at `--`.
 fn read_has_r_flag(words: &[&str]) -> bool {
     let mut words = words.iter().skip(1);
     while let Some(word) = words.next() {
-        let Some((r, takes_next)) = read_word(word) else {
+        let Some(letters) = word
+            .strip_prefix('-')
+            .filter(|l| !l.is_empty() && !l.starts_with('-'))
+        else {
             return false;
         };
+        let (r, takes_next) = scan_letters(letters);
         if r {
             return true;
         }
@@ -44,37 +63,10 @@ fn read_has_r_flag(words: &[&str]) -> bool {
     false
 }
 
-/// One word after `read`: None ends the options; otherwise the word sets the
-/// r flag, and the next word is its operand.
-fn read_word(word: &str) -> Option<(bool, bool)> {
-    if is_redirection(word) {
-        Some((false, redirect_takes_next(word)))
-    } else if word == "--" || word.len() < 2 || !word.starts_with('-') {
-        None
-    } else {
-        Some(scan_option_word(word))
-    }
-}
-
-/// A redirection word: an optional fd number, then `<` or `>`.
-fn is_redirection(word: &str) -> bool {
-    word.trim_start_matches(|c: char| c.is_ascii_digit())
-        .starts_with(['<', '>'])
-}
-
-/// The operator stands alone (`>`, `<&`, ...), so its target is the next word.
-fn redirect_takes_next(word: &str) -> bool {
-    word.trim_start_matches(|c: char| c.is_ascii_digit())
-        .chars()
-        .all(|c| matches!(c, '<' | '>' | '&'))
-}
-
-/// Walks the letters of one single-dash word. Returns (has r, the next word
-/// is this letter's argument). Other words return (false, false).
-fn scan_option_word(word: &str) -> (bool, bool) {
-    let Some(letters) = word.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
-        return (false, false);
-    };
+/// Walks the letters of one option word. Returns (has r, the next word is the
+/// operand of the letter that ends this word). A letter that takes an argument
+/// ends this word's letters; the walk goes on with the next word.
+fn scan_letters(letters: &str) -> (bool, bool) {
     for (i, c) in letters.char_indices() {
         if c == 'r' {
             return (true, false);
@@ -86,60 +78,49 @@ fn scan_option_word(word: &str) -> (bool, bool) {
     (false, false)
 }
 
-/// Quote and escape state of a line: the open quote, and whether the last
-/// character was a backslash.
-type Lex = (Option<char>, bool);
-
-/// True outside quotes and not right after a backslash.
-fn is_plain((quote, escaped): Lex) -> bool {
-    quote.is_none() && !escaped
-}
-
-/// The state after reading `c`. A backslash escapes the next character,
-/// except inside single quotes.
-fn step((quote, escaped): Lex, c: char) -> Lex {
-    if escaped {
-        return (quote, false);
-    }
-    let next = match quote {
-        Some(q) if c == q => None,
-        Some(q) => Some(q),
+/// The quote still open after reading `c`, given the open quote before it.
+fn step(quote: Option<char>, c: char) -> Option<char> {
+    match quote {
         None if c == '\'' || c == '"' => Some(c),
-        None => None,
-    };
-    (next, c == '\\' && quote != Some('\''))
+        Some(q) if q != c => Some(q),
+        _ => None,
+    }
 }
 
-/// Splits a simple command into words. Quoted or escaped whitespace does not
-/// split.
+/// True when a quote is still open at the end of the line.
+fn quote_open_at_end(s: &str) -> bool {
+    s.chars().fold(None, step).is_some()
+}
+
+/// Splits a simple command into words. Whitespace inside quotes does not split.
 fn quoted_words(s: &str) -> Vec<&str> {
     let mut words = Vec::new();
-    let mut lex: Lex = (None, false);
+    let mut quote = None;
     let mut start: Option<usize> = None;
     for (i, c) in s.char_indices() {
-        if is_plain(lex) && c.is_whitespace() {
+        if quote.is_none() && c.is_whitespace() {
             words.extend(start.take().map(|b| &s[b..i]));
         } else {
             start.get_or_insert(i);
         }
-        lex = step(lex, c);
+        quote = step(quote, c);
     }
     words.extend(start.map(|b| &s[b..]));
     words
 }
 
 /// Byte index where the simple command at the start of `s` ends: the first
-/// unquoted, unescaped `;`, `|` or `&`, or a `#` that starts a word. `s.len()`
-/// when none is found.
+/// unquoted `;`, `|` or `&`, or a `#` that starts a word. `s.len()` when none
+/// is found.
 fn command_end(s: &str) -> usize {
-    let mut lex: Lex = (None, false);
+    let mut quote = None;
     let mut word_start = true;
     for (i, c) in s.char_indices() {
-        if is_plain(lex) && (matches!(c, ';' | '|' | '&') || (c == '#' && word_start)) {
+        if quote.is_none() && (matches!(c, ';' | '|' | '&') || (c == '#' && word_start)) {
             return i;
         }
-        word_start = is_plain(lex) && c.is_whitespace();
-        lex = step(lex, c);
+        word_start = quote.is_none() && c.is_whitespace();
+        quote = step(quote, c);
     }
     s.len()
 }
