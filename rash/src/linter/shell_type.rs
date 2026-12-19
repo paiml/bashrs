@@ -315,3 +315,39 @@ fn detect_from_path(path: &Path) -> Option<ShellType> {
 #[cfg(test)]
 #[path = "shell_type_tests_detect_zsh.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+mod shebang_tests {
+    use super::{detect_from_shebang, ShellType};
+
+    #[test]
+    fn test_shebang_three_sh_spellings_map_to_sh() {
+        assert_eq!(detect_from_shebang("#!/bin/sh\necho"), Some(ShellType::Sh));
+        assert_eq!(detect_from_shebang("#! /bin/sh"), Some(ShellType::Sh));
+        assert_eq!(
+            detect_from_shebang("#!/usr/bin/env sh"),
+            Some(ShellType::Sh)
+        );
+    }
+
+    #[test]
+    fn test_shebang_unlisted_interpreter_is_none() {
+        assert_eq!(detect_from_shebang("#!/bin/dash\necho"), None);
+        assert_eq!(detect_from_shebang("#!/usr/bin/fish"), None);
+    }
+
+    #[test]
+    fn test_shebang_is_read_from_the_first_line_only() {
+        assert_eq!(detect_from_shebang("echo zsh\n#!/bin/zsh"), None);
+        assert_eq!(
+            detect_from_shebang("#!/bin/zsh\necho sh"),
+            Some(ShellType::Zsh)
+        );
+        assert_eq!(detect_from_shebang(""), None);
+    }
+
+    #[test]
+    fn test_shebang_leading_whitespace_is_ignored() {
+        assert_eq!(detect_from_shebang("  \t#!/bin/zsh"), Some(ShellType::Zsh));
+    }
+}
