@@ -227,4 +227,33 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    #[test]
+    fn extract_interpreter_direct_path_takes_basename_of_first_word() {
+        assert_eq!(extract_interpreter("#!/bin/bash -e"), Some("bash"));
+        assert_eq!(extract_interpreter("#!bash"), Some("bash"));
+        assert_eq!(extract_interpreter("#!   /bin/sh   "), Some("sh"));
+        assert_eq!(extract_interpreter("#!/usr/bin/envx bash"), Some("envx"));
+    }
+
+    #[test]
+    fn extract_interpreter_env_takes_first_word_not_starting_with_dash() {
+        assert_eq!(extract_interpreter("#!/usr/bin/env -S bash"), Some("bash"));
+        assert_eq!(extract_interpreter("#!/usr/bin/env -S -i zsh"), Some("zsh"));
+        assert_eq!(extract_interpreter("#!/usr/bin/env bsh -x"), Some("bsh"));
+    }
+
+    #[test]
+    fn extract_interpreter_env_without_name_is_none_or_env() {
+        assert_eq!(extract_interpreter("#!/usr/bin/env -S"), None);
+        assert_eq!(extract_interpreter("#!/usr/bin/env"), Some("env"));
+    }
+
+    #[test]
+    fn extract_interpreter_none_without_shebang_or_name() {
+        assert_eq!(extract_interpreter("/bin/sh"), None);
+        assert_eq!(extract_interpreter("#!"), None);
+        assert_eq!(extract_interpreter("#!   "), None);
+        assert_eq!(extract_interpreter(" #!/bin/bash"), None);
+    }
 }
