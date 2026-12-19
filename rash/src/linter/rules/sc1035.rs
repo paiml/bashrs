@@ -298,6 +298,26 @@ mod tests {
         let span = &result.diagnostics[0].span;
         assert_eq!((span.start_line, span.start_col, span.end_col), (1, 10, 14));
     }
+
+    #[test]
+    fn test_sc1035_ends_token_blanks_and_operators() {
+        // Blanks and the operator bytes `; | & ( ) < >` end the previous token.
+        for b in [b' ', b'\t', b'\n', b';', b'|', b'&', b'(', b')', b'<', b'>'] {
+            assert!(ends_token(b), "expected {:?} to end a token", b as char);
+        }
+    }
+
+    #[test]
+    fn test_sc1035_ends_token_word_bytes() {
+        // `-`, `=`, `/`, `.`, `$`, `{`, `}` and a letter continue a word.
+        for b in [b'-', b'=', b'/', b'.', b'$', b'{', b'}', b'a'] {
+            assert!(
+                !ends_token(b),
+                "expected {:?} to continue a word",
+                b as char
+            );
+        }
+    }
 }
 
 /// GH-275 (#276), rebased onto GH-272's tokeniser.
