@@ -336,4 +336,35 @@ mod tests {
         assert_eq!(count("  cd /tmp"), 1);
         assert_eq!(count("  if true; then cd /w; fi"), 1);
     }
+
+    #[test]
+    fn test_sc2164_cd_start_in_offset_skips_leading_space_and_adds_base() {
+        assert_eq!(cd_start_in("cd /tmp", 0), Some(0));
+        assert_eq!(cd_start_in("  cd /tmp", 4), Some(6));
+        assert_eq!(cd_start_in("cd\t/tmp", 0), Some(0));
+    }
+
+    #[test]
+    fn test_sc2164_cd_start_in_negated_offset_points_at_cd_word() {
+        assert_eq!(cd_start_in("!cd /q", 0), Some(1));
+        assert_eq!(cd_start_in("! cd /q", 0), Some(2));
+        assert_eq!(cd_start_in("  !  cd /q", 3), Some(8));
+    }
+
+    #[test]
+    fn test_sc2164_cd_start_in_needs_whitespace_after_cd() {
+        assert_eq!(cd_start_in("cd", 0), None);
+        assert_eq!(cd_start_in("cd;", 0), None);
+        assert_eq!(cd_start_in("cdx /tmp", 0), None);
+        assert_eq!(cd_start_in("!cd", 0), None);
+    }
+
+    #[test]
+    fn test_sc2164_cd_start_in_rejects_other_leading_words() {
+        assert_eq!(cd_start_in("echo cd /x", 0), None);
+        assert_eq!(cd_start_in("!!cd /x", 0), None);
+        assert_eq!(cd_start_in("!", 0), None);
+        assert_eq!(cd_start_in("   ", 0), None);
+        assert_eq!(cd_start_in("", 0), None);
+    }
 }
