@@ -188,4 +188,38 @@ mod tests {
         let result = check(real);
         assert_eq!(result.diagnostics.len(), 1);
     }
+
+    // The column is the 1-indexed byte offset of the `$` or backtick that opens
+    // the substitution. Expected values are traced through the lexer in
+    // shell_words.rs.
+    #[test]
+    fn test_perf002_first_subst_col_is_dollar_byte_plus_one() {
+        assert_eq!(first_command_substitution_col("echo $(date)"), Some(6));
+        // `é` is two bytes, so the `$` sits at byte index 3 and column 4.
+        assert_eq!(first_command_substitution_col("é $(date)"), Some(4));
+    }
+
+    #[test]
+    fn test_perf002_first_subst_col_is_backtick_byte_plus_one() {
+        assert_eq!(first_command_substitution_col("echo `date`"), Some(6));
+        assert_eq!(first_command_substitution_col("echo hi `a` `b`"), Some(9));
+    }
+
+    #[test]
+    fn test_perf002_first_subst_col_leftmost_marker_and_double_quotes() {
+        // Two markers on the line: the leftmost one is reported.
+        assert_eq!(first_command_substitution_col("echo hi $(a) $(b)"), Some(9));
+        // A marker inside double quotes is still a command substitution.
+        assert_eq!(first_command_substitution_col("echo \"x $(date)\""), Some(9));
+    }
+
+    #[test]
+    fn test_perf002_first_subst_col_none_for_non_substitutions() {
+        // `$((...))` is arithmetic expansion, not a command substitution.
+        assert_eq!(first_command_substitution_col("echo $((1+2))"), None);
+        // Inside single quotes the `$(` is literal text.
+        assert_eq!(first_command_substitution_col("echo '$(date)'"), None);
+        // A `#` that starts a word begins a comment, so the `$(` after it is ignored.
+        assert_eq!(first_command_substitution_col("echo hi # $(date)"), None);
+    }
 }
