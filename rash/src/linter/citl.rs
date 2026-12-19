@@ -470,4 +470,20 @@ mod tests {
             Some("shellcheck".to_string())
         );
     }
+
+    /// `classify_shellcheck_category` maps 2000 and 2099 to quoting, and 1999 to shellcheck.
+    #[test]
+    fn test_classify_shellcheck_category_quoting_range_edges() {
+        assert_eq!(classify_shellcheck_category(2000), "quoting");
+        assert_eq!(classify_shellcheck_category(2099), "quoting");
+        assert_eq!(classify_shellcheck_category(1999), "shellcheck");
+    }
+
+    /// `classify_shellcheck_category` maps 2100 and 2199 to variables, and 2200 to shellcheck.
+    #[test]
+    fn test_classify_shellcheck_category_variables_range_edges() {
+        assert_eq!(classify_shellcheck_category(2100), "variables");
+        assert_eq!(classify_shellcheck_category(2199), "variables");
+        assert_eq!(classify_shellcheck_category(2200), "shellcheck");
+    }
 }
