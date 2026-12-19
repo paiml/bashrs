@@ -403,3 +403,41 @@ mod pinned_variable_bytes {
         );
     }
 }
+
+#[cfg(test)]
+mod pinned_sanitize_identifier_chars {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_identifier_chars_empty_input_gives_empty_output() {
+        assert_eq!(sanitize_identifier_chars(""), "");
+    }
+
+    #[test]
+    fn test_sanitize_identifier_chars_first_position_rejects_digit() {
+        // A digit is illegal at position 0 but legal at position 2.
+        assert_eq!(sanitize_identifier_chars("9a9"), "_a9");
+    }
+
+    #[test]
+    fn test_sanitize_identifier_chars_leading_underscore_is_kept() {
+        assert_eq!(sanitize_identifier_chars("_9"), "_9");
+    }
+
+    #[test]
+    fn test_sanitize_identifier_chars_cjk_each_char_becomes_one_underscore() {
+        // Two CJK characters after position 0 give two underscores, not one per UTF-8 byte.
+        assert_eq!(sanitize_identifier_chars("hello_世界"), "hello___");
+    }
+
+    #[test]
+    fn test_sanitize_identifier_chars_leading_multibyte_char_becomes_one_underscore() {
+        // 'é' is two UTF-8 bytes and one char: the output is a single '_'.
+        assert_eq!(sanitize_identifier_chars("é"), "_");
+    }
+
+    #[test]
+    fn test_sanitize_identifier_chars_leading_cjk_then_ascii_keeps_ascii() {
+        assert_eq!(sanitize_identifier_chars("世x"), "_x");
+    }
+}
