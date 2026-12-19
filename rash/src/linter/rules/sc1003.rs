@@ -164,6 +164,8 @@ mod tests {
         // Closing quote is at index 4: visible when len is 5, cut off when len is 4.
         assert_eq!(find_broken_quote_pattern(bytes, 0, 5), Some(2));
         assert_eq!(find_broken_quote_pattern(bytes, 0, 4), None);
+        // The second word runs to the end of the slice with no closing quote.
+        assert_eq!(find_broken_quote_pattern(b"'a'bc", 0, 5), None);
     }
 
     #[test]
