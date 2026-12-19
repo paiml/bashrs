@@ -191,3 +191,43 @@ impl Formatter {
         }
     }
 }
+
+#[cfg(test)]
+mod make_indent_tests {
+    use super::*;
+    use crate::bash_quality::formatter_config::FormatterConfig;
+
+    fn formatter_with(use_tabs: bool, indent_width: usize) -> Formatter {
+        Formatter::with_config(FormatterConfig {
+            use_tabs,
+            indent_width,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn test_make_indent_spaces_scale_with_width_and_level() {
+        // Two different (width, level) pairs, so a hardcoded result fails one.
+        assert_eq!(formatter_with(false, 4).make_indent(1), "    ");
+        assert_eq!(formatter_with(false, 2).make_indent(3), "      ");
+    }
+
+    #[test]
+    fn test_make_indent_tabs_ignore_width() {
+        assert_eq!(formatter_with(true, 4).make_indent(3), "\t\t\t");
+        assert_eq!(formatter_with(true, 8).make_indent(2), "\t\t");
+    }
+
+    #[test]
+    fn test_make_indent_level_zero_is_empty_in_both_modes() {
+        assert_eq!(formatter_with(false, 4).make_indent(0), "");
+        assert_eq!(formatter_with(true, 4).make_indent(0), "");
+    }
+
+    #[test]
+    fn test_make_indent_level_one_boundary_differs_by_mode() {
+        // One step above level 0: exactly one tab, or exactly indent_width spaces.
+        assert_eq!(formatter_with(true, 3).make_indent(1), "\t");
+        assert_eq!(formatter_with(false, 3).make_indent(1), "   ");
+    }
+}
