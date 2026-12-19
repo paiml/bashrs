@@ -324,4 +324,32 @@ echo "$values"
         assert!(!contains_closing_single_quote("no quote here"));
         assert!(!contains_closing_single_quote(""));
     }
+
+    #[test]
+    fn test_is_single_line_quote_closing_quote_after_opening() {
+        // A second quote after the opening quote on the same line.
+        assert!(is_single_line_quote("awk '{print}'"));
+        assert!(is_single_line_quote("sed 's/a/b/g'"));
+        // The opening quote has no later quote on its line.
+        assert!(!is_single_line_quote("awk 'BEGIN {"));
+        // The command has no quote after it.
+        assert!(!is_single_line_quote("awk {print}"));
+    }
+
+    #[test]
+    fn test_is_single_line_quote_ignores_xawk() {
+        // "xawk" is not the awk command, so its quotes are not checked.
+        assert!(!is_single_line_quote("xawk '{print}'"));
+    }
+
+    #[test]
+    fn test_starts_embedded_block_quote_at_end_of_line() {
+        // Text after the opening quote starts an embedded block.
+        assert!(starts_embedded_block("awk '{print}"));
+        assert!(starts_embedded_block("x=$(awk 'x"));
+        // Nothing after the opening quote, so no block starts.
+        assert!(!starts_embedded_block("awk '"));
+        // No quote after the command.
+        assert!(!starts_embedded_block("awk {print}"));
+    }
 }
