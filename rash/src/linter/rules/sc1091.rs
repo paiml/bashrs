@@ -205,4 +205,24 @@ mod tests {
         assert_eq!(extract_path("   "), "   ");
         assert_eq!(extract_path("\""), "");
     }
+
+    #[test]
+    fn test_sc1091_is_dot_source_space_after_dot() {
+        assert!(is_dot_source(". lib.sh"));
+        assert!(is_dot_source(". "));
+    }
+
+    #[test]
+    fn test_sc1091_is_dot_source_tab_after_dot() {
+        assert!(is_dot_source(".\tlib.sh"));
+        assert!(is_dot_source(".\t"));
+    }
+
+    #[test]
+    fn test_sc1091_is_dot_source_rejects_lone_dot_and_non_blank_second_byte() {
+        assert!(!is_dot_source("."));
+        assert!(!is_dot_source("./lib.sh"));
+        assert!(!is_dot_source(".x"));
+        assert!(!is_dot_source(".."));
+    }
 }
