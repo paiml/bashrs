@@ -325,21 +325,44 @@ fn is_bare_cd(trimmed: &str) -> bool {
     !has_error_handling && !is_safe_cd
 }
 
-/// SC2162: read without -r flag
+/// SC2162: read without -r flag. Only the words of the `read` command itself
+/// are judged: the command ends at the first `;`, `|` or `&` outside quotes.
 fn is_read_without_r(trimmed: &str) -> bool {
-    if !trimmed.starts_with("read ") && !trimmed.contains("| read ") {
-        return false;
-    }
-    // Extract the read command portion
-    let read_part = if let Some(pos) = trimmed.find("| read ") {
-        &trimmed[pos + 2..]
+    let start = if trimmed.starts_with("read ") {
+        0
+    } else if let Some(pos) = trimmed.find("| read ") {
+        pos + 2
     } else {
-        trimmed
+        return false;
     };
-    // Check if -r is present (as a flag, not part of a variable name)
+    let rest = &trimmed[start..];
+    let read_part = &rest[..command_end(rest)];
+    // An r flag is a single-dash word containing r (-r, -sr, -rs, ...)
     !read_part
         .split_whitespace()
-        .any(|w| w == "-r" || w.starts_with("-r") && w.len() > 2 && w.as_bytes()[2] != b' ')
+        .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('r'))
+}
+
+/// Byte index where the simple command at the start of `s` ends: the first
+/// `;`, `|` or `&` outside single or double quotes, or a `#` that starts a
+/// word. `s.len()` when none is found.
+fn command_end(s: &str) -> usize {
+    let mut quote: Option<char> = None;
+    let mut word_start = true;
+    for (i, c) in s.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                ';' | '|' | '&' => return i,
+                '#' if word_start => return i,
+                _ => {}
+            },
+        }
+        word_start = c.is_whitespace();
+    }
+    s.len()
 }
 
 /// SC2181: if [ $? ... ] pattern
@@ -416,5 +439,35 @@ mod sc2162_read_without_r_tests {
     #[test]
     fn echo_of_read_word_is_not_flagged() {
         assert!(!is_read_without_r("echo read line"));
+    }
+
+    #[test]
+    fn read_after_pipe_with_later_command_is_flagged() {
+        assert!(is_read_without_r("cat f | read line; rm -rf x"));
+    }
+
+    #[test]
+    fn dash_r_in_a_later_command_does_not_clear_read() {
+        assert!(is_read_without_r("read line; ls -r"));
+    }
+
+    #[test]
+    fn dash_r_before_pipe_is_not_a_read_flag() {
+        assert!(is_read_without_r("grep -r x f | read line"));
+    }
+
+    #[test]
+    fn combined_dash_s_r_flags_clear_read() {
+        assert!(!is_read_without_r("read -sr line"));
+    }
+
+    #[test]
+    fn quoted_semicolon_does_not_end_read_command() {
+        assert!(!is_read_without_r("read -p \"a; b\" -r x"));
+    }
+
+    #[test]
+    fn dash_r_read_followed_by_echo_is_not_flagged() {
+        assert!(!is_read_without_r("read -r line; echo done"));
     }
 }
