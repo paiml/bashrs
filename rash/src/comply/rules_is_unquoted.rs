@@ -325,46 +325,6 @@ fn is_bare_cd(trimmed: &str) -> bool {
     !has_error_handling && !is_safe_cd
 }
 
-/// SC2162: read without -r flag. Only the words of the `read` command itself
-/// are judged: the command ends at the first `;`, `|` or `&` outside quotes.
-fn is_read_without_r(trimmed: &str) -> bool {
-    let start = if trimmed.starts_with("read ") {
-        0
-    } else if let Some(pos) = trimmed.find("| read ") {
-        pos + 2
-    } else {
-        return false;
-    };
-    let rest = &trimmed[start..];
-    let read_part = &rest[..command_end(rest)];
-    // An r flag is a single-dash word containing r (-r, -sr, -rs, ...)
-    !read_part
-        .split_whitespace()
-        .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('r'))
-}
-
-/// Byte index where the simple command at the start of `s` ends: the first
-/// `;`, `|` or `&` outside single or double quotes, or a `#` that starts a
-/// word. `s.len()` when none is found.
-fn command_end(s: &str) -> usize {
-    let mut quote: Option<char> = None;
-    let mut word_start = true;
-    for (i, c) in s.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                ';' | '|' | '&' => return i,
-                '#' if word_start => return i,
-                _ => {}
-            },
-        }
-        word_start = c.is_whitespace();
-    }
-    s.len()
-}
-
 /// SC2181: if [ $? ... ] pattern
 fn is_dollar_question_check(trimmed: &str) -> bool {
     trimmed.contains("$?") && (trimmed.contains("[ $?") || trimmed.contains("[$?"))
@@ -389,6 +349,7 @@ fn is_bare_glob(trimmed: &str) -> bool {
 }
 
 include!("rules_makefile_docker.rs");
+include!("rules_read_flags.rs");
 
 #[cfg(test)]
 mod sc2164_set_e_tests_652 {
@@ -469,5 +430,38 @@ mod sc2162_read_without_r_tests {
     #[test]
     fn dash_r_read_followed_by_echo_is_not_flagged() {
         assert!(!is_read_without_r("read -r line; echo done"));
+    }
+}
+
+#[cfg(test)]
+mod sc2162_option_argument_tests {
+    use super::is_read_without_r;
+
+    // Option arguments (including quoted prompts) never count as the -r flag.
+    #[test]
+    fn option_argument_text_is_not_an_r_flag() {
+        let flagged = [
+            r#"read -pr line"#,
+            r#"read -p"Enter name: " name"#,
+            r#"read -p "Overwrite? -y -or- -n" ans"#,
+            r#"read -p "try -s or -sr" x"#,
+            r#"read -p -r line"#,
+        ];
+        let missed: Vec<&str> = flagged
+            .into_iter()
+            .filter(|l| !is_read_without_r(l))
+            .collect();
+        assert!(missed.is_empty(), "not flagged: {missed:?}");
+    }
+
+    #[test]
+    fn real_r_flags_after_option_arguments_are_not_flagged() {
+        let clear = [
+            r#"read -rp "q" x"#,
+            r#"read -d '' -r x"#,
+            r#"read -p "x -y" -r ans"#,
+        ];
+        let wrong: Vec<&str> = clear.into_iter().filter(|l| is_read_without_r(l)).collect();
+        assert!(wrong.is_empty(), "flagged: {wrong:?}");
     }
 }
