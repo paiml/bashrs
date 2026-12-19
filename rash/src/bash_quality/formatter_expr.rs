@@ -234,3 +234,51 @@ mod make_indent_tests {
         assert_eq!(formatter_with(false, 3).make_indent(1), "   ");
     }
 }
+
+#[cfg(test)]
+mod format_arith_tests {
+    use super::*;
+    use crate::bash_quality::formatter_config::FormatterConfig;
+
+    fn formatter() -> Formatter {
+        Formatter::with_config(FormatterConfig::default())
+    }
+
+    fn num(n: i64) -> Box<ArithExpr> {
+        Box::new(ArithExpr::Number(n))
+    }
+
+    fn var(name: &str) -> Box<ArithExpr> {
+        Box::new(ArithExpr::Variable(name.to_string()))
+    }
+
+    #[test]
+    fn test_format_arith_number_and_variable_leaves() {
+        let f = formatter();
+        assert_eq!(f.format_arith(&ArithExpr::Number(42)), "42");
+        assert_eq!(f.format_arith(&ArithExpr::Number(-7)), "-7");
+        assert_eq!(
+            f.format_arith(&ArithExpr::Variable("idx".to_string())),
+            "idx"
+        );
+        assert_eq!(
+            f.format_arith(&ArithExpr::Variable("n_2".to_string())),
+            "n_2"
+        );
+    }
+
+    #[test]
+    fn test_format_arith_binary_operators_keep_operand_order_and_spacing() {
+        let f = formatter();
+        assert_eq!(f.format_arith(&ArithExpr::Add(num(2), var("x"))), "2 + x");
+        assert_eq!(f.format_arith(&ArithExpr::Add(var("y"), num(11))), "y + 11");
+        assert_eq!(f.format_arith(&ArithExpr::Sub(num(9), num(4))), "9 - 4");
+        assert_eq!(f.format_arith(&ArithExpr::Sub(num(3), var("k"))), "3 - k");
+        assert_eq!(f.format_arith(&ArithExpr::Mul(var("a"), num(3))), "a * 3");
+        assert_eq!(f.format_arith(&ArithExpr::Mul(num(6), var("b"))), "6 * b");
+        assert_eq!(f.format_arith(&ArithExpr::Div(num(10), num(2))), "10 / 2");
+        assert_eq!(f.format_arith(&ArithExpr::Div(var("c"), num(5))), "c / 5");
+        assert_eq!(f.format_arith(&ArithExpr::Mod(num(17), num(5))), "17 % 5");
+        assert_eq!(f.format_arith(&ArithExpr::Mod(num(8), var("m"))), "8 % m");
+    }
+}
