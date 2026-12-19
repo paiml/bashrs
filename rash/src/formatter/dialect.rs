@@ -374,6 +374,28 @@ mod tests {
     }
 
     #[test]
+    fn test_detect_shell_from_shebang_dash_ksh_env_sh_and_unknown() {
+        // `#!/bin/dash` must hit the dash branch, not the trailing `sh` suffix check.
+        assert_eq!(
+            ShellDialect::detect_shell_from_shebang("#!/bin/dash"),
+            Some("dash")
+        );
+        assert_eq!(
+            ShellDialect::detect_shell_from_shebang("#!/usr/bin/ksh"),
+            Some("ksh")
+        );
+        // No `/sh` substring here: only the `ends_with("sh")` check matches.
+        assert_eq!(
+            ShellDialect::detect_shell_from_shebang("#!/usr/bin/env sh"),
+            Some("sh")
+        );
+        assert_eq!(
+            ShellDialect::detect_shell_from_shebang("#!/usr/bin/perl"),
+            None
+        );
+    }
+
+    #[test]
     fn test_extract_syntax_features() {
         let bash_script = "array=(a b c)\nif [[ $var == 'test' ]]; then\n  echo $var\nfi";
         let features = ShellDialect::extract_syntax_features(bash_script);
