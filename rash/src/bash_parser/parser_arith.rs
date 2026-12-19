@@ -345,3 +345,63 @@ mod arith_prec {
 }
 
 include!("parser_arith_bashparser.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::arith_prec::parse_comma;
+    use super::*;
+
+    #[test]
+    fn parse_comma_returns_the_right_operand_of_a_comma() {
+        let tokens = vec![
+            ArithToken::Number(1),
+            ArithToken::Comma,
+            ArithToken::Number(2),
+        ];
+        let mut pos = 0;
+        let expr = parse_comma(&tokens, &mut pos).unwrap();
+        assert_eq!(expr, ArithExpr::Number(2));
+        assert_eq!(pos, 3);
+    }
+
+    #[test]
+    fn parse_comma_keeps_the_last_operand_of_a_chain() {
+        let tokens = vec![
+            ArithToken::Number(1),
+            ArithToken::Comma,
+            ArithToken::Number(2),
+            ArithToken::Comma,
+            ArithToken::Number(3),
+        ];
+        let mut pos = 0;
+        let expr = parse_comma(&tokens, &mut pos).unwrap();
+        assert_eq!(expr, ArithExpr::Number(3));
+        assert_eq!(pos, 5);
+    }
+
+    #[test]
+    fn parse_comma_without_a_comma_returns_the_additive_expression() {
+        let tokens = vec![
+            ArithToken::Number(1),
+            ArithToken::Plus,
+            ArithToken::Number(2),
+        ];
+        let mut pos = 0;
+        let expr = parse_comma(&tokens, &mut pos).unwrap();
+        assert_eq!(
+            expr,
+            ArithExpr::Add(
+                Box::new(ArithExpr::Number(1)),
+                Box::new(ArithExpr::Number(2)),
+            )
+        );
+        assert_eq!(pos, 3);
+    }
+
+    #[test]
+    fn parse_comma_with_a_missing_right_operand_is_an_error() {
+        let tokens = vec![ArithToken::Number(1), ArithToken::Comma];
+        let mut pos = 0;
+        assert!(parse_comma(&tokens, &mut pos).is_err());
+    }
+}
