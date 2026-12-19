@@ -282,3 +282,67 @@ pub struct HeredocBody {
     pub lines: usize,
     pub parts: Vec<Part>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(parts: Vec<Part>) -> Word {
+        Word {
+            text: String::new(),
+            line: 1,
+            parts,
+        }
+    }
+
+    fn lit(value: &str, glob: bool) -> Part {
+        Part::Lit {
+            value: value.to_string(),
+            glob,
+        }
+    }
+
+    fn param(raw: &str) -> Part {
+        Part::Param {
+            raw: raw.to_string(),
+            inner: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn value_concatenates_literal_single_and_double_quoted_parts() {
+        let w = word(vec![
+            lit("echo", false),
+            Part::Single {
+                value: "x y".to_string(),
+            },
+            Part::Double {
+                parts: vec![lit("z", false)],
+            },
+        ]);
+        assert!(w.is_static());
+        assert_eq!(w.value(), Some("echox yz".to_string()));
+    }
+
+    #[test]
+    fn glob_literal_is_not_static_and_has_no_value() {
+        let w = word(vec![lit("*.rs", true)]);
+        assert!(!w.is_static());
+        assert_eq!(w.value(), None);
+    }
+
+    #[test]
+    fn double_quoted_expansion_makes_the_word_dynamic() {
+        let w = word(vec![Part::Double {
+            parts: vec![lit("a", false), param("$x")],
+        }]);
+        assert!(!w.is_static());
+        assert_eq!(w.value(), None);
+    }
+
+    #[test]
+    fn template_keeps_expansions_as_written() {
+        let w = word(vec![lit("a", false), param("$x")]);
+        assert_eq!(w.template(), "a$x");
+    }
+}
