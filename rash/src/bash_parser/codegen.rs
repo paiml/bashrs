@@ -185,3 +185,27 @@ fn generate_comment_stmt(pad: &str, text: &str) -> String {
 /// Generate a function definition
 
 include!("codegen_generate.rs");
+
+#[cfg(test)]
+mod comment_stmt_tests {
+    use super::generate_comment_stmt;
+
+    #[test]
+    fn comment_is_written_with_its_indent_and_a_hash() {
+        assert_eq!(generate_comment_stmt("    ", "hello"), "    # hello");
+    }
+
+    #[test]
+    fn shebang_comments_are_skipped_with_or_without_leading_space() {
+        assert_eq!(generate_comment_stmt("", "!/bin/bash"), "");
+        assert_eq!(generate_comment_stmt("", " !/bin/sh"), "");
+    }
+
+    #[test]
+    fn bang_comment_outside_the_bin_prefix_is_kept() {
+        assert_eq!(
+            generate_comment_stmt("", "!/usr/bin/env"),
+            "# !/usr/bin/env"
+        );
+    }
+}
