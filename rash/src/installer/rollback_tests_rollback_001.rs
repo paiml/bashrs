@@ -250,3 +250,52 @@ fn test_ROLLBACK_014_truncate_keeps_max_len_minus_three_then_ellipsis() {
     // max_len below 3 keeps no bytes and still appends the ellipsis
     assert_eq!(truncate("abcdef", 2), "...");
 }
+
+#[test]
+fn test_ROLLBACK_015_execute_dry_run_lists_steps_with_reversed_actions() {
+    let mut first = StepRollback::new("step-1", "First");
+    first.add_action(RollbackAction::command("echo 1"));
+    first.add_action(RollbackAction::command("echo 2"));
+    let second = StepRollback::new("step-2", "Second");
+    let mut third = StepRollback::new("step-3", "Third");
+    third.add_action(RollbackAction::command("echo 3"));
+    let plan = RollbackPlan {
+        steps: vec![first, second, third],
+        backup_dir: PathBuf::from("/backup"),
+    };
+
+    assert_eq!(
+        plan.execute_dry_run(),
+        vec![
+            "=== Rolling back: First ===",
+            "  Would execute: Execute: echo 2",
+            "  Would execute: Execute: echo 1",
+            "=== Rolling back: Second ===",
+            "=== Rolling back: Third ===",
+            "  Would execute: Execute: echo 3",
+        ]
+    );
+}
+
+#[test]
+fn test_ROLLBACK_016_execute_dry_run_zero_and_one_step_boundaries() {
+    let empty = RollbackPlan {
+        steps: vec![],
+        backup_dir: PathBuf::from("/backup"),
+    };
+    assert!(empty.execute_dry_run().is_empty());
+
+    let mut solo = StepRollback::new("step-9", "Solo");
+    solo.add_action(RollbackAction::command("ls"));
+    let one = RollbackPlan {
+        steps: vec![solo],
+        backup_dir: PathBuf::from("/backup"),
+    };
+    assert_eq!(
+        one.execute_dry_run(),
+        vec![
+            "=== Rolling back: Solo ===",
+            "  Would execute: Execute: ls",
+        ]
+    );
+}
