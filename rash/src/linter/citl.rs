@@ -486,4 +486,13 @@ mod tests {
         assert_eq!(classify_shellcheck_category(2199), "variables");
         assert_eq!(classify_shellcheck_category(2200), "shellcheck");
     }
+
+    #[test]
+    fn test_classify_shellcheck_code_needs_sc_prefix_and_number() {
+        let classify = CitlDiagnostic::classify_shellcheck_code;
+        assert_eq!(classify("SC2050"), "quoting");
+        for code in ["2050", "SCX1", "SC"] {
+            assert_eq!(classify(code), "shellcheck", "{code}");
+        }
+    }
 }
