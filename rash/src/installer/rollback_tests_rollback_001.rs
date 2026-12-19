@@ -233,3 +233,20 @@ fn test_ROLLBACK_012_counts() {
     assert_eq!(manager.completed_count(), 2);
     assert_eq!(manager.failed_count(), 1);
 }
+
+#[test]
+fn test_ROLLBACK_013_truncate_keeps_strings_up_to_max_len() {
+    assert_eq!(truncate("abc", 3), "abc");
+    assert_eq!(truncate("ab", 10), "ab");
+    assert_eq!(truncate("", 0), "");
+}
+
+#[test]
+fn test_ROLLBACK_014_truncate_keeps_max_len_minus_three_then_ellipsis() {
+    assert_eq!(truncate("abcdefghij", 7), "abcd...");
+    assert_eq!(truncate("hello world", 8), "hello...");
+    // one byte over max_len is already cut
+    assert_eq!(truncate("abcdefgh", 7), "abcd...");
+    // max_len below 3 keeps no bytes and still appends the ellipsis
+    assert_eq!(truncate("abcdef", 2), "...");
+}
