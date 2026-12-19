@@ -140,4 +140,37 @@ mod tests {
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 1);
     }
+
+    #[test]
+    fn test_find_broken_quote_pattern_returns_middle_quote_column() {
+        // Two inputs with different middle-quote columns (9 and 5).
+        let echo = b"echo 'don't'";
+        assert_eq!(find_broken_quote_pattern(echo, 5, echo.len()), Some(9));
+        let other = b"x 'ab'cd' z";
+        assert_eq!(find_broken_quote_pattern(other, 2, other.len()), Some(5));
+    }
+
+    #[test]
+    fn test_find_broken_quote_pattern_rejects_empty_word_before_middle_quote() {
+        // Opening quote followed directly by a quote: no word characters.
+        assert_eq!(find_broken_quote_pattern(b"''b'", 0, 4), None);
+        // Word before the middle quote, but a space follows it.
+        assert_eq!(find_broken_quote_pattern(b"'a' b'", 0, 6), None);
+    }
+
+    #[test]
+    fn test_find_broken_quote_pattern_closing_quote_must_lie_within_len() {
+        let bytes = b"'a'b'";
+        // Closing quote is at index 4: visible when len is 5, cut off when len is 4.
+        assert_eq!(find_broken_quote_pattern(bytes, 0, 5), Some(2));
+        assert_eq!(find_broken_quote_pattern(bytes, 0, 4), None);
+    }
+
+    #[test]
+    fn test_find_broken_quote_pattern_rejects_non_quote_after_second_word() {
+        // A space after the first word means no middle quote.
+        assert_eq!(find_broken_quote_pattern(b"'ab c'", 0, 6), None);
+        // A hyphen ends the second word where a closing quote was required.
+        assert_eq!(find_broken_quote_pattern(b"'a'b-c'", 0, 7), None);
+    }
 }
