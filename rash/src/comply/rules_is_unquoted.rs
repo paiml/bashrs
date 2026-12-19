@@ -380,86 +380,45 @@ mod sc2162_read_without_r_tests {
     use super::is_read_without_r;
 
     #[test]
-    fn plain_and_prompted_read_without_r_are_flagged() {
-        assert!(is_read_without_r("read line"));
-        assert!(is_read_without_r("read -p prompt line"));
-    }
-
-    #[test]
-    fn read_with_r_flag_is_not_flagged() {
-        assert!(!is_read_without_r("read -r line"));
-        assert!(!is_read_without_r("read -rs line"));
-    }
-
-    #[test]
-    fn piped_read_is_checked_on_its_own_flags() {
-        assert!(is_read_without_r("cat f | read line"));
-        assert!(!is_read_without_r("cat f | read -r line"));
-    }
-
-    #[test]
-    fn echo_of_read_word_is_not_flagged() {
-        assert!(!is_read_without_r("echo read line"));
-    }
-
-    #[test]
-    fn read_after_pipe_with_later_command_is_flagged() {
-        assert!(is_read_without_r("cat f | read line; rm -rf x"));
-    }
-
-    #[test]
-    fn dash_r_in_a_later_command_does_not_clear_read() {
-        assert!(is_read_without_r("read line; ls -r"));
-    }
-
-    #[test]
-    fn dash_r_before_pipe_is_not_a_read_flag() {
-        assert!(is_read_without_r("grep -r x f | read line"));
-    }
-
-    #[test]
-    fn combined_dash_s_r_flags_clear_read() {
-        assert!(!is_read_without_r("read -sr line"));
-    }
-
-    #[test]
-    fn quoted_semicolon_does_not_end_read_command() {
-        assert!(!is_read_without_r("read -p \"a; b\" -r x"));
-    }
-
-    #[test]
-    fn dash_r_read_followed_by_echo_is_not_flagged() {
-        assert!(!is_read_without_r("read -r line; echo done"));
-    }
-}
-
-#[cfg(test)]
-mod sc2162_option_argument_tests {
-    use super::is_read_without_r;
-
-    // Option arguments (including quoted prompts) never count as the -r flag.
-    #[test]
-    fn option_argument_text_is_not_an_r_flag() {
+    fn read_without_r_is_flagged() {
         let flagged = [
+            "read line",
+            "read -p prompt line",
+            "cat f | read line",
+            "cat f | read line; rm -rf x",
+            "read line; ls -r",
+            "grep -r x f | read line",
             r#"read -pr line"#,
             r#"read -p"Enter name: " name"#,
             r#"read -p "Overwrite? -y -or- -n" ans"#,
             r#"read -p "try -s or -sr" x"#,
             r#"read -p -r line"#,
+            "read x -sr",
+            "read line -r",
+            "read -- -r",
+            "echo | read a; read -r b",
+            r#"echo \" | read x"#,
         ];
-        let missed: Vec<&str> = flagged
-            .into_iter()
-            .filter(|l| !is_read_without_r(l))
-            .collect();
+        let missed: Vec<&str> = flagged.into_iter().filter(|l| !is_read_without_r(l)).collect();
         assert!(missed.is_empty(), "not flagged: {missed:?}");
     }
 
     #[test]
-    fn real_r_flags_after_option_arguments_are_not_flagged() {
+    fn read_with_r_or_outside_a_read_is_not_flagged() {
         let clear = [
-            r#"read -rp "q" x"#,
-            r#"read -d '' -r x"#,
-            r#"read -p "x -y" -r ans"#,
+            "read -r line",
+            "read -rs line",
+            "read -sr line",
+            "read -rp \"q\" x",
+            "read -d '' -r x",
+            "read -p \"x -y\" -r ans",
+            "read -p \"a; b\" -r x",
+            "read -r line; echo done",
+            "cat f | read -r line",
+            "echo read line",
+            r#"echo "x | read y"; read -r z"#,
+            r#"echo "a | read b""#,
+            "read <f -r x",
         ];
         let wrong: Vec<&str> = clear.into_iter().filter(|l| is_read_without_r(l)).collect();
         assert!(wrong.is_empty(), "flagged: {wrong:?}");
