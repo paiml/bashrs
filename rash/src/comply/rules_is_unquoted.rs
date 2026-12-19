@@ -257,7 +257,7 @@ fn check_shellcheck_line(
     }
 
     // SC2162: read without -r (mangles backslashes)
-    if is_read_without_r(trimmed) {
+    if read_lacks_r(trimmed) {
         violations.push(Violation {
             rule: RuleId::ShellCheck,
             line: Some(line_num),
@@ -366,6 +366,7 @@ fn is_bare_glob(trimmed: &str) -> bool {
 }
 
 include!("rules_makefile_docker.rs");
+include!("rules_read_flags.rs");
 
 #[cfg(test)]
 mod sc2164_set_e_tests_652 {
@@ -388,5 +389,60 @@ mod sc2164_set_e_tests_652 {
     fn bare_cd_without_set_e_still_flagged() {
         let r = check_shellcheck_patterns("#!/bin/sh\ncd /tmp\necho ok\n");
         assert!(r.violations.iter().any(|v| v.message.contains("SC2164")));
+    }
+}
+
+#[cfg(test)]
+mod sc2162_read_without_r_tests {
+    use super::read_lacks_r;
+
+    #[test]
+    fn read_without_r_is_flagged() {
+        let flagged = [
+            "read line",
+            "read -p prompt line",
+            "cat f | read line",
+            "cat f | read line; rm -rf x",
+            "read line; ls -r",
+            "grep -r x f | read line",
+            r#"read -pr line"#,
+            r#"read -p"Enter name: " name"#,
+            r#"read -p "Overwrite? -y -or- -n" ans"#,
+            r#"read -p "try -s or -sr" x"#,
+            r#"read -p -r line"#,
+            "read x -sr",
+            "read line -r",
+            "read -- -r",
+            "echo | read a; read -r b",
+            r#"echo \" | read x"#,
+            r#"echo $'\'' | read x"#,
+            "echo `echo 'a` | read x",
+            r#"echo "x | read y"#,
+        ];
+        let missed: Vec<&str> = flagged.into_iter().filter(|l| !read_lacks_r(l)).collect();
+        assert!(missed.is_empty(), "not flagged: {missed:?}");
+    }
+
+    #[test]
+    fn read_with_r_or_outside_a_read_is_not_flagged() {
+        let clear = [
+            "read -r line",
+            "read -rs line",
+            "read -sr line",
+            "read -rp \"q\" x",
+            "read -d '' -r x",
+            "read -p \"x -y\" -r ans",
+            "read -p \"a; b\" -r x",
+            "read -r line; echo done",
+            "cat f | read -r line",
+            "echo read line",
+            r#"echo "x | read y"; read -r z"#,
+            r#"echo "a | read b""#,
+            "read <f -r x",
+            "read 2>&1 -r x",
+            "read <&3 -r x",
+        ];
+        let wrong: Vec<&str> = clear.into_iter().filter(|l| read_lacks_r(l)).collect();
+        assert!(wrong.is_empty(), "flagged: {wrong:?}");
     }
 }
