@@ -143,4 +143,25 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    #[test]
+    fn test_is_valid_after_bracket_listed_tokens() {
+        for token in ["&&", "||", "|", ";", "then", "2>&1", "#"] {
+            assert!(is_valid_after_bracket(token), "expected valid: {token:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_after_bracket_first_char_and_rejects() {
+        // None of these is listed as a whole token; each is accepted by a prefix match (2>/dev/null) or a first-character match.
+        for token in [";x", "&foo", "<in", "&", "2>/dev/null"] {
+            assert!(is_valid_after_bracket(token), "expected valid: {token:?}");
+        }
+        for token in ["extra", "foo", "xyz", "a"] {
+            assert!(
+                !is_valid_after_bracket(token),
+                "expected invalid: {token:?}"
+            );
+        }
+    }
 }
