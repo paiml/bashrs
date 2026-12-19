@@ -216,6 +216,9 @@ mod make_indent_tests {
     fn test_make_indent_tabs_ignore_width() {
         assert_eq!(formatter_with(true, 4).make_indent(3), "\t\t\t");
         assert_eq!(formatter_with(true, 8).make_indent(2), "\t\t");
+        // Same level across three widths gives the same output.
+        assert_eq!(formatter_with(true, 2).make_indent(2), "\t\t");
+        assert_eq!(formatter_with(true, 16).make_indent(2), "\t\t");
     }
 
     #[test]
