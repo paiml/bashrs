@@ -455,4 +455,30 @@ function test() {
         assert_eq!(check("local a=1 # x=$(date)").diagnostics.len(), 0);
         assert_eq!(check("local a='x'$(date)").diagnostics.len(), 1);
     }
+
+    #[test]
+    fn test_sc2155_balanced_len_stops_at_matching_close() {
+        // The group ends at the close paren; trailing text is not counted.
+        assert_eq!(balanced_len("(a)b", '(', ')'), 3);
+        // Braces take the same path as parentheses.
+        assert_eq!(balanced_len("{x}}", '{', '}'), 3);
+    }
+
+    #[test]
+    fn test_sc2155_balanced_len_counts_nested_pairs() {
+        // The inner pair does not close the group; the outer close at index 6 does.
+        assert_eq!(balanced_len("(a(b)c)d", '(', ')'), 7);
+    }
+
+    #[test]
+    fn test_sc2155_balanced_len_unbalanced_returns_whole_input() {
+        // The group never closes, so the whole six-byte input is returned.
+        assert_eq!(balanced_len("(a(b)c", '(', ')'), 6);
+    }
+
+    #[test]
+    fn test_sc2155_balanced_len_counts_bytes_not_chars() {
+        // é is two bytes in UTF-8, so the close paren sits at byte 3 and the length is 4.
+        assert_eq!(balanced_len("(\u{e9})x", '(', ')'), 4);
+    }
 }
