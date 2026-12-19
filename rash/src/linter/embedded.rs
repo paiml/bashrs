@@ -299,4 +299,29 @@ echo "$values"
         assert!(find_command_position("  awk '{print}'", "awk").is_some());
         assert!(find_command_position("x=$(awk '{print}')", "awk").is_some());
     }
+
+    #[test]
+    fn test_contains_closing_single_quote_before_delimiter() {
+        // A quote followed by each delimiter in the match list closes the block.
+        for delimiter in [")", " ", "\t", ";", "|", ">", "\""] {
+            let line = format!("}}'{delimiter}");
+            assert!(
+                contains_closing_single_quote(&line),
+                "quote before {delimiter:?} should close: {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_contains_closing_single_quote_at_end_of_line() {
+        assert!(contains_closing_single_quote("/g'"));
+        assert!(contains_closing_single_quote("'"));
+    }
+
+    #[test]
+    fn test_contains_closing_single_quote_ignores_quote_before_letter() {
+        assert!(!contains_closing_single_quote("a'b'c"));
+        assert!(!contains_closing_single_quote("no quote here"));
+        assert!(!contains_closing_single_quote(""));
+    }
 }
