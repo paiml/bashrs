@@ -321,7 +321,7 @@ mod shebang_tests {
     use super::{detect_from_shebang, ShellType};
 
     #[test]
-    fn test_shebang_sh_forms_map_to_sh() {
+    fn test_shebang_three_sh_spellings_map_to_sh() {
         assert_eq!(detect_from_shebang("#!/bin/sh\necho"), Some(ShellType::Sh));
         assert_eq!(detect_from_shebang("#! /bin/sh"), Some(ShellType::Sh));
         assert_eq!(
