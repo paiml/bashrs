@@ -175,4 +175,32 @@ mod tests {
         // A hyphen ends the second word where a closing quote was required.
         assert_eq!(find_broken_quote_pattern(b"'a'b-c'", 0, 7), None);
     }
+
+    #[test]
+    fn test_sc1003_is_word_char_accepts_alphanumerics_and_underscore() {
+        assert!(is_word_char(b'0'));
+        assert!(is_word_char(b'9'));
+        assert!(is_word_char(b'A'));
+        assert!(is_word_char(b'Z'));
+        assert!(is_word_char(b'a'));
+        assert!(is_word_char(b'z'));
+        assert!(is_word_char(b'_'));
+    }
+
+    #[test]
+    fn test_sc1003_is_word_char_rejects_bytes_next_to_accepted_ranges() {
+        // One byte below and above each accepted range, the underscore's
+        // neighbours, quotes, space, and a UTF-8 lead byte.
+        assert!(!is_word_char(b'/'));
+        assert!(!is_word_char(b':'));
+        assert!(!is_word_char(b'@'));
+        assert!(!is_word_char(b'['));
+        assert!(!is_word_char(b'`'));
+        assert!(!is_word_char(b'{'));
+        assert!(!is_word_char(b'^'));
+        assert!(!is_word_char(b'-'));
+        assert!(!is_word_char(b'\''));
+        assert!(!is_word_char(b' '));
+        assert!(!is_word_char(0xC3));
+    }
 }

@@ -186,4 +186,23 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 3);
     }
+
+    #[test]
+    fn test_sc1091_extract_path_takes_first_word_and_strips_double_quotes() {
+        assert_eq!(extract_path("\"/usr/lib/a.sh\" extra"), "/usr/lib/a.sh");
+        assert_eq!(extract_path("./lib.sh --flag"), "./lib.sh");
+    }
+
+    #[test]
+    fn test_sc1091_extract_path_strips_single_quotes() {
+        assert_eq!(extract_path("'x.sh'"), "x.sh");
+        assert_eq!(extract_path("'lib/helpers.sh'"), "lib/helpers.sh");
+    }
+
+    #[test]
+    fn test_sc1091_extract_path_without_a_word_returns_input() {
+        assert_eq!(extract_path(""), "");
+        assert_eq!(extract_path("   "), "   ");
+        assert_eq!(extract_path("\""), "");
+    }
 }

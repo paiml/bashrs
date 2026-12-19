@@ -363,4 +363,22 @@ mod tests {
         // single-quoted string, not $'...'.
         assert_eq!(check(r#"echo $$'a\'b'"#).diagnostics.len(), 1);
     }
+
+    #[test]
+    fn test_sc2075_starts_word_at_line_start() {
+        // Index 0 has no byte before it, so a word begins there.
+        assert!(starts_word(b"#x", 0));
+        // Index 1 follows `x`, a word byte, so the `#` is inside a word.
+        assert!(!starts_word(b"x#", 1));
+    }
+
+    #[test]
+    fn test_sc2075_starts_word_after_separator() {
+        for sep in [b' ', b'\t', b';', b'&', b'|', b'(', b'<', b'>'] {
+            assert!(starts_word(&[sep, b'#'], 1), "after {sep:?}");
+        }
+        for before in [b'-', b'"', b'x', b'='] {
+            assert!(!starts_word(&[before, b'#'], 1), "after {before:?}");
+        }
+    }
 }
