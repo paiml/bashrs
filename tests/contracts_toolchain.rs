@@ -17,6 +17,7 @@ use std::path::Path;
 const LOCKED_ONCE: [&str; 2] = ["aprender-contracts", "aprender-contracts-macros"];
 const FACADE: &str = "provable-contracts";
 const FAMILY: &str = "aprender-";
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// The aprender crates: `aprender` itself and every `aprender-*` crate.
 fn in_family(name: &str) -> bool {
@@ -25,9 +26,10 @@ fn in_family(name: &str) -> bool {
 
 /// TOOLCHAIN-001: the single `version = X.Y.Z` line, or an error.
 fn toolchain_version(text: &str) -> Result<String, String> {
+    // Same grammar as TOOLCHAIN_LINE in the Makefile: no trimming, spaces only
+    // around `=`, and nothing but `#` comment lines and empty lines beside it.
     let versions: Vec<&str> = text
-        .lines()
-        .map(str::trim)
+        .split('\n')
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
     let [line] = versions.as_slice() else {
@@ -38,9 +40,9 @@ fn toolchain_version(text: &str) -> Result<String, String> {
     };
     let v = line
         .strip_prefix("version")
-        .and_then(|r| r.trim_start().strip_prefix('='))
-        .map(str::trim)
-        .ok_or_else(|| format!("TOOLCHAIN line is not `version = X.Y.Z`: {line}"))?;
+        .and_then(|r| r.trim_start_matches(' ').strip_prefix('='))
+        .map(|r| r.trim_start_matches(' '))
+        .ok_or_else(|| format!("TOOLCHAIN line is not `version = X.Y.Z`: {line:?}"))?;
     let parts: Vec<&str> = v.split('.').collect();
     let numeric = parts
         .iter()
@@ -54,8 +56,9 @@ fn toolchain_version(text: &str) -> Result<String, String> {
 
 /// TOOLCHAIN-002 and TOOLCHAIN-004 over `cargo metadata --no-deps` output.
 ///
-/// A dependency with a `path` and no registry `source` is a workspace sibling
-/// and is skipped; every other `aprender-*` dependency must read `=V`.
+/// Every `aprender` / `aprender-*` dependency must have crates.io as its
+/// `source` and read `=V`. A path, git or other-registry one is reported, so
+/// an in-repo sibling named `aprender-*` would turn this red on purpose.
 fn metadata_problems(metadata: &serde_json::Value, version: &str) -> Vec<String> {
     let want = format!("={version}");
     let mut out = Vec::new();
@@ -78,8 +81,11 @@ fn metadata_problems(metadata: &serde_json::Value, version: &str) -> Vec<String>
                 out.push(format!(
                     "{owner}: the `{FACADE}` facade is still a dependency"
                 ));
-            } else if in_family(name) && dep["source"].is_null() {
-                out.push(format!("{owner}: `{name}` does not come from the registry"));
+            } else if in_family(name) && dep["source"].as_str() != Some(CRATES_IO) {
+                out.push(format!(
+                    "{owner}: `{name}` does not come from crates.io (source {})",
+                    dep["source"]
+                ));
             } else if in_family(name) && req != want {
                 out.push(format!("{owner}: `{name}` is `{req}`, want `{want}`"));
             }
@@ -243,7 +249,7 @@ fn test_CE_001_toolchain_planted_loose_pin_is_reported() {
 }
 
 #[test]
-fn test_CE_001_toolchain_planted_path_or_git_family_dependency_is_reported() {
+fn test_CE_001_toolchain_planted_path_family_dependency_is_reported() {
     let v = "0.82.0";
     let path =
         planted(r#"{"name":"aprender-contracts","req":"=0.82.0","source":null,"path":"/x"}"#);
@@ -375,7 +381,7 @@ fn test_CE_001_toolchain_bare_aprender_crate_is_in_the_family() {
 }
 
 #[test]
-fn test_CE_001_toolchain_file_syntax_matches_the_makefile_reader() {
+fn test_CE_001_toolchain_file_syntax_rejects_other_shapes() {
     assert!(toolchain_version("version 0.82.0\n").is_err());
     assert!(toolchain_version("version == 0.82.0\n").is_err());
     assert!(toolchain_version("versions = 0.82.0\n").is_err());
@@ -392,4 +398,89 @@ fn test_CE_001_toolchain_make_names_a_missing_pv() {
         stderr.contains("absent-pv") && stderr.contains("not installed"),
         "{stderr}"
     );
+}
+
+// Review round 2 on PR #1242 (lanes at 6d15130).
+
+#[test]
+fn test_CE_001_toolchain_planted_git_or_other_registry_family_dependency_is_reported() {
+    let v = "0.82.0";
+    for source in [
+        "git+https://github.com/paiml/aprender",
+        "git+https://github.com/paiml/aprender?tag=v0.82.0#0123abc",
+        "registry+https://example.com/index",
+        "sparse+https://example.com/index/",
+        "",
+    ] {
+        let git = planted(&format!(
+            r#"{{"name":"aprender-contracts","req":"=0.82.0","source":"{source}"}}"#
+        ));
+        assert_eq!(metadata_problems(&git, v).len(), 1, "source {source:?}");
+    }
+    let number = planted(r#"{"name":"aprender-contracts","req":"=0.82.0","source":7}"#);
+    assert_eq!(metadata_problems(&number, v).len(), 1);
+    let unrelated = planted(r#"{"name":"serde","req":"^1","source":"git+https://x/y"}"#);
+    assert!(metadata_problems(&unrelated, v).is_empty());
+}
+
+/// Run the Makefile reader over `text` with a pv that prints `pv_version`.
+fn make_reads(text: &str, pv_version: &str) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("TOOLCHAIN");
+    std::fs::write(&file, text).unwrap();
+    assert_cmd::Command::new("make")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("--no-print-directory")
+        .arg("contracts-toolchain")
+        .arg(format!("PV={}", fake_pv(dir.path(), pv_version).display()))
+        .arg(format!("TOOLCHAIN_FILE={}", file.display()))
+        .ok()
+        .is_ok()
+}
+
+#[test]
+fn test_CE_001_toolchain_makefile_and_test_readers_agree_on_planted_files() {
+    let accepted = [
+        "version = 0.82.0\n",
+        "version=0.82.0\n",
+        "version  =  0.82.0\n",
+        "# note\n\nversion = 0.82.0\n",
+        "version = 0.82.0",
+        "version = 10.0.123\n",
+    ];
+    for text in accepted {
+        let v = toolchain_version(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert!(make_reads(text, &v), "make refuses {text:?}");
+        assert!(!make_reads(text, "0.0.1"), "make ignores pv for {text:?}");
+    }
+    let refused = [
+        "",
+        "# only a comment\n",
+        "version = 0.82.0\n  version = 0.83.0\n",
+        "version = 0.82.0\nversion = 0.83.0\n",
+        "version = 0.82.0\nversion = 0.82.0\n",
+        "version = 0.82.0\nother = 1\n",
+        "  version = 0.82.0\n",
+        "version\t= 0.82.0\n",
+        "version = 0.82.0 \n",
+        "version = 0.82.0\r\n",
+        "version = 0.82\n",
+        "version = 0.82.0.1\n",
+        "version = v0.82.0\n",
+        "version = 0.82.0-rc1\n",
+        "version == 0.82.0\n",
+        "version 0.82.0\n",
+        "versions = 0.82.0\n",
+        " # indented comment\nversion = 0.82.0\n",
+        "version = 0.82.0\n \n",
+    ];
+    for text in refused {
+        assert!(toolchain_version(text).is_err(), "test accepts {text:?}");
+        for pv in ["0.82.0", "0.83.0", "0.82", ""] {
+            assert!(
+                !make_reads(text, pv),
+                "make accepts {text:?} with pv {pv:?}"
+            );
+        }
+    }
 }

@@ -464,13 +464,20 @@ test-contracts: ## Run all provable contract falsification tests
 	@echo "✅ All provable contracts passed falsification!"
 
 PV ?= pv
+TOOLCHAIN_FILE ?= contracts/TOOLCHAIN
+# One grammar for the version line; tests/contracts_toolchain.rs reads the same one.
+TOOLCHAIN_LINE := version *= *[0-9]+\.[0-9]+\.[0-9]+
 
 .PHONY: contracts-toolchain
 contracts-toolchain: ## Refuse a pv whose version is not the one in contracts/TOOLCHAIN
 	@command -v $(PV) >/dev/null 2>&1 || { echo "ERROR: $(PV) not installed (cargo install aprender-contracts-cli)" >&2; exit 1; }
 	@$(PV) --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: $(PV) must be the provable-contracts verifier (not pipe viewer)" >&2; exit 1; }
-	@want=$$(sed -n 's/^version *= *//p' contracts/TOOLCHAIN); have=$$($(PV) --version 2>&1 | awk 'NR==1{print $$2}'); \
-	[ -n "$$want" ] && [ "$$have" = "$$want" ] || { echo "ERROR: $(PV) is version '$$have', contracts/TOOLCHAIN wants '$$want' (cargo install aprender-contracts-cli@$$want --locked)" >&2; exit 1; }
+	@want=$$(sed -n -E 's/^($(TOOLCHAIN_LINE))$$/\1/p' $(TOOLCHAIN_FILE) | sed -E 's/^version *= *//'); \
+	lines=$$(grep -c -E '^$(TOOLCHAIN_LINE)$$' $(TOOLCHAIN_FILE)); \
+	other=$$(grep -c -v -E '^(#.*|$(TOOLCHAIN_LINE))?$$' $(TOOLCHAIN_FILE)); \
+	[ "$$lines" = 1 ] && [ "$$other" = 0 ] && [ -n "$$want" ] || { echo "ERROR: $(TOOLCHAIN_FILE) must hold exactly one 'version = X.Y.Z' line, plus '#' comment lines and empty lines only" >&2; exit 1; }; \
+	have=$$($(PV) --version 2>&1 | awk 'NR==1{print $$2}'); \
+	[ "$$have" = "$$want" ] || { echo "ERROR: $(PV) is version '$$have', $(TOOLCHAIN_FILE) wants '$$want' (cargo install aprender-contracts-cli@$$want --locked)" >&2; exit 1; }
 
 .PHONY: contracts
 contracts: contracts-toolchain ## Validate provable contracts via pv lint and pv obligations
