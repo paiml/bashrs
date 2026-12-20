@@ -3,6 +3,9 @@
 #
 # Usage: scripts/contracts-bump.sh --to X.Y.Z [--root DIR]
 #
+# Runs under dash. Beyond POSIX it needs `mktemp -d`, `realpath`, `sed -E` and
+# `grep -E` (GNU coreutils, sed and grep have them).
+#
 # Rewrites the version line of contracts/TOOLCHAIN and every exact aprender pin
 # ("=CUR") in the workspace manifests, then re-resolves Cargo.lock with
 # `$CARGO update --workspace`. All or nothing: when the lockfile cannot be
@@ -102,17 +105,28 @@ for m in "$root"/Cargo.toml "$root"/*/Cargo.toml; do
     manifests="$manifests$m
 "
 done
+# The list is final: no pathname expansion from here on, so a root with glob
+# characters in its name is read as written.
+set -f
 
-# A pin is the text "=CUR" (with its quotes) on a line that names an aprender
-# crate. Dots are escaped: they are not wildcards.
+# A pin is the text "=CUR" (with its quotes) after the word aprender on a line,
+# both outside a comment. Dots are escaped: they are not wildcards.
 cur_re=$(printf '%s' "$cur" | sed 's/\./\\./g')
+pin_line="^[^#]*aprender[^#]*\"=$cur_re\""
 pins=0
 old_ifs=$IFS
 IFS='
 '
 for m in $manifests; do
-    n=$(grep -c -E "aprender.*\"=$cur_re\"" "$m" || true)
+    n=$(grep -c -E "$pin_line" "$m" || true)
     pins=$((pins + n))
+    # Pins this script cannot rewrite line by line are refused, not left stale.
+    if grep -E '^[^#]*aprender[^#]*"=[0-9]' "$m" | grep -q -v -E "$pin_line"; then
+        refuse "$m pins an aprender crate to a version other than \"=$cur\""
+    fi
+    if grep -q -E '^[[:space:]]*\[[^#]*aprender' "$m"; then
+        refuse "$m declares an aprender dependency as a table; write it on one line"
+    fi
 done
 [ "$pins" -gt 0 ] || refuse "no aprender dependency is pinned to \"=$cur\" under $root"
 
@@ -122,7 +136,12 @@ restore() {
     IFS='
 '
     cat "$backup/TOOLCHAIN" >"$toolchain"
-    [ ! -f "$backup/Cargo.lock" ] || cat "$backup/Cargo.lock" >"$root/Cargo.lock"
+    if [ -f "$backup/Cargo.lock" ]; then
+        cat "$backup/Cargo.lock" >"$root/Cargo.lock"
+    else
+        # There was no lock before: one that cargo wrote is not ours to keep.
+        rm -f "$root/Cargo.lock"
+    fi
     i=0
     for m in $manifests; do
         i=$((i + 1))
@@ -132,6 +151,7 @@ restore() {
 }
 cleanup() {
     rc=$?
+    set +f
     [ "$done_ok" = yes ] || restore
     rm -f "$backup"/TOOLCHAIN "$backup"/Cargo.lock "$backup"/manifest.*
     rmdir "$backup"
@@ -152,7 +172,7 @@ sed -E "s/^(version *= *)$cur_re\$/\1$to/" "$backup/TOOLCHAIN" >"$toolchain"
 i=0
 for m in $manifests; do
     i=$((i + 1))
-    sed -E "/aprender/s/\"=$cur_re\"/\"=$to\"/g" "$backup/manifest.$i" >"$m"
+    sed -E "/$pin_line/s/\"=$cur_re\"/\"=$to\"/g" "$backup/manifest.$i" >"$m"
 done
 IFS=$old_ifs
 

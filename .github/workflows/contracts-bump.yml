@@ -6,7 +6,8 @@
 # pushes a branch and opens a pull request. It never merges: the pull request passes the same
 # gates and reviews as any other. Schedule and dispatch only, never pull_request.
 #
-# Tools the job calls, all on the ubuntu-latest image: sh, git, curl, jq, gh, cargo, sed, grep.
+# Tools the job and the script call, all on the ubuntu-latest image: sh, git, curl, jq, gh,
+# cargo, sed, grep, realpath, mktemp, cat, rm, rmdir, tail, head, wc, sort, printf, echo.
 # Contract: .pmat-work/1233/contract.json. Tests: tests/contracts_bump.rs.
 name: Contracts Bump
 on:

@@ -137,9 +137,13 @@ fn test_CE_002_bump_a_dot_in_the_version_is_not_a_wildcard() {
     let root = dir.path();
     let extra = format!("{MEMBER_MANIFEST}aprender-x = \"=0x82y0\"\n");
     fs::write(root.join("rash/Cargo.toml"), &extra).unwrap();
-    bump(root, "0.83.0").success();
-    let got = fs::read_to_string(root.join("rash/Cargo.toml")).unwrap();
-    assert!(got.contains("aprender-x = \"=0x82y0\""), "{got}");
+    // Read as a wildcard it would be a pin at the current version and be rewritten.
+    // Read as written it is a pin at another version, which is refused.
+    refused(bump(root, "0.83.0"));
+    assert_eq!(
+        fs::read_to_string(root.join("rash/Cargo.toml")).unwrap(),
+        extra
+    );
 }
 
 #[test]
@@ -355,4 +359,87 @@ fn test_CE_002_bump_workflow_opens_a_pr_only_for_a_bump_on_a_new_branch() {
         runs.contains("git ls-remote"),
         "the branch check reads the remote"
     );
+}
+
+// Review round 1 on PR #1245 (lane 2 at 14194a2).
+
+fn append(path: &Path, text: &str) {
+    let mut all = fs::read_to_string(path).unwrap();
+    all.push_str(text);
+    fs::write(path, all).unwrap();
+}
+
+#[test]
+fn test_CE_002_bump_pin_of_another_crate_with_an_aprender_comment_is_kept() {
+    let dir = plant(TOOLCHAIN, 0);
+    let other = "serde2 = \"=0.82.0\"  # aprender tooling\n# aprender-x = \"=0.82.0\"\n";
+    append(&dir.path().join("rash/Cargo.toml"), other);
+    bump(dir.path(), "0.83.0").success();
+    let after = fs::read_to_string(dir.path().join("rash/Cargo.toml")).unwrap();
+    assert!(after.ends_with(other), "{after}");
+    assert!(after.contains("version = \"=0.83.0\""), "{after}");
+}
+
+#[test]
+fn test_CE_002_bump_root_with_glob_characters_edits_only_that_tree() {
+    let parent = tempfile::tempdir().unwrap();
+    let mut before = Vec::new();
+    for name in ["g[x]", "gx"] {
+        let root = parent.path().join(name);
+        fs::create_dir_all(root.join("contracts")).unwrap();
+        fs::create_dir_all(root.join("rash")).unwrap();
+        fs::write(root.join("contracts/TOOLCHAIN"), TOOLCHAIN).unwrap();
+        fs::write(root.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
+        fs::write(root.join("rash/Cargo.toml"), MEMBER_MANIFEST).unwrap();
+        before.push(fs::read(root.join("Cargo.toml")).unwrap());
+    }
+    let run = Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--to", "0.83.0", "--root"])
+        .arg(parent.path().join("g[x]"))
+        .env("CARGO", "true")
+        .assert()
+        .success();
+    assert_eq!(last_line(&run), "status=bumped from=0.82.0 to=0.83.0");
+    let read = |p: &str| fs::read_to_string(parent.path().join(p)).unwrap();
+    assert!(!read("g[x]/Cargo.toml").contains("0.82.0\"\naprender-contracts-macros"));
+    assert!(read("g[x]/Cargo.toml").contains("\"=0.83.0\""));
+    assert!(read("g[x]/rash/Cargo.toml").contains("\"=0.83.0\""));
+    assert_eq!(
+        fs::read(parent.path().join("gx/Cargo.toml")).unwrap(),
+        before[1]
+    );
+    assert_eq!(read("gx/rash/Cargo.toml"), MEMBER_MANIFEST);
+    assert_eq!(read("gx/contracts/TOOLCHAIN"), TOOLCHAIN);
+}
+
+#[test]
+fn test_CE_002_bump_lock_created_by_a_failing_cargo_is_removed() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    fs::remove_file(root.join("Cargo.lock")).unwrap();
+    let fake = "#!/bin/sh\necho made > \"$(dirname \"$0\")/../Cargo.lock\"\nexit 1\n";
+    fs::write(root.join("bin/cargo"), fake).unwrap();
+    let run = bump(root, "0.83.0").success();
+    assert_eq!(last_line(&run), "status=unavailable to=0.83.0");
+    assert!(!root.join("Cargo.lock").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        ROOT_MANIFEST
+    );
+}
+
+#[test]
+fn test_CE_002_bump_pins_it_cannot_rewrite_are_refused() {
+    // An aprender pin at another exact version, and the table form of a dependency.
+    let stale = "aprender-old = \"=0.81.0\"\n";
+    let table = "\n[dependencies.aprender-update]\nversion = \"=0.82.0\"\n";
+    for extra in [stale, table] {
+        let dir = plant(TOOLCHAIN, 0);
+        append(&dir.path().join("rash/Cargo.toml"), extra);
+        let before = snapshot(dir.path());
+        refused(bump(dir.path(), "0.83.0"));
+        assert_eq!(snapshot(dir.path()), before, "{extra}");
+        assert_eq!(cargo_calls(dir.path()), "", "{extra}");
+    }
 }
