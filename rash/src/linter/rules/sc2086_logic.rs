@@ -457,6 +457,28 @@ pub fn find_unquoted_vars(
 #[path = "sc2086_logic_tests.rs"]
 mod tests;
 
+/// Words after which the next word is a command name, not an argument.
+const COMMAND_STARTERS: [&str; 9] = [
+    "then", "do", "else", "elif", "if", "while", "until", "time", "in",
+];
+
+/// The word after `joined` (the logical line so far) can be judged as an argument.
+///
+/// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
+/// word) and where a command substitution is open or was used, because quoting inside `$( )`
+/// and backticks is not tracked here. False means no finding is added.
+fn is_argument_position(joined: &str) -> bool {
+    let before = joined.trim_end();
+    if before.is_empty() || before.contains("$(") || before.contains('`') {
+        return false;
+    }
+    if before.ends_with([';', '&', '|', '(', ')', '{', '!']) {
+        return false;
+    }
+    let last = before.rsplit([' ', '\t']).next().unwrap_or(before);
+    !COMMAND_STARTERS.contains(&last)
+}
+
 /// Longest joined logical line that is kept. Past it the first word of a continuation line is
 /// not judged, so a file of nothing but continuation lines costs linear time.
 const MAX_JOINED: usize = 4096;
@@ -473,6 +495,9 @@ pub struct LogicalLines {
     continued: bool,
     /// The logical line began inside a string or outgrew `MAX_JOINED`: its text is not kept.
     unjudged: bool,
+    /// Last byte of the previous physical line of this logical line, kept even when its
+    /// text is not: it decides whether a leading `#` starts a comment.
+    last: u8,
 }
 
 impl LogicalLines {
@@ -494,7 +519,10 @@ impl LogicalLines {
             return found;
         }
         let start = self.quote;
-        let judged = self.continued && !self.unjudged && start == Quote::None;
+        let judged = self.continued
+            && !self.unjudged
+            && start == Quote::None
+            && is_argument_position(&self.joined);
         if judged && !found.iter().any(|uv| is_first_word(line, uv.col)) {
             found.splice(0..0, self.first_word(line, pattern, cstyle_vars));
         }
@@ -524,10 +552,7 @@ impl LogicalLines {
 
     /// Take `line`, which started in `start`, into the state for the next line.
     fn advance(&mut self, line: &str, start: Quote) {
-        let prev = match self.joined.as_bytes().last() {
-            Some(&b) if self.continued => b,
-            _ => b' ',
-        };
+        let prev = if self.continued { self.last } else { b' ' };
         let (end, continues) = scan_line(line, start, prev);
         self.quote = end;
         if !continues {
@@ -537,6 +562,7 @@ impl LogicalLines {
             return;
         }
         let body = line.strip_suffix('\\').unwrap_or(line);
+        self.last = body.as_bytes().last().copied().unwrap_or(prev);
         self.unjudged |= !self.continued && start != Quote::None;
         self.unjudged |= self.joined.len() + body.len() > MAX_JOINED;
         if self.unjudged {

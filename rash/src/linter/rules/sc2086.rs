@@ -497,4 +497,52 @@ mod continuation_lexer_tests_1259 {
         src.push_str("  $b\n");
         assert_eq!(sc2086_at(&src), vec![(5, 3)]);
     }
+
+    // Review round 2 of PR #1285: after a reserved word or a list operator the first word of a
+    // continuation line is a command name; shellcheck 0.8.0 is silent on each of these.
+    #[test]
+    fn test_1259_command_position_after_a_continuation_stays_silent() {
+        for body in [
+            "if true; then \\\n  $b x\nfi\n",
+            "while true; do \\\n  $b x\ndone\n",
+            "if false; then :; else \\\n  $b x\nfi\n",
+            "{ \\\n  $b x; }\n",
+            "! \\\n  $b x\n",
+            "true && \\\n  $b x\n",
+            "true | \\\n  $b x\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_continuation_inside_a_command_substitution_stays_silent() {
+        for body in [
+            // `$b` is inside the inner double-quoted string.
+            "echo \"$(echo \"a \\\n  $b c\")\"\n",
+            "echo `echo \"a \\\n  $b c\"`\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_hash_after_a_word_is_not_a_comment_when_the_chain_began_in_a_string() {
+        // Line 4 ends a string, so the chain is not judged and its text is not kept. Line 5
+        // starts with `#` glued to `x`: a word, whose `"` opens a string holding lines 6 and 7.
+        let src = format!("{HEAD}echo \"a\nb\" x\\\n#\"y \\\n$c \\\n  $d\n");
+        assert_eq!(sc2086_at(&src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_argument_after_a_plain_word_still_fires_beside_the_silent_forms() {
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true; then echo \\\n  $b x\nfi\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}cmd -a \"$a\" \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+    }
 }
