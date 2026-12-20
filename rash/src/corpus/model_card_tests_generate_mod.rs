@@ -170,7 +170,7 @@ fn full_corpus_calls(region: &str) -> Vec<String> {
 
 /// The part of a module's source that is test code: all of a test-only file,
 /// or everything after the first `#[cfg(test)]` of a mixed file.
-fn test_region<'a>(src: &'a str, test_only: bool) -> &'a str {
+fn test_region(src: &str, test_only: bool) -> &str {
     if test_only {
         return src;
     }
