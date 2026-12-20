@@ -1,0 +1,22 @@
+{
+  "ticket": "1259",
+  "contract": "SC2086 on a backslash-continuation line",
+  "claim": "An unquoted expansion that is the first word of a line continuing an argument list (the previous line ends in an unescaped backslash after at least one word that is not a command separator) is reported by SC2086, as shellcheck 0.8.0 does. A first word that follows a continued `|`, `&&`, `||`, `;`, `&` or `(` stays in command-name position and stays silent.",
+  "inputs": [
+    "rash/src/linter/rules/sc2086.rs",
+    "rash/src/linter/rules/sc2086_logic.rs"
+  ],
+  "obligations": [
+    "FALS-001: test_1259_continuation_first_word_is_flagged fails on the old rule (one diagnostic instead of two for `echo $a \\` + `  $b`)",
+    "FALS-002: test_1259_continuation_after_separator_stays_command_name keeps `$b` silent after `|`, `&&`, `||`, `;` and `(` followed by a backslash-newline",
+    "FALS-003: test_1259_blank_continuation_inherits_position checks a line holding only a backslash passes the position on unchanged",
+    "FALS-004: test_1259_comment_or_escaped_backslash_does_not_continue checks a comment line ending in a backslash and a line ending in two backslashes do not continue",
+    "FALS-005: test_1259_joined_and_split_forms_agree checks the split form reports the same variables as the joined one-line form"
+  ],
+  "limits": [
+    "Only the first word of a continuation line is re-read in its joined logical line; other words on the line are judged as before.",
+    "A backslash at the end of a line inside a single-quoted string is not a continuation (measured against shellcheck 0.8.0); a heredoc body is still dropped by the heredoc filter in check().",
+    "Two disagreements with shellcheck 0.8.0 exist before and after this change and are not touched here: `[[ $a == x && \\\\<newline> $b == y ]]` (bashrs flags $a) and `for i in x \\\\<newline> $b` (bashrs flags $b).",
+    "Corpus: 809 scripts in four local directories; 10 have a continuation line that starts with an expansion; SC2086 count on those 10 is 345 before and 345 after, so the corpus holds no real instance of the bug. The evidence is the 17 constructed cases."
+  ]
+}

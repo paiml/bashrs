@@ -1,0 +1,49 @@
+issue	verdict	ref	evidence_or_reason	owner_lane	next_step
+595	EPIC		all 38 sub-issues closed; body not read for unticked lines, so not closed	fleet	owner: read the body and close if nothing is unticked
+635	EPIC		33/36 sub-issues closed at snapshot	fleet	close when its children and body boxes are done
+681	EPIC		28/34 sub-issues closed at snapshot	fleet	close when its children and body boxes are done
+845	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1068	EPIC		5/7 sub-issues closed at snapshot	fleet	close when its children and body boxes are done
+1069	EPIC		3/4 sub-issues closed at snapshot	fleet	close when its children and body boxes are done
+1083	REAL	845	work remains	fleet	implement, PR, two reviews, merge
+1091	REAL	1068	work remains	fleet	implement, PR, two reviews, merge
+1099	REAL	1069	work remains	fleet	implement, PR, two reviews, merge
+1102	REAL	1068	work remains	fleet	implement, PR, two reviews, merge
+1104	REAL	635	work remains	fleet	implement, PR, two reviews, merge
+1105	REAL	635	work remains	fleet	implement, PR, two reviews, merge
+1106	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1108	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1109	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1110	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1111	REAL	681	work remains	fleet	implement, PR, two reviews, merge
+1129	REAL		work remains	fleet	implement, PR, two reviews, merge
+1131	REAL	635	had no triaged or priority label	fleet	implement, PR, two reviews, merge
+1221	EPIC		0/0 sub-issues closed at snapshot	release-7.8.0	close when its children and body boxes are done
+1225	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1226	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1227	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1228	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1229	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1231	EPIC		0/0 sub-issues closed at snapshot	release-7.8.0	close when its children and body boxes are done
+1237	REAL		PR #1263 open, round 12: one PASS, one FAIL	release-7.8.0	fix the round-12 finding, re-run both lanes, merge
+1238	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1239	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1241	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1252	REAL		work remains	release-7.8.0	check each box from a measured result, then publish
+1259	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1260	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1261	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1262	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1265	EPIC		0/0 sub-issues closed at snapshot	release-7.8.0	close when its children and body boxes are done
+1266	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1267	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1268	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1269	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1270	REAL		measured 2026-12-20: gain +0.010 under the +0.015 line; no merged PR, so left open	release-7.8.0	close with the PR that lands the refutation report
+1271	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1272	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1273	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1274	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1275	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1276	REAL		work remains	release-7.8.0	implement, PR, two reviews, merge
+1279	REAL		filed 2026-12-20 without labels or milestone	debt	v7.9.0; start after 7.8.0 ships

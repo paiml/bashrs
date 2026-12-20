@@ -355,6 +355,36 @@ fn case_subject_range(line: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
+/// The text of `line` before a trailing unescaped backslash, if the next physical line
+/// continues it (bashrs#1259). A comment line never continues.
+fn continuation_body(line: &str, in_continuation: bool) -> Option<&str> {
+    let body = line.strip_suffix('\\')?;
+    let comment = !in_continuation && line.trim_start().starts_with('#');
+    (!comment && !is_backslash_escaped(line, line.len() - 1)).then_some(body)
+}
+
+/// True if the 1-based column `col` starts the first word of `line`.
+fn is_first_word(line: &str, col: usize) -> bool {
+    line.get(..col.saturating_sub(1))
+        .is_some_and(|before| before.trim().is_empty())
+}
+
+/// True if `text` ends inside a single-quoted string, where a backslash is literal.
+fn ends_in_single_quote(text: &str) -> bool {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for ch in text.chars() {
+        match ch {
+            _ if escaped => escaped = false,
+            '\'' if !double => single = !single,
+            _ if single => {}
+            '\\' => escaped = true,
+            '"' => double = !double,
+            _ => {}
+        }
+    }
+    single
+}
+
 /// Find unquoted variables in a line
 pub fn find_unquoted_vars(
     line: &str,
@@ -407,3 +437,44 @@ pub fn find_unquoted_vars(
 #[cfg(test)]
 #[path = "sc2086_logic_tests.rs"]
 mod tests;
+
+/// Physical lines joined by backslash-newline, so the first word of a continuation line is
+/// judged in its logical line (bashrs#1259).
+#[derive(Default)]
+pub struct LogicalLines {
+    /// The logical line so far, without the continuation backslashes.
+    joined: String,
+}
+
+impl LogicalLines {
+    /// Unquoted variables of the next physical `line`, with columns on that line.
+    ///
+    /// Read alone, the first word of a continuation line looks like a command name. The joined
+    /// text says whether it is one, and whether it sits in quotes, arithmetic or an assignment.
+    pub fn unquoted_vars(
+        &mut self,
+        line: &str,
+        pattern: &Regex,
+        cstyle_vars: &HashSet<String>,
+    ) -> Vec<UnquotedVar> {
+        let offset = self.joined.len();
+        let in_continuation = offset > 0;
+        let logical = format!("{}{line}", self.joined);
+        match continuation_body(line, in_continuation).filter(|_| !ends_in_single_quote(&logical)) {
+            Some(body) => self.joined.push_str(body),
+            None => self.joined.clear(),
+        }
+        let mut found = find_unquoted_vars(line, pattern, cstyle_vars);
+        if in_continuation && !found.iter().any(|uv| is_first_word(line, uv.col)) {
+            let first = find_unquoted_vars(&logical, pattern, cstyle_vars)
+                .into_iter()
+                .find(|uv| uv.col > offset && is_first_word(line, uv.col - offset));
+            if let Some(mut uv) = first {
+                uv.col -= offset;
+                uv.end_col -= offset;
+                found.insert(0, uv);
+            }
+        }
+        found
+    }
+}

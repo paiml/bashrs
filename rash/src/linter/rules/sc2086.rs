@@ -82,6 +82,7 @@ pub fn check(source: &str) -> LintResult {
     let mut cstyle_vars = get_cstyle_for_loop_vars(source);
     cstyle_vars.extend(get_integer_literal_vars(source));
     let body = super::sc2086_heredoc::body_command_substitution_bytes(source);
+    let mut lines = LogicalLines::default();
     for (line_num, line) in source.lines().enumerate() {
         let subst = body.get(&(line_num + 1));
         for e in default_cmdsub_expansions(line) {
@@ -101,7 +102,7 @@ pub fn check(source: &str) -> LintResult {
                 .with_fix(Fix::new(format!("\"{}\"", e.text))),
             );
         }
-        for uv in find_unquoted_vars(line, &pattern, &cstyle_vars) {
+        for uv in lines.unquoted_vars(line, &pattern, &cstyle_vars) {
             if subst.is_some_and(|s| !s.contains(&(uv.col - 1))) {
                 continue;
             }
@@ -314,5 +315,116 @@ mod default_cmdsub_oracle_tests_679 {
             "#!/bin/bash\nx=\"\"; y=\"\"\ncase $x in\n  ${y:-$(date)}) echo hi;;\nesac\n"
         )
         .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod continuation_tests_1259 {
+    use super::check;
+
+    // bashrs#1259: the first word of a line that continues an argument list is an argument, not a
+    // command name. shellcheck 0.8.0 reports `$b` at 5:3 for `echo $a \` + `  $b`.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    #[test]
+    fn test_1259_continuation_first_word_is_flagged() {
+        let src = "#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(4, 6), (5, 3)]);
+        let src = "#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b $a\n";
+        assert_eq!(sc2086_at(src), vec![(4, 6), (5, 3), (5, 6)]);
+        let src = "#!/bin/sh\nb=$2\ncp \\\n  ${b} \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(4, 3), (5, 3)]);
+    }
+
+    #[test]
+    fn test_1259_continuation_after_separator_stays_command_name() {
+        for sep in ["|", "&&", "||", ";", "&", "("] {
+            let src = format!("#!/bin/sh\nb=$2\ntrue {sep} \\\n  $b x\n");
+            assert_eq!(sc2086_at(&src), vec![], "separator {sep}");
+        }
+    }
+
+    #[test]
+    fn test_1259_blank_continuation_inherits_position() {
+        let src = "#!/bin/sh\nb=$2\necho x \\\n  \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(5, 3)]);
+        let src = "#!/bin/sh\nb=$2\ntrue | \\\n  \\\n  $b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_comment_or_escaped_backslash_does_not_continue() {
+        let src = "#!/bin/sh\nb=$2\n# note \\\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+        let src = "#!/bin/sh\nb=$2\necho x\\\\\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+        let src = "#!/bin/sh\nb=$2\necho x\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_joined_and_split_forms_agree() {
+        let joined = check("#!/bin/sh\na=$1\nb=$2\necho $a $b\n");
+        let split = check("#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b\n");
+        let names = |r: &crate::linter::LintResult| -> Vec<String> {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code == "SC2086")
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        assert_eq!(names(&joined), names(&split));
+        assert_eq!(names(&split).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod continuation_context_tests_1259 {
+    use super::check;
+
+    // The joined logical line decides the context. Each case was compared with shellcheck 0.8.0.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    const HEAD: &str = "#!/bin/bash\na=$1\nb=$2\n";
+
+    #[test]
+    fn test_1259_continuation_inside_quotes_arithmetic_or_assignment_stays_silent() {
+        for body in [
+            "echo $(( 1 + \\\n  $b ))\n",
+            "x=foo\\\n$b\necho \"$x\"\n",
+            "echo \"one \\\n$b two\"\n",
+            "echo 'one \\\n$b two'\n",
+            "cat <<EOF\nline \\\n$b\nEOF\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_continuation_argument_forms_still_fire() {
+        for body in [
+            "echo x \\\n  ${b}\n",
+            "echo hi > \\\n  $b\n",
+            "[ -n \"$a\" ] && [ x = \\\n  $b ]\n",
+            "x=$(echo \\\n  $b)\necho \"$x\"\n",
+            "env \\\n  $b=1 true\n",
+            "f() { local y=1 \\\n  $b; }\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![(5, 3)], "{body}");
+        }
     }
 }
