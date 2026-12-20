@@ -40,6 +40,10 @@ struct OldBinding {
     status: String,
     #[serde(default)]
     function: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    ticket: Option<String>,
 }
 
 fn old_reader(src: &str) -> Option<Vec<Binding>> {
@@ -52,6 +56,8 @@ fn old_reader(src: &str) -> Option<Vec<Binding>> {
                 equation: b.equation,
                 status: b.status,
                 function: b.function,
+                file: b.file,
+                ticket: b.ticket,
             })
             .collect(),
     )

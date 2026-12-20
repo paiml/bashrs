@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Lint-triage feature extractor in `bashrs-oracle`** (Refs #1221, #1222, #1223). `triage::DiagnosticFeatures::extract` maps one lint diagnostic to 32 values in `[0, 1]` (rule family, severity, span geometry, quoting and substitution context, heredoc, `disable=` directives, literal-assigned variables). Contract `contracts/lint-triage-v1.yaml`. No model ships yet and no lint or purify output changes.
 
+- **Contract bindings are enforced by the build** (Refs #1231, #1234). `contracts/binding.yaml` binds each equation of every contract in `contracts/*.yaml` to a file and function (35 implemented, 2 pending with a ticket). In a repository checkout `rash/build.rs` now fails when an equation has no entry, an entry names an unknown equation, or an implemented entry points at a missing file or function. A crates.io package has no `contracts/` directory and skips the check. `pv proof-status --binding contracts/binding.yaml`: 35/37 bound (was 0/37).
+
 ### Changed
 
 - **The unknown double-quote backslash-escape check is now `BRS0038`, not `SC1117`** (Closes #1013). ShellCheck retired `SC1117` in 0.6.0 and is silent on inputs such as `echo "a\tb"` and `x="\d"`. What the rule detects is unchanged. `SC1117` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0038`.

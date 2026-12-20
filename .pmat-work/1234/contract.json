@@ -1,0 +1,20 @@
+{
+  "ticket": "1234",
+  "contract": "CE-3 binding enforcement",
+  "claim": "contracts/binding.yaml binds every equation of every contract in contracts/*.yaml to the code that realises it, and `cargo build -p bashrs` in a repository checkout fails when the binding file is missing, incomplete, stale or points at code that is not there.",
+  "inputs": {
+    "contracts": "contracts/*.yaml except binding.yaml (not contracts/work); an equation is a key directly under the top-level `equations:` mapping",
+    "binding": "contracts/binding.yaml: `version`, `target_crate`, and a `bindings:` list of flat entries with keys contract, equation, status, file, function, ticket, notes",
+    "source": "the files the entries name, relative to the repository root"
+  },
+  "obligations": [
+    "BIND-001: the set of (contract file, equation) pairs in binding.yaml equals the set in contracts/*.yaml; a missing pair, an unknown pair and a duplicate pair are each reported",
+    "BIND-002: `status` is `implemented` or `pending`; any other status is reported",
+    "BIND-003: an `implemented` entry names a `file` that exists under the repository root (no absolute path, no `..`); when it names a `function`, the file declares `fn <function>`; a Rust source file under a `src/` directory must name a `function`",
+    "BIND-004: a `pending` entry names a `ticket` of the form `#N` and no `function`",
+    "BIND-005: rash/build.rs fails the build on any reported problem and on a missing or unreadable binding.yaml whenever the repository `contracts/` directory exists beside the crate; without that directory (a crates.io package) the check is skipped",
+    "BIND-006: the committed contracts/binding.yaml has no reported problem against the committed contracts and source"
+  ],
+  "falsification": "rash/tests/build_binding_check.rs includes rash/build_support/binding_check.rs with #[path] and runs the same functions build.rs runs over planted trees (a missing equation, an extra one, a duplicate, a wrong status, a missing file, a function the file does not declare, a src file with no function, an escaping path, a pending entry with no ticket or with a function) and each must be reported; BIND-006 runs the check over the real repository; BIND-005 runs the build-script decision function over a tree with and without `contracts/`",
+  "out_of_scope": "whether the bound function is the right one for the formula (review, and the macros of #1235); whether a pending ticket is still open; contracts/work; running pv in CI (#1236); the `make contracts` pv binding gates, added after #1242 merges because both touch the same Makefile lines"
+}

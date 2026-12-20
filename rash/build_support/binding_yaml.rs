@@ -19,6 +19,10 @@ pub(crate) struct Binding {
     pub(crate) equation: String,
     pub(crate) status: String,
     pub(crate) function: Option<String>,
+    /// Repository-relative file that realises the equation (CE-3).
+    pub(crate) file: Option<String>,
+    /// `#N` ticket of a `pending` entry (CE-3).
+    pub(crate) ticket: Option<String>,
 }
 
 /// The `cargo:rustc-env` variable name `build.rs` emits for a binding.
@@ -48,6 +52,8 @@ struct Item {
     equation: Option<String>,
     status: Option<String>,
     function: Option<Option<String>>,
+    file: Option<Option<String>>,
+    ticket: Option<Option<String>>,
 }
 
 #[derive(Default)]
@@ -158,11 +164,16 @@ impl Doc {
             "contract" => &mut item.contract,
             "equation" => &mut item.equation,
             "status" => &mut item.status,
-            "function" => {
-                if item.function.is_some() {
-                    return Err(format!("line {n}: duplicate key `function`"));
+            "function" | "file" | "ticket" => {
+                let optional = match key {
+                    "function" => &mut item.function,
+                    "file" => &mut item.file,
+                    _ => &mut item.ticket,
+                };
+                if optional.is_some() {
+                    return Err(format!("line {n}: duplicate key `{key}`"));
                 }
-                item.function = Some(scalar(n, value)?);
+                *optional = Some(scalar(n, value)?);
                 return Ok(());
             }
             _ => return Ok(()),
@@ -185,6 +196,8 @@ impl Doc {
             equation: item.equation.ok_or_else(|| missing("equation"))?,
             status: item.status.ok_or_else(|| missing("status"))?,
             function: item.function.flatten(),
+            file: item.file.flatten(),
+            ticket: item.ticket.flatten(),
         };
         if let Some(list) = self.bindings.as_mut() {
             list.push(b);
@@ -203,7 +216,10 @@ impl Doc {
 }
 
 fn is_used(key: &str) -> bool {
-    matches!(key, "contract" | "equation" | "status" | "function")
+    matches!(
+        key,
+        "contract" | "equation" | "status" | "function" | "file" | "ticket"
+    )
 }
 
 /// Split `key: value` (or `key:`); quoted or complex keys are refused.
