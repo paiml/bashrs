@@ -1,6 +1,6 @@
 {
   "ticket": "#1266",
-  "claim": "Seven pv contracts for self-play (oracle, sandbox, reward, policy, codegen, protocol, bundle) are in contracts/ before any self-play code exists. Each of their 38 equations has a pending binding with the ticket that builds it; each of their 54 falsification entries is status: pending with a ticket and is on the closed PENDING list of the contract gate.",
+  "claim": "Seven pv contracts for self-play (oracle, sandbox, reward, policy, codegen, protocol, bundle) are in contracts/ before any self-play code exists. Each of their 38 equations has a pending binding with the ticket that builds it; each of their 56 falsification entries is status: pending with a ticket and is on the closed PENDING list of the contract gate.",
   "contract": "contracts/selfplay-{oracle,sandbox,reward,policy,codegen,protocol,bundle}-v1.yaml",
   "inputs": [
     "Plan C answers (self-play)",

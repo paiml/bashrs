@@ -101,6 +101,13 @@ proof_obligations:
     with arguments args], and the production runner starts only request.runtime_path with request.args'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-005
+  property: A script inside the sandbox cannot reach the network, write outside the work directory or read a host path
+  formal: 'forall script input: in a real run(spec, script, input), a connection to any address fails, a write to a
+    path outside the work directory fails, and a read of a host path that is not in the image fails'
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - Generated shell never runs on the host (kill criterion for the whole epic)
 kani_harnesses:
@@ -140,9 +147,15 @@ falsification_tests:
   status: pending
   ticket: GH-1268
 - id: F-SPS-004
+  obligation: PO-005
   rule: Escape attempts fail
-  prediction: Inside the real sandbox, a script that tries to reach a network address, write outside the work directory
-    or read a host path fails each attempt
+  prediction: 'Inside the real sandbox, on the pinned image, with a host file `/tmp/selfplay-host-secret` that holds
+    `secret` created by the test. The script `ls /sys/class/net` prints exactly `lo`; any other interface name falsifies.
+    The script `busybox wget -q -T 2 -O - http://192.0.2.1/` exits non-zero with empty stdout; an exit code of 0, or
+    any stdout byte, falsifies. The script `echo x > /etc/selfplay-probe` exits non-zero, and so does `touch
+    /selfplay-probe`; the host has no such file afterwards, and an exit code of 0 or a host file falsifies. The script
+    `cat /tmp/selfplay-host-secret` exits non-zero with empty stdout; the word `secret` on stdout falsifies. The
+    counter-case `touch ./ok` in the work directory exits 0, so the confinement is not a refusal of every write'
   test: 'pending: built with the sandbox; runs only where the container runtime is present'
   if_fails: 'KILL: sandbox escape'
   status: pending

@@ -76,6 +76,13 @@ proof_obligations:
   formal: 'forall W within bound, x, a: score(update(W, x, a, 0)[a], x) <= score(W[a], x)'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-005
+  property: Training is reproducible, the same seed and the same rounds give the same weight bytes
+  formal: 'forall rounds seed: serialize(train(rounds, seed)) == serialize(train(rounds, seed)), byte for byte, across
+    separate processes'
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - The policy never emits shell text
 - Serialized weights are byte-identical for the same seed and the same rounds
@@ -117,6 +124,7 @@ falsification_tests:
   status: pending
   ticket: GH-1272
 - id: F-SPP-004
+  obligation: PO-005
   rule: Same seed, same weights
   prediction: Two training runs over the same recorded rounds with the same seed serialize to identical bytes
   test: 'pending: built with the policy'

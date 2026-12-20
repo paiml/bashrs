@@ -3,7 +3,9 @@ metadata:
   verification_level: L4
   description: Self-play reward. A candidate rewrite earns 0 unless all four hard gates pass (no safety regression,
     cross-shell parity and agreement with the original on every clean and adversarial input case, idempotency, a
-    measured win); only then does it earn a bounded win score. Every gate is derived from measurements by `evaluate`;
+    measured win); only then does it earn a bounded win score. The original of every reward is the dirty script of
+    the task (t.script), always. The rules-only output rules(t.script) is a candidate like any other, and the baseline
+    a model candidate has to beat; it is never the original. Every gate is derived from measurements by `evaluate`;
     no caller supplies a gate as a bare bool. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Reward.lean under ticket GH-1267; that file is not in this change and
     nothing here is proven. This file fixes the claims before the Rust code exists; the falsification entries are pending under their ticket.
@@ -109,10 +111,17 @@ equations:
     formula: 'evaluate(e) == reward(Gates{safety: safety(e.o, e.c), parity: parity_gate(e.O, e.C), idempotent:
       idempotent(e.R1, e.R2), win: win(e.mo, e.mc)}, win_score(e.mo, e.mc))'
     domain: 'e: Evaluation, the measurements of one candidate (scripts and lint findings o and c, receipt lists O and C,
-      idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field'
+      idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field. measure(original, candidate)
+      builds the Evaluation of a candidate against an original, the linters, the sandbox and the oracle producing the
+      measurements, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
+      candidate. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
+      script s), whoever the candidate comes from. The rules-only output rules(s) is a candidate, measured against
+      that same original; it is the baseline that a model candidate must beat, never the original'
     codomain: 'RewardOutcome (the four gates, the win score and the reward in [0, 1])'
     function: bashrs_oracle::selfplay_reward::evaluate_candidate
     invariants:
+    - The original is the task script for every candidate, the rules-only output and a model proposal alike, so two
+      candidates of one task are compared by their two rewards against one original
     - The outcome's win gate equals measured_win of the two measures, so equal measures give reward 0
     - Gates cannot be built outside the reward module, so evaluate is the only source of a Gates value and of a reward
     - The gates are computed before and without the win score
@@ -179,7 +188,15 @@ proof_obligations:
     == 0, where behaviour is (stdout, exit code, filesystem diff)'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-011
+  property: The original of every reward is the task's dirty script, and the rules-only output is a candidate against it
+  formal: 'forall t cand: reward_of(t, cand) == evaluate(measure(t.script, cand)).reward; in particular the baseline
+    reward of a task is reward_of(t, rules(t.script)), measured against t.script and not against rules(t.script)'
+  tolerance: 0.0
+  applies_to: all
 invariants:
+- The original of a reward is the dirty script of the task; the rules-only output is a candidate, never the original
 - A candidate that drops an observable effect of the original (stdout, exit code or a filesystem change, on any input
   case) earns exactly 0. So do an empty or comment-only candidate, a candidate whose run times out and a copy of the
   original
@@ -295,5 +312,20 @@ falsification_tests:
     scores 0
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a win score was paid without a measured win'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-011
+  obligation: PO-011
+  rule: One original for every reward, the task's dirty script
+  prediction: 'The task script s has measure (forks 4, bytes 100). Its rules-only output rules(s) has measure (forks 3,
+    bytes 90) and a model candidate cand has measure (forks 2, bytes 80); with receipts stubbed so that all four gates
+    pass for both, reward_of(t, rules(s)) is 0.625 and reward_of(t, cand) is 0.75, both measured against s. An
+    implementation that takes rules(s) as the original gives 0 for rules(s) (equal measures are not a win) and about
+    0.667 for cand, and falsifies. With receipts stubbed so that rules(s) prints `a b` where s prints `a  b` on the
+    case whose payload has two spaces in a row, and cand has the same receipts as rules(s), parity_gate against s is
+    false and reward_of(t, cand) is 0; a reward above 0 means the rules-only output was used as the original, and
+    falsifies'
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: the reward was measured against the rules-only output, so a rewrite that changed behaviour was paid'
   status: pending
   ticket: GH-1269

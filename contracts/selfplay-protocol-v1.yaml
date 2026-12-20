@@ -3,7 +3,7 @@ metadata:
   verification_level: L4
   description: Teacher/student wire protocol and promotion rule for self-play. Two bashrs processes exchange
     line-delimited JSON on stdio. Every message has a fixed set of fields, every step has its own seed, and every round is
-    sealed by a sha256 over (task, proposal, oracle receipt) chained to the previous round. A student refuses a teacher
+    sealed by a sha256 over (task with its origin, proposal, oracle receipt) chained to the previous round. A student refuses a teacher
     whose contract version or model hash differs. A proposal that does not answer the task of its round is refused. A
     student replaces the teacher only on strict held-out improvement. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean under ticket GH-1267; that file is not in this change and
@@ -37,10 +37,13 @@ equations:
     formula: 'decode(encode(m)) == Ok(m) and decode(line with an unknown or missing field) == Err'
     domain: 'm: Message. encode(m) is one line of JSON with no space outside strings, ended by one newline, whose keys
       are exactly these, in this order: Hello (kind, protocol, contract, model_hash); Task (kind, round, task_id,
-      step_seed, script); Proposal (kind, round, task_id, candidate_script, receipt); Verdict (kind, round,
+      step_seed, origin, script); Proposal (kind, round, task_id, candidate_script, receipt); Verdict (kind, round,
       reward_bits, round_hash); Bye (kind, final_hash). kind is the lower-case message name. protocol and round are
       u32 and step_seed and reward_bits are u64, written as decimal integers; hashes are 64 lower-case hex digits;
-      reward_bits is the IEEE-754 bit pattern of the f64 reward'
+      reward_bits is the IEEE-754 bit pattern of the f64 reward. origin is a string that says where the task script
+      (the dirty script) comes from: `bashrs-generated` when the teacher binary produced it from the step seed,
+      `licensed:` followed by an SPDX licence id when it is a licensed third-party script, and any other string for
+      anything else. The protocol carries and hashes the origin and does not judge it; selfplay-bundle-v1 does'
     codomain: 'Result<Message, ProtocolError>'
     function: bashrs_oracle::selfplay_protocol::decode
     invariants:
@@ -90,7 +93,7 @@ equations:
     - A refused proposal earns no reward and leaves no chain entry
   chain:
     formula: 'answers(task[n], proposal[n]) implies h[n] == sha256("bashrs-selfplay-round-v1" || 0x00 || enc(h[n-1],
-      task[n].round, task[n].task_id, task[n].step_seed, task[n].script, proposal[n].round, proposal[n].task_id,
+      task[n].round, task[n].task_id, task[n].step_seed, task[n].origin, task[n].script, proposal[n].round, proposal[n].task_id,
       proposal[n].candidate_script, receipt[n], reward_bits[n])), and not answers(task[n], proposal[n]) implies h[n]
       and every later h are undefined'
     domain: 'rounds n >= 1; h[0] is chain_root; receipt[n] is the 32-byte oracle receipt hash of round n;
@@ -102,6 +105,7 @@ equations:
     - Changing, dropping or reordering any round changes every later hash
     - Moving bytes between two neighbouring fields (task id and script, script and candidate script) changes the hash
     - Changing the reward recorded for a round changes the hash
+    - Changing the origin of a task changes the hash
     - A record in which a proposal does not answer its task has no chain hash, so it cannot be replayed to one
   step_seed:
     formula: 'step_seed(run_seed, n) == ((mix(run_seed) >> 32) << 32) | n'
@@ -128,9 +132,10 @@ equations:
       heldout(m) == count(t in HELDOUT: evaluate(measure(t.script, propose(t.script, m, step_seed(HELDOUT_SEED,
       index(t))))).reward > 0)'
     domain: 'HELDOUT: the fixed list of HELDOUT_COUNT = 200 held-out tasks, the same list and order for student and
-      teacher; HELDOUT_SEED: a u64 fixed in the binary. evaluate is that of selfplay-reward-v1, so a held-out task
-      counts only when all four hard gates pass and the win is measured; measure and propose are those of
-      selfplay-codegen-v1. m.heldout == heldout(m). The teacher of generation g+1 is next_teacher(student of g,
+      teacher; HELDOUT_SEED: a u64 fixed in the binary. evaluate and measure are those of selfplay-reward-v1, whose
+      original is the task''s dirty script t.script; the rules-only output rules(t.script) is never the original here,
+      so a held-out task counts only when all four hard gates pass against t.script and the win over t.script is
+      measured; propose is that of selfplay-codegen-v1. m.heldout == heldout(m). The teacher of generation g+1 is next_teacher(student of g,
       teacher of g) and is set nowhere else'
     codomain: 'the model that teaches the next generation'
     function: bashrs_oracle::selfplay_protocol::next_teacher
@@ -155,8 +160,8 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: The receipt chain detects any change to a recorded run
-  formal: 'changing one byte of any task, proposal, receipt or reward, or dropping or swapping a round, changes the
-    final hash'
+  formal: 'changing one byte of any task (including its origin), proposal, receipt or reward, or dropping or swapping a
+    round, changes the final hash'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -203,7 +208,15 @@ proof_obligations:
 - type: invariant
   id: PO-010
   property: The held-out score counts held-out tasks whose reward from evaluate is above 0
-  formal: 'forall m: heldout(m) == count(t in HELDOUT: evaluate(..).reward > 0) and 0 <= heldout(m) <= HELDOUT_COUNT'
+  formal: 'forall m: heldout(m) == count(t in HELDOUT: evaluate(measure(t.script, propose(t.script, m, ..))).reward > 0)
+    and 0 <= heldout(m) <= HELDOUT_COUNT; the original of every reward is t.script'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-011
+  property: Two real processes complete a run and agree on its final hash
+  formal: 'for a fixed three-round run, the teacher process and the student process each report a final hash, and the two
+    are equal to each other and to replay of the recorded run'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -237,8 +250,8 @@ falsification_tests:
 - id: F-SPT-003
   obligation: PO-003
   rule: Chain detects tampering
-  prediction: In a recorded run, flipping one byte of any round (its task, its proposal, its receipt hash or its
-    reward), deleting a round or swapping two rounds changes the final hash; replaying the untouched record
+  prediction: In a recorded run, flipping one byte of any round (its task, including the origin string, its proposal,
+    its receipt hash or its reward), deleting a round or swapping two rounds changes the final hash; replaying the untouched record
     reproduces it
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: a run record can be edited without notice'
@@ -274,9 +287,11 @@ falsification_tests:
   status: pending
   ticket: GH-1273
 - id: F-SPT-007
+  obligation: PO-011
   rule: Two real processes complete a run
   prediction: '`bashrs self-play` starting `bashrs self-play --serve-teacher` completes a fixed three-round run and both
-    sides report the same final hash'
+    sides report the same final hash, which equals the replay of the recorded run. Two different final hashes, or a
+    hash that the replay does not reproduce, falsifies'
   test: 'pending: built with the two-binary loop'
   if_fails: 'Contract violation: the loop does not work across a process boundary'
   status: pending
@@ -320,7 +335,7 @@ falsification_tests:
   rule: encode writes one fixed byte sequence per message
   prediction: 'With Z standing for 64 `0` characters, encode gives exactly these lines, each followed by one newline.
     Hello: `{"kind":"hello","protocol":1,"contract":"1.0.0","model_hash":"ab"}`. Task:
-    `{"kind":"task","round":2,"task_id":"t7","step_seed":7,"script":"echo  a"}`. Proposal:
+    `{"kind":"task","round":2,"task_id":"t7","step_seed":7,"origin":"bashrs-generated","script":"echo  a"}`. Proposal:
     `{"kind":"proposal","round":2,"task_id":"t7","candidate_script":"echo a","receipt":"Z"}`. Verdict:
     `{"kind":"verdict","round":2,"reward_bits":4604930618986332160,"round_hash":"Z"}` (the bits of 0.75). Bye:
     `{"kind":"bye","final_hash":"Z"}`. The comparison is byte for byte against these literals, not a round trip. A

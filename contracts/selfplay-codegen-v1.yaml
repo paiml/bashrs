@@ -54,12 +54,14 @@ equations:
       evaluate(measure(s, cand)).gates) where cand == propose(s, M, seed)) and (not learned implies calls(M) == 0 and loads(M) == 0)'
     domain: 'learned: the --learned flag, s: script bytes, M: the embedded model behind an injected handle, seed: u64.
       calls(M) and loads(M) count the proposals asked of the model and the times its weights were read during the
-      call. evaluate is that of selfplay-reward-v1 and measure(s, cand) is the Evaluation that the linters, the sandbox
-      and the oracle produce for original s and candidate cand'
+      call. evaluate and measure are those of selfplay-reward-v1: the original of measure(s, cand) is the script s
+      itself (the dirty script of the task in self-play, the input script in `bashrs purify --learned`), never rules(s).
+      rules(s) is the baseline candidate that cand has to beat'
     codomain: text
     function: bashrs_oracle::selfplay_codegen::learned_output
     invariants:
     - With learned false the model is neither loaded nor called, and the result is the rules-only output
+    - The gates of the proposal are measured against s, the same original as every other reward, not against rules(s)
     - With learned true the gates come from evaluate on the proposal, not from the caller or the model
 proof_obligations:
 - type: invariant
@@ -85,6 +87,19 @@ proof_obligations:
   id: PO-004
   property: With --learned off the model is never loaded or called
   formal: 'forall s M seed: calls(M) == 0 and loads(M) == 0 during output(false, s, M, seed), and the result is rules(s)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: The committed weights are reproducible from the pinned data and seed
+  formal: 'sha256(train(pinned_data, pinned_seed)) == sha256(committed weights file)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: The model earns its place, measured by two rewards against the same original
+  formal: 'count(t in HELDOUT: reward_of(t, propose(t.script, M, step_seed(HELDOUT_SEED, index(t)))) > reward_of(t,
+    rules(t.script))) >= 1, with reward_of(t, c) == evaluate(measure(t.script, c)).reward as in selfplay-reward-v1'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -127,6 +142,7 @@ falsification_tests:
   status: pending
   ticket: GH-1274
 - id: F-SPC-004
+  obligation: PO-005
   rule: Committed weights are reproducible
   prediction: Retraining from the pinned data and seed gives a file whose sha256 equals the committed weights file
   test: 'pending: built with the model'
@@ -134,13 +150,16 @@ falsification_tests:
   status: pending
   ticket: GH-1274
 - id: F-SPC-005
+  obligation: PO-006
   rule: The model earns its place
-  prediction: 'For each of the 200 held-out tasks (HELDOUT of selfplay-protocol-v1), with s the task script, r =
-    rules(s) the rules-only output and cand = propose(s, M, seed), the reward evaluate(measure(r, cand)).reward is
-    computed with r as the original. A rewrite beats the rules-only output exactly when that reward is above 0, which
-    needs all four hard gates and a measured win over r. evaluate(measure(r, r)).reward is 0 on all 200 tasks, since
-    the rules-only output measured against itself is not a win. At least 1 of the 200 rewards is above 0. A count of
-    0 out of 200, or a reward above 0 for r against itself, falsifies'
+  prediction: 'For each of the 200 held-out tasks (HELDOUT of selfplay-protocol-v1), with s the task script, the
+    original of both rewards, r = rules(s) the rules-only output and cand = propose(s, M, step_seed(HELDOUT_SEED,
+    index(t))), two rewards are computed against s: reward_of(t, cand) == evaluate(measure(s, cand)).reward and
+    reward_of(t, r) == evaluate(measure(s, r)).reward. The model beats the rules-only output on a task exactly when
+    reward_of(t, cand) is strictly greater than reward_of(t, r); r is a candidate here, never the original. At least 1
+    of the 200 tasks is such a task. For a stub model whose proposal is r itself the two rewards are equal on all 200
+    tasks and the count is 0, so a model that only copies the rules does not pass. A count of 0 out of 200 for the
+    real model, or a positive count for the copying stub, falsifies'
   test: 'pending: built with the model'
   if_fails: 'KILL: ship the policy and the loop; report the model as failed'
   status: pending

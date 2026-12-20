@@ -1056,7 +1056,7 @@ fn parse_contract(text: &str) -> Result<Value, String> {
 /// only while they are listed here AND carry `status: pending` with a `ticket:`. The
 /// list is closed: a new entry cannot join it by marking itself pending, and a
 /// finished feature has to leave it by getting a real test.
-const PENDING: [(&str, &str); 58] = [
+const PENDING: [(&str, &str); 60] = [
     ("lint-triage-v1", "F-LT-011"),
     ("lint-triage-v1", "F-LT-012"),
     ("lint-triage-v1", "F-LT-013"),
@@ -1070,6 +1070,7 @@ const PENDING: [(&str, &str); 58] = [
     ("selfplay-bundle-v1", "F-SPB-007"),
     ("selfplay-bundle-v1", "F-SPB-008"),
     ("selfplay-bundle-v1", "F-SPB-009"),
+    ("selfplay-bundle-v1", "F-SPB-010"),
     ("selfplay-codegen-v1", "F-SPC-001"),
     ("selfplay-codegen-v1", "F-SPC-002"),
     ("selfplay-codegen-v1", "F-SPC-003"),
@@ -1110,6 +1111,7 @@ const PENDING: [(&str, &str); 58] = [
     ("selfplay-reward-v1", "F-SPR-008"),
     ("selfplay-reward-v1", "F-SPR-009"),
     ("selfplay-reward-v1", "F-SPR-010"),
+    ("selfplay-reward-v1", "F-SPR-011"),
     ("selfplay-sandbox-v1", "F-SPS-001"),
     ("selfplay-sandbox-v1", "F-SPS-002"),
     ("selfplay-sandbox-v1", "F-SPS-003"),
