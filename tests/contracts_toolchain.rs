@@ -4,20 +4,24 @@
 //! version; every aprender-family dependency is pinned exactly to it, and the
 //! lockfile holds one copy of the contracts crates.
 //!
+//! Dependency requirements come from `cargo metadata --no-deps`, so every way
+//! of writing a dependency (inline, `[dependencies.x]` table, workspace
+//! inheritance, target tables, renames) is read by cargo, not by this file.
+//!
 //! Run with: `cargo test --test contracts_toolchain`
 #![allow(non_snake_case, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-const MANIFESTS: [&str; 4] = [
-    "Cargo.toml",
-    "rash/Cargo.toml",
-    "bashrs-oracle/Cargo.toml",
-    "bashrs-wasm/Cargo.toml",
-];
 const LOCKED_ONCE: [&str; 2] = ["aprender-contracts", "aprender-contracts-macros"];
 const FACADE: &str = "provable-contracts";
+const FAMILY: &str = "aprender-";
+
+/// The aprender crates: `aprender` itself and every `aprender-*` crate.
+fn in_family(name: &str) -> bool {
+    name == "aprender" || name.starts_with(FAMILY)
+}
 
 /// TOOLCHAIN-001: the single `version = X.Y.Z` line, or an error.
 fn toolchain_version(text: &str) -> Result<String, String> {
@@ -34,7 +38,8 @@ fn toolchain_version(text: &str) -> Result<String, String> {
     };
     let v = line
         .strip_prefix("version")
-        .map(|r| r.trim_start().trim_start_matches('=').trim())
+        .and_then(|r| r.trim_start().strip_prefix('='))
+        .map(str::trim)
         .ok_or_else(|| format!("TOOLCHAIN line is not `version = X.Y.Z`: {line}"))?;
     let parts: Vec<&str> = v.split('.').collect();
     let numeric = parts
@@ -47,65 +52,78 @@ fn toolchain_version(text: &str) -> Result<String, String> {
     }
 }
 
-/// The text between the first pair of double quotes after `key`.
-fn quoted_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let rest = &line[line.find(key)? + key.len()..];
-    let rest = &rest[rest.find('"')? + 1..];
-    Some(&rest[..rest.find('"')?])
-}
-
-/// The crates.io package a dependency line names, and its version requirement.
-fn dependency(line: &str) -> Option<(String, String)> {
-    let line = line.split('#').next().unwrap_or("").trim();
-    let (key, value) = line.split_once('=')?;
-    let key = key.trim();
-    if key.is_empty()
-        || key.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    {
-        return None;
-    }
-    let value = value.trim();
-    let package = quoted_after(value, "package").unwrap_or(key).to_string();
-    let requirement = if value.starts_with('"') {
-        quoted_after(line, "=")?
-    } else {
-        quoted_after(value, "version")?
-    };
-    Some((package, requirement.to_string()))
-}
-
-/// TOOLCHAIN-002 and TOOLCHAIN-004 for one manifest.
-fn manifest_problems(name: &str, text: &str, version: &str) -> Vec<String> {
+/// TOOLCHAIN-002 and TOOLCHAIN-004 over `cargo metadata --no-deps` output.
+///
+/// A dependency with a `path` and no registry `source` is a workspace sibling
+/// and is skipped; every other `aprender-*` dependency must read `=V`.
+fn metadata_problems(metadata: &serde_json::Value, version: &str) -> Vec<String> {
     let want = format!("={version}");
     let mut out = Vec::new();
-    for line in text.lines() {
-        let Some((package, requirement)) = dependency(line) else {
+    let Some(packages) = metadata["packages"].as_array() else {
+        return vec!["cargo metadata has no `packages` array".to_string()];
+    };
+    if packages.is_empty() {
+        out.push("cargo metadata lists no workspace package".to_string());
+    }
+    for package in packages {
+        let owner = package["name"].as_str().unwrap_or("?");
+        let Some(deps) = package["dependencies"].as_array() else {
+            out.push(format!("{owner}: no `dependencies` array"));
             continue;
         };
-        if package == FACADE {
-            out.push(format!(
-                "{name}: the `{FACADE}` facade is still a dependency"
-            ));
-        } else if package.starts_with("aprender-") && requirement != want {
-            out.push(format!(
-                "{name}: `{package}` is `{requirement}`, want `{want}`"
-            ));
+        for dep in deps {
+            let name = dep["name"].as_str().unwrap_or("");
+            let req = dep["req"].as_str().unwrap_or("");
+            if name == FACADE {
+                out.push(format!(
+                    "{owner}: the `{FACADE}` facade is still a dependency"
+                ));
+            } else if in_family(name) && dep["source"].is_null() {
+                out.push(format!("{owner}: `{name}` does not come from the registry"));
+            } else if in_family(name) && req != want {
+                out.push(format!("{owner}: `{name}` is `{req}`, want `{want}`"));
+            }
         }
     }
     out
 }
 
-/// Every locked version of `package`.
-fn locked_versions(lock: &str, package: &str) -> BTreeSet<String> {
-    let name_line = format!("name = \"{package}\"");
-    let mut lines = lock.lines();
-    let mut out = BTreeSet::new();
-    while let Some(line) = lines.next() {
-        if line.trim() == name_line {
-            if let Some(v) = lines.next().and_then(|l| quoted_after(l, "version")) {
-                out.insert(v.to_string());
-            }
+/// Names of every dependency any workspace package declares.
+fn declared(metadata: &serde_json::Value) -> BTreeSet<String> {
+    let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
+    packages
+        .iter()
+        .flat_map(|p| p["dependencies"].as_array().cloned().unwrap_or_default())
+        .filter_map(|d| d["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The first double-quoted value on a `key = "value"` line, if `line` is one.
+fn lock_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line
+        .trim()
+        .strip_prefix(key)?
+        .trim_start()
+        .strip_prefix('=')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
+}
+
+/// The version of every locked `package` block, one entry per block. A `[[package]]` block is read whole, so
+/// the order of its lines does not matter.
+fn locked_versions(lock: &str, package: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in lock.split("[[package]]") {
+        let named = block
+            .lines()
+            .any(|l| lock_value(l, "name") == Some(package));
+        if !named {
+            continue;
         }
+        match block.lines().find_map(|l| lock_value(l, "version")) {
+            Some(v) => out.push(v.to_string()),
+            None => out.push("<no version line>".to_string()),
+        };
     }
     out
 }
@@ -115,7 +133,7 @@ fn lock_problems(lock: &str, version: &str) -> Vec<String> {
     let mut out = Vec::new();
     for package in LOCKED_ONCE {
         let found = locked_versions(lock, package);
-        if found.len() != 1 || !found.contains(version) {
+        if found != [version] {
             out.push(format!(
                 "Cargo.lock: `{package}` locked at {found:?}, want only {version}"
             ));
@@ -131,33 +149,53 @@ fn read(root: &Path, rel: &str) -> String {
     std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
+/// `cargo metadata --no-deps` for this workspace: declarations only, no network.
+fn workspace_metadata() -> serde_json::Value {
+    let out = assert_cmd::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("cargo metadata prints JSON")
+}
+
+fn planted(deps: &str) -> serde_json::Value {
+    let text = format!(r#"{{"packages":[{{"name":"p","dependencies":[{deps}]}}]}}"#);
+    serde_json::from_str(&text).expect("planted metadata is JSON")
+}
+
+const REGISTRY: &str = r#""source":"registry+https://github.com/rust-lang/crates.io-index""#;
+
 #[test]
 fn test_CE_001_toolchain_repo_is_pinned_to_one_version() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let version = toolchain_version(&read(root, "contracts/TOOLCHAIN")).unwrap();
-    let mut problems = Vec::new();
-    for manifest in MANIFESTS {
-        problems.extend(manifest_problems(manifest, &read(root, manifest), &version));
-    }
+    let mut problems = metadata_problems(&workspace_metadata(), &version);
     problems.extend(lock_problems(&read(root, "Cargo.lock"), &version));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 #[test]
 fn test_CE_001_toolchain_repo_pins_the_contract_crates() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = read(root, "Cargo.toml");
-    let named: BTreeSet<String> = manifest
-        .lines()
-        .filter_map(dependency)
-        .map(|d| d.0)
-        .collect();
+    let metadata = workspace_metadata();
+    let named = declared(&metadata);
     for package in LOCKED_ONCE {
         assert!(
             named.contains(package),
-            "Cargo.toml does not depend on {package}"
+            "no workspace package depends on {package}"
         );
     }
+    let members = metadata["packages"].as_array().map_or(0, Vec::len);
+    assert!(
+        members >= 4,
+        "cargo metadata lists {members} workspace packages"
+    );
 }
 
 #[test]
@@ -176,32 +214,62 @@ fn test_CE_001_toolchain_file_must_hold_one_version() {
 #[test]
 fn test_CE_001_toolchain_planted_loose_pin_is_reported() {
     let v = "0.82.0";
-    assert!(manifest_problems("m", "aprender-contracts = \"=0.82.0\"\n", v).is_empty());
+    let dep = |name: &str, req: &str| format!(r#"{{"name":"{name}","req":"{req}",{REGISTRY}}}"#);
+    let exact = planted(&dep("aprender-contracts", "=0.82.0"));
+    assert!(metadata_problems(&exact, v).is_empty());
+    for req in [
+        "^0.82.0",
+        "0.82.0",
+        "=0.81.0",
+        "*",
+        ">=0.82.0",
+        "=0.82.0, <1",
+    ] {
+        let loose = planted(&dep("aprender-contracts-macros", req));
+        assert_eq!(metadata_problems(&loose, v).len(), 1, "req {req}");
+    }
+    let renamed = planted(&format!(
+        r#"{{"name":"aprender-core","rename":"aprender","req":"^0.82",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&renamed, v).len(), 1);
+    let unrelated = planted(&dep("serde", "^1"));
+    assert!(metadata_problems(&unrelated, v).is_empty());
+    let both = planted(&format!(
+        "{},{}",
+        dep("aprender-core", "^0.75"),
+        dep("aprender-train", "^0.76")
+    ));
+    assert_eq!(metadata_problems(&both, v).len(), 2);
+}
+
+#[test]
+fn test_CE_001_toolchain_planted_path_or_git_family_dependency_is_reported() {
+    let v = "0.82.0";
+    let path =
+        planted(r#"{"name":"aprender-contracts","req":"=0.82.0","source":null,"path":"/x"}"#);
+    assert_eq!(metadata_problems(&path, v).len(), 1);
+    let no_source = planted(r#"{"name":"aprender-contracts","req":"=0.82.0"}"#);
+    assert_eq!(metadata_problems(&no_source, v).len(), 1);
+}
+
+#[test]
+fn test_CE_001_toolchain_planted_malformed_metadata_is_reported() {
+    let v = "0.82.0";
+    assert_eq!(metadata_problems(&serde_json::json!({}), v).len(), 1);
     assert_eq!(
-        manifest_problems("m", "aprender-contracts = \"0.82.0\"\n", v).len(),
+        metadata_problems(&serde_json::json!({"packages": []}), v).len(),
         1
     );
-    assert_eq!(
-        manifest_problems("m", "aprender-contracts-macros = \"=0.81.0\"\n", v).len(),
-        1
-    );
-    let renamed =
-        "aprender = { package = \"aprender-core\", version = \"0.82\", optional = true }\n";
-    assert_eq!(manifest_problems("m", renamed, v).len(), 1);
-    let exact = "entrenar = { package = \"aprender-train\", version = \"=0.82.0\" }  # note\n";
-    assert!(manifest_problems("m", exact, v).is_empty());
-    assert!(
-        manifest_problems("m", "serde = \"1\"\nml = [\"aprender\", \"entrenar\"]\n", v).is_empty()
-    );
-    assert!(manifest_problems("m", "# aprender-contracts = \"0.4\"\n", v).is_empty());
+    let no_deps = serde_json::json!({"packages": [{"name": "p"}]});
+    assert_eq!(metadata_problems(&no_deps, v).len(), 1);
 }
 
 #[test]
 fn test_CE_001_toolchain_planted_facade_is_reported() {
-    assert_eq!(
-        manifest_problems("m", "provable-contracts = \"0.4\"\n", "0.82.0").len(),
-        1
-    );
+    let facade = planted(&format!(
+        r#"{{"name":"provable-contracts","req":"^0.4",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&facade, "0.82.0").len(), 1);
     let lock = "[[package]]\nname = \"aprender-contracts\"\nversion = \"0.82.0\"\n\n\
                 [[package]]\nname = \"aprender-contracts-macros\"\nversion = \"0.82.0\"\n\n\
                 [[package]]\nname = \"provable-contracts\"\nversion = \"0.4.0\"\n";
@@ -217,6 +285,28 @@ fn test_CE_001_toolchain_planted_second_locked_version_is_reported() {
     let two = format!("{one}\n[[package]]\nname = \"aprender-contracts\"\nversion = \"0.75.3\"\n");
     assert_eq!(lock_problems(&two, "0.82.0").len(), 1);
     assert_eq!(lock_problems("", "0.82.0").len(), 2);
+}
+
+#[test]
+fn test_CE_001_toolchain_lock_block_line_order_does_not_matter() {
+    let facade =
+        "[[package]]\nname = \"provable-contracts\"\nsource = \"registry\"\nversion = \"0.4.0\"\n";
+    assert_eq!(
+        locked_versions(facade, "provable-contracts"),
+        vec!["0.4.0".to_string()]
+    );
+    let reordered = "[[package]]\nversion = \"0.75.3\"\nname = \"aprender-contracts\"\n";
+    assert_eq!(
+        locked_versions(reordered, "aprender-contracts"),
+        vec!["0.75.3".to_string()]
+    );
+    let dependent = "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\ndependencies = [\n \"aprender-contracts\",\n]\n";
+    assert!(locked_versions(dependent, "aprender-contracts").is_empty());
+    let unversioned = "[[package]]\nname = \"aprender-contracts\"\n";
+    assert_eq!(locked_versions(unversioned, "aprender-contracts").len(), 1);
+    assert_eq!(lock_value("name = \"a\"", "name"), Some("a"));
+    assert_eq!(lock_value("names = \"a\"", "name"), None);
+    assert_eq!(lock_value(" \"name = x\",", "name"), None);
 }
 
 /// A stand-in `pv` that reports `version`, for TOOLCHAIN-005.
@@ -262,4 +352,44 @@ fn test_CE_001_toolchain_make_refuses_another_pv() {
 fn test_CE_001_toolchain_make_refuses_a_missing_pv() {
     let dir = tempfile::tempdir().unwrap();
     make_toolchain_check(&dir.path().join("absent-pv")).failure();
+}
+
+// Review round 1 on PR #1242 (lane 2 notes 5, 7, 8, 9).
+
+#[test]
+fn test_CE_001_toolchain_duplicate_locked_package_is_reported() {
+    let twice = "[[package]]\nname = \"aprender-contracts\"\nversion = \"0.82.0\"\n\n\
+                 [[package]]\nname = \"aprender-contracts\"\nversion = \"0.82.0\"\nsource = \"git+x\"\n\n\
+                 [[package]]\nname = \"aprender-contracts-macros\"\nversion = \"0.82.0\"\n";
+    assert_eq!(lock_problems(twice, "0.82.0").len(), 1);
+}
+
+#[test]
+fn test_CE_001_toolchain_bare_aprender_crate_is_in_the_family() {
+    let bare = planted(&format!(
+        r#"{{"name":"aprender","req":"^0.75",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&bare, "0.82.0").len(), 1);
+    let other = planted(&format!(r#"{{"name":"aprenderx","req":"^1",{REGISTRY}}}"#));
+    assert!(metadata_problems(&other, "0.82.0").is_empty());
+}
+
+#[test]
+fn test_CE_001_toolchain_file_syntax_matches_the_makefile_reader() {
+    assert!(toolchain_version("version 0.82.0\n").is_err());
+    assert!(toolchain_version("version == 0.82.0\n").is_err());
+    assert!(toolchain_version("versions = 0.82.0\n").is_err());
+    assert_eq!(toolchain_version("version=0.82.0\n").unwrap(), "0.82.0");
+    assert_eq!(toolchain_version("version  =  0.82.0\n").unwrap(), "0.82.0");
+}
+
+#[test]
+fn test_CE_001_toolchain_make_names_a_missing_pv() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = make_toolchain_check(&dir.path().join("absent-pv")).failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("absent-pv") && stderr.contains("not installed"),
+        "{stderr}"
+    );
 }
