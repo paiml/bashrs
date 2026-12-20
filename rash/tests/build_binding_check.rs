@@ -67,9 +67,14 @@ fn planted_problems(entries: &str) -> Vec<String> {
 #[test]
 fn test_CE_003_binding_contract_equations_reads_only_the_equations_mapping() {
     let src = "metadata:\n  a_key:\n    x: 1\nequations:\n  first:\n    formula: x\n    nested:\n      deeper:\n        k: v\n  second_one:\n    formula: y\n\n  # comment\n  third: \nproof_obligations:\n  not_an_equation:\n    k: v\n";
-    assert_eq!(contract_equations(src), ["first", "second_one", "third"]);
-    assert!(contract_equations("metadata:\n  k: v\n").is_empty());
-    assert!(contract_equations("equations: {}\n").is_empty());
+    assert_eq!(
+        contract_equations(src).unwrap(),
+        ["first", "second_one", "third"]
+    );
+    assert!(contract_equations("metadata:\n  k: v\n")
+        .unwrap()
+        .is_empty());
+    assert!(contract_equations("equations: {}\n").unwrap().is_empty());
 }
 
 #[test]
@@ -202,8 +207,8 @@ fn test_CE_003_binding_check_repo_skips_only_without_a_contracts_directory() {
     let no_binding = planted(None);
     assert!(matches!(check_repo(no_binding.path()), Verdict::Problems(p) if p.len() == 1));
 
-    let unreadable = planted(Some("version: 1.0.0\nbindings:\n- {contract: c}\n"));
-    assert!(matches!(check_repo(unreadable.path()), Verdict::Problems(p) if p.len() == 1));
+    let unparsable = planted(Some("version: 1.0.0\nbindings:\n- {contract: c}\n"));
+    assert!(matches!(check_repo(unparsable.path()), Verdict::Problems(p) if p.len() == 1));
 
     let good = planted(Some(&format!("{HEAD}{A_OK}{B_OK}")));
     assert!(matches!(
@@ -231,5 +236,131 @@ fn test_CE_003_binding_committed_binding_covers_every_committed_equation() {
             assert!(pending <= 5, "{pending} pending");
         }
         other => panic!("contracts/binding.yaml is not clean: {other:#?}"),
+    }
+}
+
+// Review round 1 on PR #1244 (both lanes at 3f690e9).
+
+#[test]
+fn test_CE_003_binding_contract_equations_reads_or_refuses_every_layout() {
+    // Layouts it reads: a comment after the key, any consistent indent.
+    assert_eq!(
+        contract_equations("equations:  # the kernel\n  a:\n    formula: x\n  b: # note\n")
+            .unwrap(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        contract_equations("equations:\n    a:\n        formula: x\n    b:\n").unwrap(),
+        ["a", "b"]
+    );
+    // Layouts it does not read are refused, never skipped.
+    for refused in [
+        "equations:\n  \"a\":\n    formula: x\n",
+        "equations:\n  'a':\n    formula: x\n",
+        "equations:\n  a.b:\n    formula: x\n",
+        "equations:\n  a :\n    formula: x\n",
+        "equations:\n  a:\n    formula: x\n b:\n",
+        "equations:\n\ta:\n",
+        "equations: {a: {formula: x}}\n",
+        "equations:\n- a\n",
+        "\"equations\":\n  a:\n",
+        "equations:\n  a:\nequations:\n  b:\n",
+        "equations:\n  ? a\n  : x\n",
+    ] {
+        assert!(contract_equations(refused).is_err(), "{refused:?}");
+    }
+}
+
+#[test]
+fn test_CE_003_binding_declares_fn_reads_rust_tokens_not_lines() {
+    for declared in [
+        "#[inline] pub fn real() {}",
+        "#[no_mangle] pub extern \"C\" fn real() {}",
+        "#[cfg(test)] fn real() {}",
+        "pub(in crate::m) fn real() {}",
+        "pub const unsafe fn real<'a, T: 'a>(x: &'a T) {}",
+        "fn real\n    (\n    a: u8,\n) {}",
+        "fn other() {} fn real() {}",
+        "let c = '\"'; fn real() {}",
+        "let c = '\\''; fn real() {}",
+        "let s = \"a \\\" b\"; fn real() {}",
+        "/* a /* nested */ b */ fn real() {}",
+        "let r#fn = 1; fn real() {}",
+    ] {
+        assert!(declares_fn(declared, "real"), "{declared:?}");
+    }
+    for not_declared in [
+        "/*\nfn real() {}\n*/",
+        "/* /* */ fn real() {} */",
+        "let s = r#\"\npub fn real() {}\n\"#;",
+        "let s = br##\"fn real() {} \"# \"##;",
+        "let v = [\n    \"fn real() {}\",\n];",
+        "let s = \"\nfn real() {}\n\";",
+        "let s = b\"fn real() {}\";",
+        "fn realistic() {}",
+        "let f: fn(u8) = real;",
+        "fn real;",
+        "xfn real() {}",
+    ] {
+        assert!(!declares_fn(not_declared, "real"), "{not_declared:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_CE_003_binding_unreadable_contract_and_escaping_symlink_are_reported() {
+    use std::os::unix::fs::symlink;
+    let good = format!("{HEAD}{A_OK}{B_OK}");
+
+    let dangling = planted(Some(&good));
+    symlink("nowhere", dangling.path().join("contracts/d-v1.yaml")).unwrap();
+    match check_repo(dangling.path()) {
+        Verdict::Problems(p) => assert!(p.len() == 1 && p[0].contains("d-v1.yaml"), "{p:?}"),
+        other => panic!("dangling contract was not reported: {other:?}"),
+    }
+
+    let unreadable_layout = planted(Some(&good));
+    std::fs::write(
+        unreadable_layout.path().join("contracts/e-v1.yaml"),
+        "equations:\n  \"q\":\n",
+    )
+    .unwrap();
+    match check_repo(unreadable_layout.path()) {
+        Verdict::Problems(p) => assert!(p.len() == 1 && p[0].contains("e-v1.yaml"), "{p:?}"),
+        other => panic!("unsupported layout was not reported: {other:?}"),
+    }
+
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("real.rs"), "fn real() {}\n").unwrap();
+    let escaping = planted(None);
+    symlink(outside.path(), escaping.path().join("linkdir")).unwrap();
+    let entry = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: linkdir/real.rs\n  function: real\n";
+    let bindings = parse_bindings(&format!("{HEAD}{entry}{B_OK}")).unwrap();
+    let equations = vec![
+        ("c-v1.yaml".to_string(), "a".to_string()),
+        ("c-v1.yaml".to_string(), "b".to_string()),
+    ];
+    let found = problems(escaping.path(), &bindings, &equations);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("outside the repository"), "{found:?}");
+
+    let not_a_dir = tempfile::tempdir().unwrap();
+    std::fs::write(not_a_dir.path().join("contracts"), "x").unwrap();
+    assert!(matches!(check_repo(not_a_dir.path()), Verdict::Problems(p) if p.len() == 1));
+}
+
+#[test]
+fn test_CE_003_binding_unquoted_hash_ticket_is_a_yaml_comment_not_a_ticket() {
+    let pending = |ticket: &str| {
+        format!(
+            "- contract: c-v1.yaml\n  equation: a\n  status: pending\n  ticket: {ticket}\n{B_OK}"
+        )
+    };
+    assert!(planted_problems(&pending("'#1225'")).is_empty());
+    assert!(planted_problems(&pending("\"#1225\"")).is_empty());
+    for bad in ["#1225", "'#0'", "'#012'"] {
+        let found = planted_problems(&pending(bad));
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert!(found[0].contains("ticket"), "{bad}: {found:?}");
     }
 }

@@ -243,7 +243,8 @@ fn split_key(n: usize, text: &str) -> Result<(&str, &str), String> {
 /// A single-line scalar: `Ok(None)` is YAML null.
 fn scalar(n: usize, value: &str) -> Result<Option<String>, String> {
     let v = value.trim();
-    if v.is_empty() || matches!(v, "~" | "null" | "Null" | "NULL") {
+    // A plain value that starts with `#` is a YAML comment, so the value is null.
+    if v.is_empty() || v.starts_with('#') || matches!(v, "~" | "null" | "Null" | "NULL") {
         return Ok(None);
     }
     if let Some(rest) = v.strip_prefix('\'') {

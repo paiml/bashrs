@@ -103,6 +103,10 @@ fn accepted_shapes_read_the_same() {
             "version: '1'\ntarget_crate: x\ncritical_path:\n- a\n- b\npolicy:\n  k: v\nbindings:\n  - contract: c\n    notes: >-\n      long: text\n      - more\n    signature: 'fn f(a: u32, cache:\n      &mut C)'\n    equation: e\n    status: implemented\n",
         ),
         ("empty flow list", "version: '1'\nbindings: []\n"),
+        (
+            "a plain value that starts with # is a comment",
+            "version: 1.0.0\nbindings:\n- contract: c.yaml\n  equation: e\n  status: pending\n  ticket: #1225\n- contract: c.yaml\n  equation: f\n  status: pending\n  ticket: '#1225'\n",
+        ),
     ];
     for (name, src) in cases {
         assert!(compare(name, src), "{name}: refused, serde_yaml_ng read it");
