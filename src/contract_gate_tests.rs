@@ -2119,7 +2119,7 @@ fn test_CE_006_gate_reads_a_raw_name_as_libtest_lists_it() {
     let alone = "#[test]\nfn r#falsify_x() {}\n";
     let in_loop = "mod outer {\nmod r#loop {\n#[test]\nfn falsify_x() {}\n}\n}\n";
     // Each of these filters selected exactly one test when the source was built and
-    // run (rustc 1.100.1, edition 2021: probes raw, raw_loop, raw_try, raw_union).
+    // run (rustc 1.100.1, edition 2021: probes raw, raw_match, raw_loop, raw_try, raw_union).
     for (filter, source) in [
         ("falsify_x", alone),
         ("r#match", "#[test]\nfn r#match() {}\n"),
@@ -2155,5 +2155,32 @@ fn test_CE_006_gate_reads_a_raw_name_as_libtest_lists_it() {
             let fault = one_file_fault("falsify_x", &source).expect("refused");
             assert!(fault.contains("cannot resolve"), "{source}: {fault}");
         }
+    }
+}
+
+// Review round 11 on PR #1263 (lane 2 at b5ea4c9): the listed-name rule leans on
+// which words `syn` refuses as an identifier. Probe raw_words lists a test in a
+// raw-named module for each word below (rustc 1.100.1, edition 2021): the first
+// table kept the `r#`, the second lost it. The five refused words are left out.
+
+#[test]
+fn test_CE_006_gate_lists_each_reserved_word_as_the_compiler_does() {
+    let kept = [
+        "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
+        "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+        "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract",
+        "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized",
+        "virtual", "yield",
+    ];
+    for word in kept {
+        let source = format!("#[test]\nfn r#{word}() {{}}\n");
+        let raw = format!("r#{word}");
+        assert_eq!(one_file_fault(&raw, &source), None, "{word}");
+    }
+    for word in ["union", "default", "auto", "raw", "macro_rules", "safe"] {
+        let source = format!("#[test]\nfn r#{word}() {{}}\n");
+        let raw = format!("r#{word}");
+        assert_eq!(one_file_fault(word, &source), None, "{word}");
+        assert!(one_file_fault(&raw, &source).is_some(), "{word}");
     }
 }
