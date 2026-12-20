@@ -6,7 +6,7 @@
 //! dependency on the `bashrs` crate; the command in `rash/` runs the linter and
 //! `shellcheck`, hands the findings here and writes what comes back.
 //!
-//! Contract: `contracts/lint-triage-v1.yaml` (F-LT-010, F-LT-015..F-LT-018).
+//! Contract: `contracts/lint-triage-v1.yaml` (F-LT-010).
 //!
 //! ## Row
 //!

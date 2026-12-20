@@ -324,3 +324,33 @@ fn test_LABEL_009_wild_dir_non_utf8_is_an_error() {
     let err = load_wild_scripts(&[e], dir.path()).unwrap_err();
     assert!(err.0.contains("UTF-8"), "{err}");
 }
+
+// LABEL-008 / LABEL-007 data files ----------------------------------------
+
+#[test]
+fn test_LABEL_008_committed_manifest_is_pinned_references_only() {
+    let entries = parse_wild_manifest(DEFAULT_WILD_MANIFEST).unwrap();
+    assert!(entries.len() >= 20, "{} entries", entries.len());
+    for e in &entries {
+        assert_eq!(e.commit.len(), 40);
+        assert_eq!(e.sha256.len(), 64);
+        assert!(LICENCE_ALLOW_LIST.contains(&e.licence.as_str()));
+    }
+    for bad in ["GPL-3.0-only", "AGPL-3.0", "NOASSERTION", "Unlicense", ""] {
+        assert!(parse_wild_manifest(&manifest_line(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn test_LABEL_007_fix_history_seed_is_traceable() {
+    let rows = parse_fix_history(DEFAULT_FIX_HISTORY).unwrap();
+    assert!(rows.len() >= 20, "{} rows", rows.len());
+    let issues: std::collections::BTreeSet<u64> = rows.iter().map(|r| r.issue).collect();
+    assert!(issues.len() >= 10, "{} distinct issues", issues.len());
+    assert!(rows.iter().any(|r| r.label == 0) && rows.iter().any(|r| r.label == 1));
+    // A fixed false positive whose diagnostic is still raised is dropped, not emitted.
+    let fp = rows.iter().find(|r| r.label == 0).unwrap();
+    let still_raised = [finding(&fp.code, fp.line)];
+    assert_eq!(fix_history_row(fp, &still_raised), FixOutcome::Contradicted);
+    assert!(matches!(fix_history_row(fp, &[]), FixOutcome::Row(_)));
+}

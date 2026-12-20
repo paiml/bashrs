@@ -1,7 +1,7 @@
 //! Inputs of the triage label export (GH-1224): the fix-history seed, external
 //! mutation files and the wild-bash manifest.
 //!
-//! Contract: `contracts/lint-triage-v1.yaml` (F-LT-016..F-LT-018).
+//! Contract: `.pmat-work/1224/contract.json` (LABEL-005, LABEL-007..LABEL-009).
 //!
 //! ## fix_history
 //!

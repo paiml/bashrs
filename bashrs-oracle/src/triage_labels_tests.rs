@@ -542,3 +542,32 @@ fn test_LABEL_010_summary_counts_rows_by_source_label_and_split() {
     );
     assert!(count_conflicts(&rows) > 0);
 }
+
+// LABEL-006 / closed rule set ---------------------------------------------
+
+#[test]
+fn test_LABEL_006_label_rules_are_a_closed_set() {
+    let sc = |code: &str, line: usize| ShellcheckFinding {
+        code: code.to_string(),
+        line,
+    };
+    let clean = clean_corpus_label(&finding("SC2086", 3, 1)).unwrap();
+    assert_eq!((clean.value, clean.rule), (0, "clean_corpus"));
+
+    let hit = mutation_label(MutationClass::NonDeterministic, &finding("DET002", 1, 1)).unwrap();
+    assert_eq!((hit.value, hit.rule), (1, "mutation_class_match"));
+    assert!(mutation_label(MutationClass::NonDeterministic, &finding("SC2086", 1, 1)).is_none());
+    assert!(mutation_label(MutationClass::NeedsQuoting, &finding("SC2086", 1, 1)).is_some());
+    assert!(mutation_label(MutationClass::NeedsQuoting, &finding("SC2046", 1, 1)).is_none());
+    assert!(mutation_label(MutationClass::Unsafe, &finding("SEC003", 1, 1)).is_some());
+    assert!(mutation_label(MutationClass::NonIdempotent, &finding("IDEM001", 1, 1)).is_some());
+
+    let f = finding("SC2086", 4, 1);
+    let agree = shellcheck_label(&f, Some(&[sc("SC2086", 4)])).unwrap();
+    assert_eq!((agree.value, agree.rule), (1, "shellcheck_agrees"));
+    let silent = shellcheck_label(&f, Some(&[sc("SC2046", 4)])).unwrap();
+    assert_eq!((silent.value, silent.rule), (0, "shellcheck_silent"));
+    assert!(shellcheck_label(&f, Some(&[sc("SC2086", 9)])).is_none());
+    assert!(shellcheck_label(&f, None).is_none());
+    assert!(shellcheck_label(&finding("DET002", 4, 1), Some(&[])).is_none());
+}
