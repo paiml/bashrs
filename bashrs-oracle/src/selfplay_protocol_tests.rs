@@ -1380,14 +1380,19 @@ fn fixed_reward(task: &Task, _: &Proposal) -> f64 {
 }
 
 /// Not a test of its own: in the child process (`SPP_SERVE_TEACHER` set to
-/// `<contract>|<model hash>`) it serves the teacher on stdin and stdout; in a
-/// normal run the variable is absent and it returns at once.
+/// `<contract>|<model hash>`, with `|hang` added to sleep instead) it serves
+/// the teacher on stdin and stdout; in a normal run the variable is absent and it returns at once.
 #[test]
 fn helper_serve_teacher_on_stdio() {
     let Ok(setting) = std::env::var(SERVE_ENV) else {
         return;
     };
-    let (contract, model) = setting.split_once('|').unwrap();
+    let mut parts = setting.splitn(3, '|');
+    let (contract, model) = (parts.next().unwrap(), parts.next().unwrap());
+    if parts.next() == Some("hang") {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+        return;
+    }
     let heldout: BTreeSet<String> = ["h1".to_string()].into();
     let tasks = fixed_tasks();
     let plan = TeacherPlan {
@@ -1411,16 +1416,30 @@ fn helper_serve_teacher_on_stdio() {
 struct Session {
     result: Result<Outcome, ProtocolError>,
     code_ok: bool,
+    timed_out: bool,
     stderr: String,
 }
+
+/// Longest a child teacher may run before the watchdog kills it.
+const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Start a teacher process with this contract version and model hash and run
 /// the student against it over the child's stdin and stdout.
 fn session_with_teacher(contract: &str, model: &str) -> Session {
+    run_session(&format!("{contract}|{model}"), CHILD_DEADLINE)
+}
+
+/// [`session_with_teacher`] with the helper's raw setting and a deadline: a
+/// watchdog thread kills the child when `deadline` passes, which closes its
+/// pipes and ends the student's read, so a hung child cannot block the test.
+fn run_session(setting: &str, deadline: std::time::Duration) -> Session {
+    use std::io::Read as _;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([HELPER, "--exact", "--nocapture", "--test-threads=1"])
-        .env(SERVE_ENV, format!("{contract}|{model}"))
+        .env(SERVE_ENV, setting)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1428,6 +1447,24 @@ fn session_with_teacher(contract: &str, model: &str) -> Session {
         .unwrap();
     let mut to_teacher = child.stdin.take().unwrap();
     let mut from_teacher = TaggedReader::new(BufReader::new(child.stdout.take().unwrap()));
+    let mut stderr_pipe = child.stderr.take().unwrap();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        stderr_pipe.read_to_string(&mut text).unwrap();
+        text
+    });
+    let child = Arc::new(Mutex::new(child));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let (finished, finished_rx) = mpsc::channel::<()>();
+    let watchdog = {
+        let (child, timed_out) = (Arc::clone(&child), Arc::clone(&timed_out));
+        std::thread::spawn(move || {
+            if finished_rx.recv_timeout(deadline) == Err(mpsc::RecvTimeoutError::Timeout) {
+                timed_out.store(true, Ordering::SeqCst);
+                child.lock().unwrap().kill().unwrap();
+            }
+        })
+    };
     let result = run_student(
         &mut from_teacher,
         &mut to_teacher,
@@ -1436,17 +1473,42 @@ fn session_with_teacher(contract: &str, model: &str) -> Session {
     );
     drop(to_teacher);
     from_teacher.drain();
-    let done = child.wait_with_output().unwrap();
+    let status = loop {
+        if let Some(status) = child.lock().unwrap().try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    drop(finished);
+    watchdog.join().unwrap();
     Session {
         result,
-        code_ok: done.status.success(),
-        stderr: String::from_utf8(done.stderr).unwrap(),
+        code_ok: status.success(),
+        timed_out: timed_out.load(Ordering::SeqCst),
+        stderr: stderr_reader.join().unwrap(),
     }
+}
+
+#[test]
+fn test_SPP_007_a_hung_teacher_process_is_killed_at_the_deadline() {
+    let started = std::time::Instant::now();
+    let session = run_session(
+        &format!("1.0.0|{H_AB}|hang"),
+        std::time::Duration::from_secs(2),
+    );
+    assert!(session.timed_out, "the watchdog did not fire");
+    assert!(!session.code_ok, "a killed child is not a success");
+    assert!(
+        session.result.is_err(),
+        "no run completes with a hung teacher"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }
 
 #[test]
 fn test_SPP_007_two_real_processes_agree_on_the_final_hash() {
     let session = session_with_teacher("1.0.0", H_AB);
+    assert!(!session.timed_out, "the teacher process hung");
     assert!(
         session.code_ok,
         "teacher process failed: {}",
@@ -1476,6 +1538,7 @@ fn test_SPP_007_a_teacher_process_with_another_model_or_contract_is_refused() {
         ("2.0.0", H_AB, "contract"),
     ] {
         let session = session_with_teacher(contract, model);
+        assert!(!session.timed_out, "the teacher process hung");
         assert_eq!(
             session.result.map(|o| o.final_hash()),
             Err(ProtocolError::Mismatch(field)),
