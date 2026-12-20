@@ -204,6 +204,13 @@ falsification_tests:
   test: cargo test -p bashrs --lib falsify_STDLIB_021_unlowerable_method_is_refused_by_name
   scope: 'Method calls are refused with an error naming the method. A plain function call that is neither stdlib nor user-defined (no_such_stdlib_fn("x")) is NOT refused: it is emitted as the external command call $(no_such_stdlib_fn x), by design (bashrs#1260). That behaviour is pinned by this test and by test_1260_unknown_plain_function_is_emitted_as_external_command. A call through a path (String::from(x), std::process::exit(0)) reaches the same branch and is also emitted; that is not by design, it is the open defect bashrs#1294, and no test here pins it as correct'
   if_fails: 'Contract violation: an unlowerable call is emitted as a silent no-op or as unrelated shell; or an unknown plain identifier call is no longer emitted as a call to that command'
+- id: F-STDLIB-022
+  obligation: PO-002
+  rule: A call to an unknown plain identifier is emitted as a call to the external command of that name, with its arguments, in statement position and in let position
+  prediction: frobnicate(1) as a statement emits the line "frobnicate 1"; let x = frobnicate(1) emits x="$(frobnicate 1)"
+  test: cargo test -p bashrs --lib test_1260_unknown_plain_function_is_emitted_as_external_command
+  scope: 'Plain identifier calls only (bashrs#1260). A call through a path (String::from(x)) is not covered; its emission is the open defect bashrs#1294'
+  if_fails: 'Contract violation: an unknown plain identifier call is refused, dropped, or emitted as something other than a call to that command'
 kani_harnesses:
 - id: KANI-TRANSPILER_STDLIB-001
   obligation: All mapped functions produce equivalent behavior
