@@ -251,6 +251,12 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
@@ -429,14 +435,29 @@ fn test_CE_009_contract_naming_a_missing_theorem_fails() {
             "module: ProvableContracts.Theorems.Purify.Determinism",
         ),
     ];
+    let (_c, lean, contracts) = planted(&real);
+    let summary = load_summary(&lean).unwrap();
+    let (control, _) = claim_problems(&contracts, &tree(&lean), &summary);
+    assert_eq!(
+        control,
+        Vec::<String>::new(),
+        "the unmodified planted copy must pass"
+    );
+    let names = [
+        "no_such_capstone",
+        "no_such_idempotent",
+        "no_such_idempotent",
+        "Determinism",
+    ];
     for (i, text) in cases.iter().enumerate() {
         assert_ne!(text, &real, "case {i} did not change the contract");
         let (_dir, lean, contracts) = planted(text);
         let summary = load_summary(&lean).unwrap();
         let (problems, _) = claim_problems(&contracts, &tree(&lean), &summary);
         assert!(
-            !problems.is_empty(),
-            "case {i}: a contract naming a missing theorem passed"
+            problems.iter().any(|p| p.contains(names[i])),
+            "case {i}: no problem names {}: {problems:?}",
+            names[i]
         );
     }
 }
@@ -604,6 +625,32 @@ fn test_CE_009_planted_contract_fails_the_static_arms() {
         "lean_theorem: ProvableContracts.Purify.no_such_idempotent",
     );
     assert_ne!(text, real);
+    let (_c, clean_lean, clean_contracts) = planted(&real);
+    assert_eq!(
+        pv_strs(&[
+            "discharge".into(),
+            "check".into(),
+            clean_lean.clone().into(),
+            "--contracts".into(),
+            clean_contracts.clone().into(),
+            "--no-lake".into(),
+            "--validate-formalization".into(),
+        ]),
+        0,
+        "control: the unmodified planted copy must pass the static arm"
+    );
+    assert_eq!(
+        pv_strs(&[
+            "discharge".into(),
+            "gen-axioms".into(),
+            clean_lean.clone().into(),
+            "--contracts".into(),
+            clean_contracts.clone().into(),
+            "--check".into(),
+        ]),
+        0,
+        "control: Axioms.lean of the unmodified planted copy must be current"
+    );
     let (_dir, lean, contracts) = planted(&text);
     let check = pv_strs(&[
         "discharge".into(),
