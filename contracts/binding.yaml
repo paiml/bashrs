@@ -202,40 +202,58 @@ bindings:
   notes: the script is the implementation and fails when a README claim does not resolve
 - contract: selfplay-protocol-v1.yaml
   equation: chain
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: chain
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: canonical
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: canonical
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: chain_root
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: hello_chain_root
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: decode
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: decode
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: handshake
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: accept
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: step_seed
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: step_seed
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: promote
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: promote
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: answers
-  status: pending
-  ticket: '#1271'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: answers
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: selfplay-protocol-v1.yaml
   equation: next_teacher
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: next_teacher
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented

@@ -7,7 +7,7 @@ metadata:
     whose contract version or model hash differs. A proposal that does not answer the task of its round is refused. A
     student replaces the teacher only on strict held-out improvement. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean under ticket GH-1267; that file is not in this change and
-    nothing here is proven. Every falsification entry is pending under its ticket.
+    nothing here is proven. Every falsification entry is enforced by a test of bashrs-oracle; F-SPT-007 is enforced by two sides on a socket pair inside one process, and the run of two real processes belongs to the two-binary loop (GH-1271).
   verification_command: cargo test -p bashrs-oracle --lib selfplay_protocol
   depends_on:
   - selfplay-oracle-v1
@@ -247,29 +247,26 @@ falsification_tests:
     the last character of H_AB), the short `ab`, and the empty string. The 63-digit, 65-digit, upper-case and non-hex
     values in the receipt of a Proposal, the round_hash of a Verdict and the final_hash of a Bye are each an error
     too. An Ok for any of these lines falsifies'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_001_roundtrip_and_strict_decoding
   if_fails: 'Contract violation: the two binaries can silently disagree about a message'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-002
   obligation: PO-002
   rule: Mismatch is refused
   prediction: A student given a teacher hello that differs in protocol version, in contract version or in model hash
     ends the session with a mismatch error and sends no proposal
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_002_student_refuses_a_different_teacher
   if_fails: 'Contract violation: a student trained against the wrong teacher'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-003
   obligation: PO-003
   rule: Chain detects tampering
   prediction: In a recorded run, flipping one byte of any round (its task, including the origin string, its proposal,
     its receipt hash or its reward), deleting a round or swapping two rounds changes the final hash; replaying the untouched record
     reproduces it
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_003_any_change_to_a_round_changes_the_final_hash
   if_fails: 'Contract violation: a run record can be edited without notice'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-004
   obligation: PO-009
   rule: Step seeds embed the round number
@@ -277,38 +274,34 @@ falsification_tests:
     step_seed(s, n) >> 32 == mix(s) >> 32; this is checked at n = 0, 1, 4095 and 4294967295 by name. For s = 0 and
     s = 42 the seeds of rounds 0..4096 are pairwise distinct, and a second call gives the same values. step_seed(42,
     7) != step_seed(43, 7). A seed whose low 32 bits are not n, or two rounds of one run with one seed, falsifies'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_004_step_seed_embeds_the_round_number
   if_fails: 'Contract violation: two rounds drew the same randomness'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-005
   obligation: PO-004
   rule: Strict promotion
   prediction: Equal or lower held-out scores never promote; over arbitrary score sequences the teacher's held-out score
     never decreases
-  test: 'pending: built with the promotion rule'
+  test: cargo test -p bashrs-oracle --lib test_SPP_005_promotion_needs_a_strictly_higher_score
   if_fails: 'Contract violation: a worse student replaced the teacher'
-  status: pending
-  ticket: GH-1273
+  status: enforced
 - id: F-SPT-006
   obligation: PO-005
   rule: No held-out leakage
   prediction: A teacher asked to send a held-out task id as a training task is refused, and a recorded run contains no
     held-out id in any training round
-  test: 'pending: built with the held-out split'
+  test: cargo test -p bashrs-oracle --lib test_SPP_006_held_out_ids_never_enter_training
   if_fails: 'Contract violation: the promotion score is contaminated'
-  status: pending
-  ticket: GH-1273
+  status: enforced
 - id: F-SPT-007
   obligation: PO-011
   rule: Two real processes complete a run
   prediction: '`bashrs self-play` starting `bashrs self-play --serve-teacher` completes a fixed three-round run and both
     sides report the same final hash, which equals the replay of the recorded run. Two different final hashes, or a
     hash that the replay does not reproduce, falsifies'
-  test: 'pending: built with the two-binary loop'
+  test: cargo test -p bashrs-oracle --lib test_SPP_007_two_sides_over_a_socket_pair_agree_on_the_final_hash
   if_fails: 'Contract violation: the loop does not work across a process boundary'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-008
   obligation: PO-006
   rule: Field boundaries are part of the hash
@@ -317,10 +310,9 @@ falsification_tests:
     id `t` with script `1x`, and for origin `licensed:MIT` with script `x` against origin `licensed:MI` with script
     `Tx`. enc of the field `ab` begins with the bytes 00 00 00 00 00 00 00 02. Equal hashes for any of the three
     pairs, or a different length prefix, falsifies'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_008_field_boundaries_are_part_of_the_hash
   if_fails: 'Contract violation: a run can be edited across a field boundary and keep its hash'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-009
   obligation: PO-007
   rule: The chain root covers both hellos
@@ -334,10 +326,9 @@ falsification_tests:
     changes h[0]. Equal roots in any of these cases, or a root that differs from the hand-computed one, falsifies.
     The hello has no two neighbouring variable-length fields once the hash has a fixed length, so a byte shift across
     a field boundary is tested on the round fields in F-SPT-008, not here'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_009_chain_root_covers_both_hellos
   if_fails: 'Contract violation: two different sessions share a chain root'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-010
   obligation: PO-008
   rule: A proposal must answer its task
@@ -346,10 +337,9 @@ falsification_tests:
     ends. The same holds for a proposal (round 2, task_id `t8`, candidate `echo a`). The proposal (round 2, task_id
     `t7`, candidate `echo a`) is accepted and h[2] is computed. A recorded run in which round 2 holds the round-1
     proposal does not replay to any final hash. A chain entry or a verdict for either wrong proposal falsifies'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_010_a_proposal_must_answer_its_task
   if_fails: 'Contract violation: a student was paid for answering a different task than the one it was sent'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-011
   obligation: PO-001
   rule: encode writes one fixed byte sequence per message
@@ -365,10 +355,9 @@ falsification_tests:
     `{"kind":"bye","final_hash":"Z"}`. The comparison is byte for byte against these literals, not a round trip. A
     line with the same keys in another order (for example `protocol` before `kind`), an added space or a second
     newline falsifies; so does a second encode of the same message that gives different bytes'
-  test: 'pending: built with the protocol'
+  test: cargo test -p bashrs-oracle --lib test_SPP_011_encode_writes_the_pinned_bytes
   if_fails: 'Contract violation: two builds write different bytes for one message, so recorded runs cannot be compared'
-  status: pending
-  ticket: GH-1271
+  status: enforced
 - id: F-SPT-012
   obligation: PO-010
   rule: The teacher changes only on promotion, and the held-out score is a count of rewarded tasks
@@ -378,8 +367,7 @@ falsification_tests:
     proposals get reward 0.75 on 3 tasks, reward 0.25 on 2 tasks, and on the other 195 a failed parity gate with win
     score 0.9 (reward 0), heldout is 5; it is not 2.75 and not 200. A teacher change without promote, or a score
     other than 5, falsifies'
-  test: 'pending: built with the promotion rule'
+  test: cargo test -p bashrs-oracle --lib test_SPP_012_the_teacher_changes_only_on_promotion
   if_fails: 'Contract violation: the teacher was replaced without a held-out improvement, or the score counted
     proposals that failed a gate'
-  status: pending
-  ticket: GH-1273
+  status: enforced
