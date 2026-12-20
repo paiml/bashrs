@@ -49,6 +49,11 @@ done
 # One canonical absolute path, so every file below is named from a resolved directory.
 root=$(realpath "$root" 2>/dev/null) || refuse "--root is not a directory that can be resolved"
 [ -d "$root" ] || refuse "--root is not a directory"
+# The manifest list below is one path per line.
+case $root in
+    *"
+"*) refuse "--root holds a line break" ;;
+esac
 
 # X.Y.Z, decimal numbers without leading zeros, nothing else (one line).
 is_version() {
@@ -82,6 +87,10 @@ is_version "$to" || refuse "'$to' is not a version of the form X.Y.Z"
 
 toolchain=$root/contracts/TOOLCHAIN
 [ -f "$toolchain" ] || refuse "$toolchain is missing"
+# A symbolic link could name a file outside the root: none is followed.
+for p in "$root/contracts" "$toolchain" "$root/Cargo.lock"; do
+    [ ! -L "$p" ] || refuse "$p is a symbolic link"
+done
 line='^version *= *(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 [ "$(grep -c -E "$line" "$toolchain" || true)" = 1 ] ||
     refuse "$toolchain must hold exactly one 'version = X.Y.Z' line"
@@ -102,6 +111,8 @@ for m in "$root"/Cargo.toml "$root"/*/Cargo.toml; do
     case "$m" in
         "$root"/fuzz/Cargo.toml | "$root"/rash-mcp/Cargo.toml) continue ;;
     esac
+    [ ! -L "$m" ] || refuse "$m is a symbolic link"
+    [ ! -L "${m%/Cargo.toml}" ] || refuse "${m%/Cargo.toml} is a symbolic link"
     [ -f "$m" ] || continue
     manifests="$manifests$m
 "
@@ -139,8 +150,9 @@ BEGIN {
 }
 {
     n = code_len($0); code = substr($0, 1, n); rest = substr($0, n + 1)
+    if (code ~ /\\[uU]/) { bad = "line " NR " uses a \\u escape; write the character itself"; exit }
     if (index(code, "aprender") == 0) { if (mode == "rewrite") print; next }
-    if (code ~ /^[ \t]*\[/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
+    if (code ~ /^[ \t]*\[/ || code ~ /^[ \t]*package[ \t]*=/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
     pins = count(code, old)
     any = code
     if (gsub(exact_re, "", any) != pins) { bad = "line " NR " pins an aprender crate in a form other than " old; exit }
@@ -161,6 +173,8 @@ old_ifs=$IFS
 IFS='
 '
 for m in $manifests; do
+    # busybox awk does not keep a NUL byte.
+    [ "$(tr -d '\000' <"$m" | wc -c)" -eq "$(wc -c <"$m")" ] || refuse "$m holds a NUL byte"
     n=$(awk -v mode=check -v cur="$cur" -v to="$to" "$pins_awk" "$m") || refuse "$m: $n"
     pins=$((pins + n))
     # awk prints every line with a newline: a file without a final one would change.
@@ -173,25 +187,30 @@ restore() {
     restore_ifs=$IFS
     IFS='
 '
-    cat "$backup/TOOLCHAIN" >"$toolchain"
-    if [ -f "$backup/Cargo.lock" ]; then
-        cat "$backup/Cargo.lock" >"$root/Cargo.lock"
-    else
-        # There was no lock before: one that cargo wrote is not ours to keep.
-        rm -f "$root/Cargo.lock"
-    fi
+    # Every file is tried, manifests first: one that cannot be written back
+    # does not stop the others.
+    failed=
     i=0
     for m in $manifests; do
         i=$((i + 1))
-        cat "$backup/manifest.$i" >"$m"
+        cat "$backup/manifest.$i" >"$m" || failed="$failed $m"
     done
+    cat "$backup/TOOLCHAIN" >"$toolchain" || failed="$failed $toolchain"
+    if [ -f "$backup/Cargo.lock" ]; then
+        cat "$backup/Cargo.lock" >"$root/Cargo.lock" || failed="$failed $root/Cargo.lock"
+    else
+        # There was no lock before: one that cargo wrote is not ours to keep.
+        rm -f "$root/Cargo.lock" || failed="$failed $root/Cargo.lock"
+    fi
     IFS=$restore_ifs
+    [ -z "$failed" ] || echo "contracts-bump: could not restore$failed" >&2
+    [ -z "$failed" ]
 }
 cleanup() {
     rc=$?
     # The restore reads the manifest list: keep pathname expansion off for it.
     set -f
-    [ "$done_ok" = yes ] || restore
+    [ "$done_ok" = yes ] || restore || [ "$rc" -ne 0 ] || rc=1
     set +f
     rm -f "$backup"/TOOLCHAIN "$backup"/Cargo.lock "$backup"/manifest.*
     rmdir "$backup"
@@ -223,8 +242,8 @@ if "${CARGO:-cargo}" update --workspace --manifest-path "$root/Cargo.toml"; then
     done_ok=yes
     echo "status=bumped from=$cur to=$to"
 else
-    echo "contracts-bump: cargo could not resolve $to; files restored" >&2
-    restore
     done_ok=yes
+    restore || exit 1
+    echo "contracts-bump: cargo could not resolve $to; files restored" >&2
     echo "status=unavailable to=$to"
 fi

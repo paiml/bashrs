@@ -582,3 +582,102 @@ fn test_CE_002_bump_manifest_without_a_pin_is_not_rewritten() {
         bare
     );
 }
+
+// Review round 3 on PR #1245 (lane 2 at 09c279e).
+
+#[test]
+fn test_CE_002_bump_read_only_lock_with_a_failing_cargo_still_restores_the_manifests() {
+    let dir = plant(TOOLCHAIN, 1);
+    let root = dir.path();
+    fs::write(root.join("Cargo.lock"), "# lock\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+    fs::set_permissions(root.join("Cargo.lock"), mode).unwrap();
+    let before = snapshot(root);
+    let run = bump(root, "0.83.0").failure();
+    assert_eq!(snapshot(root), before);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("could not restore"), "{err}");
+    assert!(!err.contains("files restored"), "{err}");
+    assert!(
+        !last_line(&run).starts_with("status="),
+        "{}",
+        last_line(&run)
+    );
+}
+
+#[test]
+fn test_CE_002_bump_root_with_a_line_break_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    let outside = parent.path().join("nl");
+    fs::write(&outside, "aprender-n = \"=0.82.0\"\n").unwrap();
+    let root = parent.path().join("nl\nx");
+    fs::create_dir_all(root.join("contracts")).unwrap();
+    fs::write(root.join("contracts/TOOLCHAIN"), TOOLCHAIN).unwrap();
+    fs::write(root.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
+    let run = Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--to", "0.83.0", "--root"])
+        .arg(&root)
+        .env("CARGO", "true")
+        .current_dir(parent.path())
+        .assert();
+    refused(run);
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "aprender-n = \"=0.82.0\"\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        ROOT_MANIFEST
+    );
+}
+
+#[test]
+fn test_CE_002_bump_symbolic_links_are_refused() {
+    for link in [
+        "rash/Cargo.toml",
+        "contracts/TOOLCHAIN",
+        "Cargo.lock",
+        "rash",
+    ] {
+        let outside = tempfile::tempdir().unwrap();
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        fs::write(root.join("Cargo.lock"), "# lock\n").unwrap();
+        let target = outside.path().join("moved");
+        fs::rename(root.join(link), &target).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(link)).unwrap();
+        let file = if target.is_dir() {
+            target.join("Cargo.toml")
+        } else {
+            target.clone()
+        };
+        let before = fs::read(&file).unwrap();
+        refused(bump(root, "0.83.0"));
+        assert_eq!(fs::read(&file).unwrap(), before, "{link}");
+        assert_eq!(
+            fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+            ROOT_MANIFEST
+        );
+        assert_eq!(cargo_calls(root), "", "{link}");
+    }
+}
+
+#[test]
+fn test_CE_002_bump_pins_the_line_reader_cannot_follow_are_refused() {
+    let odd = [
+        "[dependencies.foo]\npackage = \"aprender-x\"\nversion = \"=0.82.0\"\n",
+        "aprender-e = \"\\u003d0.82.0\"\n",
+        "\"\\u0061prender-f\" = \"=0.82.0\"\n",
+        "aprender-z = \"=0.82.0\"\nd = \"nul\0 x\"\n",
+    ];
+    for text in odd {
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        append(&root.join("rash/Cargo.toml"), text);
+        let before = snapshot(root);
+        refused(bump(root, "0.83.0"));
+        assert_eq!(snapshot(root), before, "{text:?}");
+        assert_eq!(cargo_calls(root), "", "{text:?}");
+    }
+}

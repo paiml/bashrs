@@ -7,7 +7,7 @@
 # gates and reviews as any other. Schedule and dispatch only, never pull_request.
 #
 # Tools the job and the script call, all on the ubuntu-latest image: sh, git, curl, jq, gh,
-# cargo, sed, grep, awk, realpath, mktemp, cat, rm, rmdir, tail, head, wc, sort, printf, echo.
+# cargo, sed, grep, awk, tr, realpath, mktemp, cat, rm, rmdir, tail, head, wc, sort, printf, echo.
 # Contract: .pmat-work/1233/contract.json. Tests: tests/contracts_bump.rs.
 name: Contracts Bump
 on:
