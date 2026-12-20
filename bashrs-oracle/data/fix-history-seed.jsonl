@@ -1,0 +1,30 @@
+{"script":"#!/bin/bash\necho \"Make sure you've done this\"\necho \"done\"\n","code":"SC1078","line":2,"label":0,"issue":235}
+{"script":"#!/bin/bash\necho \"oops\n","code":"SC1078","line":2,"label":1,"issue":235}
+{"script":"#!/bin/bash\nn=7\ni=2\nif [ $((n % i)) -eq 0 ]; then\n  echo yes\nfi\n","code":"SC2046","line":4,"label":0,"issue":237}
+{"script":"#!/bin/bash\necho $(date)\n","code":"SC2046","line":2,"label":1,"issue":237}
+{"script":"#!/bin/bash\nif true; then\n  # just a comment\n  echo hi\nfi\n","code":"BRS0001","line":3,"label":0,"issue":238}
+{"script":"#!/bin/bash\nif true; then\n  # just a comment\nfi\n","code":"BRS0001","line":3,"label":1,"issue":238}
+{"script":"#!/bin/sh\ncoverage=90\nif [ \"$(echo \"$coverage >= 80\" | bc -l)\" -eq 1 ]; then echo ok; fi\n","code":"SC2122","line":3,"label":0,"issue":241}
+{"script":"#!/bin/sh\nx=$(date +%s)\nif [ $x -eq 1 ]; then echo y; fi\n","code":"SC2086","line":3,"label":1,"issue":241}
+{"script":"#!/bin/sh\ncat <<MARKER\n- [ ] a markdown checkbox\n<li>x &lt; 10</li>\nMARKER\n","code":"SC1109","line":4,"label":0,"issue":242}
+{"script":"#!/bin/sh\necho a &lt; b\n","code":"SC1109","line":2,"label":1,"issue":242}
+{"script":"#!/usr/bin/env bash\ngh issue create --body \"Acceptance Criteria:\n- [ ] Parse markdown links: \\`[text](url)\\`\n- [ ] Handle edge cases (nested brackets, special characters)\n\"\n","code":"SC2006","line":3,"label":0,"issue":252}
+{"script":"#!/bin/bash\necho `date`\n","code":"SC2006","line":2,"label":1,"issue":252}
+{"script":"#!/bin/bash\n[ -f /etc/passwd ] # check the file\n","code":"SC1140","line":2,"label":0,"issue":258}
+{"script":"#!/bin/bash\n[ -f /etc/passwd ] echo hi\n","code":"SC1140","line":2,"label":1,"issue":258}
+{"script":"#!/bin/bash\nprintf 'hello %s\\n' \"$1\"\n","code":"SC1012","line":2,"label":0,"issue":261}
+{"script":"#!/bin/bash\necho a\\tb\n","code":"SC1012","line":2,"label":1,"issue":261}
+{"script":"#!/bin/sh\nx=$(date)\necho \"$x\"\n","code":"SC2046","line":2,"label":0,"issue":262}
+{"script":"#!/bin/sh\necho $(date)\n","code":"SC2046","line":2,"label":1,"issue":262}
+{"script":"#!/bin/sh\nx=$(\n  cmd\n)\necho \"$x\"\n","code":"SC2046","line":2,"label":0,"issue":309}
+{"script":"#!/bin/sh\necho $(\n  cmd\n)\n","code":"SC2046","line":2,"label":1,"issue":309}
+{"script":"#!/bin/sh\nfor i in 1 2 3; do\n  read -r data < input.txt\ndone\n","code":"SC2041","line":3,"label":0,"issue":310}
+{"script":"#!/bin/sh\nfor line in $(cat file.txt | grep foo); do\n  read -r data\ndone\n","code":"SC2041","line":3,"label":1,"issue":310}
+{"script":"#!/bin/sh\ngit ls-files '*.sh'\n","code":"SC2035","line":2,"label":0,"issue":311}
+{"script":"#!/bin/sh\nrm *.txt\n","code":"SC2035","line":2,"label":1,"issue":311}
+{"script":"#!/bin/sh\necho \"the pipe form fails silently\"\n","code":"IDEM002","line":2,"label":0,"issue":314}
+{"script":"#!/bin/sh\nrm /app/current\n","code":"IDEM002","line":2,"label":1,"issue":314}
+{"script":"#!/bin/sh\ncargo test -q --lib\n","code":"SC2058","line":2,"label":0,"issue":371}
+{"script":"#!/bin/bash\necho a | tr -d '\\' | grep -x 'a'\n","code":"SC2075","line":2,"label":0,"issue":439}
+{"script":"#!/bin/bash\necho 'it\\'s'\n","code":"SC2075","line":2,"label":1,"issue":439}
+{"script":"#!/bin/sh\ncd /tmp || true\n","code":"SC2164","line":2,"label":0,"issue":587}

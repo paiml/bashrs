@@ -1837,6 +1837,7 @@ Subcommands for managing the SSC training corpus.
 | `model-card` | Generate HuggingFace model card |
 | `training-config` | Export entrenar training configuration |
 | `export-splits` | Show/write train/val/test splits |
+| `export-triage` | Lint-triage label data: one JSONL row per labelled lint diagnostic (needs the `oracle` feature; GH-1224) |
 | `validate-contracts` | Run all SSC pre-training contracts |
 | `baselines` | Run baseline classifiers (majority, keyword, linter) |
 | `publish-dataset` | Generate HuggingFace-ready dataset directory |

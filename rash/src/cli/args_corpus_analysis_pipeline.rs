@@ -102,6 +102,10 @@ pub enum CorpusAnalysisPipelineCommands {
         input: Option<std::path::PathBuf>,
     },
 
+    /// Export the lint-triage label data: one JSONL row per labelled lint diagnostic (GH-1224)
+    #[cfg(feature = "oracle")]
+    ExportTriage(ExportTriageArgs),
+
     /// Show comprehensive SSC v11 readiness report
     SscReport {
         /// Output as JSON
@@ -296,4 +300,45 @@ pub enum CorpusAnalysisPipelineCommands {
         #[arg(long, default_value = "128")]
         max_tokens: usize,
     },
+}
+
+/// Options of `corpus export-triage` (GH-1224).
+#[cfg(feature = "oracle")]
+#[derive(clap::Args, Debug, Clone)]
+pub struct ExportTriageArgs {
+    /// Output JSONL file
+    #[arg(short, long)]
+    pub output: std::path::PathBuf,
+
+    /// Cap on Bash-format corpus entries, spread evenly (default: all; 0: none)
+    #[arg(long)]
+    pub limit: Option<usize>,
+
+    /// Seed of the mutation generator
+    #[arg(long, default_value = "42")]
+    pub seed: u64,
+
+    /// Generated mutation scripts per class (0: none)
+    #[arg(long, default_value = "100")]
+    pub mutation_count: usize,
+
+    /// External mutation JSONL (fields: script|unsafe_script|input, class|classification|label)
+    #[arg(long)]
+    pub mutations: Option<std::path::PathBuf>,
+
+    /// Add shellcheck-differential rows (fails if shellcheck is missing)
+    #[arg(long)]
+    pub shellcheck: bool,
+
+    /// Fix-history seed JSONL (default: the one compiled in)
+    #[arg(long)]
+    pub fix_history: Option<std::path::PathBuf>,
+
+    /// Wild-bash manifest (use with --wild-dir and --shellcheck)
+    #[arg(long)]
+    pub wild_manifest: Option<std::path::PathBuf>,
+
+    /// Directory filled by scripts/fetch-wild-bash.sh
+    #[arg(long)]
+    pub wild_dir: Option<std::path::PathBuf>,
 }
