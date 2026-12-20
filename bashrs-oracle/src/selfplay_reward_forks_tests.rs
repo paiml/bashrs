@@ -140,6 +140,8 @@ fn test_SPR_010_forks_syntax_errors_have_no_count() {
         "echo ${x",
         "echo $((1 + 2",
         ";;",
+        // dash accepts this; the reader does not, so it has no count (stated in the contract).
+        "a() b() { :; }",
         "do",
     ];
     for script in broken {
@@ -206,6 +208,10 @@ fn test_SPR_010_forks_command_counts_by_what_it_runs() {
         ("command -p -v ls", 0),
         ("command -v -- ls", 0),
         ("command -v ls | cat", 2),
+        // After `--` the word is the command name: `-v` is looked up as a program and fails to run.
+        ("command -- -v ls", 1),
+        // dash rejects the option and starts nothing; the count is conservative.
+        ("command -x ls", 1),
     ] {
         assert_eq!(forks(script), want, "{script}");
     }

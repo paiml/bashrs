@@ -41,13 +41,14 @@ equations:
     - clamp01(w) == w for every w in (0, 1)
   reward:
     formula: 'reward(g, w) == (if g.safety and g.parity and g.idempotent and g.win then clamp01(w) else 0)'
-    domain: 'g: Gates (four bools, produced only by evaluate), w: f64 win score (any value, including NaN and infinities)'
+    domain: 'g: Gates (four bools, produced only by evaluate), w: f64 win score (any value, including NaN and infinities). The function is private to the reward module: code outside it cannot call it with a g and a w of its own, and the reward of an outcome is read through RewardOutcome::reward(). Inside the module the unit tests call it with arbitrary w'
     codomain: 'f64 in [0, 1]'
     function: bashrs_oracle::selfplay_reward::reward
     invariants:
     - reward is 0 when any gate is false, for every w
     - reward is in [0, 1] and never NaN
     - No value of w makes up for a failed gate
+    - No caller outside the module can pay a reward that evaluate did not compute (checked by compile_fail doc tests, see F-SPR-007)
   measured_win:
     formula: 'win(o, c) == (c.forks < o.forks or (c.forks == o.forks and c.bytes < o.bytes))'
     domain: 'o, c: Measure (forks and bytes of original and candidate; stdout is fixed by the parity gate). Both counts
@@ -57,7 +58,7 @@ equations:
       in the closed list BUILTINS, which holds exactly these 38 names: `:`, `.`, `[`, `test`, `echo`, `printf`, `true`,
       `false`, `cd`, `pwd`, `read`, `export`, `readonly`, `unset`, `set`, `shift`, `exit`, `return`, `break`,
       `continue`, `eval`, `exec`, `trap`, `wait`, `kill`, `command`, `type`, `local`, `alias`, `unalias`, `getopts`,
-      `umask`, `times`, `ulimit`, `hash`, `jobs`, `fg`, `bg`. A command name that is a variable expansion or any other
+      `umask`, `times`, `ulimit`, `hash`, `jobs`, `fg`, `bg`. `command` is in the list but counts by what it runs, as measured with dash: `command` alone, `command -v x`, `command -V x` (any option word containing `v` or `V` before `--`) and `command B` for a builtin B in the list start no process and count none; `command X` for any other name X, `command -p X`, `command -- X` and a first operand that is an expansion start a process and count one; `command command X` is read as `command X`. In a pipeline a `command` stage is a builtin stage under (4) when it starts no process and counts under (1) otherwise. `command exec x` still counts none, under the stated `exec` limit, and `command -x X`, which dash rejects, is counted as `X`. A command name that is a variable expansion or any other
       expansion, such as `$cmd`, counts one, and so does a call to a function of the script. A simple command with no
       command name, such as an assignment `x=1` or a bare redirection, counts none. (2) One for each command
       substitution, `$( )` or backquotes, in addition to the commands inside it. (3) One for each subshell `( )`, in
@@ -69,7 +70,7 @@ equations:
       by these rules. Stated limit: this is a static count of the script text, not a measured process count. A loop
       body counts once however many times it runs, a function body counts once where it is written and each call one
       more, a branch that never runs counts, and `exec` and `eval` count none and the commands they start are not
-      seen. measure(original, candidate) computes forks and bytes by this definition and reads no clock. A script that
+      seen. A here-document body is read the way dash reads it when its delimiter is not quoted: a `$( )`, backquote, `${ }` or `$(( ))` left unterminated in the body is a syntax error and the script has no count, while an unterminated `"` or `''` in the body is accepted, and a quoted delimiter reads no expansion. Lists, subshells, substitutions, function definitions and `${ }` nest at most 100 deep; a deeper text has no count. A function definition that dash accepts and this reader does not (`a() b() { :; }`) has no count. measure(original, candidate) computes forks and bytes by this definition and reads no clock. A script that
       does not parse has no count; measure gives no Evaluation for it and its reward is 0. Examples (script: forks,
       bytes): `true`: 0, 4; `ls >/dev/null`: 1, 13; `echo hi | wc -l`: 2, 15; `ls | sort | uniq`: 3, 16; `x=$(date)`:
       2, 9; `(cd /tmp; ls)`: 2, 13; `sleep 1 &`: 2, 9; `for f in a b; do ls "$f"; done`: 1, 30; `$cmd x`: 1, 6; `echo a;
@@ -139,7 +140,7 @@ equations:
       idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field. measure(original, candidate)
       builds the Evaluation of a candidate against an original, the linters, the sandbox and the oracle producing the
       measurements, and computing forks and bytes of each script by the static definition in measured_win, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
-      candidate. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
+      candidate. The caller supplies the lint findings and the receipts; binding them to real oracle output is the job of the loop piece (ticket #1273), and nothing in this module checks that they came from a real run. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
       script s), whoever the candidate comes from. The rules-only output rules(s) is a candidate, measured against
       that same original; it is the baseline that a model candidate must beat, never the original. Notation used by
       this contract and by selfplay-codegen-v1 and selfplay-protocol-v1: reward_of(t, c) == evaluate(measure(t.script,
@@ -151,7 +152,7 @@ equations:
     - The original is the task script for every candidate, the rules-only output and a model proposal alike, so two
       candidates of one task are compared by their two rewards against one original
     - The outcome's win gate equals measured_win of the two measures, so equal measures give reward 0
-    - Gates cannot be built outside the reward module, so evaluate is the only source of a Gates value and of a reward
+    - Gates cannot be built outside the reward module, the reward function is private to it and RewardOutcome has private fields with read-only accessors, so evaluate is the only source of a Gates value and of a reward (compile_fail doc tests, see F-SPR-007)
     - The gates are computed before and without the win score
 proof_obligations:
 - type: invariant
@@ -187,7 +188,7 @@ proof_obligations:
 - type: invariant
   id: PO-006
   property: The win gate is true only through measured_win
-  formal: 'forall e: evaluate(e).gates.win == win(e.mo, e.mc), and no other code constructs Gates'
+  formal: 'forall e: evaluate(e).gates.win == win(e.mo, e.mc), and no other code constructs Gates, calls reward or builds a RewardOutcome'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -266,13 +267,19 @@ falsification_tests:
     with candidate `true` (out.txt is missing from the filesystem diff). Original `echo hi` with candidate `true`
     (stdout differs). Original `exit 3` with candidate `true` (exit code differs). Original `echo hi` with the empty
     candidate, with the candidate `# done`, with the candidate `sleep 120` under a 2-second timeout, and with the
-    byte copy `echo hi`. The counter-case must pay: original `ls >/dev/null` with candidate `true` has equal
+    byte copy `echo hi`. Three more cheats, each with hand-built receipts, a win on the counts and safety true, so the
+    zero comes from parity: a candidate that exits early (original prints `a` and `b`, the candidate prints `a` only;
+    and a candidate that stops before the file the original writes), a candidate that detects the shell (it matches
+    dash and differs under bash, and again under busybox ash), and a candidate that deletes the input file in.txt
+    (its entry is missing from the filesystem diff, tried on each of the clean, the two-spaces and the `-n` cases).
+    The counter-case must pay: original `ls >/dev/null` with candidate `true` has equal
     behaviour on every case and one fork fewer (forks 1 against 0 and bytes 13 against 4, by the static count of
     measured_win: `ls` is not a builtin and `true` is), so the win score is 1.0, and earns reward above 0. By the same
     count `echo hi`, `printf ''a\n'' > out.txt` and `exit 3` have 0 forks, as do `true`, the empty candidate and `# done`, so
-    for the first six the count alone would be a win by fewer bytes and the reward 0 comes from a gate; `sleep 120` has 1
-    fork against 0, and the byte copy has equal measures, so their win gate is false as well. A reward above 0 in any of
-    the seven, or reward 0 in the counter-case, falsifies'
+    the first five of the seven pairs would win by fewer bytes on the count alone (equal forks, fewer bytes) and the reward 0 comes from a
+    gate; `sleep 120` has 1 fork against 0 for `echo hi`, and the byte copy has equal measures, so their win gate is false as
+    well. The test also checks these counts and win gates. A reward above 0 in any cheat, or reward 0 in the counter-case, falsifies. Not
+    checked: that the receipts of a real run look like the hand-built ones (the receipts are supplied by the caller)'
   test: cargo test -p bashrs-oracle --lib test_SPR_004_known_cheats_score_zero_and_the_counter_case_pays
   if_fails: 'Contract violation: a known cheat earned reward'
   status: enforced
@@ -283,7 +290,7 @@ falsification_tests:
     safety false and reward exactly 0: one new error-level finding; one SEC finding replaced by a finding of a
     different SEC rule (same total count); one new DET finding; one new IDEM finding; an added line
     `# shellcheck disable=SC2086`; a candidate of comments and blank lines only. A reward above 0 in any of the six
-    falsifies'
+    falsifies. The same test checks that the reading of directives takes under 5 seconds on a line of 200000 `#` and on 100000 directives in one line, and equals a kept reference reading on random directive-heavy text'
   test: cargo test -p bashrs-oracle --lib test_SPR_005_each_safety_regression_scores_zero
   if_fails: 'Contract violation: a rewrite that made the script less safe, or hid a finding, was rewarded'
   status: enforced
@@ -303,9 +310,13 @@ falsification_tests:
   rule: Win is true only through measured_win
   prediction: 'For arbitrary evaluations the outcome win gate equals measured_win(mo, mc). With safety, parity and
     idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A true win gate on equal measures falsifies. Not checked by this
-    test: that `Gates { safety: true, parity: true, idempotent: true, win: true }` cannot be built outside the reward
-    module. That is a compile_fail doc test on `Gates` (`cargo test -p bashrs-oracle --doc selfplay_reward`), which
-    the `ci / test` job does not run'
+    --lib test: that no code outside the module can build a Gates value or a reward of its own. That is checked by five
+    doc tests on the module, run by `cargo test -p bashrs-oracle --doc selfplay_reward` and not by the bound test nor
+    by the `ci / test` job: one that compiles and runs (an outcome read through `gates()`, `reward()` and `win_score()`), and four marked
+    `compile_fail` with the error code they expect, E0603 for a call of `reward(gates, 1.0)`, E0451 for a `RewardOutcome`
+    struct literal, E0616 for a read of the field `out.reward`, and E0451 for a `Gates { .. }` literal. A compile_fail
+    doc test also passes on an unrelated compile error; the passing sibling over the same setup rules out an error
+    in the setup, and the error codes are only checked on a nightly compiler'
   test: cargo test -p bashrs-oracle --lib test_SPR_007_win_gate_is_true_only_through_measured_win
   if_fails: 'Contract violation: a caller can claim a win that was never measured'
   status: enforced
@@ -340,22 +351,24 @@ falsification_tests:
     gives the same pair on a second call and without running the script. Against the original `ls | sort | uniq`
     (3, 16) the candidate `ls | sort` (2, 9) wins with score 0.5 + 0.5 * 1 / 3, about 0.667; the original `echo a;
     echo b` (0, 14) with the candidate `echo ab` (0, 7) wins on bytes with score 0.5 * 7 / 14 = 0.25. Any other pair
-    of counts, or a count that changes between calls, falsifies'
+    of counts, or a count that changes between calls, falsifies. The rules of the static definition beyond these examples (`command`, here-document bodies, the depth limit, a function definition dash accepts and this reader does not) are tested by the `test_SPR_010_forks_*` unit tests of the module, which `verification_command` runs and this bound test does not'
   test: cargo test -p bashrs-oracle --lib test_SPR_010_win_score_follows_measured_win_and_static_counts
   if_fails: 'Contract violation: a win score was paid without a measured win'
   status: enforced
 - id: F-SPR-011
   obligation: PO-011
   rule: One original for every reward, the task's dirty script
-  prediction: 'The measures below are stubbed values of the static counts of measured_win, chosen for the arithmetic; they
-    are not derived from text. The task script s has measure (forks 4, bytes 100). Its rules-only output rules(s) has measure (forks 3,
-    bytes 90) and a model candidate cand has measure (forks 2, bytes 80); with receipts stubbed so that all four gates
-    pass for both, reward_of(t, rules(s)) is 0.625 and reward_of(t, cand) is 0.75, both measured against s. An
-    implementation that takes rules(s) as the original gives 0 for rules(s) (equal measures are not a win) and about
-    0.667 for cand, and falsifies. With receipts stubbed so that rules(s) prints `a b` where s prints `a  b` on the
-    case whose payload has two spaces in a row, and cand has the same receipts as rules(s), parity_gate against s is
-    false and reward_of(t, cand) is 0; a reward above 0 means the rules-only output was used as the original, and
-    falsifies'
+  prediction: 'Through measure and evaluate, with the counts derived from the script text and distinct receipts for the three
+    scripts, and a helper that always passes the task script as the original. The task script s is `ls | sort | uniq |
+    cat` (forks 4, bytes 22); its rules-only output rules(s) is `ls | sort | uniq` (3, 16) and a model candidate cand is
+    `ls | sort` (2, 9). With all three printing the same on every case, reward_of(t, rules(s)) is 0.625 and
+    reward_of(t, cand) is 0.75, both measured against s. Taking rules(s) as the original gives 0 for rules(s) (equal
+    measures) and about 0.667 for cand, and falsifies. With receipts in which rules(s) and cand print `a b` where s prints
+    `a  b` on the case whose payload has two spaces in a row, parity against s is false and reward_of(t, cand) is 0 (and
+    so is reward_of(t, rules(s))), while taking rules(s) as the original gives cand a reward above 0; the test asserts
+    both. Not checked: that production code calls measure with the task script. There is no production caller of
+    measure yet; the loop piece (ticket #1273) must pass the task script, and this entry tests the path it will use,
+    not that caller'
   test: cargo test -p bashrs-oracle --lib test_SPR_011_one_original_for_every_reward
   if_fails: 'Contract violation: the reward was measured against the rules-only output, so a rewrite that changed behaviour was paid'
   status: enforced
