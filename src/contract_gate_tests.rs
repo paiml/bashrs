@@ -154,6 +154,12 @@ fn test_CE_005_gate_bindings_resolve_on_the_committed_tree() {
 #[test]
 fn test_CE_005_gate_bindings_fail_for_functions_that_are_not_there() {
     let tmp = tempfile::tempdir().unwrap();
+    // pv takes the nearest ancestor of the binding file that holds `src/` or
+    // `crates/` as the source root, and the working directory when there is
+    // none. An empty `src/` beside the copy pins that root to a tree with no
+    // function in it, wherever the temp directory lives (#1253: without it the
+    // case passed only on a host with a stray `src/` above its temp directory).
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
     let dir = copy_contracts(tmp.path());
     let binding = dir.join("binding.yaml");
     assert_ne!(
