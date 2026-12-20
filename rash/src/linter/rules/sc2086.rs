@@ -662,4 +662,71 @@ mod continuation_lexer_tests_1259 {
             vec![(7, 3)]
         );
     }
+
+    #[test]
+    fn test_1259_word_after_append_or_subscript_assignment_is_not_judged() {
+        // `x+=1` and `arr[0]=1` are prefix assignments like `x=1`: the word after them is the
+        // command name.
+        for prefix in ["x+=1", "arr[0]=1", "arr[i]+=1", "x=1 y+=2"] {
+            let script = format!("{HEAD}true && {prefix} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{prefix}");
+        }
+        // Must still fire: the same words after a command are arguments, and so is `$b`.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}echo x+=1 \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+        // Not assignments: no name before the `=`, or a subscript that is not closed.
+        for word in ["+=1", "a[0=1", "1x+=2"] {
+            let script = format!("{HEAD}echo a {word} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{word}");
+        }
+    }
+
+    #[test]
+    fn test_1259_word_after_command_builtin_time_p_or_redirection_is_not_judged() {
+        // Each of these leaves the next word in command position.
+        for before in [
+            "command",
+            "builtin",
+            "time -p",
+            ">out.txt",
+            "2>err.txt",
+            "x=1 >out.txt",
+            "> out.txt",
+            "2>> err.txt x=1",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+        // Must still fire: an option or a redirection after a command leaves `$b` an argument.
+        for before in [
+            "command -v",
+            "echo -p",
+            "echo >out.txt",
+            "echo a 2>err.txt",
+            "echo > out.txt",
+            "echo a 2>&1",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+    }
+
+    #[test]
+    fn test_1259_hash_inside_parameter_expansion_is_not_a_comment() {
+        // The `#` in `${y:- #}` follows a blank but starts no comment, so the `)` after it
+        // closes the substitution and the next lines are judged.
+        assert_eq!(
+            sc2086_at(&format!(
+                "{HEAD}x=$(echo \"${{y:- #}}\" ${{y:- #}})\necho x \\\n  $b\n"
+            )),
+            vec![(6, 3)]
+        );
+        // Must still hold: a real comment inside `$( )` hides its `)`.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # )\necho x \\\n  $b\n)\n")),
+            vec![]
+        );
+    }
 }
