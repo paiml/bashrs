@@ -200,6 +200,42 @@ bindings:
   status: implemented
   file: tests/readme-shape-falsifier.sh
   notes: the script is the implementation and fails when a README claim does not resolve
+- contract: selfplay-bundle-v1.yaml
+  equation: ledger_valid
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: ledger_valid
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: admit
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: admit
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: verify
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: verify
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: admit_checkpoint
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: admit_checkpoint
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: build
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: build
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: upload
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: upload
+  module_path: bashrs_oracle::selfplay_bundle
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented
