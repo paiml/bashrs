@@ -1,0 +1,154 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: Macro policy for self-play. A contextual bandit picks which existing purification passes to try, from
+    script features (fork count, word-split sites, bashisms, pipeline depth). It chooses among passes the rules already
+    offer and never writes shell text. This file fixes the claims before the policy exists; every falsification entry
+    is pending under its ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_policy
+  depends_on:
+  - selfplay-reward-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1272: bandit pass policy'
+kernel_structure:
+  phases:
+  - name: featurize
+    description: Map a script to a fixed-width integer context vector
+    invariant: Same script gives the same vector; every value is a bounded integer
+  - name: choose
+    description: Pick one arm (a pass set) from the context, the weights and the step seed
+    invariant: The arm index is within the arm table; the choice is a pure function of (context, weights, seed)
+  - name: update
+    description: Update the chosen arm's weights from the reward
+    invariant: Weights stay within the weight bound; a reward of 0 never raises the chosen arm's score on that context
+equations:
+  choose:
+    formula: 'choose(x, W, seed) == (if explore(seed) then pick(seed) else min {a in 0..ARMS : score(W[a], x) == max
+      {score(W[b], x) : b in 0..ARMS}})'
+    domain: 'x: context vector of CONTEXT_DIM i32 values, W: ARMS by CONTEXT_DIM fixed-point i64 weights, each within
+      WEIGHT_BOUND in absolute value, seed: u64. score(w, x) is the exact integer dot product. d1 and d2 are the first
+      and second SplitMix64 outputs from state seed; explore(seed) == (d1 mod 100 < EPSILON_PERCENT) and pick(seed) ==
+      d2 mod ARMS'
+    codomain: 'arm index in 0..ARMS'
+    function: bashrs_oracle::selfplay_policy::choose
+    invariants:
+    - The result is always a valid arm index
+    - Without exploration the result is an arm of highest score, and among equal scores the lowest index
+    - Exploration and the explored arm depend on the seed alone, not on x or W
+    - The result depends on x, W and seed alone; no float, clock, thread id or global RNG is read
+  update:
+    formula: 'update(W, x, a, r) == W2 where W2[b] == W[b] for every b != a, and W2[a][i] == clamp(W[a][i] + trunc((r -
+      clamp(score(W[a], x), 0, FP_ONE)) * x[i] / (8 * max(1, sum of x[j]^2))), -WEIGHT_BOUND, WEIGHT_BOUND) for every
+      i; hence r == 0 implies score(W2[a], x) <= score(W[a], x)'
+    domain: 'W: weights within WEIGHT_BOUND, x: context vector, a in 0..ARMS, r: fixed-point reward in 0..=FP_ONE
+      (parts per million of the reward in [0, 1]), so FP_ONE == 1000000. WEIGHT_BOUND >= FP_ONE, so a weight equal to
+      FP_ONE is within the bound. trunc rounds toward zero. All arithmetic is exact integer'
+    codomain: 'weights within WEIGHT_BOUND'
+    function: bashrs_oracle::selfplay_policy::update
+    invariants:
+    - Only the chosen arm's weights change
+    - Every weight stays within WEIGHT_BOUND in absolute value for every r in 0..=FP_ONE
+    - A reward of 0 never raises the chosen arm's score on the context it was chosen for
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: The policy choice is a valid arm and is deterministic in context, weights and seed
+  formal: 'forall x W s: choose(x, W, s) < ARMS, and choose(x, W, s) == (if explore(s) then pick(s) else the lowest arm
+    of highest score), which reads x, W and s only'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: A policy update changes only the chosen arm and keeps weights within the weight bound
+  formal: 'forall W x a r: update(W, x, a, r)[b] == W[b] for b != a, and every value is within WEIGHT_BOUND'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: The policy only selects existing passes
+  formal: 'every arm is a subset of the rule-provided pass list'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: A reward of 0 never raises the chosen arm's score
+  formal: 'forall W within bound, x, a: score(update(W, x, a, 0)[a], x) <= score(W[a], x)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: Training is reproducible, the same seed and the same rounds give the same weight bytes
+  formal: 'forall rounds seed: serialize(train(rounds, seed)) == serialize(train(rounds, seed)), byte for byte, across
+    separate processes'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- The policy never emits shell text
+- Serialized weights are byte-identical for the same seed and the same rounds
+kani_harnesses:
+- id: KANI-SELFPLAY_POLICY-001
+  obligation: The policy choice is a valid arm and is deterministic in context, weights and seed
+  property: The policy choice is a valid arm and is deterministic in context, weights and seed
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPP-001
+  obligation: PO-001
+  rule: Valid, deterministic choice
+  prediction: 'For arbitrary contexts, in-bound weights and seeds the chosen arm is in range and equals the arm given
+    by the formula (explore(seed), pick(seed) and the lowest arm of highest score, computed by the test from x, W and
+    seed alone). With all weights 0 and a seed that does not explore the result is arm 0; with arms 2 and 5 tied for
+    the highest score it is arm 2; with a seed that explores it is pick(seed) for two different W. An arm out of
+    range, or one that differs from the formula, falsifies'
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: the policy is not reproducible (kill criterion: same seed, different run)'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-002
+  obligation: PO-002
+  rule: Local, finite update
+  prediction: After an update with any reward in 0..=FP_ONE, from any in-bound weights, every other arm is
+    bit-identical, every weight of the chosen arm equals the formula and is within WEIGHT_BOUND; a weight at
+    WEIGHT_BOUND that the formula would push higher stays at WEIGHT_BOUND
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: an update corrupted the policy'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-003
+  obligation: PO-003
+  rule: Arms are existing passes
+  prediction: Every pass named by every arm is in the purifier's own pass list
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: the policy can apply a transform the rules do not have'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-004
+  obligation: PO-005
+  rule: Same seed, same weights
+  prediction: Two training runs over the same recorded rounds with the same seed serialize to identical bytes
+  test: 'pending: built with the policy'
+  if_fails: 'KILL: weights differ between two runs with the same seed'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-005
+  obligation: PO-004
+  rule: A reward of 0 never raises the chosen arm
+  prediction: 'For arbitrary in-bound weights, contexts and arms, score(update(W, x, a, 0)[a], x) <= score(W[a], x).
+    FP_ONE == 1000000 and WEIGHT_BOUND >= FP_ONE, as in the update equation; both examples need that. Example 1:
+    W[a] == [FP_ONE, 0, ..], x == [1, 0, ..], reward 0. score(W[a], x) == 1000000, clamp(1000000, 0, FP_ONE) ==
+    1000000, sum of x[j]^2 == 1, denominator 8 * 1 == 8, so W2[a][0] == 1000000 + trunc((0 - 1000000) * 1 / 8) ==
+    1000000 - 125000 == 875000 (FP_ONE minus FP_ONE / 8), every other weight of arm a stays 0, and the score falls
+    from 1000000 to 875000. Example 2: x == [1, -3, 0, ..], W[a] == [WEIGHT_BOUND, -WEIGHT_BOUND, 0, ..], reward 0.
+    score(W[a], x) == WEIGHT_BOUND * 1 + (-WEIGHT_BOUND) * (-3) == 4 * WEIGHT_BOUND, which is at least 4000000, so the
+    clamp gives FP_ONE == 1000000. Sum of x[j]^2 == 1 + 9 == 10, denominator 80. W2[a][0] == WEIGHT_BOUND +
+    trunc((0 - 1000000) * 1 / 80) == WEIGHT_BOUND - 12500. W2[a][1] == -WEIGHT_BOUND + trunc((0 - 1000000) * (-3) /
+    80) == -WEIGHT_BOUND + 37500. Both are within the bound; the other weights stay 0. score(W2[a], x) ==
+    (WEIGHT_BOUND - 12500) * 1 + (-WEIGHT_BOUND + 37500) * (-3) == 4 * WEIGHT_BOUND - 125000, so the score falls by
+    125000. A higher score after a reward of 0, or a W2[a][0] other than 875000 in example 1, or a W2[a][0], W2[a][1]
+    other than WEIGHT_BOUND - 12500 and -WEIGHT_BOUND + 37500 in example 2, falsifies'
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: the policy learned to prefer a pass set that earned nothing'
+  status: pending
+  ticket: GH-1272
