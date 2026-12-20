@@ -33,6 +33,9 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
     if src.starts_with('\u{feff}') {
         return Err("line 1: the file starts with a byte order mark".to_string());
     }
+    if let Some(found) = unreadable_text(src) {
+        return Err(found);
+    }
     let mut out = Vec::new();
     let mut top = TopLevel::default();
     let mut indent = None;
@@ -49,7 +52,34 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
             out.extend(block_key(line, line_no, &mut indent)?);
         }
     }
-    Ok(out)
+    match repeated(&out) {
+        Some(key) => Err(format!("equation `{key}` is written twice")),
+        None => Ok(out),
+    }
+}
+
+/// The first thing in the text that YAML reads as a line break or refuses and
+/// this reader would not: a carriage return without a line feed, another
+/// control character, a Unicode line or paragraph separator, or a tab on an
+/// otherwise blank line.
+fn unreadable_text(src: &str) -> Option<String> {
+    for (n, line) in src.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let odd = |c: char| (c.is_control() && c != '\t') || c == '\u{2028}' || c == '\u{2029}';
+        if let Some(c) = line.chars().find(|&c| odd(c)) {
+            return Some(format!("line {}: character U+{:04X}", n + 1, c as u32));
+        }
+        if line.contains('\t') && line.trim().is_empty() {
+            return Some(format!("line {}: a tab on a blank line", n + 1));
+        }
+    }
+    None
+}
+
+/// The first key that `keys` holds twice.
+fn repeated(keys: &[String]) -> Option<&String> {
+    let mut seen = std::collections::BTreeSet::new();
+    keys.iter().find(|key| !seen.insert(*key))
 }
 
 /// What the top-level lines read so far say about the document.

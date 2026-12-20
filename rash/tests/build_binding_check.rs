@@ -465,3 +465,39 @@ fn test_CE_003_binding_planted_contract_with_an_anchored_key_fails_the_check() {
         );
     }
 }
+
+// Review round 4 on PR #1244 (lane 2 at 856f029): YAML ends a line at more
+// characters than `\n`, so an equation could sit inside what was read as one line.
+#[test]
+fn test_CE_003_binding_contract_equations_refuses_other_line_breaks_and_duplicates() {
+    let hidden = [
+        "a: 1\requations:\r  z: 1\r",
+        "equations:\n  z: 1\r  w: 2\n",
+        "a: 1\u{85}equations:\n  z: 1\n",
+        "equations:\n  z: 1\u{2028}  w: 2\n",
+        "equations:\n  z: 1\u{2029}  w: 2\n",
+        "a: 1\u{c}equations:\n  z: 1\n",
+        "equations:\n  z: 1\n\t\n  w: 2\n",
+        "equations:\n  z: 1\n  z: 2\n",
+    ];
+    for src in hidden {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    // Windows line ends and a tab inside a value still read.
+    let ok = "a: 1\r\nequations:\r\n  z:\r\n    formula: \"q\tr\"\r\n  w: 2\r\n";
+    assert_eq!(contract_equations(ok).unwrap(), ["z", "w"]);
+}
+
+#[test]
+fn test_CE_003_binding_planted_contract_with_a_carriage_return_fails_the_check() {
+    let dir = planted(Some(&format!("{HEAD}{A_OK}{B_OK}")));
+    let hidden = "equations:\n  z: 1\r  w: 2\n";
+    std::fs::write(dir.path().join("contracts/d-v1.yaml"), hidden).unwrap();
+    let Verdict::Problems(found) = check_repo(dir.path()) else {
+        panic!("a contract that cannot be read must not pass");
+    };
+    assert!(
+        found.iter().any(|p| p.contains("contracts/d-v1.yaml")),
+        "{found:?}"
+    );
+}
