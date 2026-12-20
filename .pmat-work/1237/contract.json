@@ -32,6 +32,7 @@
     "The link between obligation and entry is a stated claim in the YAML (`obligation:`), checked for existence and coverage, not for whether the entry really discharges the obligation.",
     "`readme-root.yaml` has no `proof_obligations:`; the coverage check is vacuously true for it.",
     "A test that needs a built `bashrs` binary cannot run in the `--lib` target (`CARGO_BIN_EXE_bashrs` is unset). The CLI test of F-PURIFY-005 stays as an integration test in its own file and the entry is bound to an in-process test of the same command function; the process-level wiring is therefore not run by `ci / test`.",
-    "`pv check-symbolic` still holds 0 parsed invariants for these contracts; that is not part of this ticket."
+    "`pv check-symbolic` still holds 0 parsed invariants for these contracts; that is not part of this ticket.",
+    "Review round 5/6: the lib target is read twice. `sure` = tests a default host build is known to compile and run; `wide` = tests some build could compile (every cfg on, #[ignore] not honoured, any attribute named *test*, macros matched by last segment). A binding needs exactly one sure test of the name and exactly one wide test selected by the filter. A file reached at two module paths is read at each. A feature not reached from `default` is unknown (CI builds the workspace; unification may enable it). Accept paths that remain: an unknown attribute macro that removes or renames a #[test]; tests, modules or macro_rules! written only by a macro call; a glob import of a macro named proptest or include; #[path] on or inside an inline module; twins in other targets of the package. Evidence by hand, not repeated in CI: three planted tests RED before the change, seven mutations each failing a test."
   ]
 }

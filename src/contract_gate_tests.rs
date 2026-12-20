@@ -301,8 +301,17 @@ const PACKAGES: [(&str, &str); 3] = [
 
 /// The test functions of one `--lib` test target: name -> number of definitions.
 type LibTests = BTreeMap<String, usize>;
+/// The two readings of one lib test target. `sure` holds the tests a default host
+/// build is known to compile and run. `wide` holds every test some build could
+/// compile: each `cfg` taken as on, `#[ignore]` not honoured, any attribute whose
+/// name holds `test` taken as a test. cargo's filter can select any test of `wide`.
+#[derive(Default)]
+struct Target {
+    sure: LibTests,
+    wide: LibTests,
+}
 /// Package name -> its lib test functions.
-type Index = BTreeMap<String, LibTests>;
+type Index = BTreeMap<String, Target>;
 
 // The sources are read with `syn`, the parser rustc's own macros use, so comments,
 // string literals, attributes and inline modules are what the compiler sees and
@@ -386,7 +395,9 @@ fn cfg_value(pred: &Meta, enabled: &[String]) -> Option<bool> {
 fn cfg_pair(pair: &syn::MetaNameValue, enabled: &[String]) -> Option<bool> {
     let text = string_value(pair)?;
     if pair.path.is_ident("feature") {
-        return Some(enabled.contains(&text));
+        // A feature that `default` does not reach is off under `cargo test -p` and
+        // may be on in the workspace build of `ci / test`, so its value is not known.
+        return enabled.contains(&text).then_some(true);
     }
     (pair.path.is_ident("target_arch") && text == "wasm32").then_some(false)
 }
@@ -450,6 +461,24 @@ fn marks(attrs: &[Attribute], enabled: &[String]) -> Option<Marks> {
     Some(marks)
 }
 
+/// The marks an item could have in some build: no `cfg` or `#[ignore]` is honoured,
+/// and an attribute whose name holds `test` (`#[tokio::test]`, `#[rstest]`, a
+/// `cfg_attr` that adds one) makes it a test.
+fn wide_marks(attrs: &[Attribute]) -> Marks {
+    let last = |path: &syn::Path| path.segments.last().map(|s| s.ident.to_string());
+    let testy = |path: &syn::Path| last(path).is_some_and(|name| name.contains("test"));
+    let mut marks = Marks::default();
+    for attr in attrs {
+        let inner = attr.parse_args_with(MetaList::parse_terminated).ok();
+        let added = inner.iter().flatten().skip(1).any(|m| testy(m.path()));
+        marks.test |= testy(attr.path()) || (attr.path().is_ident("cfg_attr") && added);
+        if attr.path().is_ident("path") {
+            marks.path = path_value(attr);
+        }
+    }
+    marks
+}
+
 /// True when a `cfg` or `cfg_attr` attribute is known to leave the item compiled.
 fn compiled(attr: &Attribute, enabled: &[String]) -> bool {
     if attr.path().is_ident("cfg_attr") {
@@ -479,8 +508,8 @@ fn attribute_is_on(attr: &str, enabled: &[String]) -> bool {
 }
 
 /// The `#[test] fn name` definitions inside the tokens of a `proptest!` block. One
-/// carrying `ignore`, `cfg` or `cfg_attr` is left out.
-fn macro_tests(tokens: proc_macro2::TokenStream) -> Vec<String> {
+/// carrying `ignore`, `cfg` or `cfg_attr` is left out, unless the reading is `wide`.
+fn macro_tests(tokens: proc_macro2::TokenStream, wide: bool) -> Vec<String> {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let mut found = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
@@ -497,9 +526,10 @@ fn macro_tests(tokens: proc_macro2::TokenStream) -> Vec<String> {
         if let (TokenTree::Ident(word), Some(TokenTree::Ident(name))) =
             (&trees[at], trees.get(at + 1))
         {
-            let plain = !attrs
-                .iter()
-                .any(|a| DECIDING[..2].contains(&a.as_str()) || a == "ignore");
+            let plain = wide
+                || !attrs
+                    .iter()
+                    .any(|a| DECIDING[..2].contains(&a.as_str()) || a == "ignore");
             if *word == "fn" && plain && attrs.iter().any(|a| a == "test") {
                 found.push(name.to_string());
             }
@@ -613,7 +643,10 @@ fn use_shadows(tree: &syn::UseTree, first: Option<String>, found: &mut Vec<Strin
 struct Walk<'a> {
     read: Read<'a>,
     enabled: Vec<String>,
-    seen: Vec<PathBuf>,
+    /// The files being read now, outermost first.
+    open: Vec<PathBuf>,
+    /// True for the `wide` reading of `Target`.
+    wide: bool,
     tests: LibTests,
     /// Names of `MACROS` the crate defines or imports for itself.
     shadowed: Vec<String>,
@@ -626,17 +659,27 @@ impl Walk<'_> {
         *self.tests.entry(at.path_of(name)).or_insert(0) += 1;
     }
 
-    /// Read the file of `at` once. A file that is missing, does not parse, or is
-    /// switched off by an inner attribute adds nothing.
+    fn marks(&self, attrs: &[Attribute]) -> Option<Marks> {
+        if self.wide {
+            return Some(wide_marks(attrs));
+        }
+        marks(attrs, &self.enabled)
+    }
+
+    /// Read the file of `at`, at this module path. A file reached at two module
+    /// paths holds two tests for cargo, so it is read each time; only a file that
+    /// is already being read (a module naming itself) is skipped. A file that is
+    /// missing, does not parse, or is switched off by an inner attribute adds nothing.
     fn file(&mut self, at: Place) {
-        if self.seen.contains(&at.file) {
+        if self.open.contains(&at.file) {
             return;
         }
-        self.seen.push(at.file.clone());
         let parsed = (self.read)(&at.file).and_then(|text| syn::parse_file(&text).ok());
         if let Some(parsed) = parsed {
-            if marks(&parsed.attrs, &self.enabled).is_some() {
+            if self.marks(&parsed.attrs).is_some() {
+                self.open.push(at.file.clone());
                 self.items(&parsed.items, &at);
+                self.open.pop();
             }
         }
     }
@@ -645,7 +688,7 @@ impl Walk<'_> {
         for item in items {
             match item {
                 Item::Fn(f) => {
-                    let runs = marks(&f.attrs, &self.enabled).is_some_and(|m| m.test && !m.ignored);
+                    let runs = self.marks(&f.attrs).is_some_and(|m| m.test && !m.ignored);
                     if runs {
                         self.count(at, &f.sig.ident.to_string());
                     }
@@ -663,7 +706,7 @@ impl Walk<'_> {
     /// directory, as `mod.rs` does), else `name.rs` or `name/mod.rs`. `#[path]` on
     /// or inside an inline module is not worked out, so that module is not read.
     fn module(&mut self, m: &syn::ItemMod, at: &Place) {
-        let Some(marks) = marks(&m.attrs, &self.enabled) else {
+        let Some(marks) = self.marks(&m.attrs) else {
             return;
         };
         let name = m.ident.to_string();
@@ -721,10 +764,10 @@ impl Walk<'_> {
             }
             return;
         }
-        if marks(&m.attrs, &self.enabled).is_none() {
+        if self.marks(&m.attrs).is_none() {
             return;
         }
-        let name = known_macro(&m.mac.path).filter(|n| !self.distrusted.iter().any(|d| d == n));
+        let name = self.macro_read(&m.mac.path);
         match name {
             Some("include") => {
                 if let Ok(rel) = syn::parse2::<syn::LitStr>(m.mac.tokens.clone()) {
@@ -739,7 +782,7 @@ impl Walk<'_> {
                 }
             }
             Some("proptest") => {
-                for test in macro_tests(m.mac.tokens.clone()) {
+                for test in macro_tests(m.mac.tokens.clone(), self.wide) {
                     self.count(at, &test);
                 }
             }
@@ -748,18 +791,36 @@ impl Walk<'_> {
     }
 }
 
-/// One walk of the lib target that does not read the macros named in `distrusted`.
-fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Vec<String>) -> Walk<'a> {
+impl Walk<'_> {
+    /// Which of `MACROS` a call is read as. The `wide` reading takes any path that
+    /// ends in the name; the sure one takes only the real macro, and not a name the
+    /// crate has made its own.
+    fn macro_read(&self, path: &syn::Path) -> Option<&'static str> {
+        if self.wide {
+            let last = path.segments.last().map(|s| s.ident.to_string())?;
+            return MACROS
+                .into_iter()
+                .map(|(name, _)| name)
+                .find(|name| *name == last);
+        }
+        known_macro(path).filter(|n| !self.distrusted.iter().any(|d| d == n))
+    }
+}
+
+/// One walk of the lib target. The sure reading does not read the macros named in
+/// `distrusted`; `None` asks for the `wide` reading.
+fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Option<Vec<String>>) -> Walk<'a> {
     let manifest = read(&root.join("Cargo.toml")).unwrap_or_default();
     let file = normal(&root.join("src/lib.rs"));
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     let mut walk = Walk {
         read,
         enabled: enabled_features(&manifest),
-        seen: Vec::new(),
+        open: Vec::new(),
+        wide: distrusted.is_none(),
         tests: LibTests::new(),
         shadowed: Vec::new(),
-        distrusted,
+        distrusted: distrusted.unwrap_or_default(),
     };
     walk.file(Place {
         file,
@@ -779,16 +840,19 @@ fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Vec<String>) -> Walk<'a
 /// The keys are full paths, `module::test`, as cargo prints them. If the crate
 /// defines or imports its own `proptest` or `include`, a call by that name may not
 /// be the real macro, so the crate is read again with that name left unread.
-fn lib_tests(root: &Path, read: Read<'_>) -> LibTests {
-    let first = walk_lib(root, read, Vec::new());
+fn lib_tests(root: &Path, read: Read<'_>) -> Target {
+    let wide = walk_lib(root, read, None).tests;
+    let first = walk_lib(root, read, Some(Vec::new()));
     if first.shadowed.is_empty() {
-        return first.tests;
+        let sure = first.tests;
+        return Target { sure, wide };
     }
-    walk_lib(root, read, first.shadowed).tests
+    let sure = walk_lib(root, read, Some(first.shadowed)).tests;
+    Target { sure, wide }
 }
 
-/// The runnable tests of a one-file package whose `src/lib.rs` is `text`.
-fn text_tests(text: &str) -> LibTests {
+/// Both readings of a one-file package whose `src/lib.rs` is `text`.
+fn text_target(text: &str) -> Target {
     let read = |path: &Path| (path == Path::new("/one/src/lib.rs")).then(|| text.to_string());
     lib_tests(Path::new("/one"), &read)
 }
@@ -820,22 +884,25 @@ fn binding_fault(test: &str, index: &Index) -> Option<String> {
             "not `cargo test -p <package> --lib <test fn>`: {test:?}"
         ));
     }
-    let Some(tests) = index.get(package) else {
+    let Some(target) = index.get(package) else {
         return Some(format!("package {package:?} has no lib test target here"));
     };
-    // cargo matches the filter against the full path `module::test`.
-    let total = |keep: &dyn Fn(&str) -> bool| -> usize {
+    // cargo matches the filter against the full path `module::test`, and selects
+    // every test of that name some build compiles, so those are counted in `wide`.
+    let total = |tests: &LibTests, keep: &dyn Fn(&str) -> bool| -> usize {
         let kept = tests.iter().filter(|(path, _)| keep(path));
         kept.map(|(_, defined)| *defined).sum()
     };
-    let named = total(&|path| path.rsplit("::").next() == Some(filter));
-    let selected = total(&|path| path.contains(filter));
+    let is_named = |path: &str| path.rsplit("::").next() == Some(filter);
+    let named = total(&target.sure, &is_named);
+    let written = total(&target.wide, &is_named);
+    let selected = total(&target.wide, &|path| path.contains(filter));
     match (named, selected) {
-        (0, 0) => Some(format!(
-            "no runnable test fn named {filter:?} in the {package} lib target"
+        (0, 1..) if written == 0 => Some(format!(
+            "{filter:?} is a fragment of a test name, not a test fn"
         )),
         (0, _) => Some(format!(
-            "{filter:?} is a fragment of a test name, not a test fn"
+            "no runnable test fn named {filter:?} in the {package} lib target"
         )),
         (1, 1) => None,
         _ => Some(format!("{filter:?} selects {selected} tests, not one")),
@@ -1092,8 +1159,8 @@ fn test_CE_006_gate_refuses_another_package_and_another_target() {
 #[test]
 fn test_CE_006_gate_refuses_ignored_ambiguous_and_commented_out_tests() {
     let one = "cargo test -p bashrs --lib alpha";
-    let source = |tests: &[&str]| text_tests(&tests.concat());
-    let index = |tests: LibTests| Index::from([("bashrs".to_string(), tests)]);
+    let source = |tests: &[&str]| text_target(&tests.concat());
+    let index = |tests: Target| Index::from([("bashrs".to_string(), tests)]);
     assert_eq!(
         binding_fault(one, &index(source(&["#[test]\nfn alpha() {}\n"]))),
         None
@@ -1360,7 +1427,7 @@ fn planted_package() -> Index {
         "#[cfg(feature = \"off\")] mod oneline {",
         "    fn helper() {}",
         "    #[test]",
-        "    fn falsify_in_oneline_off() {}",
+        "    fn falsify_single_line_off() {}",
         "}",
         "#[cfg(test)]",
         "#[path=\"../extra/tight.rs\"]",
@@ -1376,7 +1443,7 @@ fn planted_package() -> Index {
         "    fn prop_planted(x in 0..3u8) {}",
         "    #[test]",
         "    #[ignore]",
-        "    fn prop_planted_ignored(x in 0..3u8) {}",
+        "    fn prop_skipped_planted(x in 0..3u8) {}",
         "}",
     ]
     .join("\n");
@@ -1507,10 +1574,10 @@ fn test_CE_006_gate_refuses_a_test_a_default_build_leaves_out() {
         "falsify_in_block_comment",
         "falsify_in_string",
         "falsify_plain_after",
-        "falsify_in_oneline_off",
+        "falsify_single_line_off",
         "falsify_cfg_attr_off",
         "falsify_ignored",
-        "prop_planted_ignored",
+        "prop_skipped_planted",
     ] {
         let fault = planted_fault(left_out).expect("a default build does not compile this test");
         assert!(fault.contains("no runnable test fn"), "{left_out}: {fault}");
@@ -1527,10 +1594,8 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
         "#[cfg(feature = \"on\")]",
         "#[cfg(any(feature = \"off\", feature = \"on\"))]",
         "#[cfg(not(target_arch = \"wasm32\"))]",
-        "#[cfg(not(feature = \"off\"))]",
         "#[cfg(all(test, any(feature = \"on\", kani)))]",
         "#[cfg_attr(test, allow(unused))]",
-        "#[cfg_attr(feature = \"off\", cfg(kani))]",
         // A comment is not part of the attribute.
         "#[cfg(feature = \"on\")] // trailing text",
     ] {
@@ -1567,7 +1632,7 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
 
 /// Why `filter` cannot be bound in a one-file package whose `src/lib.rs` is `text`.
 fn one_file_fault(filter: &str, text: &str) -> Option<String> {
-    let index = Index::from([("bashrs".to_string(), text_tests(text))]);
+    let index = Index::from([("bashrs".to_string(), text_target(text))]);
     binding_fault(&format!("cargo test -p bashrs --lib {filter}"), &index)
 }
 
@@ -1661,4 +1726,80 @@ fn test_CE_006_gate_counts_what_the_cargo_filter_selects_by_full_path() {
     assert_eq!(one_file_fault("alpha", apart), None);
     let nested = "mod outer {\nmod inner {\n#[test]\nfn alpha() {}\n}\n}\n";
     assert_eq!(one_file_fault("alpha", nested), None);
+}
+
+// Review round 5 on PR #1263 (lane 2 at 8fbbc8b): a file reached at two module
+// paths, a test the filter also selects but that is ignored or behind a `cfg` the
+// reader does not know, and a feature another workspace member may switch on.
+
+#[test]
+fn test_CE_006_gate_counts_a_file_at_every_module_path_that_reaches_it() {
+    let fault = |lib: &str| {
+        let lib = lib.to_string();
+        let read = move |path: &Path| match path.to_str() {
+            Some("/p/src/lib.rs") => Some(lib.clone()),
+            Some("/p/src/x.rs") => Some("#[test]\nfn falsify_in_x() {}\n".to_string()),
+            _ => None,
+        };
+        let index = Index::from([("p".to_string(), lib_tests(Path::new("/p"), &read))]);
+        binding_fault("cargo test -p p --lib falsify_in_x", &index)
+    };
+    assert_eq!(fault("#[path = \"x.rs\"]\nmod a;\n"), None);
+    for twice in [
+        "#[path = \"x.rs\"]\nmod a;\n#[path = \"x.rs\"]\nmod b;\n",
+        "mod x;\n#[path = \"x.rs\"]\nmod b;\n",
+        "mod a { include!(\"x.rs\"); }\nmod b { include!(\"x.rs\"); }\n",
+    ] {
+        let fault = fault(twice).expect("cargo runs the test at both paths");
+        assert!(fault.contains("selects 2 tests"), "{twice}: {fault}");
+    }
+    // A file that names itself as its own module ends the walk; it is not read forever.
+    assert_eq!(
+        fault("#[path = \"lib.rs\"]\nmod again;\n#[path = \"x.rs\"]\nmod a;\n"),
+        None
+    );
+}
+
+#[test]
+fn test_CE_006_gate_counts_tests_the_filter_selects_but_may_not_run() {
+    let alone = "#[test]\nfn falsify_x() {}\n";
+    assert_eq!(one_file_fault("falsify_x", alone), None);
+    for twin in [
+        "#[test]\n#[ignore]\nfn falsify_x_slow() {}\n",
+        "#[cfg(unix)]\n#[test]\nfn falsify_x_unix() {}\n",
+        "#[cfg(feature = \"off\")]\n#[test]\nfn falsify_x_off() {}\n",
+        "#[cfg(unix)]\nmod falsify_x_more {\n    #[test]\n    fn other() {}\n}\n",
+        "#[tokio::test]\nasync fn falsify_x_async() {}\n",
+        "proptest! {\n    #[test]\n    #[ignore]\n    fn falsify_x_prop(a in 0..3u8) {}\n}\n",
+    ] {
+        let fault = one_file_fault("falsify_x", &format!("{alone}{twin}"));
+        let fault = fault.expect("cargo's filter selects the second test as well");
+        assert!(fault.contains("selects 2 tests"), "{twin}: {fault}");
+    }
+    // A test that only may run is still not a test the gate can bind.
+    let fault = one_file_fault(
+        "falsify_x_slow",
+        "#[test]\n#[ignore]\nfn falsify_x_slow() {}\n",
+    );
+    assert!(fault.expect("ignored").contains("no runnable test fn"));
+}
+
+#[test]
+fn test_CE_006_a_feature_that_is_not_on_by_default_is_not_known_off() {
+    // `ci / test` builds the workspace, where another member can switch a feature
+    // on; `cargo test -p` leaves it off. Only a feature reached from `default` has
+    // one value in both builds.
+    let enabled = vec!["default".to_string(), "on".to_string()];
+    for attr in [
+        "#[cfg(not(feature = \"off\"))]",
+        "#[cfg_attr(feature = \"off\", cfg(kani))]",
+        "#[cfg(any(not(feature = \"off\"), kani))]",
+    ] {
+        assert!(!attribute_is_on(attr, &enabled), "{attr}");
+    }
+    assert!(attribute_is_on(
+        "#[cfg(any(feature = \"off\", feature = \"on\"))]",
+        &enabled
+    ));
+    assert!(!attribute_is_on("#[cfg(feature = \"off\")]", &enabled));
 }
