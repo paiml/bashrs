@@ -481,4 +481,15 @@ function test() {
         // é is two bytes in UTF-8, so the close paren sits at byte 3 and the length is 4.
         assert_eq!(balanced_len("(\u{e9})x", '(', ')'), 4);
     }
+
+    #[test]
+    fn test_sc2155_lex_is_open_each_state_alone() {
+        let open = |quote, depth, tick| Lex { quote, depth, tick }.is_open();
+        assert!(open(Some('"'), 0, false));
+        assert!(open(Some('\''), 0, false));
+        assert!(open(None, 1, false));
+        assert!(open(None, 3, false));
+        assert!(open(None, 0, true));
+        assert!(!open(None, 0, false));
+    }
 }
