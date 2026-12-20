@@ -302,9 +302,10 @@ falsification_tests:
   obligation: PO-006
   rule: Win is true only through measured_win
   prediction: 'For arbitrary evaluations the outcome win gate equals measured_win(mo, mc). With safety, parity and
-    idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A doc test
-    that builds `Gates { safety: true, parity: true, idempotent: true, win: true }` outside the reward module fails to
-    compile. A true win gate on equal measures, or that doc test compiling, falsifies'
+    idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A true win gate on equal measures falsifies. Not checked by this
+    test: that `Gates { safety: true, parity: true, idempotent: true, win: true }` cannot be built outside the reward
+    module. That is a compile_fail doc test on `Gates` (`cargo test -p bashrs-oracle --doc selfplay_reward`), which
+    the `ci / test` job does not run'
   test: cargo test -p bashrs-oracle --lib test_SPR_007_win_gate_is_true_only_through_measured_win
   if_fails: 'Contract violation: a caller can claim a win that was never measured'
   status: enforced
