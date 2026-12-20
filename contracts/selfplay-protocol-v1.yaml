@@ -5,9 +5,13 @@ metadata:
     line-delimited JSON on stdio. Every message has a fixed set of fields, every step has its own seed, and every round is
     sealed by a sha256 over (task with its origin, proposal, oracle receipt) chained to the previous round. A student refuses a teacher
     whose contract version or model hash differs. A proposal that does not answer the task of its round is refused. A
-    student replaces the teacher only on strict held-out improvement. A Lean model is planned as
+    student replaces the teacher only when its held-out score is strictly higher; the score is an integer from 0 to 200
+    that is given to this module, already computed. This contract does not compute the score from the four hard gates
+    and does not fix the held-out task list or its seed in the binary; both belong to GH-1273 and are not enforced
+    here. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean under ticket GH-1267; that file is not in this change and
-    nothing here is proven. Every falsification entry is enforced by a test of bashrs-oracle.
+    nothing here is proven. KANI-SELFPLAY_PROTOCOL-001 below is a declared slot only; no Kani harness exists in this
+    change and it proves nothing. Every falsification entry is enforced by a test of bashrs-oracle.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_protocol
   depends_on:
   - selfplay-oracle-v1
@@ -29,9 +33,10 @@ kernel_structure:
       each field framed by its length; a proposal whose round or task id is not the task's ends the session with no
       round hash
   - name: promote
-    description: Compare student and teacher on the held-out tasks and pick the next teacher
-    invariant: Promotion needs a strictly higher held-out score; held-out tasks were never sent as training tasks; the
-      teacher changes only when promote holds
+    description: Pick the next teacher from the held-out scores of the student and the teacher, which are computed
+      outside this module (GH-1273)
+    invariant: Promotion needs a strictly higher held-out score; no id of the held-out set given to the teacher or to
+      audit was sent as a training task; the teacher changes only when promote holds
 equations:
   decode:
     formula: 'decode(encode(m)) == Ok(m) and decode(line with an unknown or missing field) == Err'
@@ -102,8 +107,9 @@ equations:
       proposal[n].candidate_script, receipt[n], reward_bits[n])), and not answers(task[n], proposal[n]) implies h[n]
       and every later h are undefined'
     domain: 'rounds n >= 1; h[0] is chain_root; receipt[n] is the 32-byte oracle receipt hash of round n;
-      reward_bits[n] is the u64 IEEE-754 bit pattern of the reward that evaluate of selfplay-reward-v1 gave the
-      proposal of round n; enc is the canonical encoding. h[n] is defined only when the proposal answers the task'
+      reward_bits[n] is the u64 IEEE-754 bit pattern of the reward the teacher recorded for the proposal of round n
+      (any u64 is accepted, NaN and infinity included; the chain does not range-check it, see heldout_score); enc is
+      the canonical encoding. h[n] is defined only when the proposal answers the task'
     codomain: '[u8; 32]'
     function: bashrs_oracle::selfplay_protocol::chain
     invariants:
@@ -126,29 +132,36 @@ equations:
     - The seed reads nothing but run_seed and n
   promote:
     formula: 'promote(student, teacher) == (student.heldout > teacher.heldout)'
-    domain: 'student, teacher: models with a held-out score, an exact integer count defined by next_teacher'
+    domain: 'student, teacher: Candidate values, each a model hash and a held-out score that is an integer from 0 to
+      200 (Candidate::new returns Err(HeldoutScore) for any other value, so no other Candidate exists). How a score is
+      computed is not part of this contract (GH-1273)'
     codomain: bool
     function: bashrs_oracle::selfplay_protocol::promote
     invariants:
     - Equal scores do not promote
-    - The teacher's held-out score never falls across generations
-    - A held-out task id never appears in a training round
+    - Over a chain of next_teacher calls, the teacher's held-out score never falls
+    - For the held-out id set given to the teacher or to audit, none of its ids appears in a training round
   next_teacher:
-    formula: 'next_teacher(student, teacher) == (if promote(student, teacher) then student else teacher), and
-      heldout(m) == count(t in HELDOUT: evaluate(measure(t.script, propose(t.script, m, step_seed(HELDOUT_SEED,
-      index(t))))).reward > 0)'
-    domain: 'HELDOUT: the fixed list of HELDOUT_COUNT = 200 held-out tasks, the same list and order for student and
-      teacher; HELDOUT_SEED: a u64 fixed in the binary. evaluate and measure are those of selfplay-reward-v1, whose
-      original is the task''s dirty script t.script; the rules-only output rules(t.script) is never the original here,
-      so a held-out task counts only when all four hard gates pass against t.script and the win over t.script is
-      measured; propose is that of selfplay-codegen-v1. m.heldout == heldout(m). The teacher of generation g+1 is next_teacher(student of g,
-      teacher of g) and is set nowhere else'
-    codomain: 'the model that teaches the next generation'
+    formula: 'next_teacher(student, teacher) == (if promote(student, teacher) then student else teacher)'
+    domain: 'student, teacher: Candidate values, as in promote: each a model hash and a held-out score, an integer from
+      0 to 200, that is already computed. This is promotion selection over given scores and nothing more. Computing a
+      score (running the model on the held-out tasks, running the four hard gates of selfplay-reward-v1 against each
+      task''s dirty script, counting the rewarded tasks) and fixing the held-out task list and its seed in the binary
+      belong to GH-1273 and are not enforced by this contract or by this module. The only counting helper here is
+      heldout_score(rewards): for exactly 200 reward values it returns how many are finite and in (0, 1], and it is
+      Err(HeldoutSize) for any other length. A reward is defined as a value in [0, 1]; the chain and decode accept any
+      u64 reward_bits, so heldout_score is the one place that keeps NaN, an infinity and a value above 1 out of the
+      score (the smaller of the two possible fixes: count only, do not refuse at decode). The teacher of generation
+      g+1 is next_teacher(student of g, teacher of g)'
+    codomain: 'Candidate: the model that teaches the next generation'
     function: bashrs_oracle::selfplay_protocol::next_teacher
     invariants:
     - The teacher is replaced only when promote holds; otherwise the next teacher is the same model, byte for byte
-    - The held-out score is a count of tasks, between 0 and 200; it is not a sum of rewards
-    - A proposal that fails any hard gate adds nothing to the score, whatever its win score
+    - A held-out score is an integer from 0 to 200; a Candidate with a score above 200 (201, u32::MAX) cannot be built,
+      so it cannot be promoted
+    - heldout_score counts a reward only when it is finite and in (0, 1]; a reward of 0, NaN, an infinity or a value
+      above 1 adds nothing, and it counts tasks, it does not sum rewards
+    - Whether a proposal that fails a hard gate has reward 0 is decided by selfplay-reward-v1 and GH-1273, not here
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -180,8 +193,11 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-005
-  property: Held-out tasks never enter training
-  formal: 'forall rounds: task.id not in heldout_ids'
+  property: No id of the held-out set given to the teacher or to audit enters training
+  formal: 'for a held-out id set H given by the caller: the teacher refuses to send a task whose id is in H, and
+    audit(run, seed, H) is Err(HeldoutLeak) when a round of the run has a task id in H, so for an accepted run
+    forall rounds: task.id not in H. audit refuses H with |H| != 200 (Err(HeldoutSet)); the teacher does not check
+    |H|. What H contains, and that it is the real held-out list, is the caller''s (GH-1273) and is not enforced here'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -214,9 +230,12 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-010
-  property: The held-out score counts held-out tasks whose reward from evaluate is above 0
-  formal: 'forall m: heldout(m) == count(t in HELDOUT: evaluate(measure(t.script, propose(t.script, m, ..))).reward > 0)
-    and 0 <= heldout(m) <= HELDOUT_COUNT; the original of every reward is t.script'
+  property: A held-out score is an integer from 0 to 200, and heldout_score counts the rewards that are finite and in
+    (0, 1]
+  formal: 'forall s: Candidate::new(h, s) is Ok iff s <= 200; forall rewards r: heldout_score(r) == count(x in r:
+    finite(x) and 0 < x <= 1) when len(r) == 200, else Err(HeldoutSize); so 0 <= heldout_score(r) <= 200. Which
+    rewards are fed to it (those of the held-out tasks, computed through the gates against each dirty script) is
+    GH-1273 and is not enforced here'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -288,8 +307,10 @@ falsification_tests:
 - id: F-SPT-006
   obligation: PO-005
   rule: No held-out leakage
-  prediction: A teacher asked to send a held-out task id as a training task is refused, and a recorded run contains no
-    held-out id in any training round
+  prediction: A teacher asked to send an id of the held-out set it was given as a training task is refused before it
+    sends the task, and audit refuses a recorded run with such an id in a training round. The same run audits when the
+    set given does not hold its id; the set is the caller's, and this entry does not show that it is the real held-out
+    list
   test: cargo test -p bashrs-oracle --lib test_SPP_006_held_out_ids_never_enter_training
   if_fails: 'Contract violation: the promotion score is contaminated'
   status: enforced
@@ -297,8 +318,9 @@ falsification_tests:
   obligation: PO-011
   rule: Two real processes complete a run
   prediction: 'A student process that starts a teacher process over stdio completes a fixed three-round run and both
-    sides report the same final hash, which equals the replay of the recorded run. Two different final hashes, or a
-    hash that the replay does not reproduce, falsifies'
+    sides report the same final hash, which equals the replay of the recorded run. The teacher process runs under a
+    60 second watchdog: a child still running after that is killed and the test fails. Two different final hashes, or
+    a hash that the replay does not reproduce, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPP_007_two_real_processes_agree_on_the_final_hash
   if_fails: 'Contract violation: the loop does not work across a process boundary'
   status: enforced
@@ -360,14 +382,47 @@ falsification_tests:
   status: enforced
 - id: F-SPT-012
   obligation: PO-010
-  rule: The teacher changes only on promotion, and the held-out score is a count of rewarded tasks
+  rule: The teacher changes only on promotion, and heldout_score counts the rewarded entries of a list of 200 reward
+    values
   prediction: 'With student score 7 and teacher score 7, next_teacher is the teacher; with 6 against 7 it is the
     teacher; with 8 against 7 it is the student. Over a 20-generation run with arbitrary student scores, the teacher
-    model hash changes in exactly the generations where promote was true. For a stub model whose 200 held-out
-    proposals get reward 0.75 on 3 tasks, reward 0.25 on 2 tasks, and on the other 195 a failed parity gate with win
-    score 0.9 (reward 0), heldout is 5; it is not 2.75 and not 200. A teacher change without promote, or a score
-    other than 5, falsifies'
+    model hash changes in exactly the generations where promote was true. heldout_score on a list of 200 f64 values
+    (3 values of 0.75, 2 values of 0.25 and 195 values of 0.0) is 5; it is not 2.75 and not 200. On a list of 200
+    values of 1.0 it is 200, of 0.0 it is 0, and of NaN it is 0. A teacher change without promote, or a score other
+    than 5 for the first list, falsifies. The entries are plain f64 values: no model, proposal, hard gate or win
+    score is involved, so this entry does not show that a proposal that fails a gate earns reward 0'
+  scope: the end-to-end form (the 200 held-out proposals of a model run through the four hard gates, a failed gate
+    giving reward 0 whatever its win score, and those rewards fed to heldout_score) is GH-1273, not this entry
   test: cargo test -p bashrs-oracle --lib test_SPP_012_the_teacher_changes_only_on_promotion
   if_fails: 'Contract violation: the teacher was replaced without a held-out improvement, or the score counted
-    proposals that failed a gate'
+    a reward of 0 or NaN'
+  status: enforced
+- id: F-SPT-013
+  obligation: PO-010
+  rule: A held-out score above 200 cannot be built or promoted
+  prediction: 'Candidate::new with a score of 0 and of 200 is Ok. With 201, 1000 and u32::MAX it is
+    Err(HeldoutScore(score)), and so it is for every score from 201 up to u32::MAX in a property test, so no such
+    Candidate exists to be passed to promote or next_teacher. An Ok for a score above 200 falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPP_005_a_held_out_score_above_the_count_cannot_be_built_or_promoted
+  if_fails: 'Contract violation: a forged held-out score can promote a model over any teacher'
+  status: enforced
+- id: F-SPT-014
+  obligation: PO-010
+  rule: Only finite rewards in (0, 1] count
+  prediction: 'In a list of 200 rewards where one value is 1.0, 0.75, the smallest positive normal f64 or the smallest
+    positive subnormal, heldout_score is 1. Where that value is 0.0, -0.0, -0.5, -1.0, 1.5, f64::MAX, +infinity,
+    -infinity or NaN, it is 0. A list of 200 values of +infinity scores 0, not 200. A list that is not exactly 200
+    long is Err(HeldoutSize). A count above 0 for any of the out-of-range values falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPP_012_only_finite_rewards_in_zero_exclusive_to_one_count
+  if_fails: 'Contract violation: an out-of-range reward, such as +infinity, was counted as a rewarded held-out task'
+  status: enforced
+- id: F-SPT-015
+  obligation: PO-005
+  rule: An audit refuses a held-out id set that is not 200 ids
+  prediction: 'audit of a one-round run with a held-out set of 200 ids that does not hold the round''s task id is Ok.
+    With a set of 0, 1, 199 or 201 ids it is Err(HeldoutSet(size)), and so it is for a run with no rounds and an empty
+    set. An Ok for a set of any other size falsifies. The test does not show that the 200 ids are the real held-out
+    list; that is GH-1273'
+  test: cargo test -p bashrs-oracle --lib test_SPP_006_an_audit_refuses_a_held_out_set_of_the_wrong_size
+  if_fails: 'Contract violation: an auditor given an empty or partial held-out set accepts a run that trains on held-out tasks'
   status: enforced

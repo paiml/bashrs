@@ -19,6 +19,13 @@
 //! | `promote`     | [`promote`]                  |
 //! | `next_teacher`| [`next_teacher`]             |
 //!
+//! ## Scope
+//!
+//! `next_teacher` selects between two [`Candidate`]s whose held-out scores
+//! (0 to 200) were computed elsewhere. Computing a score from the hard gates
+//! and fixing the held-out task list are GH-1273; the held-out id set that
+//! [`audit`] and [`TeacherPlan`] use is the caller's.
+//!
 //! ## Rules
 //!
 //! - A message has a fixed set of fields. `encode` writes them in one fixed
