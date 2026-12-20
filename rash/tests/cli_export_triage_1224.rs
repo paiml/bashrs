@@ -511,8 +511,9 @@ fn test_LABEL_008_fetch_script_refuses_bad_usage_and_unsafe_paths() {
         .arg(&manifest)
         .arg(dir.path().join("out"))
         .assert()
-        .failure();
-    assert!(!dir.path().join("escape.sh").exists());
+        .code(1)
+        .stderr(predicates::str::contains("unsafe path in manifest"));
+    assert!(!dir.path().join("out").exists());
     assert_cmd::Command::new("sh")
         .arg(&script)
         .arg(&manifest)
@@ -877,4 +878,121 @@ fn test_LABEL_008_fetch_script_stops_when_a_download_fails() {
     );
     // It stops at the first failure: the second row is not fetched.
     assert!(!out.join("o/r/bin/a.sh").exists());
+    assert!(!out.join("o/r/bin/gone.sh.part").exists());
+}
+
+/// Runs the fetch script on one manifest row against a local mirror under
+/// `dir`, writing to `out`.
+fn fetch_row(
+    dir: &std::path::Path,
+    row: &str,
+    out: &std::ffi::OsStr,
+) -> assert_cmd::assert::Assert {
+    let manifest = dir.join("row.tsv");
+    std::fs::write(&manifest, row).unwrap();
+    assert_cmd::Command::new("sh")
+        .arg(repo_root().join("scripts/fetch-wild-bash.sh"))
+        .arg(&manifest)
+        .arg(out)
+        .env(
+            "WILD_BASH_RAW_BASE",
+            format!("file://{}", dir.join("mirror").display()),
+        )
+        .assert()
+}
+
+/// Review round 2 on PR #1255 (lane 2 at 3c69c4e): the `..` case asserted only
+/// a failure, which a failed download also gives. Here the mirror holds a
+/// file where the `..` path resolves, with the pinned hash, so the fetch
+/// would succeed and write outside the repo directory if the check were gone.
+#[test]
+fn test_LABEL_008_fetch_script_refuses_dot_dot_in_a_manifest_path() {
+    let body = "echo own text\n";
+    let sha = script_hash(body);
+    let commit = "c".repeat(40);
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("mirror/o/r").join(&commit)).unwrap();
+    std::fs::write(dir.path().join("mirror/o/r/escape.sh"), body).unwrap();
+    let out = dir.path().join("out");
+    let row = format!("https://github.com/o/r\t{commit}\t../escape.sh\tMIT\t{sha}\n");
+    let run = fetch_row(dir.path(), &row, out.as_os_str()).code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("unsafe path in manifest"), "{err}");
+    assert!(!out.exists(), "something was written under {out:?}");
+}
+
+#[test]
+fn test_LABEL_008_fetch_script_refuses_dot_dot_in_a_repo_url() {
+    let body = "echo own text\n";
+    let sha = script_hash(body);
+    let commit = "c".repeat(40);
+    let dir = TempDir::new().unwrap();
+    // Where `o/../r/<commit>/a.sh` resolves below the mirror.
+    std::fs::create_dir_all(dir.path().join("mirror/r").join(&commit)).unwrap();
+    std::fs::write(dir.path().join("mirror/r").join(&commit).join("a.sh"), body).unwrap();
+    let out = dir.path().join("out");
+    let row = format!("https://github.com/o/../r\t{commit}\ta.sh\tMIT\t{sha}\n");
+    let run = fetch_row(dir.path(), &row, out.as_os_str()).code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("repo URL must not contain '..'"), "{err}");
+    assert!(!out.exists(), "something was written under {out:?}");
+}
+
+/// An empty output directory would make every destination an absolute path.
+#[test]
+fn test_LABEL_008_fetch_script_refuses_an_empty_output_directory() {
+    let body = "echo own text\n";
+    let (dir, _) = fetch_from_local_mirror(body, &script_hash(body));
+    let row = std::fs::read_to_string(dir.path().join("m.tsv")).unwrap();
+    for empty in ["", "/", "//"] {
+        let run = fetch_row(dir.path(), &row, std::ffi::OsStr::new(empty)).code(2);
+        let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+        assert!(
+            err.contains("out-dir must not be empty"),
+            "{empty:?}: {err}"
+        );
+    }
+}
+
+/// `link/` names the directory the link points at, so a bare `-L` test on the
+/// argument as given does not see the link.
+#[test]
+fn test_LABEL_008_fetch_script_refuses_a_linked_output_directory_with_a_trailing_slash() {
+    let body = "echo own text\n";
+    let (dir, _) = fetch_from_local_mirror(body, &script_hash(body));
+    let row = std::fs::read_to_string(dir.path().join("m.tsv")).unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    for tail in ["/", "//"] {
+        let mut out = link.clone().into_os_string();
+        out.push(tail);
+        let run = fetch_row(dir.path(), &row, &out).code(1);
+        let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+        assert!(err.contains("symbolic link"), "{tail}: {err}");
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "{tail}");
+    }
+}
+
+/// curl expands `[a-b]` and `{a,b}` in a URL unless told not to; a manifest
+/// path holding them must be fetched as written.
+#[test]
+fn test_LABEL_008_fetch_script_takes_glob_characters_in_a_path_literally() {
+    let body = "echo own text\n";
+    let sha = script_hash(body);
+    let commit = "c".repeat(40);
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("mirror/o/r").join(&commit).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("[ab]{c,d}.sh"), body).unwrap();
+    std::fs::write(bin.join("ac.sh"), "echo the wrong file\n").unwrap();
+    let out = dir.path().join("out");
+    let row = format!("https://github.com/o/r\t{commit}\tbin/[ab]{{c,d}}.sh\tMIT\t{sha}\n");
+    fetch_row(dir.path(), &row, out.as_os_str()).success();
+    assert_eq!(
+        std::fs::read_to_string(out.join("o/r/bin/[ab]{c,d}.sh")).unwrap(),
+        body
+    );
+    assert!(!out.join("o/r/bin/ac.sh").exists());
 }

@@ -25,6 +25,18 @@ if [ "$#" -ne 2 ]; then
 fi
 manifest=$1
 out=$2
+# Trailing slashes go first: `link/` names what the link points at, so the
+# link test below would not see it.
+while :; do
+    case $out in
+        */) out=${out%/} ;;
+        *) break ;;
+    esac
+done
+if [ -z "$out" ]; then
+    echo "fetch-wild-bash: out-dir must not be empty or the root directory" >&2
+    exit 2
+fi
 case $out in
     *..*) echo "fetch-wild-bash: out-dir must not contain '..': $out" >&2; exit 2 ;;
 esac
@@ -101,8 +113,11 @@ while IFS="$tab" read -r url sha relpath licence want; do
     dest="$out/$repo/$relpath"
     mkdir -p "$(dirname "$dest")"
     raw="$base/$repo/$sha/$relpath"
-    curl --fail --silent --show-error --location --max-time 60 \
-        --output "$dest.part" "$raw" || fail "download failed: $raw"
+    curl --fail --silent --show-error --location --globoff --max-time 60 \
+        --output "$dest.part" "$raw" || {
+        rm -f "$dest.part"
+        fail "download failed: $raw"
+    }
     got=$(hash_file "$dest.part")
     if [ "$got" != "$want" ]; then
         rm -f "$dest.part"
