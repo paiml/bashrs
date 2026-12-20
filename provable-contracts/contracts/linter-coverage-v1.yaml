@@ -33,11 +33,13 @@ equations:
     - No orphan rules without test coverage
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Every active rule fires on at least one corpus entry
   formal: Every active rule fires on at least one corpus entry
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: No orphan rules without test coverage
   formal: No orphan rules without test coverage
   tolerance: 0.0
@@ -51,48 +53,61 @@ invariants:
 - No rule is dead code (zero hits across all inputs)
 falsification_tests:
 - id: F-LCOV-SEC-SHELL
+  obligation: PO-001
   rule: SEC rule shell coverage
   prediction: 'For each SEC rule R in {001..008}: exists input I such that lint_shell(I) contains diagnostic with code R
 
     '
-  test: All 8 core SEC rules (001-008) fire on known-bad shell inputs
+  test: cargo test -p bashrs --lib falsify_LCOV_SEC_SHELL_all_eight_core_rules_fire
+  procedure: All 8 core SEC rules (001-008) fire on known-bad shell inputs
   if_fails: 'Contract violation: SEC rule shell coverage'
 - id: F-LCOV-DET-SHELL
+  obligation: PO-001
   rule: DET rule shell coverage
   prediction: 'For each DET rule R in {001..004}: exists input I such that lint_shell(I) contains diagnostic with code R
 
     '
-  test: All DET rules (001-004) fire on known-bad shell inputs
+  test: cargo test -p bashrs --lib falsify_LCOV_DET_SHELL_all_four_rules_fire
+  procedure: All DET rules (001-004) fire on known-bad shell inputs
   if_fails: 'Contract violation: DET rule shell coverage'
 - id: F-LCOV-IDEM-SHELL
+  obligation: PO-001
   rule: IDEM rule shell coverage
   prediction: 'For each IDEM rule R in {001..003}: exists input I such that lint_shell(I) contains diagnostic with code R
 
     '
-  test: All IDEM rules (001-003) fire on known-bad shell inputs
+  test: cargo test -p bashrs --lib falsify_LCOV_IDEM_SHELL_all_three_rules_fire
+  procedure: All IDEM rules (001-003) fire on known-bad shell inputs
   if_fails: 'Contract violation: IDEM rule shell coverage'
 - id: F-LCOV-DOCKER
+  obligation: PO-001
   rule: DOCKER rule coverage
   prediction: 'For each DOCKER rule R in {001..006}: exists input I such that lint_dockerfile(I) contains diagnostic with
     code R
 
     '
-  test: All core DOCKER rules (001-006) fire on known-bad Dockerfiles
+  test: cargo test -p bashrs --lib falsify_LCOV_DOCKER_all_six_core_rules_fire
+  procedure: All core DOCKER rules (001-006) fire on known-bad Dockerfiles
   if_fails: 'Contract violation: DOCKER rule coverage'
 - id: F-LCOV-MAKE
+  obligation: PO-001
   rule: MAKE rule coverage
   prediction: 'For each MAKE rule R in {001..010}: exists input I such that lint_makefile(I) contains diagnostic with code
     R
 
     '
-  test: All core MAKE rules (001-010) fire on known-bad Makefiles
+  test: cargo test -p bashrs --lib falsify_LCOV_MAKE_all_ten_core_rules_fire
+  procedure: All core MAKE rules (001-010) fire on known-bad Makefiles
   if_fails: 'Contract violation: MAKE rule coverage'
 - id: F-LCOV-NO-DEAD
+  obligation: PO-002
   rule: No dead rules
   prediction: '|fired_rules| == |registered_rules| for each format
 
     '
-  test: Union of all rule firings covers every registered rule
+  test: cargo test -p bashrs --lib falsify_LCOV_NO_DEAD_every_core_rule_of_every_format_fires
+  procedure: Union of all rule firings covers every registered rule
+  scope: 'The bound test covers the 31 core rules (8 SEC, 4 DET, 3 IDEM, 6 DOCKER, 10 MAKE), not every rule in the registry'
   if_fails: 'Contract violation: No dead rules'
 kani_harnesses:
 - id: KANI-LINTER_COVERAGE-001

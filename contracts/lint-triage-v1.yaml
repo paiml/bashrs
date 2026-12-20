@@ -52,13 +52,21 @@ equations:
     - The serialized model is under 1 MB
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Feature extraction is deterministic, bounded and total
   formal: 'forall d: extract(d) == extract(d) and all(0 <= x <= 1 and x.is_finite() for x in extract(d))'
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: Triage is advisory only
   formal: Diagnostics and purified output are identical with triage on and off
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Exported label splits share no script
+  formal: 'forall rows a, b: a.hash == b.hash implies a.split == b.split'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -80,21 +88,27 @@ kani_harnesses:
   strategy: stub_float
 falsification_tests:
 - id: F-LT-001
+  obligation: PO-001
   rule: Feature determinism
   prediction: Two extractions of the same input are bit-identical
-  test: proptest over arbitrary source, span, code, severity, file kind, neighbours; compare to_bits of every value
+  test: cargo test -p bashrs-oracle --lib test_LT_001_002_003_deterministic_bounded_total
+  procedure: proptest over arbitrary source, span, code, severity, file kind, neighbours; compare to_bits of every value
   if_fails: 'Contract violation: features are not deterministic (KILL-3)'
   status: enforced
 - id: F-LT-002
+  obligation: PO-001
   rule: Bounded features
   prediction: Every value of every vector is finite and within [0, 1]
-  test: proptest over arbitrary inputs
+  test: cargo test -p bashrs-oracle --lib test_LT_001_002_003_deterministic_bounded_total
+  procedure: proptest over arbitrary inputs
   if_fails: 'Contract violation: a feature escaped [0, 1] or is not finite'
   status: enforced
 - id: F-LT-003
+  obligation: PO-001
   rule: Total extraction
   prediction: Extraction returns for spans outside the source, zero spans, reversed spans and non-ASCII text
-  test: proptest with unconstrained usize spans plus fixed edge cases
+  test: cargo test -p bashrs-oracle --lib test_LT_003_edge_spans_do_not_panic
+  procedure: proptest with unconstrained usize spans plus fixed edge cases
   if_fails: 'Contract violation: extraction panicked'
   status: enforced
 - id: F-LT-004
@@ -102,23 +116,28 @@ falsification_tests:
   prediction: A diagnostic inside double quotes, inside a comment, under a shellcheck disable directive, and on a variable
     assigned from a literal each differ from the same diagnostic on bare code in the named feature and in no quoting feature
     otherwise
-  test: Fixed inputs, one per context, asserting the named feature index
+  test: cargo test -p bashrs-oracle --lib test_LT_004_context_features_discriminate
+  procedure: Fixed inputs, one per context, asserting the named feature index
   if_fails: 'Contract violation: a context feature is dead'
   status: enforced
 - id: F-LT-005
+  obligation: PO-002
   rule: Dependency direction
   prediction: bashrs-oracle/Cargo.toml has no dependency named bashrs, and rash/Cargo.toml default features do not list
     oracle
-  test: Parse both manifests
+  test: cargo test -p bashrs-oracle --lib test_LT_005_dependency_direction
+  procedure: Parse both manifests
   if_fails: 'Contract violation: the model leaked into the default or WASM build'
   status: enforced
 - id: F-LT-010
+  obligation: PO-003
   rule: Split hygiene
   prediction: No script hash is shared between train, validation and test in the exported triage set. The split is a pure
     function of the script hash (first byte mod 10; 8 is val, 9 is test, else train), except that a hash with any wild row
     is test for every source
-  test: lint_triage_contract_tests.rs test_LT_010_no_hash_in_two_splits (proptest over scripts and all five sources); CLI
-    rash/tests/cli_export_triage_1224.rs test_LABEL_002_split_is_function_of_hash_and_unique_per_script
+  test: cargo test -p bashrs-oracle --lib test_LT_010_no_hash_in_two_splits
+  procedure: Proptest over scripts and all five sources; the CLI form is rash/tests/cli_export_triage_1224.rs
+    test_LABEL_002_split_is_function_of_hash_and_unique_per_script (needs the oracle feature, not in ci / test)
   if_fails: 'Contract violation: leakage between splits'
   status: enforced
 - id: F-LT-011
@@ -136,6 +155,7 @@ falsification_tests:
   status: pending
   ticket: GH-1225
 - id: F-LT-013
+  obligation: PO-002
   rule: Advisory only
   prediction: lint diagnostics and purify output are identical with --triage on and off across the corpus
   test: 'pending: built with the CLI wiring'
