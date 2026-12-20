@@ -192,6 +192,78 @@ mod tests {
     }
 
     #[test]
+    fn test_config_type_from_path_profile_variants() {
+        // Dotted and bare names map to the same type; the directory is ignored.
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.bash_profile")),
+            ConfigType::BashProfile
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("bash_profile")),
+            ConfigType::BashProfile
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.zprofile")),
+            ConfigType::Zprofile
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("zprofile")),
+            ConfigType::Zprofile
+        );
+    }
+
+    #[test]
+    fn test_config_type_from_path_bare_names() {
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("bashrc")),
+            ConfigType::Bashrc
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/etc/zshrc")),
+            ConfigType::Zshrc
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/etc/profile")),
+            ConfigType::Profile
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("profile")),
+            ConfigType::Profile
+        );
+    }
+
+    #[test]
+    fn test_config_type_from_path_near_miss_names_are_generic() {
+        // Names that only share a prefix with a config file fall through to Generic.
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.bashrc.bak")),
+            ConfigType::Generic
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.bash_profile.old")),
+            ConfigType::Generic
+        );
+        // One character short of a config name, and the same name in upper case.
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.bashr")),
+            ConfigType::Generic
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/home/user/.BASHRC")),
+            ConfigType::Generic
+        );
+        // No file name at all: the root directory and the empty path.
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("/")),
+            ConfigType::Generic
+        );
+        assert_eq!(
+            ConfigType::from_path(&PathBuf::from("")),
+            ConfigType::Generic
+        );
+    }
+
+    #[test]
     fn test_expected_shell() {
         assert_eq!(ConfigType::Bashrc.expected_shell(), "bash");
         assert_eq!(ConfigType::Zshrc.expected_shell(), "zsh");
