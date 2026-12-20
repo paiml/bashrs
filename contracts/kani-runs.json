@@ -1,0 +1,168 @@
+{
+  "ticket": "1238",
+  "measured_with": "cargo kani -p <package> --harness <harness>, one harness at a time, under `timeout 900`, on one host (kani 0.67.0). `seconds` is wall time of the whole command (it includes compiling the crate for Kani). A TIMEOUT record means no verdict was returned within 900 s; it is not a proof.",
+  "runs": [
+    {
+      "harness": "verify_escape_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 43,
+      "kani_version": "0.67.0",
+      "unwind": 24
+    },
+    {
+      "harness": "verify_escape_roundtrip",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 64,
+      "kani_version": "0.67.0",
+      "unwind": 24
+    },
+    {
+      "harness": "verify_escape_buffer_contract",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 60,
+      "kani_version": "0.67.0",
+      "unwind": 24
+    },
+    {
+      "harness": "verify_variable_expansion_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 21,
+      "kani_version": "0.67.0",
+      "unwind": 6
+    },
+    {
+      "harness": "verify_injection_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 41,
+      "kani_version": "0.67.0",
+      "unwind": 29
+    },
+    {
+      "harness": "verify_continuation_parity",
+      "package": "bashrs",
+      "file": "rash/src/linter/rules/sc2188.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 34,
+      "kani_version": "0.67.0",
+      "unwind": 16
+    },
+    {
+      "harness": "verify_weight_guard",
+      "package": "bashrs",
+      "file": "rash/src/corpus/training_config.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 38,
+      "kani_version": "0.67.0",
+      "unwind": null
+    },
+    {
+      "harness": "verify_model_card_weight_guard",
+      "package": "bashrs",
+      "file": "rash/src/corpus/model_card.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 30,
+      "kani_version": "0.67.0",
+      "unwind": null
+    },
+    {
+      "harness": "verify_echo_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": 7,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_assignment_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": 6,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_mkdir_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_cd_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_sequence_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_emitter_totality",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_checked_add_no_overflow",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 22,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract"
+    },
+    {
+      "harness": "verify_normalize_bounds",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "FAILURE",
+      "seconds": 7,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; Kani printed VERIFICATION:- FAILED (cause not investigated here)"
+    },
+    {
+      "harness": "verify_validate_index_bounds",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract"
+    }
+  ]
+}

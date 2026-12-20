@@ -94,19 +94,6 @@ kani_harnesses:
   bound: 8
   strategy: bounded_int
   harness: verify_continuation_parity
-- id: KANI-LINTER_LOGICAL_LINES-002
-  obligation: SC2188 does not fire on a redirect reached by line continuation
-  property: 'continues(prev) => no SC2188 diagnostic'
-  bound: 8
-  strategy: bounded_int
-  harness: verify_continuation_suppresses_redirect
-- id: KANI-LINTER_LOGICAL_LINES-003
-  obligation: SC2188 still fires on a genuine lone redirect
-  property: 'not continues(prev) and lone redirect => exactly one SC2188 diagnostic'
-  bound: 8
-  strategy: bounded_int
-  harness: verify_lone_redirect_still_detected
-
 falsification_tests:
 - id: F-SC2188-CONTINUATION-PRECISE
   rule: A redirect reached by backslash continuation is not a lone redirect

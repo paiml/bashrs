@@ -196,19 +196,19 @@ falsification_tests:
   test: test_PMAT251_gh264_unguarded_rm_rf_is_still_reported
   if_fails: 'Contract violation: SEC011 no longer flags an unguarded `rm -rf`
     after the GH-264 guard-recognition change'
+# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
+# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-LINTER_SECURITY_RULES-001
   obligation: SEC rules detect all OWASP-class vulnerabilities
   property: SEC rules detect all OWASP-class vulnerabilities
   bound: 4
   strategy: stub_float
-  harness: verify_linter_security_rules_invariant
 - id: KANI-LINTER_SECURITY_RULES-002
   obligation: SEC rules do NOT false-positive on safe code
   property: SEC rules do NOT false-positive on safe code
   bound: 4
   strategy: stub_float
-  harness: verify_security_rules_no_false_positives
 - id: KANI-LINTER_SECURITY_RULES-003
   obligation: Each SEC rule detects known-vulnerable patterns (soundness)
   property: Each SEC rule detects known-vulnerable patterns (soundness)

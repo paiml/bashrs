@@ -105,19 +105,19 @@ invariants:
 - 'the linter is the binary named by BASHRS_BIN when set'
 - 'the three bench fixtures (rash/benches/fixtures/{large,medium,small}.sh) are excluded by name, with the reason in the script'
 
+# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
+# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-DOGFOOD_SELFLINT-001
   obligation: the per-file verdict is total and exclusive over (count, row) up to the bound
   property: 'forall count in 0..64, row in {undefined} + 0..64: exactly one of {REGRESSION, IMPROVED, AT_RATCHET, NEW_DEBT, CLEAN} holds'
   bound: 64
   strategy: bounded_int
-  harness: verify_selflint_verdict_is_total
 - id: KANI-DOGFOOD_SELFLINT-002
   obligation: the exit code is 0 iff no file fails, for every multiset of verdicts up to the bound
   property: 'forall verdicts with len <= 8: exit(verdicts) = 0 <=> forall v in verdicts: v not in {UNMEASURED, REGRESSION, NEW_DEBT}'
   bound: 8
   strategy: bounded_int
-  harness: verify_selflint_exit_matches_failures
 
 falsification_tests:
 - id: F-DOG-001
