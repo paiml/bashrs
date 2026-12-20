@@ -201,6 +201,7 @@ pub fn check_dataset_split_from(
 /// Walks the full corpus (17,942 entries; minutes). Contract
 /// `corpus-derived-generators-v1` equation `composition`: this is exactly
 /// [`run_all_contracts_from`] over `CorpusRegistry::load_full()`.
+#[contract("corpus-derived-generators-v1", equation = "composition")]
 pub fn run_all_contracts() -> ContractValidationReport {
     run_all_contracts_from(&crate::corpus::registry::CorpusRegistry::load_full())
 }

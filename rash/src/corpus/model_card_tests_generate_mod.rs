@@ -28,6 +28,7 @@ fn test_F_CDG_001_model_card_reports_tier1_counts() {
 
 /// F-CDG-006: the public entry point is exactly the _from form over load_full().
 #[test]
+#[contract("corpus-derived-generators-v1", equation = "cost")]
 fn test_F_CDG_006_model_card_entry_point_is_full_registry_path() {
     let src = include_str!("model_card.rs");
     let head = "pub fn generate_model_card() -> String {";

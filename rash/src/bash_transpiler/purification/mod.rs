@@ -126,6 +126,7 @@ impl Purifier {
         }
     }
 
+    #[contract("purification-pipeline-v1", equation = "purification")]
     pub fn purify(&mut self, ast: &BashAst) -> PurificationResult<BashAst> {
         let mut purified_statements = Vec::new();
 

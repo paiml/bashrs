@@ -19,7 +19,7 @@ fn repo_root() -> &'static Path {
 }
 
 /// A planted repository: one contract with equations `a` and `b`, one source
-/// file declaring `fn real`, one script.
+/// file declaring `fn real` with its `#[contract]` attribute (#1235), one script.
 fn planted(binding: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -38,7 +38,7 @@ fn planted(binding: Option<&str>) -> tempfile::TempDir {
     .unwrap();
     std::fs::write(
         root.join("rash/src/m.rs"),
-        "// fn commented(x: u8) {}\npub(crate) fn real<T>(x: T) {}\nfn realistic() {}\n",
+        "// fn commented(x: u8) {}\n#[contract(\"c-v1\", equation = \"a\")]\npub(crate) fn real<T>(x: T) {}\nfn realistic() {}\n",
     )
     .unwrap();
     std::fs::write(root.join("scripts/s.sh"), "#!/bin/sh\n").unwrap();

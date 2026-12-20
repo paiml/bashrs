@@ -52,6 +52,7 @@ pub fn is_stdlib_function(name: &str) -> bool {
 }
 
 /// Get the shell function name for a stdlib function
+#[contract("transpiler-stdlib-v1", equation = "stdlib_mapping")]
 pub fn get_shell_function_name(name: &str) -> String {
     format!("rash_{}", name)
 }

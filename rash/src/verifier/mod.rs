@@ -13,6 +13,7 @@ use crate::ir::ShellIR;
 use crate::models::{Result, VerificationLevel};
 
 /// Verify that the given IR satisfies safety properties
+#[contract("property-invariants-v1", equation = "invariant_checking")]
 pub fn verify(ir: &ShellIR, level: VerificationLevel) -> Result<()> {
     match level {
         VerificationLevel::None => Ok(()),

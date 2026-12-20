@@ -31,6 +31,7 @@ fn assert_absent(result: &LintResult, code: &str, src: &str) {
     );
 }
 
+#[contract("linter-lexer-context-v1", equation = "guard")]
 fn assert_fires(result: &LintResult, code: &str, src: &str) {
     assert!(
         codes(result).contains(&code),

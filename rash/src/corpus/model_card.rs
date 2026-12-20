@@ -29,6 +29,7 @@ pub fn generate_model_card() -> String {
 ///
 /// Contract `corpus-derived-generators-v1` equation `injection`: the card is
 /// a function of the registry it is given, so tests use the tier-1 set.
+#[contract("corpus-derived-generators-v1", equation = "injection")]
 pub fn generate_model_card_from(registry: &CorpusRegistry) -> String {
     let owned = corpus_baseline_entries_from(registry);
     let total = owned.len();

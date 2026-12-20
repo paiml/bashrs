@@ -115,6 +115,9 @@ impl CorpusRegistry {
     ///
     /// The corpus ships as data (`corpus_data.jsonl`), not as generated Rust.
     /// See `corpus_data.rs` for why.
+    #[contract("corpus-registry-v1", equation = "entry_count")]
+    #[contract("corpus-registry-v1", equation = "identity")]
+    #[contract("corpus-registry-v1", equation = "substance")]
     pub fn load_full() -> Self {
         Self {
             entries: corpus_entries().iter().map(|e| e.entry.clone()).collect(),

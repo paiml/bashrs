@@ -40,6 +40,7 @@ fn find_random_outside_comment(line: &str) -> Option<usize> {
 }
 
 /// Check for $RANDOM usage in shell script
+#[contract("linter-det-idem-v1", equation = "determinism_detection")]
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 

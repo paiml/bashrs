@@ -2,6 +2,8 @@
 # rash/build.rs fails the build when an equation has no entry, an entry names
 # an equation that does not exist, or an `implemented` entry points at a file
 # or function that is not there. `pv proof-status --binding` reads it too.
+# A Rust `function` must carry `#[contract("<contract without .yaml>",
+# equation = "<equation>")]` (CE-4, #1235); the build fails when it does not.
 #
 # implemented: `file` (repository-relative) and, for Rust source, `function`.
 # pending:     `ticket: '#N'` for the issue that will build it.

@@ -180,6 +180,7 @@ impl QuotedRegions {
     }
 
     /// Is the 1-indexed `(line, col)` position inside a string literal?
+    #[contract("linter-lexer-context-v1", equation = "literal")]
     pub fn is_literal(&self, line: usize, col: usize) -> bool {
         let Some(ranges) = line.checked_sub(1).and_then(|i| self.per_line.get(i)) else {
             return false;
