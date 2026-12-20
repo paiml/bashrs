@@ -3,8 +3,7 @@ metadata:
   verification_level: L2
   description: Macro policy for self-play. A contextual bandit picks which existing purification passes to try, from
     script features (fork count, word-split sites, bashisms, pipeline depth). It chooses among passes the rules already
-    offer and never writes shell text. This file fixes the claims before the policy exists; every falsification entry
-    is pending under its ticket.
+    offer and never writes shell text. This file fixes the claims; each falsification entry names the test that enforces it.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_policy
   depends_on:
   - selfplay-reward-v1
@@ -102,36 +101,32 @@ falsification_tests:
     seed alone). With all weights 0 and a seed that does not explore the result is arm 0; with arms 2 and 5 tied for
     the highest score it is arm 2; with a seed that explores it is pick(seed) for two different W. An arm out of
     range, or one that differs from the formula, falsifies'
-  test: 'pending: built with the policy'
+  test: cargo test -p bashrs-oracle --lib test_SPP_001_valid_deterministic_choice
   if_fails: 'Contract violation: the policy is not reproducible (kill criterion: same seed, different run)'
-  status: pending
-  ticket: GH-1272
+  status: enforced
 - id: F-SPP-002
   obligation: PO-002
   rule: Local, finite update
   prediction: After an update with any reward in 0..=FP_ONE, from any in-bound weights, every other arm is
     bit-identical, every weight of the chosen arm equals the formula and is within WEIGHT_BOUND; a weight at
     WEIGHT_BOUND that the formula would push higher stays at WEIGHT_BOUND
-  test: 'pending: built with the policy'
+  test: cargo test -p bashrs-oracle --lib test_SPP_002_local_finite_update
   if_fails: 'Contract violation: an update corrupted the policy'
-  status: pending
-  ticket: GH-1272
+  status: enforced
 - id: F-SPP-003
   obligation: PO-003
   rule: Arms are existing passes
   prediction: Every pass named by every arm is in the purifier's own pass list
-  test: 'pending: built with the policy'
+  test: cargo test -p bashrs-oracle --lib test_SPP_003_arms_are_existing_passes
   if_fails: 'Contract violation: the policy can apply a transform the rules do not have'
-  status: pending
-  ticket: GH-1272
+  status: enforced
 - id: F-SPP-004
   obligation: PO-005
   rule: Same seed, same weights
   prediction: Two training runs over the same recorded rounds with the same seed serialize to identical bytes
-  test: 'pending: built with the policy'
+  test: cargo test -p bashrs-oracle --lib test_SPP_004_same_seed_same_weights
   if_fails: 'KILL: weights differ between two runs with the same seed'
-  status: pending
-  ticket: GH-1272
+  status: enforced
 - id: F-SPP-005
   obligation: PO-004
   rule: A reward of 0 never raises the chosen arm
@@ -148,7 +143,6 @@ falsification_tests:
     (WEIGHT_BOUND - 12500) * 1 + (-WEIGHT_BOUND + 37500) * (-3) == 4 * WEIGHT_BOUND - 125000, so the score falls by
     125000. A higher score after a reward of 0, or a W2[a][0] other than 875000 in example 1, or a W2[a][0], W2[a][1]
     other than WEIGHT_BOUND - 12500 and -WEIGHT_BOUND + 37500 in example 2, falsifies'
-  test: 'pending: built with the policy'
+  test: cargo test -p bashrs-oracle --lib test_SPP_005_zero_reward_never_raises_score
   if_fails: 'Contract violation: the policy learned to prefer a pass set that earned nothing'
-  status: pending
-  ticket: GH-1272
+  status: enforced
