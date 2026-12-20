@@ -60,14 +60,17 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: every Simple node of the ast with a command word appears exactly once in commands
   formal: 'forall s in corpus: multiset(line of simple nodes found by a generic JSON walk of ast) = multiset(line of commands)'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: a command nested in any construct is found
   formal: 'forall form in {pipeline, subshell, group, if, while, until, for, select, case arm, function, coproc, $( ), backtick, <( ), heredoc loop, sh -c, eval}: docker in form -> docker in commands'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: unmodelled or malformed input never exits 0
   formal: 'forall s: parse_script(s) is Err -> exit 2 and no commands key'
   applies_to: all
@@ -79,22 +82,30 @@ invariants:
 
 falsification_tests:
 - id: F-PJ-001
+  obligation: PO-001, PO-002
   rule: each shell form yields its docker command in commands
   prediction: 'a fixture per form (select, coproc, heredoc-fed while read, done) case arm, multiline backticks, $( in double quotes, process substitution, functions, pipelines) lists argv docker rm -f x'
-  test: cargo test -p bashrs --test cli_parse_json form_
+  test: cargo test -p bashrs --lib falsify_PJ_001_each_shell_form_yields_its_command_with_its_context
+  procedure: cargo test -p bashrs --test cli_parse_json form_
   if_fails: 'Contract violation: the parser or the walker drops a construct that can run a command'
 - id: F-PJ-002
+  obligation: PO-002
   rule: wrappers are peeled and sh -c is parsed
   prediction: 'sudo/env/command/exec/nohup/timeout/xargs chains expose docker with the wrapper names; sh -c and eval strings expose docker with context sh-c / eval'
-  test: cargo test -p bashrs --test cli_parse_json wrapper_
+  test: cargo test -p bashrs --lib falsify_PJ_002_wrappers_are_peeled_and_sh_c_is_parsed
+  procedure: cargo test -p bashrs --test cli_parse_json wrapper_
   if_fails: 'Contract violation: a command hides behind a wrapper'
 - id: F-PJ-003
+  obligation: PO-003
   rule: unmodelled input fails closed
   prediction: 'each unterminated construct, unknown wrapper option, bad UTF-8 and NUL exits 2 with an unparsed array and no commands key'
-  test: cargo test -p bashrs --test cli_parse_json unparsed_
+  test: cargo test -p bashrs --lib falsify_PJ_003_unmodelled_input_fails_closed
+  procedure: cargo test -p bashrs --test cli_parse_json unparsed_
   if_fails: 'Contract violation: an input that is not fully modelled exits 0'
 - id: F-PJ-004
+  obligation: PO-001
   rule: commands is derived from the ast
   prediction: 'for every corpus script the Simple nodes found in ast by a generic JSON walk match commands one to one'
-  test: cargo test -p bashrs --test cli_parse_json every_simple_node_in_ast_is_in_commands
+  test: cargo test -p bashrs --lib falsify_PJ_004_commands_is_the_simple_nodes_of_the_ast
+  procedure: cargo test -p bashrs --test cli_parse_json every_simple_node_in_ast_is_in_commands
   if_fails: 'Contract violation: the walker skips a node kind, or commands is built from a second list'

@@ -106,6 +106,10 @@ pub enum CorpusAnalysisPipelineCommands {
     #[cfg(feature = "oracle")]
     ExportTriage(ExportTriageArgs),
 
+    /// Train the lint-triage baselines and tree models on exported rows and report KILL-1 (GH-1225)
+    #[cfg(feature = "oracle")]
+    TrainTriage(TrainTriageArgs),
+
     /// Show comprehensive SSC v11 readiness report
     SscReport {
         /// Output as JSON
@@ -341,4 +345,29 @@ pub struct ExportTriageArgs {
     /// Directory filled by scripts/fetch-wild-bash.sh
     #[arg(long)]
     pub wild_dir: Option<std::path::PathBuf>,
+}
+
+/// Options of `corpus train-triage` (GH-1225).
+#[cfg(feature = "oracle")]
+#[derive(clap::Args, Debug, Clone)]
+pub struct TrainTriageArgs {
+    /// Rows written by `corpus export-triage`
+    #[arg(short, long)]
+    pub input: std::path::PathBuf,
+
+    /// File for the model with the best validation MCC
+    #[arg(short, long)]
+    pub out: std::path::PathBuf,
+
+    /// File for the deterministic JSON report
+    #[arg(short, long)]
+    pub report: std::path::PathBuf,
+
+    /// Seed of the random forest
+    #[arg(long, default_value = "42")]
+    pub seed: u64,
+
+    /// File for predictions per second (machine-dependent; default: stderr only)
+    #[arg(long)]
+    pub perf: Option<std::path::PathBuf>,
 }

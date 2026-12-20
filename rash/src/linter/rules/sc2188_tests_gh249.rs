@@ -85,3 +85,65 @@ fn test_PMAT251_gh249_lone_redirect_in_heredoc_or_comment_is_not_reported() {
         "a real lone redirect after a heredoc must still be reported"
     );
 }
+
+/// F-SC2188-NO-LINTER-REGRESSION: folding continuations for SC2188 does not
+/// change what the other rules report for the statement after a continued
+/// command. The same script written with and without a backslash continuation
+/// yields the same codes on its last statement, and SC2188 stays silent.
+#[test]
+fn test_F_SC2188_continuation_folding_leaves_other_rules_unchanged() {
+    let continued = "#!/bin/sh\necho $a \\\n  $b\nrm -rf $c\n";
+    let joined = "#!/bin/sh\necho $a   $b\nrm -rf $c\n";
+    let last_statement = |src: &str, line: usize| -> Vec<String> {
+        lint_shell(src)
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.span.start_line == line)
+            .map(|d| d.code)
+            .collect()
+    };
+    let (with, without) = (last_statement(continued, 4), last_statement(joined, 3));
+    assert!(
+        !without.is_empty(),
+        "control: the joined script must draw diagnostics from other rules"
+    );
+    assert_eq!(
+        with, without,
+        "the `rm` line keeps its diagnostics at physical line 4"
+    );
+    assert!(!codes(continued).contains(&"SC2188".to_string()));
+}
+
+/// F-SC2188-PURE: folding is a pure function of the input text. The same
+/// source gives the same diagnostics (code, line, columns) however many times
+/// it is linted and whatever was linted in between, so no state is carried
+/// from one script's continuations into the next one's.
+#[test]
+fn test_F_SC2188_folding_is_a_pure_function_of_the_input() {
+    let run = |src: &str| -> Vec<(String, usize, usize, usize)> {
+        lint_shell(src)
+            .diagnostics
+            .into_iter()
+            .map(|d| (d.code, d.span.start_line, d.span.start_col, d.span.end_col))
+            .collect()
+    };
+    let sources = [
+        "#!/bin/sh\necho a \\\n  > out\n",
+        "#!/bin/sh\necho a\n> out\n",
+        "#!/bin/sh\necho a \\\r\n  > out\r\n> lone\r\n",
+        "#!/bin/sh\n# note \\\n> lone\n",
+    ];
+    let first: Vec<_> = sources.iter().map(|s| run(s)).collect();
+    // Lint them again in the opposite order: any carried state would show.
+    let mut again: Vec<_> = sources.iter().rev().map(|s| run(s)).collect();
+    again.reverse();
+    assert_eq!(first, again, "diagnostics depend on what was linted before");
+    assert!(
+        first.iter().any(|d| d.iter().any(|x| x.0 == "SC2188")),
+        "control: at least one source must draw SC2188"
+    );
+    assert!(
+        first.iter().any(|d| !d.iter().any(|x| x.0 == "SC2188")),
+        "control: at least one source must not"
+    );
+}

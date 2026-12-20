@@ -32,11 +32,13 @@ equations:
     - SEC rules do NOT false-positive on safe code
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: SEC rules detect all OWASP-class vulnerabilities
   formal: SEC rules detect all OWASP-class vulnerabilities
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: SEC rules do NOT false-positive on safe code
   formal: SEC rules do NOT false-positive on safe code
   tolerance: 0.05
@@ -55,145 +57,188 @@ invariants:
   the suggested fix is a valid, non-panicking splice.'
 falsification_tests:
 - id: F-SEC001-SOUND
+  obligation: PO-001
   rule: SEC001 detects eval with variable input
   prediction: lint result contains SEC001 diagnostic
-  test: 'Given input, verify: lint result contains SEC001 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC001_SOUND_eval_with_variable
+  procedure: 'Given input, verify: lint result contains SEC001 diagnostic'
   if_fails: 'Contract violation: SEC001 detects eval with variable input'
 - id: F-SEC001-PRECISE
+  obligation: PO-002
   rule: SEC001 does NOT flag eval as substring or safe POSIX indi...
   prediction: lint result does NOT contain SEC001 for substring or safe indirection pattern
-  test: 'Given input, verify: lint result does NOT contain SEC001 for substring or safe indirection pattern'
+  test: cargo test -p bashrs --lib falsify_SEC001_PRECISE_embedded_word
+  procedure: 'Given input, verify: lint result does NOT contain SEC001 for substring or safe indirection pattern'
   if_fails: 'Contract violation: SEC001 does NOT flag eval as substring or safe POSIX indi...'
 - id: F-SEC002-SOUND
+  obligation: PO-001
   rule: SEC002 detects unquoted variable in network commands (cur...
   prediction: lint result contains SEC002 diagnostic
-  test: 'Given input, verify: lint result contains SEC002 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC002_SOUND_curl_unquoted
+  procedure: 'Given input, verify: lint result contains SEC002 diagnostic'
   if_fails: 'Contract violation: SEC002 detects unquoted variable in network commands (cur...'
 - id: F-SEC002-PRECISE
+  obligation: PO-002
   rule: SEC002 does NOT flag quoted variable in network command
   prediction: lint result does NOT contain SEC002 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC002 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC002_PRECISE_curl_quoted
+  procedure: 'Given input, verify: lint result does NOT contain SEC002 diagnostic'
   if_fails: 'Contract violation: SEC002 does NOT flag quoted variable in network command'
 - id: F-SEC002-PRECISE-DISPATCHER
+  obligation: PO-002
   rule: SEC002 does NOT flag an expansion in COMMAND position, nor a dangerous command
     name appearing inside a quoted argument (GH-229). Variable
     command names are not reported at all, as in shellcheck (#236).
   prediction: lint result does NOT contain SEC002 for `$sh_c 'docker version'` or for
     `echo 'docker run $IMAGE'`
-  test: 'Given input, verify: lint result does NOT contain SEC002 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC002_PRECISE_DISPATCHER_command_position_and_quoted_args_are_clean
+  procedure: 'Given input, verify: lint result does NOT contain SEC002 diagnostic'
   if_fails: 'Contract violation: SEC002 flags a command-position expansion or a quoted
     literal that merely spells a dangerous command name'
 - id: F-SEC002-SOUND-CMDSUB
+  obligation: PO-001
   rule: SEC002 treats a command substitution as a FRESH quoting context (POSIX 2.6.3),
     so `out="$(curl -sSfL $url)"` IS flagged while `out="$(curl -sSfL "$url")"` is NOT
     (GH-228). The emitted span covers the whole expansion so the fix splices correctly,
     and all columns are byte offsets so `--fix` cannot panic on non-ASCII lines.
   prediction: lint result contains exactly one SEC002 diagnostic for the unquoted form
     and zero for the quoted form; span covers `$url` and is a valid char boundary
-  test: 'Given input, verify: lint result contains SEC002 diagnostic with span covering
+  test: cargo test -p bashrs --lib falsify_SEC002_SOUND_CMDSUB_substitution_is_a_fresh_quoting_context
+  procedure: 'Given input, verify: lint result contains SEC002 diagnostic with span covering
     the whole expansion'
   if_fails: 'Contract violation: quoting state leaks across a command substitution
     boundary, or the emitted span is not a valid byte range'
 - id: F-SEC003-SOUND
+  obligation: PO-001
   rule: SEC003 detects find -exec sh -c with embedded {}
   prediction: lint result contains SEC003 diagnostic
-  test: 'Given input, verify: lint result contains SEC003 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC003_SOUND_find_exec_sh_c_braces
+  procedure: 'Given input, verify: lint result contains SEC003 diagnostic'
   if_fails: 'Contract violation: SEC003 detects find -exec sh -c with embedded {}'
 - id: F-SEC003-PRECISE
+  obligation: PO-002
   rule: SEC003 does NOT flag find -exec without sh -c
   prediction: lint result does NOT contain SEC003 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC003 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC003_PRECISE_find_exec_direct
+  procedure: 'Given input, verify: lint result does NOT contain SEC003 diagnostic'
   if_fails: 'Contract violation: SEC003 does NOT flag find -exec without sh -c'
 - id: F-SEC004-SOUND
+  obligation: PO-001
   rule: SEC004 detects curl --insecure
   prediction: lint result contains SEC004 diagnostic
-  test: 'Given input, verify: lint result contains SEC004 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC004_SOUND_curl_insecure
+  procedure: 'Given input, verify: lint result contains SEC004 diagnostic'
   if_fails: 'Contract violation: SEC004 detects curl --insecure'
 - id: F-SEC004-PRECISE
+  obligation: PO-002
   rule: SEC004 does NOT flag curl with TLS enabled
   prediction: lint result does NOT contain SEC004 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC004 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC004_PRECISE_curl_normal
+  procedure: 'Given input, verify: lint result does NOT contain SEC004 diagnostic'
   if_fails: 'Contract violation: SEC004 does NOT flag curl with TLS enabled'
 - id: F-SEC005-SOUND
+  obligation: PO-001
   rule: SEC005 detects hardcoded API key assignment
   prediction: lint result contains SEC005 diagnostic
-  test: 'Given input, verify: lint result contains SEC005 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC005_SOUND_api_key
+  procedure: 'Given input, verify: lint result contains SEC005 diagnostic'
   if_fails: 'Contract violation: SEC005 detects hardcoded API key assignment'
 - id: F-SEC005-PRECISE
+  obligation: PO-002
   rule: SEC005 does NOT flag normal variable assignment
   prediction: lint result does NOT contain SEC005 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC005 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC005_PRECISE_normal_var
+  procedure: 'Given input, verify: lint result does NOT contain SEC005 diagnostic'
   if_fails: 'Contract violation: SEC005 does NOT flag normal variable assignment'
 - id: F-SEC005-BOUNDARY
+  obligation: PO-002
   rule: SEC005 does NOT flag a secret-format prefix inside a word — one fixture per in-word form for each of the three prefixes (sk- in disk-watch, task-runner, risk-averse; ghp_ in highp_x; gho_ in bigho_x); it still flags each prefix at a token start
   prediction: lint result does NOT contain SEC005 for the six in-word inputs exactly as the test carries them — `[ "$(systemctl show ci-disk-watch.timer -p NeedDaemonReload --value 2>/dev/null)" = "no" ]` (the infra line), TIMER="ci-disk-watch.timer", NAME='task-runner', MODE="risk-averse", LEVEL="highp_x", ALGO='bigho_x'; it DOES, once per line, for the four token-start inputs — OPENAI="sk-1234567890abcdef", KEY='sk-abc', GH="ghp_xxxxxxxxxxxxxxxxxxxx", X="y" ; T="gho_zzzz"
-  test: 'Given the six in-word inputs and the four token-start inputs, verify: zero SEC005 for every in-word form, exactly one SEC005 naming the prefix for every token-start form (bashrs#350; rash/src/linter/rules/sec005.rs prop_sec005_token_prefix_inside_a_word_is_not_a_secret and prop_sec005_token_prefix_at_a_token_start_is_still_diagnosed)'
+  test: cargo test -p bashrs --lib falsify_SEC005_BOUNDARY_in_word_prefix_is_clean_and_token_start_is_flagged
+  procedure: 'Given the six in-word inputs and the four token-start inputs, verify: zero SEC005 for every in-word form, exactly one SEC005 naming the prefix for every token-start form (bashrs#350; rash/src/linter/rules/sec005.rs prop_sec005_token_prefix_inside_a_word_is_not_a_secret and prop_sec005_token_prefix_at_a_token_start_is_still_diagnosed)'
   if_fails: 'Contract violation: SEC005 fires on a prefix inside a word, or misses one at a token start'
 - id: F-SEC006-SOUND
+  obligation: PO-001
   rule: SEC006 detects predictable quoted temp file path
   prediction: lint result contains SEC006 diagnostic
-  test: 'Given input, verify: lint result contains SEC006 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC006_SOUND_predictable_tmp
+  procedure: 'Given input, verify: lint result contains SEC006 diagnostic'
   if_fails: 'Contract violation: SEC006 detects predictable quoted temp file path'
 - id: F-SEC006-PRECISE
+  obligation: PO-002
   rule: SEC006 does NOT flag mktemp usage
   prediction: lint result does NOT contain SEC006 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC006 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC006_PRECISE_mktemp
+  procedure: 'Given input, verify: lint result does NOT contain SEC006 diagnostic'
   if_fails: 'Contract violation: SEC006 does NOT flag mktemp usage'
 - id: F-SEC007-SOUND
+  obligation: PO-001
   rule: SEC007 detects sudo rm -rf with unquoted variable
   prediction: lint result contains SEC007 diagnostic
-  test: 'Given input, verify: lint result contains SEC007 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC007_SOUND_sudo_chmod_777_variable
+  procedure: 'Given input, verify: lint result contains SEC007 diagnostic'
   if_fails: 'Contract violation: SEC007 detects sudo rm -rf with unquoted variable'
 - id: F-SEC007-PRECISE
+  obligation: PO-002
   rule: SEC007 does NOT flag sudo with literal command
   prediction: lint result does NOT contain SEC007 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC007 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC007_PRECISE_sudo_literal
+  procedure: 'Given input, verify: lint result does NOT contain SEC007 diagnostic'
   if_fails: 'Contract violation: SEC007 does NOT flag sudo with literal command'
 - id: F-SEC008-SOUND
+  obligation: PO-001
   rule: SEC008 detects curl piped to bash
   prediction: lint result contains SEC008 diagnostic
-  test: 'Given input, verify: lint result contains SEC008 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC008_SOUND_curl_pipe_bash
+  procedure: 'Given input, verify: lint result contains SEC008 diagnostic'
   if_fails: 'Contract violation: SEC008 detects curl piped to bash'
 - id: F-SEC008-PRECISE
+  obligation: PO-002
   rule: SEC008 does NOT flag curl to file
   prediction: lint result does NOT contain SEC008 diagnostic
-  test: 'Given input, verify: lint result does NOT contain SEC008 diagnostic'
+  test: cargo test -p bashrs --lib falsify_SEC008_PRECISE_curl_to_file
+  procedure: 'Given input, verify: lint result does NOT contain SEC008 diagnostic'
   if_fails: 'Contract violation: SEC008 does NOT flag curl to file'
 - id: F-SEC011-GH264-GUARD-OR-EXITa
+  obligation: PO-002
   rule: SEC011 recognises a `[ ... ] || exit` early-return guard as
     establishing the same precondition the accepted `if` form does (GH-264) -
     reachability, not syntax, is what SEC011 checks.
   prediction: lint result does NOT contain SEC011 for `[ -n "$WORK" ] || exit
     1` immediately above `rm -rf "$WORK"`
-  test: cargo test -p bashrs --lib linter::rules::sec011::tests_gh264::test_PMAT251_gh264_or_exit_guard_is_recognised
+  test: cargo test -p bashrs --lib test_PMAT251_gh264_or_exit_guard_is_recognised
   if_fails: 'Contract violation: SEC011 flags a guarded `rm -rf` whose guard is
     written as `[ ... ] || exit` instead of an `if` (GH-264)'
 - id: F-SEC011-GH264-GUARD-OR-EXITb
+  obligation: PO-002
   rule: SEC011 recognises a `test ... || exit` early-return guard - the
     `test` builtin is a synonym for `[` and must be accepted the same way
     (GH-264).
   prediction: lint result does NOT contain SEC011 for `test -n "$WORK" ||
     exit 1` immediately above `rm -rf "$WORK"`
-  test: cargo test -p bashrs --lib linter::rules::sec011::tests_gh264::test_PMAT251_gh264_test_n_or_exit_guard_is_recognised
+  test: cargo test -p bashrs --lib test_PMAT251_gh264_test_n_or_exit_guard_is_recognised
   if_fails: 'Contract violation: SEC011 flags a guarded `rm -rf` whose guard is
     written as `test ... || exit` instead of an `if` (GH-264)'
 - id: F-SEC011-GH264-GUARD-OR-EXITc
+  obligation: PO-002
   rule: SEC011 recognises both `[ -d ... ] || exit` and its negated `[[ ...
     ]] && exit` twin as establishing the same precondition the accepted `if`
     form does (GH-264) - reachability, not syntax, is what SEC011 checks.
   prediction: lint result does NOT contain SEC011 for `[ -d "$WORK" ] || exit
     1` nor for `[[ -z "$WORK" ]] && exit 1`, each immediately above `rm -rf
     "$WORK"`
-  test: cargo test -p bashrs --lib linter::rules::sec011::tests_gh264::test_PMAT251_gh264_dash_d_or_exit_and_negated_and_exit_are_recognised
+  test: cargo test -p bashrs --lib test_PMAT251_gh264_dash_d_or_exit_and_negated_and_exit_are_recognised
   if_fails: 'Contract violation: SEC011 flags a guarded `rm -rf` whose guard is
     written as `[ -d ... ] || exit` or the negated `&& exit` twin instead of
     an `if` (GH-264)'
 - id: F-SEC011-GH264-UNGUARDED-STILL-REPORTED
+  obligation: PO-001
   rule: SEC011 still reports `rm -rf "$VAR"` with no guard at all - the GH-264
     fix must not widen guard recognition into a false negative
   prediction: lint result contains exactly one SEC011 diagnostic for an
     unguarded `rm -rf "$WORK"`
-  test: test_PMAT251_gh264_unguarded_rm_rf_is_still_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh264_unguarded_rm_rf_is_still_reported
+  procedure: test_PMAT251_gh264_unguarded_rm_rf_is_still_reported
   if_fails: 'Contract violation: SEC011 no longer flags an unguarded `rm -rf`
     after the GH-264 guard-recognition change'
 kani_harnesses:

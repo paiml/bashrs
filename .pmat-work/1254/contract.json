@@ -1,0 +1,20 @@
+{
+  "ticket": "1254",
+  "contract": "The binding registry validates under pv",
+  "claim": "`pv validate contracts/binding.yaml` returns 0 on the committed tree, the build refuses an implemented entry that pv would refuse, and the existing `ci / test` job runs the check.",
+  "inputs": {
+    "registry": "contracts/binding.yaml",
+    "verifier": "`aprender_contracts_cli::run_cli_code` at the contracts/TOOLCHAIN version, and rash/build_support/binding_check.rs as build.rs runs it"
+  },
+  "obligations": [
+    "BIND-001: `pv validate contracts/binding.yaml` returns 0 on the committed tree, and returns non-zero for a copy in which one implemented entry has lost its `module_path`",
+    "BIND-002: the build check reports an implemented entry that names a `function` and has no `module_path`",
+    "BIND-003: the build check reports a `module_path` that is not `<crate>` followed by the modules the entry's `file` fixes (the path after `src/`, without `.rs`, `mod`, `lib` or `main`), so the two cannot drift apart",
+    "BIND-004: the build check reports an implemented entry that names no `function` and has no non-blank `notes`",
+    "BIND-005: the checks of .pmat-work/1234/contract.json and .pmat-work/1235/contract.json still hold; `pv proof-status --binding` and `pv verify-bindings` still return 0"
+  ],
+  "limits": [
+    "The crate segment of `module_path` is checked for shape only (lowercase identifier), not against the package that owns the file.",
+    "`notes` is free text; the check is that it is present and not blank."
+  ]
+}

@@ -47,10 +47,10 @@ for c in "${all[@]}"; do
     continue
   fi
   case "$out" in
-    *"Contract is valid."*) n_ok=$((n_ok + 1)) ;;
+    *"Contract is valid."* | *"Binding registry (kind: binding) is valid."*) n_ok=$((n_ok + 1)) ;;
     *)
       printf '%s\n' "$out"
-      echo "  ${c}: pv validate exited 0 without saying the contract is valid — unmeasured is not valid"
+      echo "  ${c}: pv validate exited 0 without saying the file is valid — unmeasured is not valid"
       n_errors=$((n_errors + 1))
       ;;
   esac

@@ -194,6 +194,10 @@ pub(super) fn handle_corpus_analysis_pipeline_ops(
         CorpusAnalysisPipelineCommands::ExportTriage(args) => {
             super::corpus_triage_commands::corpus_export_triage(args)
         }
+        #[cfg(feature = "oracle")]
+        CorpusAnalysisPipelineCommands::TrainTriage(args) => {
+            super::corpus_triage_commands::corpus_train_triage(args)
+        }
         CorpusAnalysisPipelineCommands::SscReport { json, gate } => {
             super::corpus_config_commands::corpus_ssc_report(json, gate)
         }

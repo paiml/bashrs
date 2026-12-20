@@ -88,7 +88,21 @@ pub mod numeric_contracts {
     /// #[invariant(max > min)]
     pub fn normalize(val: f64, min: f64, max: f64) -> f64 {
         debug_assert!(max > min);
-        ((val - min) / (max - min)).clamp(0.0, 1.0)
+        if val <= min {
+            return 0.0;
+        }
+        if val >= max {
+            return 1.0;
+        }
+        let range = max - min;
+        // `max - min` overflows to infinity when the ends are far apart (#1278);
+        // halving every term first keeps each difference finite.
+        let ratio = if range.is_finite() {
+            (val - min) / range
+        } else {
+            (val / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0)
+        };
+        ratio.clamp(0.0, 1.0)
     }
 }
 
@@ -118,6 +132,77 @@ mod tests {
     #[test]
     fn test_normalize() {
         assert!((numeric_contracts::normalize(5.0, 0.0, 10.0) - 0.5).abs() < f64::EPSILON);
+    }
+
+    /// Finite values at and near the ends of the `f64` range (#1278).
+    const EXTREMES: [f64; 13] = [
+        -f64::MAX,
+        -f64::MAX / 2.0,
+        -1.0e300,
+        -1.0,
+        -f64::MIN_POSITIVE,
+        -0.0,
+        0.0,
+        f64::MIN_POSITIVE,
+        1.0,
+        1.0e300,
+        f64::MAX / 2.0,
+        f64::MAX * 0.75,
+        f64::MAX,
+    ];
+
+    #[test]
+    fn test_1278_normalize_range_overflow_is_not_nan() {
+        // `max - min` and `val - min` both overflow to infinity here.
+        let got = numeric_contracts::normalize(f64::MAX, -f64::MAX, f64::MAX);
+        assert!(!got.is_nan(), "normalize returned NaN");
+        assert!((0.0..=1.0).contains(&got), "{got}");
+    }
+
+    #[test]
+    fn test_1278_normalize_extreme_grid_stays_in_unit_interval() {
+        let mut checked = 0;
+        for (i, min) in EXTREMES.iter().enumerate() {
+            for max in &EXTREMES[i + 1..] {
+                if max <= min {
+                    continue; // -0.0 and 0.0 are equal
+                }
+                for val in EXTREMES {
+                    let got = numeric_contracts::normalize(val, *min, *max);
+                    assert!(
+                        (0.0..=1.0).contains(&got),
+                        "normalize({val:e}, {min:e}, {max:e}) = {got}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 77 * 13);
+    }
+
+    #[test]
+    fn test_1278_normalize_ends_are_exact() {
+        for (i, min) in EXTREMES.iter().enumerate() {
+            for max in &EXTREMES[i + 1..] {
+                if max <= min {
+                    continue;
+                }
+                assert_eq!(numeric_contracts::normalize(*min, *min, *max), 0.0);
+                assert_eq!(numeric_contracts::normalize(*max, *min, *max), 1.0);
+                assert_eq!(numeric_contracts::normalize(-f64::MAX, *min, *max), 0.0);
+                assert_eq!(numeric_contracts::normalize(f64::MAX, *min, *max), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_1278_normalize_is_monotone_across_the_overflow_branch() {
+        // The range overflows, so the halved form is used; the midpoint is 0.5.
+        let (min, max) = (-f64::MAX, f64::MAX);
+        let points = [-f64::MAX, -1.0e300, -1.0, 0.0, 1.0, 1.0e300, f64::MAX];
+        let got = points.map(|v| numeric_contracts::normalize(v, min, max));
+        assert!(got.windows(2).all(|w| w[0] <= w[1]), "{got:?}");
+        assert!((got[3] - 0.5).abs() < 1e-12, "{}", got[3]);
     }
 }
 

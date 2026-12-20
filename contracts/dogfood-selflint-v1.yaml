@@ -78,22 +78,27 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: a file at its ratchet row passes
   formal: 'count(f) = row(f) => not fails(f)'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: a file over its ratchet row fails and is named with both numbers
   formal: 'count(f) > row(f) => fails(f) and report contains (f, count(f), row(f))'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: a file under its ratchet row passes and is reported as improved
   formal: 'count(f) < row(f) => not fails(f) and report contains IMPROVED f'
   applies_to: all
 - type: invariant
+  id: PO-004
   property: a file with errors and no row fails
   formal: 'row(f) undefined and count(f) > 0 => fails(f)'
   applies_to: all
 - type: invariant
+  id: PO-005
   property: an unmeasurable file is a failure, never a pass
   formal: 'count(f) undefined => fails(f) and exit != 0'
   applies_to: all
@@ -121,37 +126,48 @@ kani_harnesses:
 
 falsification_tests:
 - id: F-DOG-001
+  obligation: PO-001
   rule: A file whose error count equals its ratchet row passes
   prediction: 'fixture ok.sh with 2 errors and row "2\tok.sh" -> exit 0 and stdout contains "GATE S PASS"'
-  test: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_at_ratchet_passes
+  test: cargo test -p bashrs --lib falsify_DOG_001_a_file_at_its_ratchet_passes
+  procedure: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_at_ratchet_passes
   if_fails: 'Contract violation: the gate fails files that carry exactly their recorded debt, so every release fails on day one'
 - id: F-DOG-002
+  obligation: PO-002
   rule: A file over its ratchet row fails, naming the file and both numbers
   prediction: 'fixture bad.sh with 3 errors and row "2\tbad.sh" -> exit 1 and stdout contains "GATE S FAIL", "bad.sh", "3" and "2"'
-  test: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_over_ratchet_fails
+  test: cargo test -p bashrs --lib falsify_DOG_002_a_file_over_its_ratchet_fails
+  procedure: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_over_ratchet_fails
   if_fails: 'Contract violation: new debt passes the gate - the ratchet does not ratchet'
 - id: F-DOG-003
+  obligation: PO-003
   rule: A file under its ratchet row passes and is reported as improved
   prediction: 'fixture better.sh with 1 error and row "2\tbetter.sh" -> exit 0 and stdout contains "GATE S PASS", "improved" and "better.sh"'
-  test: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_under_ratchet_passes
+  test: cargo test -p bashrs --lib falsify_DOG_003_a_file_under_its_ratchet_passes_and_is_reported_improved
+  procedure: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_under_ratchet_passes
   if_fails: 'Contract violation: paying down debt is punished, or the improvement is invisible to the reviewer who must lower the row'
 - id: F-DOG-004
+  obligation: PO-004
   rule: A file with errors and no ratchet row fails
   prediction: 'fixture new.sh with 1 error and an empty ratchet -> exit 1 and stdout contains "GATE S FAIL", "new.sh" and "new file"'
-  test: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_new_file_fails
+  test: cargo test -p bashrs --lib falsify_DOG_004_a_new_file_with_errors_and_no_row_fails
+  procedure: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_new_file_fails
   if_fails: 'Contract violation: a new script with errors passes silently because nobody wrote it a row'
 - id: F-DOG-006
+  obligation: PO-005
   rule: a security gate whose tool is not installed reports the tool absent, never a violation
   prediction: 'cargo_deny_outcome against a cargo whose deny subcommand exits 101 with "no such command" returns Absent'
-  test: cargo test -p bashrs --lib cli::commands::gate_cmds::pmat257_cov_tests::test_PMAT266_cargo_deny_absent_is_not_a_violation
+  test: cargo test -p bashrs --lib test_PMAT266_cargo_deny_absent_is_not_a_violation
   if_fails: 'Contract violation: a check that never ran is reported as a security violation, so the gate is red for a reason nobody can act on (nightly run 34689967236)'
 - id: F-DOG-007
   rule: a security check that ran is judged on its own result - clean passes, violations fail, and neither is softened into a skip
   prediction: 'cargo_deny_outcome returns Clean for a stub that exits 0 and Violations for one whose --version succeeds and whose check exits 1'
-  test: cargo test -p bashrs --lib cli::commands::gate_cmds::pmat257_cov_tests::test_PMAT266_cargo_deny_clean_and_violations_are_told_apart
+  test: cargo test -p bashrs --lib test_PMAT266_cargo_deny_clean_and_violations_are_told_apart
   if_fails: 'Contract violation: a real advisory is skipped as if the tool were missing, the vacuous-pass class this contract exists to prevent'
 - id: F-DOG-005
+  obligation: PO-005
   rule: A linter that cannot run is UNMEASURED, and unmeasured is a failure, not a pass
   prediction: 'a clean fixture with BASHRS_BIN pointing at a path that does not exist -> exit 1, stdout contains "GATE S FAIL" and "UNMEASURED" and never "GATE S PASS"'
-  test: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_missing_linter_is_unmeasured_not_a_pass
+  test: cargo test -p bashrs --lib falsify_DOG_005_a_missing_linter_is_unmeasured_and_never_a_pass
+  procedure: cargo test -p bashrs --test dogfood_selflint_gate test_PMAT263_selflint_missing_linter_is_unmeasured_not_a_pass
   if_fails: 'Contract violation: a broken or absent linter reads as a clean tree - the vacuous-pass failure mode of #284, in the dogfood gate'

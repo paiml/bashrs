@@ -227,3 +227,97 @@ fn falsify_SEC008_PRECISE_curl_to_file() {
         "F-SEC008-PRECISE: curl to file must NOT be flagged"
     );
 }
+
+// ============================================================================
+// Entries that carry a fixture of their own
+// ============================================================================
+
+/// Helper: every diagnostic of `code`, with its span.
+fn spans_of(source: &str, code: &str) -> Vec<bashrs::linter::Span> {
+    let result = bashrs::linter::lint_shell(source);
+    result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == code)
+        .map(|d| d.span)
+        .collect()
+}
+
+#[test]
+fn falsify_SEC002_PRECISE_DISPATCHER_command_position_and_quoted_args_are_clean() {
+    // F-SEC002-PRECISE-DISPATCHER (GH-229, #236)
+    for clean in ["$sh_c 'docker version'", "echo 'docker run $IMAGE'"] {
+        assert!(
+            !has_diagnostic(clean, "SEC002"),
+            "F-SEC002-PRECISE-DISPATCHER: {clean:?} must NOT be flagged"
+        );
+    }
+    // Control: an unquoted expansion as an argument of the same command IS flagged.
+    assert!(
+        has_diagnostic("docker run $IMAGE", "SEC002"),
+        "control: an unquoted argument of docker must be flagged"
+    );
+}
+
+#[test]
+fn falsify_SEC002_SOUND_CMDSUB_substitution_is_a_fresh_quoting_context() {
+    // F-SEC002-SOUND-CMDSUB (GH-228)
+    let unquoted = "out=\"$(curl -sSfL $url)\"";
+    let quoted = "out=\"$(curl -sSfL \"$url\")\"";
+    let hits = spans_of(unquoted, "SEC002");
+    assert_eq!(hits.len(), 1, "unquoted form: exactly one SEC002: {hits:?}");
+    assert!(
+        spans_of(quoted, "SEC002").is_empty(),
+        "quoted form: no SEC002"
+    );
+    // The span is a valid slice of the line that contains the expansion.
+    let span = hits[0];
+    assert_eq!((span.start_line, span.end_line), (1, 1));
+    let covered = unquoted
+        .get(span.start_col - 1..span.end_col - 1)
+        .expect("span columns are byte offsets on char boundaries");
+    assert!(covered.contains("$url"), "span {span:?} covers {covered:?}");
+
+    // Non-ASCII text before the expansion shifts columns by bytes, and the
+    // span must still be sliceable (a char-offset span would panic here).
+    let wide = "é=\"$(curl -sSfL $url)\"";
+    let hits = spans_of(wide, "SEC002");
+    assert_eq!(hits.len(), 1, "non-ASCII line: exactly one SEC002");
+    let span = hits[0];
+    let covered = wide
+        .get(span.start_col - 1..span.end_col - 1)
+        .expect("span columns are byte offsets on char boundaries");
+    assert!(covered.contains("$url"), "span {span:?} covers {covered:?}");
+}
+
+#[test]
+fn falsify_SEC005_BOUNDARY_in_word_prefix_is_clean_and_token_start_is_flagged() {
+    // F-SEC005-BOUNDARY (bashrs#350)
+    let in_word = [
+        "[ \"$(systemctl show ci-disk-watch.timer -p NeedDaemonReload --value 2>/dev/null)\" = \"no\" ]",
+        "TIMER=\"ci-disk-watch.timer\"",
+        "NAME='task-runner'",
+        "MODE=\"risk-averse\"",
+        "LEVEL=\"highp_x\"",
+        "ALGO='bigho_x'",
+    ];
+    for source in in_word {
+        assert!(
+            spans_of(source, "SEC005").is_empty(),
+            "in-word prefix must NOT be flagged: {source:?}"
+        );
+    }
+    let at_start = [
+        "OPENAI=\"sk-1234567890abcdef\"",
+        "KEY='sk-abc'",
+        "GH=\"ghp_xxxxxxxxxxxxxxxxxxxx\"",
+        "X=\"y\" ; T=\"gho_zzzz\"",
+    ];
+    for source in at_start {
+        assert_eq!(
+            spans_of(source, "SEC005").len(),
+            1,
+            "token-start prefix must be flagged exactly once: {source:?}"
+        );
+    }
+}

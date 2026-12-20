@@ -104,26 +104,32 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: masking preserves length and every code byte
   formal: 'forall s: len(mask_literals(s)) = len(s) and forall b: not literal(b) -> mask_literals(s)[b] = s[b]'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: a backslash-escaped special inside double quotes is literal
   formal: 'forall s, b: in_double(b) and s[b-1] = \ and s[b] in {$, `, ", \} -> literal(b)'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: arithmetic expansion is never reported as an unquoted command substitution
   formal: 'forall s, d in SC2046(s): not s[d.start..].starts_with("$((")'
   applies_to: all
 - type: invariant
+  id: PO-004
   property: a variable inside a double-quoted nested command substitution is quoted
   formal: 'forall v: quoted(v) <=> in_double(innermost_context(v)) with each "$(" restarting the context'
   applies_to: all
 - type: invariant
+  id: PO-005
   property: only recipe lines of a Makefile reach shell rules
   formal: 'forall l: fires(shell_rule, l) -> is_recipe_line(l)'
   applies_to: all
 - type: invariant
+  id: PO-006
   property: the true positive of every touched rule still fires
   formal: 'forall issue: fires(fp_code, twin(issue))'
   applies_to: all
@@ -165,145 +171,163 @@ falsification_tests:
 - id: F-LCX-001
   rule: an apostrophe inside a double-quoted string is text (pinned; fixed before this contract)
   prediction: 'lint_shell on the GH-235 reproducer reports no SC1078; `echo "oops` (unterminated) still reports SC1078'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh235_apostrophe_inside_double_quotes_is_text
+  test: cargo test -p bashrs --lib test_PMAT248_gh235_apostrophe_inside_double_quotes_is_text
   if_fails: 'Contract violation: the scanner re-entered single-quote state inside "..." (GH-235 regressed), or SC1078 was deleted'
 - id: F-LCX-002
+  obligation: PO-003
   rule: $(( )) is arithmetic expansion, one word, never word-split
   prediction: 'lint_shell on the GH-237 reproducer reports neither SC2046 nor SC1028; `echo $(date)` still reports SC2046'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh237_arith_expansion_is_not_command_substitution
+  test: cargo test -p bashrs --lib test_PMAT248_gh237_arith_expansion_is_not_command_substitution
   if_fails: 'Contract violation: SC2046 still tokenises "$((" as "$(" and reports a span with an unbalanced paren'
 - id: F-LCX-003
+  obligation: PO-004
   rule: a $var inside a double-quoted nested command substitution is quoted
   prediction: 'lint_shell on the GH-241 reproducer reports neither SC2047 nor SC2122, nor does `[ -n "$(echo $x)" ]` (an operand of echo, not of `[`); `[ $x -eq 1 ]` is reported once, as SC2086, never SC2047'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh241_quoted_var_inside_nested_substitution_is_quoted
+  test: cargo test -p bashrs --lib test_PMAT248_gh241_quoted_var_inside_nested_substitution_is_quoted
   if_fails: 'Contract violation: SC2047 decides quotedness by counting quotes on the line instead of asking shell_words (GH-228)'
 - id: F-LCX-004
   rule: a heredoc body is data for text-matching rules
   prediction: 'lint_shell on the GH-242 reproducer reports none of SC1109, SC2188, SC2104; `echo a &lt; b` as bare code still reports SC1109'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh242_heredoc_body_is_data
+  test: cargo test -p bashrs --lib test_PMAT248_gh242_heredoc_body_is_data
   if_fails: 'Contract violation: SC1109 reads the raw source; it belongs in QUOTE_SENSITIVE_RULES or must consult heredoc_body_lines'
 - id: F-LCX-005
   rule: cat with a heredoc written to stdout is not a useless cat
   prediction: 'lint_shell on the GH-242 reproducer reports no SC2276, nor does `cat <<EOF > "file|name"`; `cat <<EOF | grep x` still reports SC2276'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh242_cat_heredoc_to_stdout_is_not_useless
+  test: cargo test -p bashrs --lib test_PMAT248_gh242_cat_heredoc_to_stdout_is_not_useless
   if_fails: 'Contract violation: SC2276 matches every `cat <<` instead of a cat whose only job is to feed a pipe'
 - id: F-LCX-006
+  obligation: PO-002
   rule: a backslash-escaped backtick inside double quotes is text
   prediction: 'lint_shell on the GH-252 reproducer reports none of SC2006, SC2046, SC2099, SC1028, SC1078; echo `date` still reports SC2006'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh252_escaped_backtick_inside_double_quotes_is_text
+  test: cargo test -p bashrs --lib test_PMAT248_gh252_escaped_backtick_inside_double_quotes_is_text
   if_fails: 'Contract violation: the scanner opens a Backtick context on an escaped backtick, or the backtick rules read the raw source'
 - id: F-LCX-007
+  obligation: PO-005
   rule: a Makefile target-line comment never reaches a shell rule
   prediction: 'lint_makefile on the GH-255 reproducer reports no SC2168; a recipe line `<TAB>local x=1` still reports SC2168, and so does a backslash-continued recipe line without a leading tab'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh255_makefile_target_comment_is_not_shell
+  test: cargo test -p bashrs --lib test_PMAT248_gh255_makefile_target_comment_is_not_shell
   if_fails: 'Contract violation: preprocess_for_linting passes non-recipe lines to shell rules unchanged'
 - id: F-LCX-008
   rule: a trailing # comment after ] is a comment (pinned; fixed before this contract)
   prediction: 'lint_shell on the GH-258 reproducer reports no SC1140; `[ -f /etc/passwd ] echo hi` still reports SC1140'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh258_trailing_comment_after_test_is_a_comment
+  test: cargo test -p bashrs --lib test_PMAT248_gh258_trailing_comment_after_test_is_a_comment
   if_fails: 'Contract violation: SC1140 regressed to reading comment text (GH-258), or was deleted'
 - id: F-LCX-009
   rule: SC1012 means what shellcheck's SC1012 means - an escape the shell drops
   prediction: 'lint_shell on the GH-261 reproducer (printf ''hello %s\n'') reports no SC1012, nor does echo ''a\nb'' (that is SC2028/SC2271); unquoted `echo a\tb` reports SC1012'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh261_printf_format_escapes_are_interpreted
+  test: cargo test -p bashrs --lib test_PMAT248_gh261_printf_format_escapes_are_interpreted
   if_fails: 'Contract violation: SC1012 still reads inside single quotes (a bashrs-only meaning on a shellcheck code, the #236 defect class), or the unquoted case is not detected'
 - id: F-LCX-010
   rule: the full corpus does not regress
   prediction: 'bashrs corpus run reports >= 17,942 entries and <= 333 failures (7.0.2: 84.4/100 B, 333 failures)'
-  test: bashrs corpus run
+  test: cargo test -p bashrs --lib falsify_LCX_010_tier1_corpus_runs_without_failures
+  procedure: bashrs corpus run
+  scope: 'The bound test runs the 30-entry tier-1 sample; the full-corpus figure is measured by bashrs corpus run at release'
   if_fails: 'Contract violation: a fix widened a literal region or narrowed a rule enough to change transpiled-output lint results across the corpus'
 - id: F-LCX-011
   rule: SC2046 reports only where the shell would field-split
   prediction: 'lint_shell reports no SC2046 on `x=$(date)`, on `echo "$(date)"` or on `case $(uname) in`; it still reports `echo $(date)` and `$(get_command)` in command position'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT248_gh262_sc2046_only_where_the_shell_splits
+  test: cargo test -p bashrs --lib test_PMAT248_gh262_sc2046_only_where_the_shell_splits
   if_fails: 'Contract violation: SC2046 decides by regex again instead of by the word role shell_words assigns (GH-262)'
 - id: F-SC1009-GH238-COMMENT-LED-BODY-NOT-REPORTED
   rule: A comment that merely leads a non-empty block body is not a defect (GH-238)
   prediction: 'lint_shell on `if true; then\n  # just a comment\n  echo hi\nfi` reports no BRS0001 (measured on 7.0.3: SC1009 is renamed BRS0001 by code_namespace::MIGRATIONS)'
-  test: cargo test -p bashrs --lib linter::rules::sc1009::tests_gh238::test_PMAT251_gh238_comment_led_nonempty_block_is_not_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh238_comment_led_nonempty_block_is_not_reported
   if_fails: 'Contract violation: SC1009 still reports on the first non-empty line after a control keyword being a comment, without checking whether a command follows before the block closes'
 - id: F-SC1009-GH238-COMMENT-ONLY-BODY-STILL-REPORTED
+  obligation: PO-006
   rule: A block whose body is only comments (no command at all) is still reported (GH-238)
   prediction: 'lint_shell on `if true; then\n  # just a comment\nfi` still reports BRS0001'
-  test: cargo test -p bashrs --lib linter::rules::sc1009::tests_gh238::test_PMAT251_gh238_comment_only_block_is_still_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh238_comment_only_block_is_still_reported
   if_fails: 'Contract violation: the GH-238 fix traded the false positive for a false negative by disabling the rule instead of checking for an actual command in the body'
 - id: F-SC2105-PMAT244-SAME-LINE-INLINE-ANDAND-CLEAN
   rule: 'A break inside a one-line `for ... do ... && { ...; break; }; done` is inside the loop, not after it (PMAT-244)'
   prediction: 'lint_shell of `for m in a b; do [[ $m == b ]] && { x=1; break; }; done` reports NO SC2105'
-  test: cargo test -p bashrs --lib linter::rules::sc2105::tests_pmat244::test_PMAT255_pmat244_v1_inline_andand_break_is_clean
+  test: cargo test -p bashrs --lib test_PMAT255_pmat244_v1_inline_andand_break_is_clean
   if_fails: 'Contract violation: SC2105 counts loop-start and loop-end keywords for a whole physical line before checking break/continue, instead of processing the three in the byte order they appear on the line'
 - id: F-SC2105-PMAT244-SAME-LINE-IF-CLEAN
   rule: 'A break inside a one-line `for ... do if ...; then ...; break; fi; done` is inside the loop (PMAT-244)'
   prediction: 'lint_shell of `for m in a b; do if [[ $m == b ]]; then x=1; break; fi; done` reports NO SC2105'
-  test: cargo test -p bashrs --lib linter::rules::sc2105::tests_pmat244::test_PMAT255_pmat244_v2_inline_if_break_is_clean
+  test: cargo test -p bashrs --lib test_PMAT255_pmat244_v2_inline_if_break_is_clean
   if_fails: 'Contract violation: same as F-SC2105-PMAT244-SAME-LINE-INLINE-ANDAND-CLEAN, for the if/then/fi shape'
 - id: F-SC2105-PMAT244-MULTILINE-STILL-CLEAN
   rule: 'The same loop written across several physical lines is still clean (PMAT-244 regression guard)'
   prediction: 'lint_shell of the multi-line form of the v1/v2 reproducers, and of `while true; do\n  break\ndone`, reports NO SC2105'
-  test: cargo test -p bashrs --lib linter::rules::sc2105::tests_pmat244::test_PMAT255_pmat244_v3_multiline_still_clean
+  test: cargo test -p bashrs --lib test_PMAT255_pmat244_v3_multiline_still_clean
   if_fails: 'Contract violation: the PMAT-244 fix regressed the pre-existing multi-line loop-depth tracking'
 - id: F-SC2105-PMAT244-TOPLEVEL-STILL-FIRES
+  obligation: PO-006
   rule: 'A bare break outside any loop is still reported (PMAT-244 true positive)'
   prediction: 'lint_shell of a bare top-level `break` (no enclosing loop) still reports SC2105'
-  test: cargo test -p bashrs --lib linter::rules::sc2105::tests_pmat244::test_PMAT255_pmat244_v5_toplevel_break_still_fires
+  test: cargo test -p bashrs --lib test_PMAT255_pmat244_v5_toplevel_break_still_fires
   if_fails: 'Contract violation: the PMAT-244 fix traded the false positive for a false negative and stopped detecting a genuine break-outside-loop'
 - id: F-SW-PMAT250-COMMAND-SUBST-IS-AN-EXPANSION
   rule: 'shell_words::Expansion gains a command-substitution kind covering $( ), nested $( $( ) ) and backticks, including inside double quotes (PMAT-250)'
   prediction: 'shell_words::simple_commands over `echo $(date)`, `echo $(echo $(date))`, `` echo `date` `` and `echo "$(date)"` reports a command-substitution Expansion for each `$(`/backtick marker, with the same quoted-status shell_words already computes for $NAME expansions'
-  test: cargo test -p bashrs --lib linter::shell_words::tests_pmat250::test_PMAT255_pmat250_command_substitution_is_an_expansion
+  test: cargo test -p bashrs --lib test_PMAT255_pmat250_command_substitution_is_an_expansion
   if_fails: 'Contract violation: shell_words::Expansion still only tracks $NAME/${NAME} and a rule needing command-substitution position must keep its own private scanner'
 - id: F-SW-PMAT250-SC2046-NO-VERDICT-CHANGE
   rule: 'SC2046 consumes the new shell_words expansion kind instead of its private scan_word/find_close/read_backtick/skip_quoted scanner, with no change to any verdict (PMAT-250, pure refactor)'
   prediction: 'For every case already pinned by F-LCX-002, F-LCX-006 and F-LCX-011 (GH-237 arithmetic exclusion, GH-252 escaped backtick, GH-262 field-splitting contexts), SC2046 fires or is absent exactly as before; `rash/src/linter/rules/sc2046.rs` contains no scan_word, find_close, read_backtick, skip_quoted or find_matching_paren function'
-  test: cargo test -p bashrs --lib linter::rules::sc2046::tests_pmat250::test_PMAT255_pmat250_no_verdict_change
+  test: cargo test -p bashrs --lib test_PMAT255_pmat250_no_verdict_change
   if_fails: 'Contract violation: the shell_words refactor changed an SC2046 verdict, or the private scanner was not deleted'
 - id: F-LCX-012
   rule: SC2046 does not fire on a command substitution in an assignment right-hand side, on one line or many
   prediction: 'a multi-line assignment from a command substitution reports no SC2046'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT257_gh309_sc2046_multiline_substitution_in_assignment_rhs
+  test: cargo test -p bashrs --lib test_PMAT257_gh309_sc2046_multiline_substitution_in_assignment_rhs
   if_fails: 'Contract violation: the assignment-RHS context was lost again for the multi-line spelling, as in GH-309'
 - id: F-LCX-013
   rule: IDEM002 treats rm as a command only in command position, never as letters inside a quoted word
   prediction: 'a quoted sentence containing the letters rm reports no IDEM002'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT257_gh314_idem002_rm_inside_a_quoted_word_is_text
+  test: cargo test -p bashrs --lib test_PMAT257_gh314_idem002_rm_inside_a_quoted_word_is_text
   if_fails: 'Contract violation: IDEM002 reads a substring of a quoted word as a command again, as in GH-314'
 - id: F-LCX-014
+  obligation: PO-003
   rule: PERF002 distinguishes arithmetic expansion from command substitution, because arithmetic forks nothing
   prediction: 'a loop containing an arithmetic expansion reports no PERF002 while a loop containing a real command substitution still does'
-  test: cargo test -p bashrs --lib linter::rules::perf002::tests::test_PMAT257_gh313_perf002_arithmetic_expansion_is_not_a_subshell
+  test: cargo test -p bashrs --lib test_PMAT257_gh313_perf002_arithmetic_expansion_is_not_a_subshell
   if_fails: 'Contract violation: PERF002 charges arithmetic for a subshell it never forks, as in GH-313'
 - id: F-LCX-015
+  obligation: PO-006
   rule: SC2317 reads exit only in command position, and still reports genuinely unreachable code
   prediction: 'the word exit inside a quoted argument reports no SC2317 while code after a bare exit is still reported'
-  test: cargo test -p bashrs --lib linter::rules::sc2317::tests::test_PMAT257_gh312_sc2317_exit_inside_a_quoted_word_is_text
+  test: cargo test -p bashrs --lib test_PMAT257_gh312_sc2317_exit_inside_a_quoted_word_is_text
   if_fails: 'Contract violation: SC2317 matches the token anywhere in the line again, reporting quoted text and missing the real exit, as in GH-312'
 - id: F-LCX-016
   rule: SC2041 fires only for a read with no input redirection of its own
   prediction: 'a read with its own redirection inside a for loop reports no SC2041 while a bare read in a loop over a pipeline still does'
-  test: cargo test -p bashrs --lib linter::rules::sc2041::tests::test_PMAT257_gh310_sc2041_read_with_its_own_redirection_is_not_stdin
+  test: cargo test -p bashrs --lib test_PMAT257_gh310_sc2041_read_with_its_own_redirection_is_not_stdin
   if_fails: 'Contract violation: SC2041 treats a redirected read as consuming the loop stdin again, as in GH-310'
 - id: F-LCX-017
   rule: SC2035 fires only on a word the shell would actually glob, so a quoted pathspec is exempt
   prediction: 'a quoted glob passed to git ls-files reports no SC2035 while an unquoted glob still does'
-  test: cargo test -p bashrs --lib linter::rules::sc2035::pmat257_gh311_tests::test_PMAT257_gh311_sc2035_quoted_pathspec_is_not_a_shell_glob
+  test: cargo test -p bashrs --lib test_PMAT257_gh311_sc2035_quoted_pathspec_is_not_a_shell_glob
   if_fails: 'Contract violation: SC2035 treats a quoted pathspec as a shell glob again, as in GH-311'
 - id: F-LCX-018
   rule: a suppression directive is file-scoped only before the first command, and line-scoped after any command including set -e
   prediction: 'with set -e then a directive, the next line is suppressed and the line after it is still reported'
-  test: cargo test -p bashrs --lib linter::suppression::tests::test_PMAT257_gh302_directive_after_set_e_is_line_scoped
+  test: cargo test -p bashrs --lib test_PMAT257_gh302_directive_after_set_e_is_line_scoped
   if_fails: 'Contract violation: a directive placed after set -e silences the whole file again, as in GH-302'
 - id: F-LCX-019
+  obligation: PO-006
   rule: SC2009 is the code for the ps-grep check, the code shellcheck uses, and it fires through the full lint pipeline
   prediction: 'ps aux piped to grep reports SC2009 and never SC2106'
-  test: cargo test -p bashrs --lib linter::rules::sc2009::tests_pmat258::test_PMAT258_sc2009_still_fires_through_lint_shell
+  test: cargo test -p bashrs --lib test_PMAT258_sc2009_still_fires_through_lint_shell
   if_fails: 'Contract violation: the ps-grep check went back onto SC2106, or the rename left it unregistered so it fires under no code at all, as before PMAT-258'
 - id: F-LCX-020
+  obligation: PO-006
   rule: 'SC2106 reports what shellcheck reports: a break or continue inside a subshell leaves only the subshell'
   prediction: 'a break inside parentheses in a for loop reports SC2106, while a plain break in a loop body does not'
-  test: cargo test -p bashrs --lib linter::rules::sc2106::tests::test_PMAT258_sc2106_break_in_subshell_inside_for_loop_fires
+  test: cargo test -p bashrs --lib test_PMAT258_sc2106_break_in_subshell_inside_for_loop_fires
   if_fails: 'Contract violation: SC2106 carries a non-shellcheck meaning again, so a suppression written against shellcheck silences the wrong rule, as in GH-303'
 - id: F-LCX-021
   rule: inside '...' a backslash is literal, so the quote after it closes the string (GH-439)
   prediction: 'lint_shell reports no SC2075 and no error on `echo ''a\b'' | tr -d ''\\'' | grep -x ''ab''`, on the lone-backslash form `echo a | tr -d ''\'' | grep -x ''a''`, or on the same pipeline inside "$( ... )"; `echo ''it\''s''` still reports SC2075'
-  test: cargo test -p bashrs --lib linter::lexer_context_tests::test_PMAT439_gh439_backslash_before_a_closing_single_quote_is_literal
+  test: cargo test -p bashrs --lib test_PMAT439_gh439_backslash_before_a_closing_single_quote_is_literal
   if_fails: 'Contract violation: SC2075 reads `\''` inside single quotes as an escaped quote again and pairs the string with the next quoted string on the line (GH-439), or the rule was blunted so that it no longer fires on its true positive'
+- id: F-LCX-022
+  obligation: PO-001
+  rule: masking preserves the byte length, every newline and every byte of code
+  prediction: for each sample source, mask_literals(s) has len(s) bytes and the same newlines, and every byte is either the original or the filler x; code outside any literal is unchanged
+  test: cargo test -p bashrs --lib falsify_LCX_022_mask_preserves_length_and_code_bytes
+  if_fails: 'Contract violation: masking shifts offsets or alters code, so a masked rule reports a wrong position or reads changed code'

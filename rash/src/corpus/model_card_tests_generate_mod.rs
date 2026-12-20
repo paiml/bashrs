@@ -143,3 +143,69 @@ fn test_generate_model_card_yaml_metadata() {
     assert!(card.contains("task_categories:"));
     assert!(card.contains("- text-classification"));
 }
+
+/// Lines of `region` that call a full-corpus entry point from a test that is
+/// not `#[ignore]`d. Comment lines and lines holding a string literal (the
+/// source-text checks quote the entry-point names) are not calls.
+fn full_corpus_calls(region: &str) -> Vec<String> {
+    const WALKERS: [&str; 7] = [
+        "generate_model_card()",
+        "generate_ssc_report()",
+        "run_all_contracts()",
+        "check_c_clf_001_baselines()",
+        "check_dataset_split()",
+        "corpus_baseline_entries()",
+        "load_full()",
+    ];
+    region
+        .split("#[test]")
+        .filter(|chunk| !chunk.contains("#[ignore"))
+        .flat_map(str::lines)
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//") && !l.contains('"'))
+        .filter(|l| WALKERS.iter().any(|w| l.contains(w)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The part of a module's source that is test code: all of a test-only file,
+/// or everything after the first `#[cfg(test)]` of a mixed file.
+fn test_region(src: &str, test_only: bool) -> &str {
+    if test_only {
+        return src;
+    }
+    src.find("#[cfg(test)]").map_or("", |at| &src[at..])
+}
+
+/// F-CDG-007: no unit test of the four modules walks the full corpus (each
+/// walk cost 567-2,243 s in CI). Checked on the source text, like F-CDG-006.
+#[test]
+fn test_F_CDG_007_no_unit_test_walks_the_full_corpus() {
+    let sources: [(&str, &str, bool); 6] = [
+        (
+            "model_card_tests_generate_mod.rs",
+            include_str!("model_card_tests_generate_mod.rs"),
+            true,
+        ),
+        ("model_card.rs", include_str!("model_card.rs"), false),
+        ("ssc_report.rs", include_str!("ssc_report.rs"), false),
+        (
+            "ssc_report_tests_ssc_status.rs",
+            include_str!("ssc_report_tests_ssc_status.rs"),
+            true,
+        ),
+        ("baselines.rs", include_str!("baselines.rs"), false),
+        (
+            "contract_validation.rs",
+            include_str!("contract_validation.rs"),
+            false,
+        ),
+    ];
+    for (name, src, test_only) in sources {
+        let calls = full_corpus_calls(test_region(src, test_only));
+        assert!(
+            calls.is_empty(),
+            "{name}: tests walk the full corpus: {calls:?}"
+        );
+    }
+}

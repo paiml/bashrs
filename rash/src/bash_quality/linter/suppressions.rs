@@ -170,6 +170,70 @@ mod tests {
         );
         assert_eq!(FileType::from_path(Path::new("utils")), FileType::Library);
     }
+
+    #[test]
+    fn test_file_type_login_and_logout_exact_names() {
+        // Exact-name arms with no suffix fallback: pinned by name, with a
+        // directory and as a bare name.
+        assert_eq!(
+            FileType::from_path(Path::new("/home/u/.bash_login")),
+            FileType::Config
+        );
+        assert_eq!(
+            FileType::from_path(Path::new(".bash_logout")),
+            FileType::Config
+        );
+    }
+
+    #[test]
+    fn test_file_type_login_and_logout_near_misses_are_library() {
+        // One character short and one over, for each exact name; and the bare
+        // login name without its leading dot.
+        assert_eq!(
+            FileType::from_path(Path::new("/home/u/.bash_logi")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("/home/u/.bash_logins")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new(".bash_logou")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new(".bash_logouts")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("bash_login")),
+            FileType::Library
+        );
+    }
+
+    #[test]
+    fn test_file_type_rc_and_profile_suffixes_are_anchored() {
+        // "rc" and "profile" must END the file name. A name that only contains
+        // them is Library; a name that ends in them is Config.
+        assert_eq!(FileType::from_path(Path::new("rcfile")), FileType::Library);
+        assert_eq!(
+            FileType::from_path(Path::new("/etc/my.rc.old")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("profile.bak")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("/etc/profile.d")),
+            FileType::Library
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("/home/u/myprofile")),
+            FileType::Config
+        );
+        assert_eq!(FileType::from_path(Path::new("vimrc")), FileType::Config);
+    }
     #[cfg(test)]
     mod property_tests {
         use super::*;

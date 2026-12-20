@@ -2,3 +2,6 @@ import Lean
 import ProvableContracts.Theorems.Purify.Model
 import ProvableContracts.Theorems.Purify.Determinism
 import ProvableContracts.Theorems.Purify.Idempotence
+import ProvableContracts.Theorems.SelfPlay.Reward
+import ProvableContracts.Theorems.SelfPlay.Promotion
+import ProvableContracts.Theorems.SelfPlay.LearnedRewrite

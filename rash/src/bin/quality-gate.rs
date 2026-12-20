@@ -147,3 +147,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dead_code_threshold,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_threshold_arg;
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_reads_value_after_flag() {
+        let args = argv(&["quality-gate", "--complexity-threshold", "7"]);
+        assert_eq!(parse_threshold_arg(&args, "--complexity-threshold", 10), 7);
+        let args = argv(&["quality-gate", "--complexity-threshold", "42"]);
+        assert_eq!(parse_threshold_arg(&args, "--complexity-threshold", 10), 42);
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_absent_flag_uses_default() {
+        let args = argv(&["quality-gate", "--cognitive-threshold", "3"]);
+        assert_eq!(parse_threshold_arg(&args, "--complexity-threshold", 10), 10);
+        assert_eq!(parse_threshold_arg(&args, "--complexity-threshold", 25), 25);
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_flag_as_last_arg_uses_default() {
+        let args = argv(&["quality-gate", "--dead-code-threshold"]);
+        assert_eq!(parse_threshold_arg(&args, "--dead-code-threshold", 5), 5);
+        let args = argv(&["quality-gate", "--x", "--dead-code-threshold"]);
+        assert_eq!(parse_threshold_arg(&args, "--dead-code-threshold", 6), 6);
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_u32_max_parses_and_one_over_falls_back() {
+        let at_max = argv(&["quality-gate", "--x", "4294967295"]);
+        assert_eq!(parse_threshold_arg(&at_max, "--x", 1), u32::MAX);
+        let one_over = argv(&["quality-gate", "--x", "4294967296"]);
+        assert_eq!(parse_threshold_arg(&one_over, "--x", 1), 1);
+        let one_over_default = argv(&["quality-gate", "--x", "4294967296"]);
+        assert_eq!(parse_threshold_arg(&one_over_default, "--x", 2), 2);
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_non_numeric_and_negative_use_default() {
+        let word = argv(&["quality-gate", "--x", "abc"]);
+        assert_eq!(parse_threshold_arg(&word, "--x", 9), 9);
+        let negative = argv(&["quality-gate", "--x", "-1"]);
+        assert_eq!(parse_threshold_arg(&negative, "--x", 11), 11);
+    }
+
+    #[test]
+    fn test_parse_threshold_arg_first_occurrence_wins() {
+        let args = argv(&["quality-gate", "--x", "3", "--x", "8"]);
+        assert_eq!(parse_threshold_arg(&args, "--x", 1), 3);
+        let args = argv(&["quality-gate", "--x", "5", "--x", "6"]);
+        assert_eq!(parse_threshold_arg(&args, "--x", 1), 5);
+    }
+}

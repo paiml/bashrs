@@ -1,0 +1,19 @@
+{
+  "ticket": "1278",
+  "contract": "numeric_contracts::normalize postcondition",
+  "claim": "For finite val, min, max with max > min, numeric_contracts::normalize(val, min, max) returns a value in [0, 1] and never NaN; it returns 0 when val <= min and 1 when val >= max.",
+  "inputs": [
+    "src/verification_specs.rs"
+  ],
+  "obligations": [
+    "FALS-001: test_1278_normalize_range_overflow_is_not_nan fails on the old body (normalize(1e308, -1e308, 1e308) was NaN)",
+    "FALS-002: test_1278_normalize_extreme_grid_stays_in_unit_interval checks every triple of a fixed grid of extreme finite values with max > min",
+    "FALS-003: test_1278_normalize_ends_are_exact checks val <= min gives 0 and val >= max gives 1",
+    "FALS-004: cargo kani harness verify_normalize_bounds reports VERIFICATION SUCCESSFUL (run by hand on the author's host; CI has no Kani)",
+    "FALS-005: test_1278_normalize_is_monotone_across_the_overflow_branch checks order and the midpoint 0.5 when the range overflows (the old body returned 0.0 there, not NaN)"
+  ],
+  "limits": [
+    "The Kani run is a measurement by hand, quoted in the PR; no CI job runs Kani (image lacks it, paiml/infra#7379).",
+    "bashrs-specs is publish = false; this function is not in the published bashrs crate."
+  ]
+}

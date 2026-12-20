@@ -23,6 +23,10 @@ pub(crate) struct Binding {
     pub(crate) file: Option<String>,
     /// `#N` ticket of a `pending` entry (CE-3).
     pub(crate) ticket: Option<String>,
+    /// `<crate>::<modules>` of an implemented Rust function, as `pv validate` reads it (#1254).
+    pub(crate) module_path: Option<String>,
+    /// What discharges an implemented entry that names no function (#1254).
+    pub(crate) notes: Option<String>,
     /// Rust expressions true on entry to the bound function (CE-4b).
     pub(crate) requires: Vec<String>,
     /// Rust expressions true of `ret`, the value the bound function returns (CE-4b).
@@ -67,6 +71,8 @@ struct Item {
     function: Option<Option<String>>,
     file: Option<Option<String>>,
     ticket: Option<Option<String>>,
+    module_path: Option<Option<String>>,
+    notes: Option<Option<String>>,
     requires: Option<Vec<String>>,
     ensures: Option<Vec<String>>,
 }
@@ -198,6 +204,8 @@ impl Doc {
             "function" => optional_key(n, key, value, &mut item.function),
             "file" => optional_key(n, key, value, &mut item.file),
             "ticket" => optional_key(n, key, value, &mut item.ticket),
+            "module_path" => optional_key(n, key, value, &mut item.module_path),
+            "notes" => optional_key(n, key, value, &mut item.notes),
             _ => Ok(()),
         }
     }
@@ -247,6 +255,8 @@ impl Doc {
             function: item.function.flatten(),
             file: item.file.flatten(),
             ticket: item.ticket.flatten(),
+            module_path: item.module_path.flatten(),
+            notes: item.notes.flatten(),
             requires: item.requires.unwrap_or_default(),
             ensures: item.ensures.unwrap_or_default(),
         };
@@ -320,7 +330,14 @@ fn is_list(key: &str) -> bool {
 fn is_used(key: &str) -> bool {
     matches!(
         key,
-        "contract" | "equation" | "status" | "function" | "file" | "ticket"
+        "contract"
+            | "equation"
+            | "status"
+            | "function"
+            | "file"
+            | "ticket"
+            | "module_path"
+            | "notes"
     )
 }
 

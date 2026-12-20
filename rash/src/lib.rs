@@ -197,6 +197,52 @@ mod build_contract_conditions;
 #[path = "../tests/build_contract_macros.rs"]
 mod build_contract_macros;
 
+// CE-6 (#1237): the contract falsification tests under tests/ are compiled into this
+// target too, so `ci / test` runs the test every `falsification_tests[].test` names.
+// They are integration tests and say `use bashrs::...`; this alias lets the same
+// source file build here and as its own test target.
+#[cfg(test)]
+extern crate self as bashrs;
+#[cfg(test)]
+#[path = "../tests/corpus_registry_contract_tests.rs"]
+mod corpus_registry_contract_tests;
+#[cfg(test)]
+#[path = "../tests/dogfood_selflint_ratchet_contract_tests.rs"]
+mod dogfood_selflint_ratchet_contract_tests;
+#[cfg(test)]
+#[path = "../tests/encoder_roundtrip_contract_tests.rs"]
+mod encoder_roundtrip_contract_tests;
+#[cfg(test)]
+#[path = "../tests/linter_coverage_contract_tests.rs"]
+mod linter_coverage_contract_tests;
+#[cfg(test)]
+#[path = "../tests/linter_det_idem_contract_tests.rs"]
+mod linter_det_idem_contract_tests;
+#[cfg(test)]
+#[path = "../tests/linter_docker_make_contract_tests.rs"]
+mod linter_docker_make_contract_tests;
+#[cfg(test)]
+#[path = "../tests/linter_security_contract_tests.rs"]
+mod linter_security_contract_tests;
+#[cfg(test)]
+#[path = "../tests/parse_json_contract_tests.rs"]
+mod parse_json_contract_tests;
+#[cfg(test)]
+#[path = "../tests/parser_soundness_contract_tests.rs"]
+mod parser_soundness_contract_tests;
+#[cfg(test)]
+#[path = "../tests/property_falsification_tests.rs"]
+mod property_falsification_tests;
+#[cfg(test)]
+#[path = "../tests/purification_contract_tests.rs"]
+mod purification_contract_tests;
+#[cfg(test)]
+#[path = "../tests/transpiler_core_contract_tests.rs"]
+mod transpiler_core_contract_tests;
+#[cfg(test)]
+#[path = "../tests/transpiler_stdlib_contract_tests.rs"]
+mod transpiler_stdlib_contract_tests;
+
 // WebAssembly support removed - use probar/simular/jugar instead
 
 pub use emitter::{DecisionTrace, TranspilerDecision};
