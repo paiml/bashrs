@@ -385,6 +385,9 @@ pub fn ledger_permitted(ledger: &RunLedger) -> bool {
 /// `admit(row, L)`: a reward in (0, 1] and either a generated row equal to one
 /// round of a ledger run of a permitted origin, or a permissive reference row
 /// without text.
+///
+/// Precondition: `ledger_valid(ledger)`. This function does not replay the ledger;
+/// `build` and `upload` make the ledger checks.
 #[must_use]
 #[contract("selfplay-bundle-v1", equation = "admit")]
 pub fn admit(row: &BundleRow, ledger: &RunLedger) -> bool {
@@ -417,6 +420,8 @@ fn admit_generated(row: &BundleRow, ledger: &RunLedger) -> bool {
 
 /// `admit_checkpoint(c, L)`: the weights match their hash and a ledger run with
 /// this label recorded that hash.
+///
+/// Precondition: `ledger_valid(ledger)`, checked by `build` and `upload`, not here.
 #[must_use]
 #[contract("selfplay-bundle-v1", equation = "admit_checkpoint")]
 pub fn admit_checkpoint(checkpoint: &Checkpoint, ledger: &RunLedger) -> bool {

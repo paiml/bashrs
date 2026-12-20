@@ -36,9 +36,10 @@ kernel_structure:
       origin is bashrs-generated or a permissive licence of the closed list, or a by-reference permissive row without
       text; admit a checkpoint only if a ledger run recorded its hash as the weights it trained
     invariant: A row with text of any other origin, an unknown licence, reward 0, or a reward above 1 or not a number is refused; so are an imported
-      checkpoint, a checkpoint or generated row whose label names no ledger run, a ledger with a run that does not
-      replay or whose seal does not match, and a ledger with a round whose task origin is not permitted, whether or
-      not a row refers to that round
+      checkpoint and a checkpoint or generated row whose label names no ledger run. The ledger checks belong to build
+      and upload, not to admit or admit_checkpoint - those two take a valid ledger as a precondition and do not
+      replay it. build and upload refuse a ledger with a run that does not replay or whose seal does not match, and
+      a ledger with a round whose task origin is not permitted, whether or not a row refers to that round
   - name: write
     description: Write rows, checkpoints and run records in a fixed order with fixed serialization
     invariant: Same rows give the same bytes
@@ -93,6 +94,8 @@ equations:
       neither bashrs-generated nor licensed
     - A reference row carries no script text
     - A licence outside the closed list is refused, including an empty one
+    - admit does not check ledger_valid(L) or ledger_permitted(L); called alone on a ledger that is not valid its
+      answer means nothing, and only build and upload make those two checks
   verify:
     formula: 'verify(b) == (forall f in b.manifest: sha256(read(f.path)) == f.hash) and sha256(b.manifest) == b.seal and files(b) == paths(b.manifest)'
     domain: 'b: bundle directory'
@@ -114,6 +117,8 @@ equations:
     - A SelfPlay label whose run hash is not in the ledger is refused, even when the weights match their stated hash
     - A SelfPlay label that names a ledger run which recorded a different checkpoint hash, or none, is refused
     - A checkpoint whose bytes do not match its stated hash is refused
+    - admit_checkpoint does not check ledger_valid(L); a ledger whose checkpoint field was edited without its seal
+      is refused by build and upload, not here
   build:
     formula: '(build(R, C, L) == Ok(b) implies (forall p in permutations(R), q in permutations(C), m in
       permutations(L): build(p, q, m) == Ok(b), byte for byte) and rows(b) == sorted(R) and checkpoints(b) == sorted(C)
