@@ -6,10 +6,9 @@
 # `GATE G PASS|FAIL <detail>`.
 #
 # Scope (PMAT-255 / PMAT-253 phase 3a): `pv validate` for every top-level
-# contracts/*.yaml. contracts/work/ is PMAT-246's working set (ad-hoc,
-# per-issue contracts under review) and is EXCLUDED here — named below, not
-# silently skipped, so a reader of this gate's PASS line knows the boundary
-# without reading the script.
+# contracts/*.yaml. The per-ticket stubs that used to sit in contracts/work/
+# were archived to docs/archive/contracts-work/ (#1239); they are not
+# contracts under enforcement and this gate does not read them.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -33,7 +32,7 @@ shopt -s nullglob
 all=(contracts/*.yaml)
 shopt -u nullglob
 if [ "${#all[@]}" -lt "$MIN_CONTRACTS" ]; then
-  fail "only ${#all[@]} contract(s) under contracts/*.yaml (excluding contracts/work/, which this gate does not read), floor is ${MIN_CONTRACTS} — the corpus may have been emptied"
+  fail "only ${#all[@]} contract(s) under contracts/*.yaml, floor is ${MIN_CONTRACTS} — the corpus may have been emptied"
 fi
 
 n_errors=0
@@ -58,7 +57,7 @@ for c in "${all[@]}"; do
 done
 
 if [ "$n_errors" -ne 0 ]; then
-  fail "${n_errors} of ${#all[@]} contract(s) under contracts/*.yaml do not validate (contracts/work/ excluded — that corpus is PMAT-246's)"
+  fail "${n_errors} of ${#all[@]} contract(s) under contracts/*.yaml do not validate"
 fi
 
-echo "GATE G PASS ${n_ok} contract(s) under contracts/*.yaml validate via pv (contracts/work/ excluded — PMAT-246)"
+echo "GATE G PASS ${n_ok} contract(s) under contracts/*.yaml validate via pv"

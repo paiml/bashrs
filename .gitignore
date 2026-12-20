@@ -149,3 +149,7 @@ training/shellsafetybench/
 .pmat/deps-cache.json
 *.pmat_backup*
 .cargo/config.toml
+
+# #1239: per-ticket stubs are archived under docs/archive/contracts-work/; a regenerated
+# contracts/work/ would be walked by `pv lint contracts` and by the census, so it is never committed.
+contracts/work/
