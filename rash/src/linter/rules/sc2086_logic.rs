@@ -465,11 +465,99 @@ const COMMAND_STARTERS: [&str; 10] = [
 /// Bytes that end a command or open a group, so the word after one is a command name.
 const COMMAND_BREAKS: [char; 7] = [';', '&', '|', '(', ')', '{', '!'];
 
+/// `text` without what stands inside `'...'` and `"..."`; a string left open drops the rest.
+fn without_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, _) => out.push(c),
+        }
+    }
+    out
+}
+
 /// The last `open` in `text` has no `close` after it: a `[[ ]]` or `(( ))` is still open, and
-/// inside one there is no word splitting.
+/// inside one there is no word splitting. The caller passes text without its strings, so a
+/// `]]` inside quotes closes nothing.
 fn is_open(text: &str, open: &str, close: &str) -> bool {
     text.rfind(open)
         .is_some_and(|at| !text[at + open.len()..].contains(close))
+}
+
+/// Command substitutions open at a point in the script, with the quoting inside them, carried
+/// from line to line. A `"` inside `$( )` starts a new string, so each level keeps its own
+/// quoting; nothing is judged while a substitution is open.
+#[derive(Clone, Copy, Default)]
+struct Nest {
+    /// Open `$(` and, inside one, plain `(`.
+    depth: u32,
+    /// Bit `n` is the double-quote state that level `n` was opened in.
+    outer_double: u64,
+    backtick: bool,
+    single: bool,
+    double: bool,
+}
+
+impl Nest {
+    /// Levels past this are not told apart: the substitution then counts as open to the end.
+    const MAX_DEPTH: u32 = 63;
+
+    fn is_open(self) -> bool {
+        self.depth > 0 || self.backtick
+    }
+
+    fn open(&mut self) {
+        if self.depth < Self::MAX_DEPTH {
+            self.outer_double |= u64::from(self.double) << self.depth;
+            self.double = false;
+        }
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    fn close(&mut self) {
+        self.depth -= 1;
+        if self.depth < Self::MAX_DEPTH {
+            self.double = self.outer_double >> self.depth & 1 == 1;
+            self.outer_double &= !(1 << self.depth);
+        }
+    }
+
+    /// The state after `line`.
+    fn after(mut self, line: &str) -> Self {
+        let mut prev = b' ';
+        let mut bytes = line.bytes();
+        while let Some(b) = bytes.next() {
+            match b {
+                b'\'' if !self.double => self.single = !self.single,
+                _ if self.single => {}
+                b'\\' => {
+                    bytes.next();
+                }
+                b'"' => self.double = !self.double,
+                b'#' if self.is_outside() && matches!(prev, b' ' | b'\t') => break,
+                b'`' => self.backtick = !self.backtick,
+                b'(' if prev == b'$' || (self.depth > 0 && !self.double) => self.open(),
+                b')' if self.depth > 0 && !self.double => self.close(),
+                _ => {}
+            }
+            prev = b;
+        }
+        self
+    }
+
+    /// Outside every string and substitution, where a `#` after a blank starts a comment.
+    fn is_outside(self) -> bool {
+        !self.double && !self.is_open()
+    }
 }
 
 /// The word after `joined` (the logical line so far) can be judged as an argument.
@@ -483,9 +571,8 @@ fn is_argument_position(joined: &str) -> bool {
     if before.is_empty() || before.contains("$(") || before.contains('`') {
         return false;
     }
-    if before.ends_with(COMMAND_BREAKS)
-        || is_open(before, "[[", "]]")
-        || is_open(before, "((", "))")
+    let bare = without_strings(before);
+    if before.ends_with(COMMAND_BREAKS) || is_open(&bare, "[[", "]]") || is_open(&bare, "((", "))")
     {
         return false;
     }
@@ -510,8 +597,11 @@ pub struct LogicalLines {
     quote: Quote,
     /// The previous physical line joins this one.
     continued: bool,
-    /// The logical line began inside a string or outgrew `MAX_JOINED`: its text is not kept.
+    /// The logical line began inside a string or touches an open command substitution, or
+    /// outgrew `MAX_JOINED`: its text is not kept.
     unjudged: bool,
+    /// Command substitutions open at the end of the previous physical line.
+    nest: Nest,
     /// Last byte of the previous physical line of this logical line, kept even when its
     /// text is not: it decides whether a leading `#` starts a comment.
     last: u8,
@@ -571,6 +661,8 @@ impl LogicalLines {
     fn advance(&mut self, line: &str, start: Quote) {
         let prev = if self.continued { self.last } else { b' ' };
         let (end, continues) = scan_line(line, start, prev);
+        let nested = self.nest.is_open();
+        self.nest = self.nest.after(line);
         self.quote = end;
         if !continues {
             self.joined.clear();
@@ -581,6 +673,7 @@ impl LogicalLines {
         let body = line.strip_suffix('\\').unwrap_or(line);
         self.last = body.as_bytes().last().copied().unwrap_or(prev);
         self.unjudged |= !self.continued && start != Quote::None;
+        self.unjudged |= nested || self.nest.is_open();
         self.unjudged |= self.joined.len() + body.len() > MAX_JOINED;
         if self.unjudged {
             self.joined.clear();

@@ -593,4 +593,31 @@ mod continuation_lexer_tests_1259 {
         );
         assert_eq!(sc2086_at(&format!("{HEAD}[ -n \\\n  $b ]\n")), vec![(5, 3)]);
     }
+
+    #[test]
+    fn test_1259_closer_in_a_string_and_open_substitution_are_not_judged() {
+        // A `]]` or `))` inside quotes closes nothing, and a string inside a `$( )` or
+        // backticks opened on an earlier line is not tracked. shellcheck 0.8.0 is silent on
+        // each of these.
+        for silent in [
+            "[[ \"]]\" == \\\n  $b ]]\n",
+            "[[ ']]' == \\\n  $b ]]\n",
+            "(( \"))\" + \\\n  $b ))\n",
+            "echo \"$(echo \"one\ntwo \\\n$b x\")\"\n",
+            "echo \"`echo \"one\ntwo \\\n$b x\"`\"\n",
+            "x=$(echo \"one\ntwo \\\n$b x\")\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{silent}")), vec![], "{silent}");
+        }
+        // Beside them: once the substitution is closed on its own line, the next logical
+        // line is judged again.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo one\necho two)\necho \\\n  $b x\n")),
+            vec![(7, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=\"$(echo \"one\")\"\necho \\\n  $b x\n")),
+            vec![(6, 3)]
+        );
+    }
 }
