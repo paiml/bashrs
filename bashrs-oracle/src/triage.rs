@@ -10,11 +10,19 @@
 //! - Every value is finite and in `[0, 1]`.
 //! - Extraction never panics, whatever the source text or span.
 //!
-//! This crate has no parser, so context is read lexically from the diagnostic's
-//! own line. The scan is an approximation with known limits:
-//! - quotes nested inside `"$( ... )"` are read as closing the outer quote;
-//! - a variable counts as "literal" from its last plain `name=value` line above
-//!   the diagnostic; `read`, `for` and function-local rebinding are not seen.
+//! This crate has no parser, so context is read lexically, one line at a time.
+//! The scan is an approximation with known limits:
+//! - state does not carry across lines: a string, `$( ... )` or `(( ... ))`
+//!   that spans lines is seen as closed at each line start, and a heredoc body
+//!   line is scanned as shell (use `IN_HEREDOC`);
+//! - backtick substitution is not tracked; `((` at the start of a command is
+//!   always read as arithmetic, so `((a); b)` is misread;
+//! - quotes inside `${ ... }` toggle the surrounding quote state;
+//! - only the first heredoc opened on a line is followed;
+//! - a `#` right after the `)` of a subshell is not read as a comment;
+//! - a variable counts as "literal" from its last `name=value` line above the
+//!   diagnostic (after `export`, `readonly`, `local`, `declare`); `read`, `for`,
+//!   `typeset`, `name+=` and function-local rebinding are not seen.
 
 /// Index of each feature in [`DiagnosticFeatures::features`].
 pub mod idx {
@@ -240,35 +248,97 @@ fn geometry_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
     put(f, idx::INDENT, ratio(indent(line), 32));
 }
 
+/// What kind of nesting a frame of the context stack is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `$( ... )`
+    Subst,
+    /// `$(( ... ))` or a `(( ... ))` command
+    Arith,
+    /// `${ ... }`
+    Param,
+    /// `( ... )`
+    Paren,
+    /// `{ ... }`
+    Brace,
+}
+
+/// One open nesting level and the quote state it interrupted.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    kind: Kind,
+    outer_double: bool,
+}
+
 /// Lexical state at one point of a line.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// `double` is the quote state of the innermost context: a `$( ... )` starts
+/// unquoted and the outer string resumes when it closes.
+#[derive(Debug, Clone, Default)]
 struct LineState {
     single: bool,
     double: bool,
     comment: bool,
-    subst: u32,
-    arith: u32,
-    param: u32,
-    open: u32,
+    stack: Vec<Frame>,
+}
+
+/// One character with its neighbours.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    i: usize,
+    c: char,
+    prev: Option<char>,
+    next: Option<char>,
+    next2: Option<char>,
+}
+
+/// Characters after which a `#` starts a comment.
+fn is_comment_lead(p: char) -> bool {
+    p.is_whitespace() || matches!(p, ';' | '&' | '|' | '(')
+}
+
+/// Characters after which `((` opens an arithmetic command.
+fn is_command_lead(p: char) -> bool {
+    p.is_whitespace() || matches!(p, ';' | '&' | '|')
 }
 
 impl LineState {
-    /// Consume `c`; return how many characters were consumed.
-    fn step(
-        &mut self,
-        c: char,
-        prev: Option<char>,
-        next: Option<char>,
-        next2: Option<char>,
-    ) -> usize {
+    fn top(&self) -> Option<Kind> {
+        self.stack.last().map(|frame| frame.kind)
+    }
+
+    fn count(&self, kind: Kind) -> usize {
+        self.stack.iter().filter(|f| f.kind == kind).count()
+    }
+
+    fn push(&mut self, kind: Kind) {
+        self.stack.push(Frame {
+            kind,
+            outer_double: self.double,
+        });
+        if kind != Kind::Param {
+            self.double = false;
+        }
+    }
+
+    fn pop(&mut self) {
+        if let Some(frame) = self.stack.pop() {
+            if frame.kind != Kind::Param {
+                self.double = frame.outer_double;
+            }
+        }
+    }
+
+    /// Consume `s.c`; return how many characters were consumed.
+    fn step(&mut self, s: Seen) -> usize {
         if self.comment {
             return 1;
         }
         if self.single {
-            self.single = c != '\'';
+            self.single = s.c != '\'';
             return 1;
         }
-        match c {
+        match s.c {
             '\\' => 2,
             '\'' if !self.double => {
                 self.single = true;
@@ -278,14 +348,15 @@ impl LineState {
                 self.double = !self.double;
                 1
             }
-            '$' => self.dollar(next, next2),
-            ')' => self.close_paren(next),
-            '}' => self.close_brace(),
-            '(' | '{' if !self.double => {
-                self.open = self.open.saturating_add(1);
+            '$' => self.dollar(s.next, s.next2),
+            '(' if !self.double => self.open_paren(s.prev, s.next),
+            '{' if !self.double => {
+                self.push(Kind::Brace);
                 1
             }
-            '#' if self.starts_comment(prev) => {
+            ')' => self.close_paren(s.next),
+            '}' => self.close_brace(),
+            '#' if self.starts_comment(s.prev) => {
                 self.comment = true;
                 1
             }
@@ -296,58 +367,118 @@ impl LineState {
     fn dollar(&mut self, next: Option<char>, next2: Option<char>) -> usize {
         match (next, next2) {
             (Some('('), Some('(')) => {
-                self.arith = self.arith.saturating_add(1);
+                self.push(Kind::Arith);
                 3
             }
             (Some('('), _) => {
-                self.subst = self.subst.saturating_add(1);
+                self.push(Kind::Subst);
                 2
             }
             (Some('{'), _) => {
-                self.param = self.param.saturating_add(1);
+                self.push(Kind::Param);
                 2
             }
             _ => 1,
         }
     }
 
-    fn close_paren(&mut self, next: Option<char>) -> usize {
-        if self.arith > 0 && next == Some(')') {
-            self.arith -= 1;
+    fn open_paren(&mut self, prev: Option<char>, next: Option<char>) -> usize {
+        if next == Some('(') && prev.is_none_or(is_command_lead) {
+            self.push(Kind::Arith);
             return 2;
         }
-        if self.subst > 0 {
-            self.subst -= 1;
-        } else if !self.double {
-            self.open = self.open.saturating_sub(1);
-        }
+        self.push(Kind::Paren);
         1
     }
 
+    /// A `)` closes only the innermost frame, and only outside a string.
+    fn close_paren(&mut self, next: Option<char>) -> usize {
+        if self.double {
+            return 1;
+        }
+        match self.top() {
+            Some(Kind::Arith) if next == Some(')') => {
+                self.pop();
+                2
+            }
+            Some(Kind::Subst | Kind::Paren) => {
+                self.pop();
+                1
+            }
+            _ => 1,
+        }
+    }
+
     fn close_brace(&mut self) -> usize {
-        if self.param > 0 {
-            self.param -= 1;
-        } else if !self.double {
-            self.open = self.open.saturating_sub(1);
+        match self.top() {
+            Some(Kind::Param) => self.pop(),
+            Some(Kind::Brace) if !self.double => self.pop(),
+            _ => {}
         }
         1
     }
 
     fn starts_comment(&self, prev: Option<char>) -> bool {
-        !self.double && self.param == 0 && prev.is_none_or(char::is_whitespace)
+        !self.double
+            && !matches!(self.top(), Some(Kind::Param | Kind::Arith))
+            && prev.is_none_or(is_comment_lead)
+    }
+
+    /// Text here is live shell: not a comment and not inside single quotes.
+    fn is_live(&self) -> bool {
+        !self.comment && !self.single
+    }
+
+    /// An operator here is a shell operator: live, unquoted, not arithmetic.
+    fn is_code(&self) -> bool {
+        self.is_live() && !self.double && self.count(Kind::Arith) == 0
     }
 
     fn depth(&self) -> usize {
-        let sum = self
-            .open
-            .saturating_add(self.subst)
-            .saturating_add(self.arith);
-        sum as usize
+        self.stack.len().saturating_sub(self.count(Kind::Param))
     }
 }
 
+/// Walk `line`, showing `visit` each consumed character with the state before
+/// it. Returns the final state and the character index of the comment `#`.
+fn walk(line: &str, mut visit: impl FnMut(Seen, &LineState)) -> (LineState, Option<usize>) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut st = LineState::default();
+    let mut comment_at = None;
+    let mut i = 0_usize;
+    while let Some(c) = chars.get(i).copied() {
+        let seen = Seen {
+            i,
+            c,
+            prev: i.checked_sub(1).and_then(|p| chars.get(p)).copied(),
+            next: chars.get(i.saturating_add(1)).copied(),
+            next2: chars.get(i.saturating_add(2)).copied(),
+        };
+        visit(seen, &st);
+        let was_comment = st.comment;
+        let used = st.step(seen).max(1);
+        if st.comment && !was_comment {
+            comment_at = Some(i);
+        }
+        i = i.saturating_add(used);
+    }
+    (st, comment_at)
+}
+
+/// Split a line into its code and its comment text (after the `#`).
+fn split_comment(line: &str) -> (&str, Option<&str>) {
+    let Some(at) = walk(line, |_, _| {}).1 else {
+        return (line, None);
+    };
+    let Some((byte, _)) = line.char_indices().nth(at) else {
+        return (line, None);
+    };
+    let (code, comment) = line.split_at(byte);
+    (code, Some(comment.strip_prefix('#').unwrap_or(comment)))
+}
+
 /// What one pass over a line found.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct LineFacts {
     /// State just before the span's first character.
     at: LineState,
@@ -359,11 +490,11 @@ struct LineFacts {
 
 impl LineFacts {
     fn note(&mut self, c: char, prev: Option<char>, st: &LineState) {
-        if st.comment || st.single {
+        if !st.is_live() {
             return;
         }
         self.has_variable |= c == '$';
-        if st.double || st.arith > 0 {
+        if !st.is_code() {
             return;
         }
         self.has_pipe |= c == '|';
@@ -374,22 +505,15 @@ impl LineFacts {
 
 /// Scan `line`; `col0` is the 0-based character index where the span starts.
 fn scan_line(line: &str, col0: usize) -> LineFacts {
-    let chars: Vec<char> = line.chars().collect();
-    let mut st = LineState::default();
     let mut facts = LineFacts::default();
     let mut at: Option<LineState> = None;
-    let mut i = 0_usize;
-    while let Some(c) = chars.get(i).copied() {
-        if i >= col0 && at.is_none() {
-            at = Some(st);
+    let (end, _) = walk(line, |s, st| {
+        if s.i >= col0 && at.is_none() {
+            at = Some(st.clone());
         }
-        let prev = i.checked_sub(1).and_then(|p| chars.get(p)).copied();
-        let next = chars.get(i.saturating_add(1)).copied();
-        let next2 = chars.get(i.saturating_add(2)).copied();
-        facts.note(c, prev, &st);
-        i = i.saturating_add(st.step(c, prev, next, next2));
-    }
-    facts.at = at.unwrap_or(st);
+        facts.note(s.c, s.prev, st);
+    });
+    facts.at = at.unwrap_or(end);
     facts
 }
 
@@ -398,8 +522,8 @@ fn context_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
     flag(f, idx::IN_DOUBLE_QUOTES, facts.at.double);
     flag(f, idx::IN_SINGLE_QUOTES, facts.at.single);
     flag(f, idx::IN_COMMENT, facts.at.comment);
-    flag(f, idx::IN_COMMAND_SUBST, facts.at.subst > 0);
-    flag(f, idx::IN_ARITHMETIC, facts.at.arith > 0);
+    flag(f, idx::IN_COMMAND_SUBST, facts.at.count(Kind::Subst) > 0);
+    flag(f, idx::IN_ARITHMETIC, facts.at.count(Kind::Arith) > 0);
     put(f, idx::OPEN_DEPTH, ratio(facts.at.depth(), 8));
     flag(f, idx::HAS_VARIABLE, facts.has_variable);
     flag(f, idx::HAS_PIPE, facts.has_pipe);
@@ -415,13 +539,21 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// Whether `s` is the first `<` of a `<<` heredoc operator (not `<<<`).
+fn is_heredoc_operator(s: Seen, st: &LineState) -> bool {
+    s.c == '<' && s.prev != Some('<') && s.next == Some('<') && s.next2 != Some('<') && st.is_code()
+}
+
 /// Delimiter word of a heredoc opened on this line, if any.
 fn heredoc_delimiter(line: &str) -> Option<String> {
-    let (_, rest) = line.split_once("<<")?;
-    if rest.starts_with('<') {
-        return None;
-    }
-    let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+    let mut found: Option<usize> = None;
+    walk(line, |s, st| {
+        if found.is_none() && is_heredoc_operator(s, st) {
+            found = Some(s.i.saturating_add(2));
+        }
+    });
+    let rest: String = line.chars().skip(found?).collect();
+    let rest = rest.strip_prefix('-').unwrap_or(&rest).trim_start();
     let rest = rest.trim_start_matches(['\'', '"', '\\']);
     if !rest.starts_with(is_name_start) {
         return None;
@@ -442,9 +574,9 @@ fn in_heredoc(source: &str, line: usize) -> bool {
     open.is_some()
 }
 
-/// Whether a `disable=` directive on this line names `code`.
+/// Whether a `disable=` directive in this line's comment names `code`.
 fn directive_names(line: &str, code: &str) -> bool {
-    let Some((_, comment)) = line.split_once('#') else {
+    let Some(comment) = split_comment(line).1 else {
         return false;
     };
     let Some((_, rest)) = comment.split_once("disable=") else {
@@ -463,30 +595,49 @@ fn variable_name(after_dollar: &str) -> Option<String> {
     Some(body.chars().take_while(|c| is_name_char(*c)).collect())
 }
 
-/// First variable referenced in the span (or to end of line for an empty span).
+/// First variable expanded in the span (or to end of line for an empty span).
+/// A `$` that is escaped, in single quotes or in a comment is text.
 fn span_variable(input: &DiagnosticInput<'_>, line: &str) -> Option<String> {
     let same_line = input.end_line == input.start_line;
     let width = input.end_col.saturating_sub(input.start_col);
-    let take = if same_line && width > 0 {
-        width
+    let start = input.start_col.saturating_sub(1);
+    let end = if same_line && width > 0 {
+        start.saturating_add(width)
     } else {
         usize::MAX
     };
-    let region: String = line
-        .chars()
-        .skip(input.start_col.saturating_sub(1))
-        .take(take)
-        .collect();
-    region.split('$').skip(1).find_map(variable_name)
+    let mut dollars: Vec<usize> = Vec::new();
+    walk(line, |s, st| {
+        if s.c == '$' && s.i >= start && s.i < end && st.is_live() {
+            dollars.push(s.i);
+        }
+    });
+    dollars.into_iter().find_map(|at| {
+        let from = at.saturating_add(1);
+        let after: String = line
+            .chars()
+            .skip(from)
+            .take(end.saturating_sub(from))
+            .collect();
+        variable_name(&after)
+    })
 }
 
-/// Right-hand side of a plain `name=value` assignment on this line.
+/// Right-hand side of a `name=value` assignment on this line, without any
+/// trailing comment. Declaration keywords and their `-x` flags are skipped.
 fn assignment_value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
-    let mut text = line.trim_start();
+    let mut text = split_comment(line).0.trim_start();
+    let mut declared = false;
     for keyword in ["export ", "readonly ", "local ", "declare "] {
         if let Some(rest) = text.strip_prefix(keyword) {
             text = rest.trim_start();
+            declared = true;
         }
+    }
+    while declared && text.starts_with('-') {
+        text = text
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, rest)| rest.trim_start());
     }
     text.strip_prefix(name)?.strip_prefix('=')
 }

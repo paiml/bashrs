@@ -213,43 +213,43 @@ fn test_LT_FEAT_010_comment_state() {
     assert!(!state("echo $# $y", 9).comment);
     // Nothing after a comment start changes the state.
     let s = state("true # \"$(x", 12);
-    assert!(s.comment && !s.double && s.subst == 0);
+    assert!(s.comment && !s.double && subst(&s) == 0);
 }
 
 #[test]
 fn test_LT_FEAT_011_substitution_and_depth() {
     let s = state("y=$(ls $x)", 8);
-    assert_eq!((s.subst, s.arith, s.depth()), (1, 0, 1));
+    assert_eq!((subst(&s), arith(&s), s.depth()), (1, 0, 1));
     let s = state("y=$(ls) $x", 9);
-    assert_eq!((s.subst, s.depth()), (0, 0));
+    assert_eq!((subst(&s), s.depth()), (0, 0));
     let s = state("y=$(( $x + 1 ))", 7);
-    assert_eq!((s.subst, s.arith, s.depth()), (0, 1, 1));
+    assert_eq!((subst(&s), arith(&s), s.depth()), (0, 1, 1));
     let s = state("y=$(( 1 )) $x", 12);
-    assert_eq!((s.arith, s.depth()), (0, 0));
+    assert_eq!((arith(&s), s.depth()), (0, 0));
     let s = state("y=$(a $(b $x))", 11);
-    assert_eq!((s.subst, s.depth()), (2, 2));
+    assert_eq!((subst(&s), s.depth()), (2, 2));
     let s = state("( { $x; } )", 5);
-    assert_eq!((s.open, s.depth()), (2, 2));
+    assert_eq!((open(&s), s.depth()), (2, 2));
     let s = state("( { a; } ) $x", 12);
-    assert_eq!(s.open, 0);
+    assert_eq!(open(&s), 0);
     // Braces and parens inside double quotes are text.
     let s = state("echo \"({\" $x", 11);
-    assert_eq!(s.open, 0);
+    assert_eq!(open(&s), 0);
     let s = state("( echo \")}\" $x", 13);
-    assert_eq!(s.open, 1);
+    assert_eq!(open(&s), 1);
     // `${...}` is a parameter expansion, not a block.
     let s = state("{ echo ${a} $x", 13);
-    assert_eq!((s.open, s.param), (1, 0));
+    assert_eq!((open(&s), param(&s)), (1, 0));
     let s = state("echo ${a:-$x}", 11);
-    assert_eq!((s.open, s.param), (0, 1));
+    assert_eq!((open(&s), param(&s)), (0, 1));
     // Unbalanced closers never go negative.
     let s = state(") } )) $x", 8);
-    assert_eq!((s.open, s.subst, s.arith, s.param), (0, 0, 0, 0));
-    // A substitution inside double quotes still counts and closes.
+    assert_eq!((open(&s), subst(&s), arith(&s), param(&s)), (0, 0, 0, 0));
+    // A substitution inside double quotes counts, starts unquoted, and closes.
     let s = state("echo \"$(ls $x)\"", 12);
-    assert_eq!((s.subst, s.double), (1, true));
+    assert_eq!((subst(&s), s.double), (1, false));
     let s = state("echo \"$(ls)\" $x", 14);
-    assert_eq!((s.subst, s.double), (0, false));
+    assert_eq!((subst(&s), s.double), (0, false));
 }
 
 #[test]
@@ -469,4 +469,146 @@ fn test_LT_FEAT_023_non_ascii_columns_are_characters() {
     let f = feats("SC1", 1, 8, "é='ü' \"$x\"");
     assert_eq!(f[idx::IN_DOUBLE_QUOTES], 1.0);
     assert_eq!(f[idx::IN_SINGLE_QUOTES], 0.0);
+}
+
+// Review findings on PR #1230 (lanes at 8ca0205): each was RED before the fix.
+
+#[test]
+fn test_LT_FEAT_024_shift_operator_is_not_a_heredoc() {
+    let src = "x=1\necho $((1 << n))\n(( y = x << n ))\necho $y\n";
+    assert_eq!(feats("SC2086", 4, 6, src)[idx::IN_HEREDOC], 0.0);
+}
+
+#[test]
+fn test_LT_FEAT_025_heredoc_marker_in_comment_or_quotes_is_text() {
+    assert_eq!(
+        feats("SC2086", 2, 6, "# <<EOF\necho $x\n")[idx::IN_HEREDOC],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 6, "echo \"<<EOF\"\necho $x\n")[idx::IN_HEREDOC],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 6, "echo '<<EOF'\necho $x\n")[idx::IN_HEREDOC],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 1, "cat <<<x\n$x\n")[idx::IN_HEREDOC],
+        0.0
+    );
+    // A here-string does not hide a real heredoc later on the line.
+    assert_eq!(
+        feats("SC2086", 2, 1, "cat <<<x; cat <<EOF\n$x\n")[idx::IN_HEREDOC],
+        1.0
+    );
+}
+
+#[test]
+fn test_LT_FEAT_026_subshell_inside_command_substitution() {
+    // `$z` is still inside `$( ... )` after the inner subshell closes.
+    let f = feats("SC2086", 1, 13, "y=$( (cd x) $z )");
+    assert_eq!(f[idx::IN_COMMAND_SUBST], 1.0);
+    assert_eq!(f[idx::OPEN_DEPTH], 1.0 / 8.0);
+    let f = feats("SC2086", 1, 18, "y=$( (cd x) $z ) $w");
+    assert_eq!(f[idx::IN_COMMAND_SUBST], 0.0);
+    assert_eq!(f[idx::OPEN_DEPTH], 0.0);
+}
+
+#[test]
+fn test_LT_FEAT_027_comment_after_operator() {
+    for line in ["true;# $x", "true&# $x", "true|# $x", "(# $xxxx"] {
+        assert_eq!(feats("SC2086", 1, 8, line)[idx::IN_COMMENT], 1.0, "{line}");
+    }
+    assert_eq!(feats("SC2086", 1, 8, "echo a# $x")[idx::IN_COMMENT], 0.0);
+    // After the `)` of a substitution a `#` is part of the word.
+    assert_eq!(
+        feats("SC2086", 1, 14, "echo $(a)#b $x")[idx::IN_COMMENT],
+        0.0
+    );
+    // `$#` and `$((16#ff))` are not comments.
+    assert_eq!(
+        feats("SC2086", 1, 20, "y=$(( 16#ff + # )) $x")[idx::IN_COMMENT],
+        0.0
+    );
+}
+
+#[test]
+fn test_LT_FEAT_028_quotes_nest_per_command_substitution() {
+    // The inner quotes belong to the substitution; the outer string stays open after it.
+    let line = "echo \"$(ls \"a b\") $x\"";
+    assert_eq!(feats("SC2086", 1, 19, line)[idx::IN_DOUBLE_QUOTES], 1.0);
+    assert_eq!(feats("SC2086", 1, 19, line)[idx::IN_COMMAND_SUBST], 0.0);
+    // Inside the substitution the word is unquoted again.
+    let line = "echo \"$(ls $x)\"";
+    assert_eq!(feats("SC2086", 1, 12, line)[idx::IN_DOUBLE_QUOTES], 0.0);
+    assert_eq!(feats("SC2086", 1, 12, line)[idx::IN_COMMAND_SUBST], 1.0);
+    // A quoted `)` does not close the substitution.
+    let line = "y=$(echo \")\" $x)";
+    assert_eq!(feats("SC2086", 1, 14, line)[idx::IN_COMMAND_SUBST], 1.0);
+}
+
+#[test]
+fn test_LT_FEAT_029_directive_must_be_in_a_comment() {
+    let src = "echo \"# shellcheck disable=SC2086 \"\necho $x\n";
+    assert_eq!(feats("SC2086", 2, 6, src)[idx::DISABLE_DIRECTIVE], 0.0);
+    let src = "echo \"#\" # shellcheck disable=SC2086\necho $x\n";
+    assert_eq!(feats("SC2086", 2, 6, src)[idx::DISABLE_DIRECTIVE], 1.0);
+}
+
+#[test]
+fn test_LT_FEAT_030_literal_variable_respects_quoting_and_escapes() {
+    // `$x` in single quotes or a comment is text, not a variable.
+    assert_eq!(
+        feats("SC2086", 2, 7, "x=1\necho '$x'\n")[idx::LITERAL_VARIABLE],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 8, "x=1\ntrue # $x\n")[idx::LITERAL_VARIABLE],
+        0.0
+    );
+    // An escaped dollar is text; the next real variable is used.
+    assert_eq!(
+        feats("SC2086", 2, 6, "x=1\necho \\$x\n")[idx::LITERAL_VARIABLE],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 7, "x=1\necho \\$x\n")[idx::LITERAL_VARIABLE],
+        0.0
+    );
+    assert_eq!(
+        feats("SC2086", 2, 6, "x=1\necho \\$y $x\n")[idx::LITERAL_VARIABLE],
+        1.0
+    );
+}
+
+#[test]
+fn test_LT_FEAT_031_assignment_flags_and_trailing_comment() {
+    assert_eq!(assignment_value("declare -r x=1", "x"), Some("1"));
+    assert_eq!(assignment_value("local -r -i x=1", "x"), Some("1"));
+    assert_eq!(assignment_value("declare -r", "x"), None);
+    assert_eq!(assignment_value("x=1 # $y", "x"), Some("1 "));
+    assert_eq!(assignment_value("# x=1", "x"), None);
+    assert_eq!(assignment_value("x='a # b'", "x"), Some("'a # b'"));
+    assert!(last_assignment_is_literal(
+        "x=1 # was $y\necho $x\n",
+        2,
+        "x"
+    ));
+}
+
+fn subst(s: &LineState) -> usize {
+    s.count(Kind::Subst)
+}
+
+fn arith(s: &LineState) -> usize {
+    s.count(Kind::Arith)
+}
+
+fn param(s: &LineState) -> usize {
+    s.count(Kind::Param)
+}
+
+fn open(s: &LineState) -> usize {
+    s.count(Kind::Paren) + s.count(Kind::Brace)
 }
