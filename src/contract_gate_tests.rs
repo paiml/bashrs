@@ -142,9 +142,18 @@ fn test_CE_005_gate_obligations_fail_without_falsification_tests() {
 
 #[test]
 fn test_CE_005_gate_bindings_resolve_on_the_committed_tree() {
-    let binding = contracts().join("binding.yaml");
+    // pv looks for the source tree in `<three parents of the binding>/<target_crate>`
+    // first, and only then in the nearest ancestor holding `src/` or `crates/`.
+    // Reached through a link named after `target_crate` in a directory of our own,
+    // both rules name this checkout, whatever it is called and whatever sits
+    // beside it (a sibling checkout named `bashrs` would otherwise be read instead).
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("bashrs");
+    std::os::unix::fs::symlink(repo(), &link).unwrap();
+    let dir = link.join("contracts");
+    let binding = dir.join("binding.yaml");
     assert_eq!(
-        pv(&[p("proof-status"), p("--binding"), &binding, &contracts()]),
+        pv(&[p("proof-status"), p("--binding"), &binding, &dir]),
         0,
         "`pv proof-status --binding` must find every bound function"
     );
@@ -153,15 +162,26 @@ fn test_CE_005_gate_bindings_resolve_on_the_committed_tree() {
 
 #[test]
 fn test_CE_005_gate_bindings_fail_for_functions_that_are_not_there() {
+    // Same two rules as above. The copy sits two levels inside a directory of
+    // our own, so `<three parents>/bashrs` is a path we know is absent, and the
+    // empty `src/` beside the copy makes the nearest ancestor a tree with no
+    // function in it. pv also reads `src/` under the working directory, which
+    // here is this checkout, so one binding is renamed to a function that no
+    // tree has: the failure cannot depend on what this checkout holds (#1253).
     let tmp = tempfile::tempdir().unwrap();
-    // pv takes the nearest ancestor of the binding file that holds `src/` or
-    // `crates/` as the source root, and the working directory when there is
-    // none. An empty `src/` beside the copy pins that root to a tree with no
-    // function in it, wherever the temp directory lives (#1253: without it the
-    // case passed only on a host with a stray `src/` above its temp directory).
-    std::fs::create_dir(tmp.path().join("src")).unwrap();
-    let dir = copy_contracts(tmp.path());
+    let root = tmp.path().join("outer").join("tree");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let dir = copy_contracts(&root);
     let binding = dir.join("binding.yaml");
+    let text = std::fs::read_to_string(&binding).unwrap();
+    let absent = ["ce5", "planted", "absent", "function"].join("_");
+    let planted = text.replacen(
+        "  function: extract\n",
+        &format!("  function: {absent}\n"),
+        1,
+    );
+    assert_ne!(planted, text, "the binding to rename is gone");
+    std::fs::write(&binding, planted).unwrap();
     assert_ne!(
         pv(&[p("proof-status"), p("--binding"), &binding, &dir]),
         0,
