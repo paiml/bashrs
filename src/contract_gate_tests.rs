@@ -315,17 +315,41 @@ fn fn_name(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The lines of `text` with comment and blank lines dropped and an attribute that
+/// runs over several lines joined into one. Indentation is kept.
+fn logical_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open: Option<String> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let joined = match open.take() {
+            Some(head) => format!("{head} {line}"),
+            None => raw.trim_end().to_string(),
+        };
+        let opened = joined.matches(['[', '(']).count();
+        let closed = joined.matches([']', ')']).count();
+        if joined.trim_start().starts_with('#') && opened > closed {
+            open = Some(joined);
+        } else {
+            out.push(joined);
+        }
+    }
+    out.extend(open);
+    out
+}
+
 /// Names of the functions in `text` that carry `#[test]` and are not `#[ignore]`d.
 /// Line based, like `pv`'s own scan; comment lines are skipped.
 fn runnable_tests(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut attrs: Vec<&str> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
+    let mut attrs: Vec<String> = Vec::new();
+    for line in logical_lines(text) {
+        let line = line.trim_start();
         if line.starts_with("#[") {
-            attrs.push(line);
+            attrs.push(line.to_string());
             continue;
         }
         let runs = attrs.iter().any(|a| a.starts_with("#[test]"))
@@ -384,30 +408,140 @@ fn enabled_features(manifest: &str) -> Vec<String> {
     enabled
 }
 
-/// Whether an attribute line lets its item into a default host build: every feature
-/// it names is enabled (any one of them under `any(`), and it has no `not(feature`
-/// and no bare wasm target. Anything this cannot read as "on" is "off".
+/// `list` split at its top-level commas.
+fn top_level(list: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start, mut quoted) = (0usize, 0usize, false);
+    for (at, c) in list.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                parts.push(&list[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&list[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// `all(...)` (`stop` false) or `any(...)` (`stop` true) over its members: `stop`
+/// when a member has that value, unknown when one is unknown, else the opposite.
+fn cfg_fold(list: &str, enabled: &[String], stop: bool) -> Option<bool> {
+    let values: Vec<Option<bool>> = top_level(list)
+        .into_iter()
+        .map(|member| cfg_value(member, enabled))
+        .collect();
+    if values.contains(&Some(stop)) {
+        return Some(stop);
+    }
+    (!values.contains(&None)).then_some(!stop)
+}
+
+/// The value of a `cfg` predicate in a default host `cargo test --lib`, or `None`
+/// when this reader does not know it. Known: `test`, `feature = "..."`, the wasm
+/// target, and `all`, `any`, `not` over those.
+fn cfg_value(pred: &str, enabled: &[String]) -> Option<bool> {
+    let pred = pred.trim();
+    let inner = |op: &str| pred.strip_prefix(op)?.strip_prefix('(')?.strip_suffix(')');
+    if let Some(list) = inner("all") {
+        return cfg_fold(list, enabled, false);
+    }
+    if let Some(list) = inner("any") {
+        return cfg_fold(list, enabled, true);
+    }
+    if let Some(one) = inner("not") {
+        return cfg_value(one, enabled).map(|value| !value);
+    }
+    match pred {
+        "test" => Some(true),
+        "target_arch = \"wasm32\"" => Some(false),
+        _ => {
+            let name = pred.strip_prefix("feature = \"")?.strip_suffix('"')?;
+            Some(enabled.iter().any(|e| e == name))
+        }
+    }
+}
+
+/// Whether an attribute lets its item into a default host test build. An attribute
+/// with no `cfg` does. A `#[cfg(...)]` does only when its predicate is known to be
+/// true; a `cfg_attr` that sets a `path` is not read. What is not read is "off".
 fn attribute_is_on(attr: &str, enabled: &[String]) -> bool {
     if !attr.contains("cfg") {
         return true;
     }
-    if attr.contains("not(feature") {
+    let body = attr.trim().trim_start_matches(['#', '!']);
+    let Some(body) = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')) else {
         return false;
+    };
+    match body.strip_prefix("cfg(").and_then(|p| p.strip_suffix(')')) {
+        Some(pred) => cfg_value(pred, enabled) == Some(true),
+        None => body.starts_with("cfg_attr") && !body.contains("path"),
     }
-    if attr.contains("target_arch = \"wasm32\"") && !attr.contains("not(target_arch") {
-        return false;
+}
+
+/// Opening minus closing braces on `line`.
+fn brace_depth(line: &str) -> i64 {
+    line.matches('{').count() as i64 - line.matches('}').count() as i64
+}
+
+/// Whether `line` is an outer attribute.
+fn is_attr(line: &str) -> bool {
+    line.trim_start().starts_with("#[")
+}
+
+/// What `live_lines` has kept so far, whether the attributes waiting for their item
+/// are off, and how deep it is inside a block it is dropping.
+#[derive(Default)]
+struct Live {
+    out: Vec<String>,
+    attrs_off: bool,
+    skipped: i64,
+}
+
+impl Live {
+    /// Take the first line of an item: keep it, or drop it with its attributes and
+    /// start dropping the block it opens.
+    fn item(&mut self, line: String) {
+        if !self.attrs_off {
+            self.out.push(line);
+            return;
+        }
+        while self.out.last().is_some_and(|kept| is_attr(kept)) {
+            self.out.pop();
+        }
+        self.skipped = brace_depth(&line).max(0);
+        self.attrs_off = false;
     }
-    let named: Vec<&str> = attr
-        .split("feature = \"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .collect();
-    let on = |name: &&str| enabled.iter().any(|e| e == name);
-    if attr.contains("any(") {
-        named.is_empty() || named.iter().any(on)
-    } else {
-        named.iter().all(on)
+}
+
+/// The logical lines of `text` that a default host test build compiles, or `None`
+/// when an inner attribute gates the whole file off. An item whose attributes are
+/// off is dropped with its attributes and, when it opens a `{ }` block, the block.
+fn live_lines(text: &str, enabled: &[String]) -> Option<Vec<String>> {
+    let mut live = Live::default();
+    for line in logical_lines(text) {
+        if live.skipped > 0 {
+            live.skipped = (live.skipped + brace_depth(&line)).max(0);
+        } else if line.trim_start().starts_with("#![") {
+            if !attribute_is_on(&line, enabled) {
+                return None;
+            }
+        } else if is_attr(&line) {
+            live.attrs_off |= !attribute_is_on(&line, enabled);
+            live.out.push(line);
+        } else {
+            live.item(line);
+        }
     }
+    Some(live.out)
 }
 
 /// The module `line` declares in another file (`mod name;`), if it declares one.
@@ -423,6 +557,29 @@ fn mod_declared(line: &str) -> Option<&str> {
 /// A source file of the lib target and the directory its `mod name;` lines look in.
 type Unit = (PathBuf, PathBuf);
 
+/// How the walk reads a file: its text, or `None` when there is no such file.
+type Read<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
+/// A file of the working tree.
+fn disk(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// `path` with `.` and `..` resolved by name, without touching the file system.
+fn normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// The directory the child modules of the module in `file` live in.
 fn mod_dir(file: &Path) -> PathBuf {
     let parent = file.parent().unwrap_or(Path::new(""));
@@ -434,88 +591,80 @@ fn mod_dir(file: &Path) -> PathBuf {
     }
 }
 
-/// The file a `mod name;` in `file` names, given the attributes on it.
-fn mod_file(file: &Path, dir: &Path, name: &str, attrs: &[&str]) -> Option<PathBuf> {
+/// The file a top-level `mod name;` of `unit` names, given the attributes on it. A
+/// file named by `#[path]` owns its directory, as `mod.rs` does.
+fn mod_unit(unit: &Unit, name: &str, attrs: &[String], read: Read<'_>) -> Option<Unit> {
+    let (file, dir) = unit;
     let given = attrs
         .iter()
         .filter_map(|a| a.strip_prefix("#[path = \""))
         .find_map(|rest| rest.split('"').next());
     if let Some(rel) = given {
-        return file.parent()?.join(rel).canonicalize().ok();
+        let target = normal(&file.parent()?.join(rel));
+        let owns = target.parent()?.to_path_buf();
+        return Some((target, owns));
     }
     [
         dir.join(format!("{name}.rs")),
         dir.join(name).join("mod.rs"),
     ]
     .into_iter()
-    .find_map(|candidate| candidate.canonicalize().ok())
+    .find(|candidate| read(candidate).is_some())
+    .map(|found| (found.clone(), mod_dir(&found)))
 }
 
 /// The file `line` splices in with `include!("...")`, if it does.
 fn included(file: &Path, line: &str) -> Option<PathBuf> {
     let rel = line.strip_prefix("include!(\"")?.split('"').next()?;
-    file.parent()?.join(rel).canonicalize().ok()
+    Some(normal(&file.parent()?.join(rel)))
 }
 
-/// The files the `mod name;` and `include!` lines of `text` (the source of `file`)
-/// bring into a default host build, or `None` when an inner attribute gates the
-/// whole file off. An included file keeps the module directory of its includer.
-fn units_of(unit: &Unit, text: &str, enabled: &[String]) -> Option<Vec<Unit>> {
-    let (file, dir) = unit;
+/// The files the `mod name;` and `include!` lines among the live `lines` of `unit`
+/// bring in. An included file keeps the module directory of its includer. A
+/// `mod name;` that is indented sits inside an inline `mod { }` block, whose
+/// directory this reader does not work out, so it is not followed.
+fn units_of(unit: &Unit, lines: &[String], read: Read<'_>) -> Vec<Unit> {
     let mut found = Vec::new();
-    let mut attrs: Vec<&str> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with("//") {
+    let mut attrs: Vec<String> = Vec::new();
+    for line in lines {
+        let code = line.trim_start();
+        if code.starts_with("#[") {
+            attrs.push(code.to_string());
             continue;
         }
-        if line.starts_with("#![") {
-            if !attribute_is_on(line, enabled) {
-                return None;
-            }
-            continue;
+        if let (true, Some(name)) = (code.len() == line.len(), mod_declared(code)) {
+            found.extend(mod_unit(unit, name, &attrs, read));
         }
-        if line.starts_with("#[") {
-            attrs.push(line);
-            continue;
-        }
-        if attrs.iter().all(|a| attribute_is_on(a, enabled)) {
-            if let Some(name) = mod_declared(line) {
-                let child = mod_file(file, dir, name, &attrs);
-                found.extend(child.map(|f| (f.clone(), mod_dir(&f))));
-            }
-            found.extend(included(file, line).map(|f| (f, dir.clone())));
-        }
+        found.extend(included(&unit.0, code).map(|file| (file, unit.1.clone())));
         attrs.clear();
     }
-    Some(found)
+    found
 }
 
-/// The source files of the `--lib` test target of the package in `dir`: `src/lib.rs`
-/// and every file a chain of `mod name;` or `include!` lines reaches from it in a
-/// default host build. A file nothing reaches, or one behind a feature that is off
-/// by default, is not part of the target, so a test in it cannot be bound.
-fn lib_files(dir: &Path) -> Vec<PathBuf> {
-    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+/// The live source of every file in the `--lib` test target of the package at
+/// `root`: `src/lib.rs` and every file a chain of `mod name;` or `include!` lines
+/// reaches from it in a default host build. A file nothing reaches, or code behind
+/// a `cfg` not known to be on, is not part of the target, so a test there cannot
+/// be bound.
+fn lib_sources(root: &Path, read: Read<'_>) -> Vec<String> {
+    let manifest = read(&root.join("Cargo.toml")).unwrap_or_default();
     let enabled = enabled_features(&manifest);
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut queue: Vec<Unit> = dir
-        .join("src/lib.rs")
-        .canonicalize()
-        .into_iter()
-        .map(|lib| (lib.clone(), mod_dir(&lib)))
-        .collect();
+    let lib = normal(&root.join("src/lib.rs"));
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut sources = Vec::new();
+    let mut queue: Vec<Unit> = vec![(lib.clone(), mod_dir(&lib))];
     while let Some(unit) = queue.pop() {
-        if files.contains(&unit.0) {
+        if seen.contains(&unit.0) {
             continue;
         }
-        let text = std::fs::read_to_string(&unit.0).unwrap_or_default();
-        if let Some(units) = units_of(&unit, &text, &enabled) {
-            queue.extend(units);
-            files.push(unit.0);
+        seen.push(unit.0.clone());
+        let live = read(&unit.0).and_then(|text| live_lines(&text, &enabled));
+        if let Some(lines) = live {
+            queue.extend(units_of(&unit, &lines, read));
+            sources.push(lines.join("\n"));
         }
     }
-    files.sort();
-    files
+    sources
 }
 
 /// Count the runnable tests of every source text.
@@ -538,13 +687,10 @@ fn repo_index() -> Index {
             manifest.contains(&format!("name = \"{package}\"")),
             "{dir}/Cargo.toml is not package {package}"
         );
-        let texts: Vec<String> = lib_files(&repo().join(dir))
-            .iter()
-            .map(|file| std::fs::read_to_string(file).unwrap())
-            .collect();
+        let sources = lib_sources(&repo().join(dir), &disk);
         index.insert(
             package.to_string(),
-            lib_tests(texts.iter().map(String::as_str)),
+            lib_tests(sources.iter().map(String::as_str)),
         );
     }
     index
@@ -1033,66 +1179,114 @@ fn test_BIND_001_registry_with_one_entry_missing_its_module_path_does_not_valida
 
 // ---------------------------------------------------------------- FALS-004 (review round 1 on PR #1263)
 
-/// A package on disk: `src/lib.rs` reaches `a.rs` and, behind a default feature,
-/// `on.rs`; `gated.rs` sits behind a feature that is off; `whole.rs` gates itself
-/// off with an inner attribute; no `mod` names `orphan.rs`.
-fn planted_package(dir: &Path) -> Index {
-    let src = dir.join("src");
-    std::fs::create_dir_all(src.join("a")).unwrap();
+/// A package held in memory (no file is written). `src/lib.rs` reaches `a.rs`, a
+/// module behind a default feature, one named by `#[path]` and an inline test
+/// module. It also holds every way this gate knows a test can be left out of a
+/// default `cargo test --lib`: a feature that is off, a `cfg` the reader does not
+/// know, an attribute over several lines, a negated group, an inner attribute, a
+/// gated inline module, a gated test function, and files no `mod` reaches.
+fn planted_package() -> Index {
     let test = |name: &str| format!("#[test]\nfn {name}() {{}}\n");
-    let write = |rel: &str, text: String| std::fs::write(src.join(rel), text).unwrap();
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        "[package]\nname = \"planted\"\n\n[features]\ndefault = [\"base\"]\nbase = [\n  \"on\",\n]\non = []\noff = []\n",
-    )
-    .unwrap();
-    write(
-        "lib.rs",
-        "mod a;\n#[cfg(feature = \"on\")]\nmod on;\n#[cfg(feature = \"off\")]\nmod gated;\nmod whole;\n\
-         #[cfg(test)]\n#[path = \"../extra/pulled.rs\"]\nmod pulled;\n"
-            .to_string(),
-    );
-    write(
-        "a.rs",
-        format!(
-            "mod deep;\ninclude!(\"a_more.rs\");\n{}",
-            test("falsify_in_a")
+    let lib = [
+        "mod a;",
+        "#[cfg(feature = \"on\")]",
+        "mod on;",
+        "#[cfg(feature = \"off\")]",
+        "mod gated;",
+        "mod whole;",
+        "#[cfg(kani)]",
+        "mod proofs;",
+        "#[cfg(all(",
+        "    feature = \"off\"",
+        "))]",
+        "mod multi;",
+        "#[cfg(not(all(feature = \"on\")))]",
+        "mod negated;",
+        "#[cfg(test)]",
+        "#[path = \"../extra/pulled.rs\"]",
+        "mod pulled;",
+        "#[cfg(feature = \"off\")]",
+        "mod inline_off {",
+        "    #[test]",
+        "    fn falsify_in_inline_off() {}",
+        "}",
+        "#[cfg(test)]",
+        "mod inline_on {",
+        "    #[test]",
+        "    fn falsify_in_inline_on() {}",
+        "    mod nested;",
+        "}",
+        "#[cfg(feature = \"off\")]",
+        "#[test]",
+        "fn falsify_fn_off() {",
+        "    assert!(true);",
+        "}",
+        "#[test]",
+        "fn falsify_fn_on() {}",
+    ]
+    .join("\n");
+    let files: BTreeMap<PathBuf, String> = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"planted\"\n\n[features]\ndefault = [\"base\"]\nbase = [\n  \"on\",\n]\non = []\noff = []\n".to_string(),
         ),
-    );
-    write(
-        "a_more.rs",
-        format!("mod spliced;\n{}", test("falsify_in_include")),
-    );
-    write("a/spliced.rs", test("falsify_in_spliced"));
-    write("a/deep.rs", test("falsify_in_deep"));
-    write("on.rs", test("falsify_in_on"));
-    write("gated.rs", test("falsify_in_gated"));
-    write(
-        "whole.rs",
-        format!("#![cfg(feature = \"off\")]\n{}", test("falsify_in_whole")),
-    );
-    write("orphan.rs", test("falsify_in_orphan"));
-    std::fs::create_dir_all(dir.join("extra")).unwrap();
-    std::fs::write(dir.join("extra/pulled.rs"), test("falsify_in_pulled")).unwrap();
-    let texts: Vec<String> = lib_files(dir)
-        .iter()
-        .map(|file| std::fs::read_to_string(file).unwrap())
-        .collect();
+        ("src/lib.rs", lib),
+        (
+            "src/a.rs",
+            format!("mod deep;\ninclude!(\"a_more.rs\");\n{}", test("falsify_in_a")),
+        ),
+        (
+            "src/a_more.rs",
+            format!("mod spliced;\n{}", test("falsify_in_include")),
+        ),
+        ("src/a/spliced.rs", test("falsify_in_spliced")),
+        ("src/a/deep.rs", test("falsify_in_deep")),
+        ("src/on.rs", test("falsify_in_on")),
+        ("src/gated.rs", test("falsify_in_gated")),
+        (
+            "src/whole.rs",
+            format!("#![cfg(feature = \"off\")]\n{}", test("falsify_in_whole")),
+        ),
+        ("src/proofs.rs", test("falsify_in_proofs")),
+        ("src/multi.rs", test("falsify_in_multi")),
+        ("src/negated.rs", test("falsify_in_negated")),
+        ("src/orphan.rs", test("falsify_in_orphan")),
+        // rustc reads `mod nested;` of `inline_on` from `src/inline_on/nested.rs`.
+        ("src/nested.rs", test("falsify_in_nested_wrong_dir")),
+        (
+            "extra/pulled.rs",
+            format!("mod kid;\n{}", test("falsify_in_pulled")),
+        ),
+        ("extra/kid.rs", test("falsify_in_kid")),
+        // rustc never reads this one: a `#[path]` file owns its own directory.
+        ("extra/pulled/kid.rs", test("falsify_in_kid_wrong_dir")),
+    ]
+    .into_iter()
+    .map(|(rel, text)| (Path::new("/planted").join(rel), text))
+    .collect();
+    let read = |path: &Path| files.get(path).cloned();
+    let sources = lib_sources(Path::new("/planted"), &read);
     let mut index = Index::new();
     index.insert(
         "planted".to_string(),
-        lib_tests(texts.iter().map(String::as_str)),
+        lib_tests(sources.iter().map(String::as_str)),
     );
     index
 }
 
+/// Why `name` cannot be bound in the planted package, if it cannot.
+fn planted_fault(name: &str) -> Option<String> {
+    binding_fault(
+        &format!("cargo test -p planted --lib {name}"),
+        &planted_package(),
+    )
+}
+
 #[test]
 fn test_CE_006_gate_refuses_a_test_in_a_file_no_mod_reaches() {
-    let tmp = tempfile::tempdir().unwrap();
-    let index = planted_package(tmp.path());
-    let bind = |name: &str| binding_fault(&format!("cargo test -p planted --lib {name}"), &index);
-    // Controls: a file `mod` reaches, one a nested `mod` reaches, one behind a default
-    // feature (through a multi-line feature list) and one pulled in with `#[path]`.
+    // Controls: a file `mod` reaches, one a nested `mod` reaches, an included file
+    // and a module it declares, one behind a default feature (through a multi-line
+    // feature list), one pulled in with `#[path]` and the child that file declares.
     for reached in [
         "falsify_in_a",
         "falsify_in_deep",
@@ -1100,22 +1294,39 @@ fn test_CE_006_gate_refuses_a_test_in_a_file_no_mod_reaches() {
         "falsify_in_spliced",
         "falsify_in_on",
         "falsify_in_pulled",
+        "falsify_in_kid",
     ] {
-        assert_eq!(bind(reached), None, "{reached}");
+        assert_eq!(planted_fault(reached), None, "{reached}");
     }
-    let fault = bind("falsify_in_orphan").expect("an orphan file is not in the lib target");
-    assert!(fault.contains("no runnable test fn"), "{fault}");
+    for unreached in [
+        "falsify_in_orphan",
+        "falsify_in_nested_wrong_dir",
+        "falsify_in_kid_wrong_dir",
+    ] {
+        let fault = planted_fault(unreached).expect("the file is not in the lib target");
+        assert!(
+            fault.contains("no runnable test fn"),
+            "{unreached}: {fault}"
+        );
+    }
 }
 
 #[test]
-fn test_CE_006_gate_refuses_a_test_behind_a_feature_that_is_off_by_default() {
-    let tmp = tempfile::tempdir().unwrap();
-    let index = planted_package(tmp.path());
-    let bind = |name: &str| binding_fault(&format!("cargo test -p planted --lib {name}"), &index);
-    assert_eq!(bind("falsify_in_on"), None);
-    for gated in ["falsify_in_gated", "falsify_in_whole"] {
-        let fault = bind(gated).expect("a module that is off by default is not in the lib target");
-        assert!(fault.contains("no runnable test fn"), "{gated}: {fault}");
+fn test_CE_006_gate_refuses_a_test_a_default_build_leaves_out() {
+    for compiled in ["falsify_in_on", "falsify_in_inline_on", "falsify_fn_on"] {
+        assert_eq!(planted_fault(compiled), None, "{compiled}");
+    }
+    for left_out in [
+        "falsify_in_gated",
+        "falsify_in_whole",
+        "falsify_in_proofs",
+        "falsify_in_multi",
+        "falsify_in_negated",
+        "falsify_in_inline_off",
+        "falsify_fn_off",
+    ] {
+        let fault = planted_fault(left_out).expect("a default build does not compile this test");
+        assert!(fault.contains("no runnable test fn"), "{left_out}: {fault}");
     }
 }
 
@@ -1123,13 +1334,35 @@ fn test_CE_006_gate_refuses_a_test_behind_a_feature_that_is_off_by_default() {
 fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
     let enabled = vec!["default".to_string(), "on".to_string()];
     let on = |attr: &str| attribute_is_on(attr, &enabled);
-    assert!(on("#[cfg(test)]"));
-    assert!(on("#[allow(dead_code)]"));
-    assert!(on("#[cfg(feature = \"on\")]"));
-    assert!(on("#[cfg(any(feature = \"off\", feature = \"on\"))]"));
-    assert!(on("#[cfg(not(target_arch = \"wasm32\"))]"));
-    assert!(!on("#[cfg(feature = \"off\")]"));
-    assert!(!on("#[cfg(all(feature = \"on\", feature = \"off\"))]"));
-    assert!(!on("#[cfg(not(feature = \"on\"))]"));
-    assert!(!on("#[cfg(target_arch = \"wasm32\")]"));
+    for attr in [
+        "#[cfg(test)]",
+        "#[allow(dead_code)]",
+        "#[cfg(feature = \"on\")]",
+        "#[cfg(any(feature = \"off\", feature = \"on\"))]",
+        "#[cfg(not(target_arch = \"wasm32\"))]",
+        "#[cfg(not(feature = \"off\"))]",
+        "#[cfg(all(test, any(feature = \"on\", kani)))]",
+        "#[cfg_attr(test, allow(unused))]",
+    ] {
+        assert!(on(attr), "{attr}");
+    }
+    for attr in [
+        "#[cfg(feature = \"off\")]",
+        "#[cfg(all(feature = \"on\", feature = \"off\"))]",
+        "#[cfg(not(feature = \"on\"))]",
+        "#[cfg(target_arch = \"wasm32\")]",
+        "#[cfg(kani)]",
+        "#[cfg(not(test))]",
+        "#[cfg(not(unix))]",
+        "#[cfg(windows)]",
+        "#[cfg(target_os = \"linux\")]",
+        "#[cfg(not(all(feature = \"on\")))]",
+        "#[cfg(not(any(feature = \"on\")))]",
+        "#[cfg(all(any(feature = \"on\", feature = \"off\"), feature = \"off\"))]",
+        "#[cfg(any(all(feature = \"on\", feature = \"off\"), kani))]",
+        "#[cfg(feature = \"on\")] // trailing text",
+        "#[cfg_attr(test, path = \"other.rs\")]",
+    ] {
+        assert!(!on(attr), "{attr}");
+    }
 }
