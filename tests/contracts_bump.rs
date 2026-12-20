@@ -873,6 +873,12 @@ fn test_CE_002_bump_failed_backup_leaves_no_temporary_directory() {
         .assert()
         .failure();
     assert!(!last_line(&run).starts_with("status="));
+    // The planted cause, not any failure: the lockfile could not be read.
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(
+        err.contains("Cargo.lock") && err.contains("ermission denied"),
+        "{err}"
+    );
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     assert_eq!(fs::read(root.join("rash/Cargo.toml")).unwrap(), rash_before);
     assert_eq!(
