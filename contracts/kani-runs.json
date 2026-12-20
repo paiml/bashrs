@@ -9,7 +9,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 43,
       "kani_version": "0.67.0",
-      "unwind": 24
+      "unwind": 24,
+      "note": "break-it: REQUOTE middle double quote replaced by a space -> VERIFICATION:- FAILED (63 s); restored"
     },
     {
       "harness": "verify_escape_roundtrip",
@@ -18,7 +19,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 64,
       "kani_version": "0.67.0",
-      "unwind": 24
+      "unwind": 24,
+      "note": "break-it: write_single_quoted corrupts each copied byte (b[i] ^ 1) -> VERIFICATION:- FAILED (109 s); restored"
     },
     {
       "harness": "verify_escape_buffer_contract",
@@ -27,7 +29,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 60,
       "kani_version": "0.67.0",
-      "unwind": 24
+      "unwind": 24,
+      "note": "break-it: escape_bytes_into capacity check loosened by one byte -> VERIFICATION:- FAILED (49 s); restored"
     },
     {
       "harness": "verify_variable_expansion_safety",
@@ -36,7 +39,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 21,
       "kani_version": "0.67.0",
-      "unwind": 6
+      "unwind": 6,
+      "note": "break-it: escape_variable_bytes_into overwrites out[0] after the valid-identifier copy -> VERIFICATION:- FAILED (40 s); restored"
     },
     {
       "harness": "verify_injection_safety",
@@ -45,7 +49,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 41,
       "kani_version": "0.67.0",
-      "unwind": 29
+      "unwind": 29,
+      "note": "break-it: REQUOTE middle double quote replaced by a space -> VERIFICATION:- FAILED (127 s); restored"
     },
     {
       "harness": "verify_continuation_parity",
@@ -54,7 +59,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 34,
       "kani_version": "0.67.0",
-      "unwind": 16
+      "unwind": 16,
+      "note": "break-it: sc2188 ends_with_continuation parity flipped (odd to even) -> VERIFICATION:- FAILED (57 s); restored"
     },
     {
       "harness": "verify_weight_guard",
@@ -63,7 +69,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 38,
       "kani_version": "0.67.0",
-      "unwind": null
+      "unwind": null,
+      "note": "break-it: empty-class guard return 1.0 changed to 2.0 -> VERIFICATION:- FAILED (99 s); restored"
     },
     {
       "harness": "verify_model_card_weight_guard",
@@ -72,7 +79,8 @@
       "verdict": "SUCCESSFUL",
       "seconds": 30,
       "kani_version": "0.67.0",
-      "unwind": null
+      "unwind": null,
+      "note": "break-it: empty-class guard return 1.0 changed to 2.0 -> VERIFICATION:- FAILED (46 s); restored"
     },
     {
       "harness": "verify_echo_semantic_equivalence",

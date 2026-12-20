@@ -157,7 +157,7 @@ falsification_tests:
     unset scalar variable and aborts under set -u (GH-293)'
 kani_harnesses:
 - id: KANI-TRANSPILER_STDLIB-001
-  obligation: All mapped functions produce equivalent behavior
+  obligation: 'Slice only: capture() routes metacharacter commands through sh -c (the obligation All mapped functions produce equivalent behavior is NOT proven)'
   property: 'forall char c: every shell metacharacter and quote is special and no ASCII alphanumeric or plain path character is, so a capture command with a quote or operator goes to sh -c and a plain argv keeps the fast path (the stdlib mappings themselves are not proven)'
   bound: 1114111
   strategy: bounded_int

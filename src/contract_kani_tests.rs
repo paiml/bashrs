@@ -232,7 +232,7 @@ const EXEMPT: [(&str, &str); 14] = [
     ),
     (
         "chat-inference-pipeline-v1.yaml",
-        "subject is entrenar InstructPipeline::generate_chat (token loop, sampling); bashrs only passes max_tokens",
+        "subject is entrenar InstructPipeline::generate_chat (token loop, sampling); bashrs only passes max_tokens; no helper was extracted (not attempted beyond inspection)",
     ),
     (
         "mcdc-coverage-v1.yaml",
@@ -248,7 +248,7 @@ const EXEMPT: [(&str, &str); 14] = [
     ),
     (
         "test-gen-ext-v1.yaml",
-        "subject is a generator of test-script text (String building); no integer or byte helper exists to prove",
+        "subject is a generator of test-script text (String building); no integer or byte helper was found by inspection and none was extracted (not attempted beyond inspection)",
     ),
 ];
 
