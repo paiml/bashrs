@@ -43,6 +43,31 @@ fail() {
     exit 1
 }
 
+# Refuse a symbolic link at the output directory or at any component below
+# it: a link there would take a download outside the output directory.
+# $1 is the output directory, $2 the path below it.
+refuse_links() {
+    walked=$1
+    rest=$2
+    if [ -L "$walked" ]; then
+        fail "refusing a symbolic link: $walked"
+    fi
+    while [ -n "$rest" ]; do
+        part=${rest%%/*}
+        case $rest in
+            */*) rest=${rest#*/} ;;
+            *) rest= ;;
+        esac
+        if [ -z "$part" ]; then
+            continue
+        fi
+        walked="$walked/$part"
+        if [ -L "$walked" ]; then
+            fail "refusing a symbolic link: $walked"
+        fi
+    done
+}
+
 tab=$(printf '\t')
 count=0
 while IFS="$tab" read -r url sha relpath licence want; do
@@ -66,6 +91,8 @@ while IFS="$tab" read -r url sha relpath licence want; do
     case $repo in
         *..*) echo "fetch-wild-bash: repo URL must not contain '..': $url" >&2; exit 1 ;;
     esac
+    refuse_links "$out" "$repo/$relpath"
+    refuse_links "$out" "$repo/$relpath.part"
     dest="$out/$repo/$relpath"
     mkdir -p "$(dirname "$dest")"
     raw="https://raw.githubusercontent.com/$repo/$sha/$relpath"

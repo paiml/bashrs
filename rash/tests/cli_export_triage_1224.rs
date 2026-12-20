@@ -671,3 +671,106 @@ fn test_LABEL_011_subcommand_is_listed_under_corpus_help() {
         .stdout(predicates::str::contains("--wild-manifest"))
         .stdout(predicates::str::contains("--shellcheck"));
 }
+
+/// Review round 1 on PR #1255 (lane 1 at 2c4eb7d): a symlink under the
+/// output directory took a download outside it. Every case is refused before
+/// any download, so the test needs no network.
+#[test]
+fn test_LABEL_008_fetch_script_refuses_symlinks_under_the_output_directory() {
+    let script = repo_root().join("scripts/fetch-wild-bash.sh");
+    let commit = "a".repeat(40);
+    let sha = "0".repeat(64);
+    let row = format!("https://github.com/o/r\t{commit}\tbin/a.sh\tMIT\t{sha}\n");
+    // (name of the case, the link to plant below out/, what it points at)
+    let cases = [
+        ("owner directory", "o", true),
+        ("repo directory", "o/r", true),
+        ("path directory", "o/r/bin", true),
+        ("destination file", "o/r/bin/a.sh", false),
+        ("partial download", "o/r/bin/a.sh.part", false),
+    ];
+    for (name, link, is_dir) in cases {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.path().join("m.tsv");
+        std::fs::write(&manifest, &row).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let target = if is_dir {
+            outside.clone()
+        } else {
+            outside.join("victim")
+        };
+        if !is_dir {
+            std::fs::write(&target, "keep me\n").unwrap();
+        }
+        let out = dir.path().join("out");
+        let link = out.join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let run = assert_cmd::Command::new("sh")
+            .arg(&script)
+            .arg(&manifest)
+            .arg(&out)
+            .assert()
+            .code(1);
+        let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+        assert!(err.contains("symbolic link"), "{name}: {err}");
+        assert!(
+            !err.contains("download failed"),
+            "{name}: reached the network: {err}"
+        );
+        if is_dir {
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{name}");
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "keep me\n",
+                "{name}"
+            );
+        }
+    }
+    // The output directory itself may not be a link either.
+    let dir = TempDir::new().unwrap();
+    let manifest = dir.path().join("m.tsv");
+    std::fs::write(&manifest, &row).unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let out = dir.path().join("out");
+    std::os::unix::fs::symlink(&real, &out).unwrap();
+    let run = assert_cmd::Command::new("sh")
+        .arg(&script)
+        .arg(&manifest)
+        .arg(&out)
+        .assert()
+        .code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("symbolic link"), "{err}");
+    assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+}
+
+#[test]
+fn test_LABEL_008_fetch_script_refuses_an_absolute_manifest_path() {
+    let script = repo_root().join("scripts/fetch-wild-bash.sh");
+    let dir = TempDir::new().unwrap();
+    let manifest = dir.path().join("m.tsv");
+    let abs = dir.path().join("abs.sh");
+    std::fs::write(
+        &manifest,
+        format!(
+            "https://github.com/o/r\t{}\t{}\tMIT\t{}\n",
+            "a".repeat(40),
+            abs.display(),
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let run = assert_cmd::Command::new("sh")
+        .arg(&script)
+        .arg(&manifest)
+        .arg(dir.path().join("out"))
+        .assert()
+        .code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("unsafe path in manifest"), "{err}");
+    assert!(!abs.exists() && !dir.path().join("out").exists());
+}
