@@ -376,6 +376,64 @@ fn test_TRAIN_001_paths_naming_one_file_are_refused_before_any_write() {
     assert_no_outputs(&run);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_TRAIN_001_a_dangling_symlink_output_is_refused_before_any_write() {
+    use std::os::unix::fs::symlink;
+    // (flag that holds the link, flag that names the link's target)
+    let cases = [
+        ("--out", "--report"),
+        ("--perf", "--report"),
+        ("--report", "--out"),
+    ];
+    for (link_flag, target_flag) in cases {
+        let run = Run::new();
+        let rows = std::fs::read(run.path("rows.jsonl")).unwrap();
+        let link = run.path("link");
+        let mut paths = std::collections::HashMap::new();
+        paths.insert("--out", run.path("model-a.bin"));
+        paths.insert("--report", run.path("report-a.json"));
+        paths.insert("--perf", run.path("perf-a.txt"));
+        let target = paths[target_flag].clone();
+        symlink(&target, &link).unwrap();
+        paths.insert(link_flag, link.clone());
+
+        let mut cmd = train_with(&run, &paths["--out"], &paths["--report"]);
+        if link_flag == "--perf" {
+            cmd.arg("--perf").arg(&paths["--perf"]);
+        }
+        let assert = cmd
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(link_flag))
+            .stderr(predicates::str::contains("symbolic link"));
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+        assert!(stderr.contains(&link.display().to_string()), "{stderr}");
+
+        assert_eq!(std::fs::read(run.path("rows.jsonl")).unwrap(), rows);
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink(), "{link_flag}: link kept");
+        assert!(!link.exists(), "{link_flag}: link still dangles");
+        for name in ["model-a.bin", "report-a.json", "perf-a.txt"] {
+            assert!(!run.path(name).exists(), "{link_flag}: {name} was written");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_TRAIN_001_a_symlink_to_an_existing_file_is_not_refused_as_dangling() {
+    use std::os::unix::fs::symlink;
+    let run = Run::new();
+    std::fs::write(run.path("target.bin"), b"old").unwrap();
+    symlink(run.path("target.bin"), run.path("good")).unwrap();
+    let out = train_with(&run, &run.path("good"), &run.path("report-a.json"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("symbolic link"), "{stderr}");
+}
+
 #[test]
 fn test_TRAIN_008_a_stale_model_that_cannot_be_removed_does_not_hide_the_reason() {
     let run = Run::new();

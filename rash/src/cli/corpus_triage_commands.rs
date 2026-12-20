@@ -324,6 +324,21 @@ fn resolved(path: &Path) -> std::path::PathBuf {
     }
 }
 
+/// Refuse a path that is a symbolic link to a file that does not exist: `resolved` cannot
+/// follow it, so a write through it could land on a file another flag names.
+fn refuse_dangling_link(flag: &str, path: &Path) -> Result<()> {
+    if path.canonicalize().is_ok() {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(invalid(format!(
+            "{flag} {} is a symbolic link to a file that does not exist; name the file itself",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Refuse a run in which two of the input and output paths name one file: an output would
 /// overwrite the input or another output. Hard links to one file are not detected.
 fn distinct_paths(args: &TrainTriageArgs) -> Result<()> {
@@ -334,6 +349,9 @@ fn distinct_paths(args: &TrainTriageArgs) -> Result<()> {
     ];
     if let Some(perf) = &args.perf {
         named.push(("--perf", perf));
+    }
+    for (flag, path) in &named {
+        refuse_dangling_link(flag, path)?;
     }
     for (i, (flag_a, path_a)) in named.iter().enumerate() {
         for (flag_b, path_b) in &named[i + 1..] {
