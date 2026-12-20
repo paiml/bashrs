@@ -176,6 +176,27 @@ pub mod testing;
 #[path = "coverage_integration_tests.rs"]
 mod coverage_integration_tests;
 
+// CE-5 (#1236): `ci / test` runs library tests only; the build-script contract
+// tests under tests/ are compiled into this target so that job runs them.
+// Each of those files loads build_support/binding_{check,yaml}.rs itself, as it must when it
+// is built as its own test target, so here the two files are loaded once per test file.
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/build_binding_check.rs"]
+mod build_binding_check;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/build_binding_yaml.rs"]
+mod build_binding_yaml;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/build_contract_conditions.rs"]
+mod build_contract_conditions;
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/build_contract_macros.rs"]
+mod build_contract_macros;
+
 // WebAssembly support removed - use probar/simular/jugar instead
 
 pub use emitter::{DecisionTrace, TranspilerDecision};

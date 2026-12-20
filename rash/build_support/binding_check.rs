@@ -4,7 +4,7 @@
 //!
 //! Contract: `.pmat-work/1234/contract.json` (BIND-001 to BIND-006).
 
-use crate::binding_yaml::{contract_name, env_var_name, parse_bindings, Binding};
+use super::binding_yaml::{contract_name, env_var_name, parse_bindings, Binding};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
