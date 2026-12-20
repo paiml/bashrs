@@ -124,7 +124,7 @@ fn planted_with(
 }
 
 fn entry(contract: &str, equation: &str, function: &str) -> String {
-    format!("- contract: {contract}\n  equation: {equation}\n  status: implemented\n  file: rash/src/m.rs\n  function: {function}\n")
+    format!("- contract: {contract}\n  equation: {equation}\n  status: implemented\n  file: rash/src/m.rs\n  function: {function}\n  module_path: bashrs::m\n")
 }
 
 fn pending(contract: &str, equation: &str) -> String {
