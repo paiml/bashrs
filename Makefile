@@ -475,8 +475,10 @@ contracts-toolchain: ## Refuse a pv whose version is not the one in contracts/TO
 	@want=$$(sed -n -E 's/^($(TOOLCHAIN_LINE))$$/\1/p' $(TOOLCHAIN_FILE) | sed -E 's/^version *= *//'); \
 	lines=$$(grep -c -E '^$(TOOLCHAIN_LINE)$$' $(TOOLCHAIN_FILE)); \
 	other=$$(grep -c -v -E '^(#.*|$(TOOLCHAIN_LINE))?$$' $(TOOLCHAIN_FILE)); \
-	[ "$$lines" = 1 ] && [ "$$other" = 0 ] && [ -n "$$want" ] || { echo "ERROR: $(TOOLCHAIN_FILE) must hold exactly one 'version = X.Y.Z' line, plus '#' comment lines and empty lines only" >&2; exit 1; }; \
-	have=$$($(PV) --version 2>&1 | awk 'NR==1{print $$2}'); \
+	bad=$$(LC_ALL=C tr -d '\n -~' < $(TOOLCHAIN_FILE) | wc -c | tr -d ' '); \
+	[ "$$bad" = 0 ] && [ "$$lines" = 1 ] && [ "$$other" = 0 ] && [ -n "$$want" ] || { echo "ERROR: $(TOOLCHAIN_FILE) must hold exactly one 'version = X.Y.Z' line, plus '#' comment lines and empty lines only, in printable ASCII" >&2; exit 1; }; \
+	out=$$($(PV) --version 2>&1) || { echo "ERROR: '$(PV) --version' failed" >&2; exit 1; }; \
+	have=$$(printf '%s\n' "$$out" | awk 'NR==1{print $$2}'); \
 	[ "$$have" = "$$want" ] || { echo "ERROR: $(PV) is version '$$have', $(TOOLCHAIN_FILE) wants '$$want' (cargo install aprender-contracts-cli@$$want --locked)" >&2; exit 1; }
 
 .PHONY: contracts

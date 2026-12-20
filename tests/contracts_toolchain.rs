@@ -19,15 +19,32 @@ const FACADE: &str = "provable-contracts";
 const FAMILY: &str = "aprender-";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
-/// The aprender crates: `aprender` itself and every `aprender-*` crate.
+/// The aprender crates: `aprender` itself and every `aprender-*` crate. Cargo
+/// treats `-` and `_` in a crate name as the same, so both spellings count.
 fn in_family(name: &str) -> bool {
+    let name = name.replace('_', "-");
     name == "aprender" || name.starts_with(FAMILY)
+}
+
+/// The old facade crate, under either spelling.
+fn is_facade(name: &str) -> bool {
+    name.replace('_', "-") == FACADE
 }
 
 /// TOOLCHAIN-001: the single `version = X.Y.Z` line, or an error.
 fn toolchain_version(text: &str) -> Result<String, String> {
     // Same grammar as TOOLCHAIN_LINE in the Makefile: no trimming, spaces only
     // around `=`, and nothing but `#` comment lines and empty lines beside it.
+    // Printable ASCII and newlines only: a NUL, tab, CR or non-ASCII byte is
+    // refused, as the Makefile's `tr` check refuses it.
+    if let Some(c) = text
+        .chars()
+        .find(|&c| c != '\n' && !(' '..='~').contains(&c))
+    {
+        return Err(format!(
+            "TOOLCHAIN holds a byte outside printable ASCII: {c:?}"
+        ));
+    }
     let versions: Vec<&str> = text
         .split('\n')
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -77,7 +94,8 @@ fn metadata_problems(metadata: &serde_json::Value, version: &str) -> Vec<String>
         for dep in deps {
             let name = dep["name"].as_str().unwrap_or("");
             let req = dep["req"].as_str().unwrap_or("");
-            if name == FACADE {
+            let alias = dep["rename"].as_str().unwrap_or("");
+            if is_facade(name) || is_facade(alias) {
                 out.push(format!(
                     "{owner}: the `{FACADE}` facade is still a dependency"
                 ));
@@ -473,6 +491,16 @@ fn test_CE_001_toolchain_makefile_and_test_readers_agree_on_planted_files() {
         "versions = 0.82.0\n",
         " # indented comment\nversion = 0.82.0\n",
         "version = 0.82.0\n \n",
+        "version = 0.82.0\n\0",
+        "version = 0.82.0\n\0\n",
+        "# x\n\0\nversion = 0.82.0\n",
+        "version = 0.82.0\n\n\0",
+        "version = 0.82.0\0\n",
+        "\0version = 0.82.0\n",
+        "version = 0.82.0\n\x01\n",
+        "version = 0.82.0\n\x0c\n",
+        "\u{feff}version = 0.82.0\n",
+        "version = 0.82.0\n\u{a0}\n",
     ];
     for text in refused {
         assert!(toolchain_version(text).is_err(), "test accepts {text:?}");
@@ -483,4 +511,50 @@ fn test_CE_001_toolchain_makefile_and_test_readers_agree_on_planted_files() {
             );
         }
     }
+}
+
+// Review round 3 on PR #1242 (lane 2 at cd2189f).
+
+#[test]
+fn test_CE_001_toolchain_planted_facade_alias_and_underscore_name_are_reported() {
+    let v = "0.82.0";
+    let alias = planted(&format!(
+        r#"{{"name":"aprender-contracts","req":"=0.82.0","rename":"provable-contracts",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&alias, v).len(), 1);
+    let alias_underscore = planted(&format!(
+        r#"{{"name":"aprender-contracts","req":"=0.82.0","rename":"provable_contracts",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&alias_underscore, v).len(), 1);
+    let underscore = planted(&format!(
+        r#"{{"name":"aprender_core","req":"^0.75",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&underscore, v).len(), 1);
+    let facade_underscore = planted(&format!(
+        r#"{{"name":"provable_contracts","req":"^0.4",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&facade_underscore, v).len(), 1);
+    let plain_rename = planted(&format!(
+        r#"{{"name":"aprender-train","req":"=0.82.0","rename":"entrenar",{REGISTRY}}}"#
+    ));
+    assert!(metadata_problems(&plain_rename, v).is_empty());
+    let null_rename = planted(&format!(
+        r#"{{"name":"aprender-core","req":"=0.82.0","rename":null,{REGISTRY}}}"#
+    ));
+    assert!(metadata_problems(&null_rename, v).is_empty());
+}
+
+#[test]
+fn test_CE_001_toolchain_make_refuses_a_pv_whose_version_command_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let version = toolchain_version(&read(root, "contracts/TOOLCHAIN")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pv = dir.path().join("pv");
+    let body = format!(
+        "#!/bin/sh\necho 'pv {version} (test) (aprender provable-contracts verifier)'\nexit 1\n"
+    );
+    std::fs::write(&pv, body).unwrap();
+    std::fs::set_permissions(&pv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_toolchain_check(&pv).failure();
 }
