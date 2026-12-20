@@ -246,6 +246,84 @@ fn test_TRAIN_002_fix_history_beats_shellcheck_and_wild_beats_mutation() {
     assert_eq!((kept[0].source, kept[0].label), (Source::Wild, 0));
 }
 
+/// The whole of F-LT-017 in one test: the fixed priority ladder, independence
+/// from row order, drops counted per losing source, and ablation resolving
+/// again after a source is dropped.
+#[test]
+fn test_TRAIN_002_conflicting_labels_priority_order_counts_and_ablation() {
+    // Priority: each source beats every source after it in the ladder. The
+    // winner's label is 1 and the loser's 0, so a wrong winner flips the label.
+    let ladder = [
+        "fix_history",
+        "shellcheck_diff",
+        "wild",
+        "mutation",
+        "corpus",
+    ];
+    for (i, high) in ladder.iter().enumerate() {
+        for low in &ladder[i + 1..] {
+            let h = hash_in(Split::Train, &format!("{high}-{low}"));
+            for pair in [
+                [spec(high, 1, &h), spec(low, 0, &h)],
+                [spec(low, 0, &h), spec(high, 1, &h)],
+            ] {
+                let (kept, stats) = resolve(&samples(&pair));
+                assert_eq!(kept.len(), 1, "{high} over {low}");
+                assert_eq!(kept[0].source.name(), *high, "{high} over {low}");
+                assert_eq!(kept[0].label, 1, "{high} over {low}");
+                assert_eq!(stats.dropped_conflicting, 1);
+                assert_eq!(stats.dropped_conflicting_by_source[*low], 1);
+                assert_eq!(stats.dropped_conflicting_by_source.len(), 1);
+            }
+        }
+    }
+    // Row order: all five sources on one diagnostic, in every rotation and
+    // reversed, give the same kept row and the same counts.
+    let h = hash_in(Split::Train, "all-five");
+    let mut rows: Vec<Spec> = ladder
+        .iter()
+        .enumerate()
+        .map(|(i, s)| spec(s, u8::from(i % 2 == 0), &h))
+        .collect();
+    let (first_kept, first_stats) = resolve(&samples(&rows));
+    assert_eq!(first_kept[0].source, Source::FixHistory);
+    assert_eq!(first_stats.input_rows, 5);
+    // wild and corpus agree with the winner (label 1); the other two disagree.
+    assert_eq!(first_stats.merged_same_label, 2);
+    assert_eq!(first_stats.dropped_conflicting, 2);
+    assert_eq!(
+        first_stats.dropped_conflicting_by_source["shellcheck_diff"],
+        1
+    );
+    assert_eq!(first_stats.dropped_conflicting_by_source["mutation"], 1);
+    for step in 0..10 {
+        if step == 5 {
+            rows.reverse();
+        }
+        rows.rotate_left(1);
+        let (kept, stats) = resolve(&samples(&rows));
+        assert_eq!(kept, first_kept, "order {step}");
+        assert_eq!(stats, first_stats, "order {step}");
+    }
+    // Ablation: drop the winner from the raw rows and the next source in the
+    // ladder wins, with its own label.
+    let train_raw = samples(&[spec("corpus", 0, &h), spec("shellcheck_diff", 1, &h)]);
+    let (train, _) = resolve(&train_raw);
+    assert_eq!(train[0].label, 1);
+    let data = Data {
+        train_raw,
+        train,
+        val: Vec::new(),
+        test: Vec::new(),
+        splits: BTreeMap::new(),
+    };
+    let dropped = ablate(&data, None, Source::ShellcheckDiff, 42);
+    assert_eq!(dropped.raw_rows_removed, 1);
+    assert_eq!(dropped.train_rows_after, 1, "the corpus row came back");
+    let (after, _) = resolve(&without_source(&data.train_raw, Source::ShellcheckDiff));
+    assert_eq!((after[0].source, after[0].label), (Source::Corpus, 0));
+}
+
 #[test]
 fn test_TRAIN_002_same_source_conflict_takes_the_lower_label_in_any_order() {
     let h = hash_in(Split::Train, "f");

@@ -191,7 +191,7 @@ falsification_tests:
   prediction: Rows of one diagnostic (script hash, line, column, code) collapse to one row by the fixed source priority
     fix_history, shellcheck_diff, wild, mutation, corpus; the result does not depend on row order; dropped conflicts are
     counted per losing source; ablation resolves conflicts again after dropping a source
-  test: cargo test -p bashrs-oracle --lib test_TRAIN_009_ablation_resolves_conflicts_after_the_drop
+  test: cargo test -p bashrs-oracle --lib test_TRAIN_002_conflicting_labels_priority_order_counts_and_ablation
   if_fails: 'Contract violation: labels of one diagnostic are chosen by input order or lost silently'
   status: enforced
   ticket: GH-1225
