@@ -182,3 +182,63 @@ pub(super) fn analyze_error_handling(ast: &MakeAst) -> Vec<Transformation> {
 
     transformations
 }
+
+#[cfg(test)]
+mod delete_on_error_tests {
+    use super::*;
+
+    fn one_transformation() -> Transformation {
+        Transformation::RecommendDeleteOnError {
+            reason: String::new(),
+            safe: false,
+        }
+    }
+
+    #[test]
+    fn test_recommends_delete_on_error_with_one_or_two_issues_and_a_target() {
+        let name = String::from("build");
+        let recipes: Vec<String> = vec!["gcc main.c".to_string()];
+        let targets = [(&name, &recipes)];
+        let one = [one_transformation()];
+        let two = [one_transformation(), one_transformation()];
+        assert!(should_recommend_delete_on_error_directive(
+            false, &one, &targets
+        ));
+        assert!(should_recommend_delete_on_error_directive(
+            false, &two, &targets
+        ));
+    }
+
+    #[test]
+    fn test_no_recommendation_when_directive_already_present() {
+        let name = String::from("build");
+        let recipes: Vec<String> = vec!["gcc main.c".to_string()];
+        let targets = [(&name, &recipes)];
+        let one = [one_transformation()];
+        let two = [one_transformation(), one_transformation()];
+        assert!(!should_recommend_delete_on_error_directive(
+            true, &one, &targets
+        ));
+        assert!(!should_recommend_delete_on_error_directive(
+            true, &two, &targets
+        ));
+    }
+
+    #[test]
+    fn test_no_recommendation_with_zero_issues_or_zero_targets() {
+        let name = String::from("build");
+        let recipes: Vec<String> = Vec::new();
+        let targets = [(&name, &recipes)];
+        let one = [one_transformation()];
+        let no_issues: [Transformation; 0] = [];
+        let no_targets: [(&String, &Vec<String>); 0] = [];
+        assert!(!should_recommend_delete_on_error_directive(
+            false, &no_issues, &targets
+        ));
+        assert!(!should_recommend_delete_on_error_directive(
+            false,
+            &one,
+            &no_targets
+        ));
+    }
+}
