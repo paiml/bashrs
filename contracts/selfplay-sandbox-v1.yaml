@@ -46,6 +46,20 @@ equations:
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
     - Without a runtime nothing is started, on the host or anywhere else
+  timeout_is_enforced:
+    formula: '(elapsed(run(spec, script, input)) <= spec.timeout + GRACE_SECS) and (running_at(spec.timeout) implies
+      (run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == []))'
+    domain: 'any valid spec, script and input case with a runtime present. GRACE_SECS = 5, a constant of the sandbox
+      module, in seconds; spec.timeout is in seconds, 1 to 60. elapsed(call) is the wall time from the call to its
+      return. running_at(t) holds when the container process has not exited t seconds after its start.
+      containers_left(call) is the list of containers of that run the runtime still lists, in any state, after the
+      call returns'
+    codomain: 'Result<Observation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - run returns within spec.timeout + 5 seconds, whatever the script does
+    - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
+    - No container of a returned run is left, running or stopped
   run_is_confined:
     formula: 'requests(run(spec, script, input)) == (if runtime(lookup) == Ok((rt, path)) and command(spec) == Ok(args)
       then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
@@ -76,7 +90,8 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: A run that passes its timeout is stopped and reported as timed out
-  formal: 'elapsed > spec.timeout implies observation.timed_out and the container is removed'
+  formal: 'forall spec script input: elapsed(run(..)) <= spec.timeout + GRACE_SECS with GRACE_SECS = 5, and a script
+    still running at spec.timeout gives observation.timed_out and no container left'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -116,8 +131,10 @@ falsification_tests:
 - id: F-SPS-003
   obligation: PO-003
   rule: Timeout is enforced
-  prediction: A script that sleeps past the timeout is reported timed out within the timeout plus a fixed grace, and no
-    container of that run is left
+  prediction: 'With spec.timeout = 2 and GRACE_SECS = 5, run on the script `sleep 30` returns in at most 7 seconds of
+    wall time with timed_out true, and the runtime''s list of all containers, running or stopped, filtered by the
+    name of that run, is empty. run on `sleep 1` with the same spec returns timed_out false. A return after more than
+    7 seconds, timed_out false for `sleep 30`, timed_out true for `sleep 1`, or a listed container falsifies'
   test: 'pending: built with the sandbox; runs only where the container runtime is present'
   if_fails: 'Contract violation: a generated script can hang the loop'
   status: pending

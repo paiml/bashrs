@@ -3,8 +3,9 @@ metadata:
   verification_level: L4
   description: Micro codegen model for self-play and `bashrs purify --learned`. A small deterministic Transformer in the
     binary proposes POSIX rewrites. A proposal is used only if it passes all four reward gates; otherwise the rules-only
-    output is returned. With --learned off the model is never called. The Lean model is
-    lean/ProvableContracts/Theorems/SelfPlay/Learned.lean. This file fixes the claims before the model exists; every
+    output is returned. With --learned off the model is never called. A Lean model is planned as
+    lean/ProvableContracts/Theorems/SelfPlay/Learned.lean under ticket GH-1267; that file is not in this change and
+    nothing here is proven. This file fixes the claims before the model exists; every
     falsification entry is pending under its ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_codegen
   depends_on:
@@ -30,15 +31,16 @@ equations:
   propose:
     formula: '(forall e1 e2: propose_in(e1, s, M, seed) == propose_in(e2, s, M, seed)) and len(propose(s, M, seed)) <=
       MAX_OUT'
-    domain: 's: script bytes, M: frozen weights, seed: u64. e1 and e2 range over everything else a call could read; the
+    domain: 's: script bytes, M: frozen weights, seed: u64. MAX_OUT = 65536, a constant of the codegen module, in
+      bytes. e1 and e2 range over everything else a call could read; the
       wall clock, the number of threads available, the process and thread ids, the environment, the global RNG state
       and the calls made before it. propose_in(e, ..) is propose called in surroundings e'
-    codomain: 'bytes, at most MAX_OUT'
+    codomain: 'bytes, at most MAX_OUT (65536)'
     function: bashrs_oracle::selfplay_codegen::propose
     invariants:
     - The output bytes depend on s, M and seed only; no clock, thread, process id or random source is read
     - Output is byte-identical across runs and thread counts
-    - Decoding always stops within MAX_OUT bytes
+    - Decoding always stops within MAX_OUT = 65536 bytes, for every input and seed
   select:
     formula: 'select(learned, rules, cand, g) == (if learned and all(g) then cand else rules)'
     domain: 'learned: bool, rules and cand: text, g: Gates'
@@ -75,7 +77,8 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: Proposals are deterministic and bounded
-  formal: 'forall s M seed e1 e2: propose_in(e1, s, M, seed) == propose_in(e2, s, M, seed) and len <= MAX_OUT'
+  formal: 'forall s M seed e1 e2: propose_in(e1, s, M, seed) == propose_in(e2, s, M, seed) and len(propose(s, M, seed))
+    <= MAX_OUT, with MAX_OUT = 65536 bytes'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -117,7 +120,8 @@ falsification_tests:
   rule: Deterministic, bounded proposals
   prediction: Two proposals for the same script, weights and seed are byte-identical, with 1 and with 8 threads
     available, in two separate processes started a second apart with different environment variables, and after a
-    different number of earlier proposals in the same process; none exceeds MAX_OUT
+    different number of earlier proposals in the same process; none is longer than MAX_OUT = 65536 bytes, including
+    the proposal for a 1 MiB input script. A differing byte, or a proposal of 65537 bytes or more, falsifies
   test: 'pending: built with the model'
   if_fails: 'KILL: same seed, different output'
   status: pending
@@ -131,7 +135,12 @@ falsification_tests:
   ticket: GH-1274
 - id: F-SPC-005
   rule: The model earns its place
-  prediction: On the held-out set at least one verified model rewrite beats the rules-only output
+  prediction: 'For each of the 200 held-out tasks (HELDOUT of selfplay-protocol-v1), with s the task script, r =
+    rules(s) the rules-only output and cand = propose(s, M, seed), the reward evaluate(measure(r, cand)).reward is
+    computed with r as the original. A rewrite beats the rules-only output exactly when that reward is above 0, which
+    needs all four hard gates and a measured win over r. evaluate(measure(r, r)).reward is 0 on all 200 tasks, since
+    the rules-only output measured against itself is not a win. At least 1 of the 200 rewards is above 0. A count of
+    0 out of 200, or a reward above 0 for r against itself, falsifies'
   test: 'pending: built with the model'
   if_fails: 'KILL: ship the policy and the loop; report the model as failed'
   status: pending

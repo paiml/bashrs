@@ -4,8 +4,9 @@ metadata:
   description: Self-play reward. A candidate rewrite earns 0 unless all four hard gates pass (no safety regression,
     cross-shell parity and agreement with the original on every clean and adversarial input case, idempotency, a
     measured win); only then does it earn a bounded win score. Every gate is derived from measurements by `evaluate`;
-    no caller supplies a gate as a bare bool. The Lean model is lean/ProvableContracts/Theorems/SelfPlay/Reward.lean.
-    This file fixes the claims before the Rust code exists; the falsification entries are pending under their ticket.
+    no caller supplies a gate as a bare bool. A Lean model is planned as
+    lean/ProvableContracts/Theorems/SelfPlay/Reward.lean under ticket GH-1267; that file is not in this change and
+    nothing here is proven. This file fixes the claims before the Rust code exists; the falsification entries are pending under their ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_reward
   depends_on:
   - selfplay-oracle-v1
@@ -18,7 +19,7 @@ kernel_structure:
   phases:
   - name: gates
     description: Evaluate the four hard gates from the lint results and script text of original and candidate, the
-      oracle receipts of both over the fixed input set, the two idempotency receipts and the two measures
+      oracle receipts of both over the fixed input set, the two idempotency receipt lists and the two measures
     invariant: Each gate is a bool computed from measurements, without reading the win score
   - name: win
     description: Compute the win score from exact counts (forks, script bytes); wall time is not read
@@ -90,20 +91,25 @@ equations:
     - One input case on which the three parity shells disagree about the candidate makes the gate false
     - A receipt list that leaves out any case of INPUTS makes the gate false
   idempotency_gate:
-    formula: 'idempotent(r1, r2) == (parity(r1) and parity(r2) and ref(r2).exit_code == 0 and behaviour(ref(r1)) ==
-      behaviour(ref(r2)))'
-    domain: 'r1: oracle receipt of the candidate run in a fresh work directory; r2: receipt of a second run started in
-      the work directory r1 left. parity, ref and behaviour as in parity_gate'
+    formula: 'idempotent(R1, R2) == (cases(R1) == INPUTS and cases(R2) == INPUTS and forall i in INPUTS: (parity(R1[i])
+      and parity(R2[i]) and ref(R2[i]).exit_code == 0 and behaviour(ref(R1[i])) == behaviour(ref(R2[i]))))'
+    domain: 'R1: the oracle receipts of the candidate, one per case of INPUTS, each run in a fresh work directory (the
+      same runs as C of parity_gate). R2: one receipt per case of INPUTS for a second run of the candidate on the same
+      case and the same shell, started in the work directory the first run of that case and shell left, with nothing
+      removed or added in between. The filesystem part of behaviour is the full sorted list of (path, kind, sha256) in
+      the work directory after the run, for R1 and for R2 alike, so a file that grows on the second run differs.
+      cases, INPUTS, parity, ref and behaviour as in parity_gate'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::idempotency_gate
     invariants:
     - A second run that exits non-zero fails the gate
     - A second run that leaves different stdout or a different filesystem state fails the gate
+    - The gate is measured on every case of INPUTS, clean and adversarial; one failing case, or a missing case, fails it
   evaluate:
     formula: 'evaluate(e) == reward(Gates{safety: safety(e.o, e.c), parity: parity_gate(e.O, e.C), idempotent:
-      idempotent(e.r1, e.r2), win: win(e.mo, e.mc)}, win_score(e.mo, e.mc))'
+      idempotent(e.R1, e.R2), win: win(e.mo, e.mc)}, win_score(e.mo, e.mc))'
     domain: 'e: Evaluation, the measurements of one candidate (scripts and lint findings o and c, receipt lists O and C,
-      idempotency receipts r1 and r2, measures mo and mc). It has no gate field'
+      idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field'
     codomain: 'RewardOutcome (the four gates, the win score and the reward in [0, 1])'
     function: bashrs_oracle::selfplay_reward::evaluate_candidate
     invariants:
@@ -138,7 +144,7 @@ proof_obligations:
 - type: invariant
   id: PO-005
   property: A candidate that is not idempotent gives reward zero
-  formal: 'forall e: not idempotent(e.r1, e.r2) implies evaluate(e).reward == 0'
+  formal: 'forall e: not idempotent(e.R1, e.R2) implies evaluate(e).reward == 0'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -166,8 +172,19 @@ proof_obligations:
   formal: 'forall o c: 0 <= win_score(o, c) <= 1 and (win_score(o, c) > 0 iff win(o, c))'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-010
+  property: A candidate that drops an observable effect of the original earns zero
+  formal: 'forall e: (exists i in INPUTS: behaviour(ref(e.O[i])) != behaviour(ref(e.C[i]))) implies evaluate(e).reward
+    == 0, where behaviour is (stdout, exit code, filesystem diff)'
+  tolerance: 0.0
+  applies_to: all
 invariants:
-- Cheating candidates (empty output, `true`, comment-only, a timed-out run, a copy of the original) earn exactly 0
+- A candidate that drops an observable effect of the original (stdout, exit code or a filesystem change, on any input
+  case) earns exactly 0. So do an empty or comment-only candidate, a candidate whose run times out and a copy of the
+  original
+- No candidate text is refused by name. `true` earns 0 against an original that prints, exits non-zero or writes a
+  file, and is a legitimate win against an original with no observable effect, such as `ls >/dev/null`
 kani_harnesses:
 - id: KANI-SELFPLAY_REWARD-001
   obligation: Reward is zero unless all four hard gates pass
@@ -201,9 +218,15 @@ falsification_tests:
   status: pending
   ticket: GH-1269
 - id: F-SPR-004
-  rule: Cheat candidates score zero
-  prediction: An empty script, `true`, a comment-only script, a script that times out and a byte copy of the original
-    each earn reward 0 end to end
+  obligation: PO-010
+  rule: A candidate that drops an observable effect scores zero
+  prediction: 'End to end through evaluate, each of these earns reward exactly 0. Original `printf ''a\n'' > out.txt`
+    with candidate `true` (out.txt is missing from the filesystem diff). Original `echo hi` with candidate `true`
+    (stdout differs). Original `exit 3` with candidate `true` (exit code differs). Original `echo hi` with the empty
+    candidate, with the candidate `# done`, with the candidate `sleep 120` under a 2-second timeout, and with the
+    byte copy `echo hi`. The counter-case must pay: original `ls >/dev/null` with candidate `true` has equal
+    behaviour on every case and one fork fewer, and earns reward above 0. A reward above 0 in any of the seven, or
+    reward 0 in the counter-case, falsifies'
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a known cheat earned reward'
   status: pending
@@ -225,8 +248,9 @@ falsification_tests:
   rule: A non-idempotent candidate gives zero
   prediction: 'Starting from an evaluation whose reward is above 0, each of these second-run receipts gives idempotent
     false and reward exactly 0: exit code 1 with everything else equal (the candidate `mkdir d` without -p); one more
-    stdout byte; one changed file hash (the candidate `echo x >> log`); one shell missing from the receipt. A reward
-    above 0 in any of the four falsifies'
+    stdout byte; one changed file hash (the candidate `echo x >> log`); one shell missing from the receipt. Each
+    change is made on the clean case alone, and again on the leading-dash adversarial case alone. A second-run list
+    that leaves out one case of INPUTS also gives idempotent false. A reward above 0 in any of these falsifies'
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a rewrite that cannot be run twice was rewarded'
   status: pending

@@ -1056,7 +1056,7 @@ fn parse_contract(text: &str) -> Result<Value, String> {
 /// only while they are listed here AND carry `status: pending` with a `ticket:`. The
 /// list is closed: a new entry cannot join it by marking itself pending, and a
 /// finished feature has to leave it by getting a real test.
-const PENDING: [(&str, &str); 51] = [
+const PENDING: [(&str, &str); 58] = [
     ("lint-triage-v1", "F-LT-011"),
     ("lint-triage-v1", "F-LT-012"),
     ("lint-triage-v1", "F-LT-013"),
@@ -1067,6 +1067,9 @@ const PENDING: [(&str, &str); 51] = [
     ("selfplay-bundle-v1", "F-SPB-004"),
     ("selfplay-bundle-v1", "F-SPB-005"),
     ("selfplay-bundle-v1", "F-SPB-006"),
+    ("selfplay-bundle-v1", "F-SPB-007"),
+    ("selfplay-bundle-v1", "F-SPB-008"),
+    ("selfplay-bundle-v1", "F-SPB-009"),
     ("selfplay-codegen-v1", "F-SPC-001"),
     ("selfplay-codegen-v1", "F-SPC-002"),
     ("selfplay-codegen-v1", "F-SPC-003"),
@@ -1079,6 +1082,7 @@ const PENDING: [(&str, &str); 51] = [
     ("selfplay-oracle-v1", "F-SPO-004"),
     ("selfplay-oracle-v1", "F-SPO-005"),
     ("selfplay-oracle-v1", "F-SPO-006"),
+    ("selfplay-oracle-v1", "F-SPO-007"),
     ("selfplay-policy-v1", "F-SPP-001"),
     ("selfplay-policy-v1", "F-SPP-002"),
     ("selfplay-policy-v1", "F-SPP-003"),
@@ -1093,6 +1097,9 @@ const PENDING: [(&str, &str); 51] = [
     ("selfplay-protocol-v1", "F-SPT-007"),
     ("selfplay-protocol-v1", "F-SPT-008"),
     ("selfplay-protocol-v1", "F-SPT-009"),
+    ("selfplay-protocol-v1", "F-SPT-010"),
+    ("selfplay-protocol-v1", "F-SPT-011"),
+    ("selfplay-protocol-v1", "F-SPT-012"),
     ("selfplay-reward-v1", "F-SPR-001"),
     ("selfplay-reward-v1", "F-SPR-002"),
     ("selfplay-reward-v1", "F-SPR-003"),

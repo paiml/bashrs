@@ -4,9 +4,10 @@ metadata:
   description: Teacher/student wire protocol and promotion rule for self-play. Two bashrs processes exchange
     line-delimited JSON on stdio. Every message has a fixed set of fields, every step has its own seed, and every round is
     sealed by a sha256 over (task, proposal, oracle receipt) chained to the previous round. A student refuses a teacher
-    whose contract version or model hash differs. A student replaces the teacher only on strict held-out improvement. The
-    Lean model is lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean. Every falsification entry is pending under its
-    ticket.
+    whose contract version or model hash differs. A proposal that does not answer the task of its round is refused. A
+    student replaces the teacher only on strict held-out improvement. A Lean model is planned as
+    lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean under ticket GH-1267; that file is not in this change and
+    nothing here is proven. Every falsification entry is pending under its ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_protocol
   depends_on:
   - selfplay-oracle-v1
@@ -24,20 +25,28 @@ kernel_structure:
     invariant: Any mismatch ends the session before a task is sent
   - name: round
     description: Teacher sends a task with its step seed; student answers with a proposal and the oracle receipt hash
-    invariant: The round hash covers the previous round hash, the task, the proposal and the receipt hash, each field
-      framed by its length
+    invariant: The round hash covers the previous round hash, the task, the proposal, the receipt hash and the reward,
+      each field framed by its length; a proposal whose round or task id is not the task's ends the session with no
+      round hash
   - name: promote
-    description: Compare student and teacher on the held-out tasks
-    invariant: Promotion needs a strictly higher held-out score; held-out tasks were never sent as training tasks
+    description: Compare student and teacher on the held-out tasks and pick the next teacher
+    invariant: Promotion needs a strictly higher held-out score; held-out tasks were never sent as training tasks; the
+      teacher changes only when promote holds
 equations:
   decode:
     formula: 'decode(encode(m)) == Ok(m) and decode(line with an unknown or missing field) == Err'
-    domain: 'm: Message (Hello, Task, Proposal, Verdict, Bye)'
+    domain: 'm: Message. encode(m) is one line of JSON with no space outside strings, ended by one newline, whose keys
+      are exactly these, in this order: Hello (kind, protocol, contract, model_hash); Task (kind, round, task_id,
+      step_seed, script); Proposal (kind, round, task_id, candidate_script, receipt); Verdict (kind, round,
+      reward_bits, round_hash); Bye (kind, final_hash). kind is the lower-case message name. protocol and round are
+      u32 and step_seed and reward_bits are u64, written as decimal integers; hashes are 64 lower-case hex digits;
+      reward_bits is the IEEE-754 bit pattern of the f64 reward'
     codomain: 'Result<Message, ProtocolError>'
     function: bashrs_oracle::selfplay_protocol::decode
     invariants:
     - Unknown fields, missing fields and unknown message kinds are errors, not defaults
-    - encode writes fields in one fixed order
+    - encode writes fields in one fixed order, the order of the domain, so equal messages give equal bytes
+    - decode accepts keys in any order; the fixed order is a property of encode alone
   handshake:
     formula: 'accept(a, b) == (a.protocol == b.protocol and a.contract == b.contract and a.model_hash == b.model_hash)'
     domain: 'a, b: Hello'
@@ -67,38 +76,74 @@ equations:
     invariants:
     - Changing any of the six hello fields changes h[0]
     - The tag differs from the round tag, so a hello pair cannot be replayed as a round
+  answers:
+    formula: 'answers(t, p) == (p.round == t.round and p.task_id == t.task_id), and accept_proposal(t, p) == (if
+      answers(t, p) then Ok(p) else Err(WrongTask))'
+    domain: 't: the Task the teacher sent in the current round, p: the Proposal received next. round is a u32 and
+      task_id a string, compared byte for byte. After Err(WrongTask) no round hash is computed, no verdict is sent and
+      the session ends'
+    codomain: bool
+    function: bashrs_oracle::selfplay_protocol::answers
+    invariants:
+    - A proposal for another round is refused, even when its task id matches
+    - A proposal for another task id is refused, even when its round matches
+    - A refused proposal earns no reward and leaves no chain entry
   chain:
-    formula: 'h[n] == sha256("bashrs-selfplay-round-v1" || 0x00 || enc(h[n-1], task[n].round, task[n].task_id,
-      task[n].step_seed, task[n].script, proposal[n].round, proposal[n].task_id, proposal[n].candidate_script,
-      receipt[n]))'
-    domain: 'rounds n >= 1; h[0] is chain_root; receipt[n] is the 32-byte oracle receipt hash of round n; enc is the
-      canonical encoding'
+    formula: 'answers(task[n], proposal[n]) implies h[n] == sha256("bashrs-selfplay-round-v1" || 0x00 || enc(h[n-1],
+      task[n].round, task[n].task_id, task[n].step_seed, task[n].script, proposal[n].round, proposal[n].task_id,
+      proposal[n].candidate_script, receipt[n], reward_bits[n])), and not answers(task[n], proposal[n]) implies h[n]
+      and every later h are undefined'
+    domain: 'rounds n >= 1; h[0] is chain_root; receipt[n] is the 32-byte oracle receipt hash of round n;
+      reward_bits[n] is the u64 IEEE-754 bit pattern of the reward that evaluate of selfplay-reward-v1 gave the
+      proposal of round n; enc is the canonical encoding. h[n] is defined only when the proposal answers the task'
     codomain: '[u8; 32]'
     function: bashrs_oracle::selfplay_protocol::chain
     invariants:
     - Changing, dropping or reordering any round changes every later hash
     - Moving bytes between two neighbouring fields (task id and script, script and candidate script) changes the hash
+    - Changing the reward recorded for a round changes the hash
+    - A record in which a proposal does not answer its task has no chain hash, so it cannot be replayed to one
   step_seed:
-    formula: 'step_seed(run_seed, n) is a pure function, and n != m implies step_seed(s, n) != step_seed(s, m) for n, m < 2^32'
-    domain: 'run_seed: u64, n: round number'
+    formula: 'step_seed(run_seed, n) == ((mix(run_seed) >> 32) << 32) | n'
+    domain: 'run_seed: u64, n: round number as a u32, so n < 2^32. mix is the SplitMix64 finalizer, a fixed pure
+      function from u64 to u64. The low 32 bits of the seed are n itself and the high 32 bits are those of
+      mix(run_seed), so step_seed(s, n) == step_seed(s, m) implies n == m. A consumer that needs well-spread bits
+      seeds its generator from the seed; it does not use the seed as a random number'
     codomain: u64
     function: bashrs_oracle::selfplay_protocol::step_seed
     invariants:
-    - No two rounds of one run share a seed
+    - No two rounds of one run share a seed, because the seed embeds the round number
+    - The seed reads nothing but run_seed and n
   promote:
     formula: 'promote(student, teacher) == (student.heldout > teacher.heldout)'
-    domain: 'held-out scores as exact integer counts of verified wins'
+    domain: 'student, teacher: models with a held-out score, an exact integer count defined by next_teacher'
     codomain: bool
     function: bashrs_oracle::selfplay_protocol::promote
     invariants:
     - Equal scores do not promote
     - The teacher's held-out score never falls across generations
     - A held-out task id never appears in a training round
+  next_teacher:
+    formula: 'next_teacher(student, teacher) == (if promote(student, teacher) then student else teacher), and
+      heldout(m) == count(t in HELDOUT: evaluate(measure(t.script, propose(t.script, m, step_seed(HELDOUT_SEED,
+      index(t))))).reward > 0)'
+    domain: 'HELDOUT: the fixed list of HELDOUT_COUNT = 200 held-out tasks, the same list and order for student and
+      teacher; HELDOUT_SEED: a u64 fixed in the binary. evaluate is that of selfplay-reward-v1, so a held-out task
+      counts only when all four hard gates pass and the win is measured; measure and propose are those of
+      selfplay-codegen-v1. m.heldout == heldout(m). The teacher of generation g+1 is next_teacher(student of g,
+      teacher of g) and is set nowhere else'
+    codomain: 'the model that teaches the next generation'
+    function: bashrs_oracle::selfplay_protocol::next_teacher
+    invariants:
+    - The teacher is replaced only when promote holds; otherwise the next teacher is the same model, byte for byte
+    - The held-out score is a count of tasks, between 0 and 200; it is not a sum of rewards
+    - A proposal that fails any hard gate adds nothing to the score, whatever its win score
 proof_obligations:
 - type: invariant
   id: PO-001
   property: Messages round-trip and malformed lines are refused
-  formal: 'forall m: decode(encode(m)) == Ok(m); a line with an unknown, missing or extra field is Err'
+  formal: 'forall m: decode(encode(m)) == Ok(m); a line with an unknown, missing or extra field is Err; encode(m) is
+    the keys of the kind of m in the one order of the schema'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -110,13 +155,15 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: The receipt chain detects any change to a recorded run
-  formal: 'changing one byte of any task, proposal or receipt, or dropping or swapping a round, changes the final hash'
+  formal: 'changing one byte of any task, proposal, receipt or reward, or dropping or swapping a round, changes the
+    final hash'
   tolerance: 0.0
   applies_to: all
 - type: invariant
   id: PO-004
   property: Promotion happens only on strict held-out improvement
-  formal: 'forall s t: promote(s, t) iff s.heldout > t.heldout, so heldout(teacher) is non-decreasing over generations'
+  formal: 'forall s t: promote(s, t) iff s.heldout > t.heldout, and next_teacher(s, t) == s iff promote(s, t), else t;
+    so heldout(teacher) is non-decreasing over generations'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -137,6 +184,26 @@ proof_obligations:
   property: The chain root is the hash of the framed teacher hello followed by the framed student hello
   formal: 'h[0] == sha256(hello tag || enc(teacher hello fields, student hello fields)), and a change to any hello field
     changes h[0]'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-008
+  property: A proposal that does not answer its task is refused and leaves no chain entry
+  formal: 'forall t p: answers(t, p) iff p.round == t.round and p.task_id == t.task_id; not answers(task[n],
+    proposal[n]) implies Err(WrongTask) and h[n] undefined'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-009
+  property: The step seed embeds the round number, so the seeds of one run are distinct
+  formal: 'forall s, forall n m < 2^32: step_seed(s, n) mod 2^32 == n, step_seed(s, n) >> 32 == mix(s) >> 32, and
+    step_seed(s, n) == step_seed(s, m) implies n == m'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-010
+  property: The held-out score counts held-out tasks whose reward from evaluate is above 0
+  formal: 'forall m: heldout(m) == count(t in HELDOUT: evaluate(..).reward > 0) and 0 <= heldout(m) <= HELDOUT_COUNT'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -170,15 +237,20 @@ falsification_tests:
 - id: F-SPT-003
   obligation: PO-003
   rule: Chain detects tampering
-  prediction: In a recorded run, flipping one byte of any round, deleting a round or swapping two rounds changes the
-    final hash; replaying the untouched record reproduces it
+  prediction: In a recorded run, flipping one byte of any round (its task, its proposal, its receipt hash or its
+    reward), deleting a round or swapping two rounds changes the final hash; replaying the untouched record
+    reproduces it
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: a run record can be edited without notice'
   status: pending
   ticket: GH-1271
 - id: F-SPT-004
-  rule: Step seeds are distinct
-  prediction: For arbitrary run seeds, the seeds of rounds 0..4096 are pairwise distinct and equal on a second call
+  obligation: PO-009
+  rule: Step seeds embed the round number
+  prediction: 'For arbitrary run seeds s and arbitrary u32 rounds n, step_seed(s, n) & 0xFFFFFFFF == n and
+    step_seed(s, n) >> 32 == mix(s) >> 32; this is checked at n = 0, 1, 4095 and 4294967295 by name. For s = 0 and
+    s = 42 the seeds of rounds 0..4096 are pairwise distinct, and a second call gives the same values. step_seed(42,
+    7) != step_seed(43, 7). A seed whose low 32 bits are not n, or two rounds of one run with one seed, falsifies'
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: two rounds drew the same randomness'
   status: pending
@@ -231,3 +303,44 @@ falsification_tests:
   if_fails: 'Contract violation: two different sessions share a chain root'
   status: pending
   ticket: GH-1271
+- id: F-SPT-010
+  obligation: PO-008
+  rule: A proposal must answer its task
+  prediction: 'The teacher sends the task (round 2, task_id `t7`, script `echo  a`). A proposal (round 1, task_id `t7`,
+    candidate `echo a`) gives answers false and Err(WrongTask): no h[2] is computed, no verdict is sent and the session
+    ends. The same holds for a proposal (round 2, task_id `t8`, candidate `echo a`). The proposal (round 2, task_id
+    `t7`, candidate `echo a`) is accepted and h[2] is computed. A recorded run in which round 2 holds the round-1
+    proposal does not replay to any final hash. A chain entry or a verdict for either wrong proposal falsifies'
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: a student was paid for answering a different task than the one it was sent'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-011
+  obligation: PO-001
+  rule: encode writes one fixed byte sequence per message
+  prediction: 'With Z standing for 64 `0` characters, encode gives exactly these lines, each followed by one newline.
+    Hello: `{"kind":"hello","protocol":1,"contract":"1.0.0","model_hash":"ab"}`. Task:
+    `{"kind":"task","round":2,"task_id":"t7","step_seed":7,"script":"echo  a"}`. Proposal:
+    `{"kind":"proposal","round":2,"task_id":"t7","candidate_script":"echo a","receipt":"Z"}`. Verdict:
+    `{"kind":"verdict","round":2,"reward_bits":4604930618986332160,"round_hash":"Z"}` (the bits of 0.75). Bye:
+    `{"kind":"bye","final_hash":"Z"}`. The comparison is byte for byte against these literals, not a round trip. A
+    line with the same keys in another order (for example `protocol` before `kind`), an added space or a second
+    newline falsifies; so does a second encode of the same message that gives different bytes'
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: two builds write different bytes for one message, so recorded runs cannot be compared'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-012
+  obligation: PO-010
+  rule: The teacher changes only on promotion, and the held-out score is a count of rewarded tasks
+  prediction: 'With student score 7 and teacher score 7, next_teacher is the teacher; with 6 against 7 it is the
+    teacher; with 8 against 7 it is the student. Over a 20-generation run with arbitrary student scores, the teacher
+    model hash changes in exactly the generations where promote was true. For a stub model whose 200 held-out
+    proposals get reward 0.75 on 3 tasks, reward 0.25 on 2 tasks, and on the other 195 a failed parity gate with win
+    score 0.9 (reward 0), heldout is 5; it is not 2.75 and not 200. A teacher change without promote, or a score
+    other than 5, falsifies'
+  test: 'pending: built with the promotion rule'
+  if_fails: 'Contract violation: the teacher was replaced without a held-out improvement, or the score counted
+    proposals that failed a gate'
+  status: pending
+  ticket: GH-1273

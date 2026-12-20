@@ -220,6 +220,10 @@ bindings:
   equation: upload
   status: pending
   ticket: '#1276'
+- contract: selfplay-bundle-v1.yaml
+  equation: ledger_valid
+  status: pending
+  ticket: '#1276'
 - contract: selfplay-codegen-v1.yaml
   equation: propose
   status: pending
@@ -250,6 +254,10 @@ bindings:
   ticket: '#1268'
 - contract: selfplay-oracle-v1.yaml
   equation: shell_versions
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: oracle_uses_sandbox
   status: pending
   ticket: '#1268'
 - contract: selfplay-policy-v1.yaml
@@ -286,6 +294,14 @@ bindings:
   ticket: '#1271'
 - contract: selfplay-protocol-v1.yaml
   equation: promote
+  status: pending
+  ticket: '#1273'
+- contract: selfplay-protocol-v1.yaml
+  equation: answers
+  status: pending
+  ticket: '#1271'
+- contract: selfplay-protocol-v1.yaml
+  equation: next_teacher
   status: pending
   ticket: '#1273'
 - contract: selfplay-reward-v1.yaml
@@ -330,6 +346,10 @@ bindings:
   ticket: '#1268'
 - contract: selfplay-sandbox-v1.yaml
   equation: run_is_confined
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: timeout_is_enforced
   status: pending
   ticket: '#1268'
 - contract: training-config-v1.yaml

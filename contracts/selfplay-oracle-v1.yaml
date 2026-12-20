@@ -70,6 +70,21 @@ equations:
     - canonical(r) holds the input case name and kind and, per shell, its version string, stdout, stderr, exit code,
       timeout flag and filesystem entries
     - Two receipts with the same hash have the same observations (up to sha256 collision)
+  oracle_uses_sandbox:
+    formula: '(run_oracle(spec, script, input) == Ok(r) implies exists a one-to-one pairing of r.observations with
+      requests(run_oracle(spec, script, input)): each observation o is paired with the one request q that has q.args
+      == command(spec with shell o.shell), q.stdin == script and q.input == input, and no request is left over) and
+      ((exists a sandbox run in the call that returns Err(e)) implies run_oracle(spec, script, input) == Err(e))'
+    domain: 'any spec, script and input case; the runtime lookup and the process runner of selfplay-sandbox-v1 are
+      injected. requests(call) is the list of requests the runner received during the call, as in selfplay-sandbox-v1;
+      command is its command. An Err result carries no receipt and no observation'
+    codomain: 'Result<OracleReceipt, SandboxError>'
+    function: bashrs_oracle::selfplay_oracle::run_oracle
+    invariants:
+    - Every observation in a receipt was produced by exactly one sandbox run, and every sandbox run of the call
+      produced exactly one observation
+    - The oracle module starts no process itself; a runner that refuses leaves the oracle with nothing to observe
+    - An observation is never built from a cached, default or host-run result
   shell_versions:
     formula: 'run_oracle(spec, script, input) == Ok(r) implies forall o in r.observations: o.shell_version ==
       reported(o.shell) and o.shell_version != ""'
@@ -113,6 +128,14 @@ proof_obligations:
   formal: 'forall r from run_oracle, forall o in r.observations: o.shell_version is the reported, non-empty version'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-006
+  property: The oracle starts a shell only through the sandbox run
+  formal: 'forall spec script input: run_oracle == Ok(r) implies observations of r and runner requests pair one to one,
+    each request being command(spec with that shell) with the script on stdin; a sandbox Err gives run_oracle Err and
+    no observation'
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - The oracle starts a shell only through the sandbox `run` of selfplay-sandbox-v1
 - The parity shells are exactly dash, bash --posix and busybox ash
@@ -142,9 +165,13 @@ falsification_tests:
   status: pending
   ticket: GH-1268
 - id: F-SPO-003
+  obligation: PO-001
   rule: Real shells disagree where they should
-  prediction: A fixed script using a bash-only construct gets parity false from the real oracle in the container, and a
-    fixed POSIX script gets parity true
+  prediction: 'From the real oracle in the container, on the clean input case, the script `echo ${BASH_VERSION:-none}`
+    gets parity false: dash prints `none`, busybox ash prints `none`, and bash --posix prints its version string (for
+    example `5.2.21(1)-release`), which is not `none`; all three exit 0. The script `printf ''a\n''` gets parity
+    true: each of the three shells prints `a` and a newline and exits 0. Parity true for the first script, parity
+    false for the second, or `none` from bash --posix, falsifies'
   test: 'pending: built with the oracle; runs only where the container runtime is present'
   if_fails: 'Contract violation: the oracle cannot tell a bashism from POSIX sh'
   status: pending
@@ -178,5 +205,20 @@ falsification_tests:
     receipt with an empty or different version, or an unchanged hash, falsifies'
   test: 'pending: built with the oracle'
   if_fails: 'Contract violation: a receipt cannot be traced to the shells that produced it'
+  status: pending
+  ticket: GH-1268
+- id: F-SPO-007
+  obligation: PO-006
+  rule: The oracle runs shells only through the sandbox
+  prediction: 'With the runtime lookup forced to find `/usr/bin/podman` and a recording runner that returns a canned
+    observation per request, run_oracle on the script `echo hi` and the clean input case returns a receipt, and the
+    runner holds exactly one request per observation of that receipt: for each shell the arguments equal
+    command(spec with that shell), the stdin is `echo hi` and no argument contains `echo hi`. With a runner that
+    refuses every request with Err, run_oracle returns that Err, no receipt and no observation, and a marker file
+    that the script `touch /tmp/selfplay-oracle-marker` would create does not exist afterwards. With a runner that
+    refuses only the busybox ash request, run_oracle returns Err, not a two-shell receipt. An observation without a
+    matching request, a request without an observation, a receipt after a refusal, or the marker file falsifies'
+  test: 'pending: built with the oracle'
+  if_fails: 'KILL: the oracle ran, or reported, a shell outside the sandbox'
   status: pending
   ticket: GH-1268

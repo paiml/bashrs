@@ -1,6 +1,6 @@
 {
   "ticket": "#1266",
-  "claim": "Seven pv contracts for self-play (oracle, sandbox, reward, policy, codegen, protocol, bundle) are in contracts/ before any self-play code exists. Each of their 18 equations has a pending binding with the ticket that builds it; each of their 30 falsification entries is status: pending with a ticket and is on the closed PENDING list of the contract gate.",
+  "claim": "Seven pv contracts for self-play (oracle, sandbox, reward, policy, codegen, protocol, bundle) are in contracts/ before any self-play code exists. Each of their 38 equations has a pending binding with the ticket that builds it; each of their 54 falsification entries is status: pending with a ticket and is on the closed PENDING list of the contract gate.",
   "contract": "contracts/selfplay-{oracle,sandbox,reward,policy,codegen,protocol,bundle}-v1.yaml",
   "inputs": [
     "Plan C answers (self-play)",
@@ -10,7 +10,7 @@
     "pv validate: each of the seven contracts is valid (pv 0.82.0)",
     "pv lint contracts: PASS",
     "cargo test -p bashrs-specs --lib: the binding gate and the falsification gate accept the seven contracts",
-    "rash/build.rs: builds with 18 pending bindings"
+    "rash/build.rs: builds with 38 pending bindings"
   ],
   "limits": [
     "No self-play code is in this change; nothing here is proven or tested about self-play.",

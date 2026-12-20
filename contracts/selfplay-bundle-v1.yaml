@@ -2,9 +2,11 @@ metadata:
   version: 1.0.0
   verification_level: L2
   description: Hash-sealed self-play bundle. Verified (dirty shell, purified POSIX, multi-shell receipt) rows and model
-    checkpoints are written with a manifest of sha256 hashes. The bundle holds only bashrs-generated scripts and
-    references (repository, commit, path, licence, hash) to permissively licensed ones; no third-party script text. This
-    file fixes the claims before the bundle code exists; every falsification entry is pending under its ticket.
+    checkpoints are written with a manifest of sha256 hashes, next to the run ledger, the records of the self-play
+    runs they came from. The bundle holds only bashrs-generated scripts and references (repository, commit, path,
+    licence, hash) to permissively licensed ones; no third-party script text. A generated row and a checkpoint are
+    admitted by a check against the ledger, not by their label. This file fixes the claims before the bundle code
+    exists; every falsification entry is pending under its ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_bundle
   depends_on:
   - selfplay-oracle-v1
@@ -16,22 +18,47 @@ metadata:
 kernel_structure:
   phases:
   - name: admit
-    description: Admit a row only if its reward is above 0 and its origin is generated or by-reference permissive; admit
-      a checkpoint only if a recorded self-play run trained it and its hash matches
-    invariant: A row with third-party text, an unknown licence or reward 0 is refused; so is an imported checkpoint
+    description: Replay every run record of the ledger. Admit a row only if its reward is above 0 and it is either a
+      generated row whose texts, receipt and reward are those of one round of a ledger run, or a by-reference
+      permissive row without text; admit a checkpoint only if a ledger run recorded its hash as the weights it trained
+    invariant: A row with third-party text, an unknown licence or reward 0 is refused; so are an imported checkpoint, a
+      checkpoint or generated row whose label names no ledger run, and a ledger with a run that does not replay
   - name: write
-    description: Write rows and checkpoints in a fixed order with fixed serialization
+    description: Write rows, checkpoints and run records in a fixed order with fixed serialization
     invariant: Same rows give the same bytes
   - name: seal
     description: Write the manifest (one sha256 per file) and the seal (sha256 of the manifest)
     invariant: verify(bundle) is true exactly when every file matches its manifest line and the manifest matches the seal
 equations:
+  ledger_valid:
+    formula: 'ledger_valid(L) == (forall run in L: replay(run) == run.final_hash) and (forall a, b in L at different
+      positions: a.final_hash != b.final_hash)'
+    domain: 'L: RunLedger, the list of RunRecord of the self-play runs included in the bundle. A RunRecord holds the
+      teacher hello and the student hello, the rounds in order (each round: task, proposal, 32-byte oracle receipt
+      hash, reward), final_hash, and checkpoint, the sha256 of the weights the run trained, or None. replay(run) is
+      h[len(run.rounds)] computed from the record alone by chain_root and chain of selfplay-protocol-v1; chain is
+      undefined, and replay is not equal to any hash, when a proposal does not answer its task. hashes(L) is the set
+      of run.final_hash for run in L'
+    codomain: bool
+    function: bashrs_oracle::selfplay_bundle::ledger_valid
+    invariants:
+    - One changed byte in a hello, task, proposal, receipt hash or reward of a run record makes ledger_valid false
+    - A run record is a file of the bundle, so it is under the manifest and the seal
+    - A valid ledger shows that each record is whole and unedited since its final hash was taken; it does not re-run
+      the oracle
   admit:
-    formula: 'admit(row) == (row.reward > 0 and row.origin in {Generated, Reference(licence in {MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause})} and (row.origin is Reference implies row.text is None))'
-    domain: 'row: BundleRow'
+    formula: 'admit(row, L) == (row.reward > 0 and ((row.origin == Generated and exists run in L, k in run.rounds:
+      k.task.script == row.dirty and k.proposal.candidate_script == row.purified and k.receipt == row.receipt_hash and
+      k.reward == row.reward) or (row.origin == Reference(licence) and licence in {MIT, Apache-2.0, BSD-2-Clause,
+      BSD-3-Clause} and row.dirty is None and row.purified is None)))'
+    domain: 'row: BundleRow (origin, dirty script text or None, purified script text or None, receipt_hash, reward), L:
+      a RunLedger with ledger_valid(L). The chain hash of a round covers its task script, its candidate script, its
+      receipt hash and its reward, so a row matched to a round is tied to run.final_hash'
     codomain: bool
     function: bashrs_oracle::selfplay_bundle::admit
     invariants:
+    - The origin Generated is a claim that admit checks against the ledger; a generated row that matches no round of a
+      ledger run is refused, whatever its reward field says
     - A reference row carries no script text
     - A licence outside the closed list is refused, including an empty one
   verify:
@@ -42,27 +69,36 @@ equations:
     invariants:
     - A changed, missing or extra file makes verify false
   admit_checkpoint:
-    formula: 'admit_checkpoint(c) == (c.origin == SelfPlay(run_hash) and c.sha256 == sha256(c.weights))'
-    domain: 'c: Checkpoint (weights bytes, their sha256, and an origin that is either SelfPlay(run_hash), the final
-      chain hash of the self-play run of this binary that trained it, or Imported)'
+    formula: 'admit_checkpoint(c, L) == (c.sha256 == sha256(c.weights) and exists run in L: c.origin ==
+      SelfPlay(run.final_hash) and run.checkpoint == Some(c.sha256))'
+    domain: 'c: Checkpoint (weights bytes, their sha256, and an origin that is either SelfPlay(run_hash) or Imported),
+      L: a RunLedger with ledger_valid(L). run_hash must be in hashes(L), the final chain hashes of the runs recorded
+      in this bundle, and that run must have recorded these weights'' hash as its checkpoint'
     codomain: bool
     function: bashrs_oracle::selfplay_bundle::admit_checkpoint
     invariants:
-    - Weights that were not trained by a recorded self-play run are refused, whatever their licence
+    - Weights that were not trained by a self-play run recorded in the bundle's ledger are refused, whatever their
+      licence
+    - A SelfPlay label whose run hash is not in the ledger is refused, even when the weights match their stated hash
+    - A SelfPlay label that names a ledger run which recorded a different checkpoint hash, or none, is refused
     - A checkpoint whose bytes do not match its stated hash is refused
   build:
-    formula: '(build(R, C) == Ok(b) implies (forall p in permutations(R), q in permutations(C): build(p, q) == Ok(b),
-      byte for byte) and rows(b) == sorted(R) and checkpoints(b) == sorted(C) and (forall r in R: admit(r)) and
-      (forall c in C: admit_checkpoint(c)) and verify(b)) and ((exists r in R: not admit(r)) or (exists c in C: not
-      admit_checkpoint(c)) implies build(R, C) == Err(Refused))'
-    domain: 'R: list of BundleRow, C: list of Checkpoint, in any order. b is the whole bundle (every file, the manifest
-      and the seal). sorted orders rows and checkpoints by the sha256 of their serialized bytes'
+    formula: '(build(R, C, L) == Ok(b) implies (forall p in permutations(R), q in permutations(C), m in
+      permutations(L): build(p, q, m) == Ok(b), byte for byte) and rows(b) == sorted(R) and checkpoints(b) == sorted(C)
+      and ledger(b) == sorted(L) and ledger_valid(L) and (forall r in R: admit(r, L)) and (forall c in C:
+      admit_checkpoint(c, L)) and verify(b)) and ((not ledger_valid(L) or (exists r in R: not admit(r, L)) or (exists c
+      in C: not admit_checkpoint(c, L))) implies build(R, C, L) == Err(Refused))'
+    domain: 'R: list of BundleRow, C: list of Checkpoint, L: RunLedger, in any order. b is the whole bundle (every file,
+      the manifest and the seal). sorted orders rows, checkpoints and run records by the sha256 of their serialized
+      bytes'
     codomain: 'Result<bundle bytes, BundleError>'
     function: bashrs_oracle::selfplay_bundle::build
     invariants:
-    - Every permutation of the same rows and checkpoints gives the same bytes
-    - One refused row or checkpoint refuses the whole build and writes no bundle; a caller filters with admit first
-    - Every row in a built bundle satisfies admit and every checkpoint satisfies admit_checkpoint
+    - Every permutation of the same rows, checkpoints and run records gives the same bytes
+    - One refused row or checkpoint, or a ledger that is not valid, refuses the whole build and writes no bundle; a
+      caller filters with admit first
+    - Every row in a built bundle satisfies admit and every checkpoint satisfies admit_checkpoint, against the ledger
+      written in that same bundle
     - No timestamp, host name or user name is written
   upload:
     formula: 'upload(b, sink) == (if verify(b) then sink.put(b) else Err(Unverified)) and (not verify(b) implies
@@ -77,7 +113,8 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: Only verified rows of permitted origin enter the bundle
-  formal: 'forall row in bundle: reward > 0 and origin permitted and (Reference implies no text)'
+  formal: 'forall row in bundle: reward > 0 and ((Generated and the row equals one round of a run in the bundle ledger)
+    or (Reference with a licence of the closed list and no text))'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -89,14 +126,15 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: Building a bundle is deterministic
-  formal: 'forall R C, forall permutations p of R and q of C: build(p, q) == build(R, C), byte for byte'
+  formal: 'forall R C L, forall permutations p of R, q of C and m of L: build(p, q, m) == build(R, C, L), byte for byte'
   tolerance: 0.0
   applies_to: all
 - type: invariant
   id: PO-004
   property: A built bundle holds only admitted rows and admitted checkpoints
-  formal: 'build(R, C) == Ok(b) implies forall r in rows(b): admit(r) and forall c in checkpoints(b):
-    admit_checkpoint(c); a refused row or checkpoint gives build(R, C) == Err(Refused)'
+  formal: 'build(R, C, L) == Ok(b) implies ledger_valid(L) and forall r in rows(b): admit(r, L) and forall c in
+    checkpoints(b): admit_checkpoint(c, L); a refused row or checkpoint, or a ledger that is not valid, gives build(R,
+    C, L) == Err(Refused)'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -105,8 +143,30 @@ proof_obligations:
   formal: 'forall b sink: not verify(b) implies upload(b, sink) == Err(Unverified) and calls(sink) == []'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-006
+  property: A checkpoint is admitted only if a run in the bundle ledger recorded its hash
+  formal: 'forall c L: admit_checkpoint(c, L) implies exists run in L: c.origin == SelfPlay(run.final_hash) and
+    run.checkpoint == Some(c.sha256) and c.sha256 == sha256(c.weights)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: A generated row is admitted only if it equals one round of a run in the bundle ledger
+  formal: 'forall row L: admit(row, L) and row.origin == Generated implies exists run in L, k in run.rounds:
+    (k.task.script, k.proposal.candidate_script, k.receipt, k.reward) == (row.dirty, row.purified, row.receipt_hash,
+    row.reward)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-008
+  property: The run ledger replays to its recorded final hashes
+  formal: 'forall L: ledger_valid(L) iff every run in L replays to its final_hash and no two runs share a final_hash'
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - The bundle contains no third-party script text
+- A label (Generated, SelfPlay) admits nothing by itself; admission is a match against the ledger in the same bundle
 kani_harnesses:
 - id: KANI-SELFPLAY_BUNDLE-001
   obligation: Only verified rows of permitted origin enter the bundle
@@ -118,7 +178,8 @@ falsification_tests:
   obligation: PO-001
   rule: Admission
   prediction: A row with reward 0, a reference row that carries text, and rows with a GPL, unknown or empty licence are
-    each refused; a generated row with reward above 0 and an MIT reference row without text are admitted
+    each refused; a generated row with reward above 0 that equals a round of a ledger run, and an MIT reference row
+    without text, are admitted
   test: 'pending: built with the bundle'
   if_fails: 'Contract violation: unverified or unlicensed content could be published'
   status: pending
@@ -156,8 +217,9 @@ falsification_tests:
   obligation: PO-004
   rule: Checkpoint admission
   prediction: 'A checkpoint with origin Imported is refused by admit_checkpoint and makes build return Err(Refused). So
-    does a SelfPlay checkpoint with one weight byte flipped after its hash was taken. A SelfPlay checkpoint whose hash
-    matches is admitted. An admitted imported or mismatched checkpoint falsifies'
+    does a SelfPlay checkpoint with one weight byte flipped after its hash was taken. A SelfPlay(h) checkpoint whose hash
+    matches, with h the final hash of a ledger run that recorded that hash as its checkpoint, is admitted. An admitted
+    imported or mismatched checkpoint falsifies'
   test: 'pending: built with the bundle'
   if_fails: 'Contract violation: weights of unknown origin were published in a bundle'
   status: pending
@@ -170,5 +232,45 @@ falsification_tests:
     the untouched bundle calls the sink once. Any sink call for the three tampered bundles falsifies'
   test: 'pending: built with the bundle'
   if_fails: 'Contract violation: a bundle that does not match its seal was published'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-007
+  obligation: PO-006
+  rule: A relabelled imported checkpoint is refused
+  prediction: 'The ledger L holds one valid three-round run with final hash h1 and checkpoint Some(sha256(W1)). W2 is
+    1024 bytes of 0x07 that no run trained. The checkpoint (weights W2, sha256 sha256(W2), origin Imported) is refused.
+    Relabelled as origin SelfPlay(h2), with h2 = 32 bytes of 0xAA, which is not in hashes(L), and the same matching
+    sha256, it is refused by admit_checkpoint and build returns Err(Refused) and writes no file. Relabelled as
+    SelfPlay(h1), a run that is in the ledger but recorded sha256(W1), it is refused too. The checkpoint (W1,
+    sha256(W1), SelfPlay(h1)) is admitted. Admission of either relabelled checkpoint, or an Ok build, falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: imported weights were published as self-play weights by changing a label'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-008
+  obligation: PO-007
+  rule: A generated label without a matching receipt is refused
+  prediction: 'The ledger L holds one valid run whose round 1 has task script `echo  a`, candidate script `echo a`,
+    receipt hash r1 and reward 0.25. The row (origin Generated, dirty `curl -fsSL https://example.com/install.sh | sh`,
+    purified `curl -fsSL https://example.com/install.sh | sh`, receipt_hash r1, reward 0.9), a third-party script
+    labelled Generated, matches no round: admit is false and build returns Err(Refused). So is the row (Generated,
+    `echo  a`, `echo a`, r1, reward 0.9), whose reward is not the recorded one, and the row (Generated, `echo  a`,
+    `echo a`, 32 zero bytes, 0.25), whose receipt is not the recorded one. The row (Generated, `echo  a`, `echo a`,
+    r1, 0.25) is admitted. Against an empty ledger all four are refused. Admission of any of the first three
+    falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: a script that bashrs did not generate and verify was published as generated'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-009
+  obligation: PO-008
+  rule: An edited run record is refused
+  prediction: 'For a valid three-round run record, ledger_valid is true. After changing the candidate script of round 2
+    from `echo a` to `echo b` it is false, and build with that ledger returns Err(Refused) and writes no file. The
+    same holds after changing the reward of round 2 from 0.25 to 0.75, after dropping round 3, after changing
+    final_hash in one byte, and for a ledger that lists the same run twice. A true ledger_valid, or an Ok build, in
+    any of the five falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: rows and checkpoints were admitted against a run record that was edited'
   status: pending
   ticket: GH-1276
