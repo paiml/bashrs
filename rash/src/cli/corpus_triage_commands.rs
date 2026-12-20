@@ -308,6 +308,14 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
 }
 
+fn remove_stale_model(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(invalid(format!("cannot remove {}: {e}", path.display()))),
+    }
+}
+
 fn render_speed(speeds: &[bashrs_oracle::triage_train::Speed]) -> String {
     let mut text = String::from("predictions per second on the test rows (machine-dependent):\n");
     for s in speeds {
@@ -328,6 +336,9 @@ pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
             // each model failed. No model file is written and the run fails.
             let json = report.to_json().map_err(|e| invalid(e.0))?;
             write_file(&args.report, json.as_bytes())?;
+            // A model file left by an earlier run would sit beside a report that says no
+            // model exists, so it is removed.
+            remove_stale_model(&args.out)?;
             eprint!("{}", render_summary(&report));
             return Err(invalid(format!(
                 "{NO_TREE_MODEL} ({})",

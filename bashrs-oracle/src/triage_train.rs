@@ -404,7 +404,10 @@ fn kill_1(
     models: &BTreeMap<String, ScorerReport>,
     selected: Option<&'static str>,
 ) -> Kill1 {
-    let get = |name: &str| baselines.get(name).and_then(test_mcc).unwrap_or(0.0);
+    let measured = |name: &str| baselines.get(name).and_then(test_mcc);
+    // A keyword baseline that was not measured cannot be beaten: the criterion triggers.
+    let baseline_known = measured("keyword").is_some() && measured("keyword_family").is_some();
+    let get = |name: &str| measured(name).unwrap_or(0.0);
     let (keyword, family) = (get("keyword"), get("keyword_family"));
     let (variant, keyword_mcc) = if family > keyword {
         ("keyword_family", family)
@@ -420,7 +423,7 @@ fn kill_1(
         best_tree_model: best.map(|b| b.0),
         best_tree_test_mcc: best.map(|b| b.1),
         margin: best.map(|b| b.1 - keyword_mcc),
-        triggered: best.is_none_or(|(_, m)| m < keyword_mcc + KILL_1_MARGIN),
+        triggered: !baseline_known || best.is_none_or(|(_, m)| m < keyword_mcc + KILL_1_MARGIN),
         selected_model: selected,
         selected_margin: selected_mcc.map(|m| m - keyword_mcc),
     }

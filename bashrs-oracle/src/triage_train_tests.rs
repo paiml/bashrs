@@ -759,7 +759,9 @@ fn model_report(mcc: f64) -> ScorerReport {
         quality: Some(Quality {
             threshold: 0.5,
             threshold_source: ThresholdSource::Validation,
-            val_mcc: mcc,
+            // Validation is the mirror image, so a rule that read it instead of the test value
+            // would rank the models in the opposite order.
+            val_mcc: 1.0 - mcc,
             test_mcc: mcc,
             test_mcc_at_0_5: mcc,
             test_confusion: Confusion::default(),
@@ -812,8 +814,36 @@ fn test_TRAIN_008_kill_1_boundary_and_variant_choice() {
     let k = kill_1(&b, &m, None);
     assert_eq!(k.keyword_baseline_variant, "keyword_family");
     assert!(k.triggered, "0.55 < 0.50 + 0.10");
-    // No model at all triggers.
-    assert!(kill_1(&b, &BTreeMap::new(), None).triggered);
+    // No model at all triggers, and reports no best model and no margin.
+    let k = kill_1(&b, &BTreeMap::new(), None);
+    assert!(k.triggered);
+    assert_eq!(k.best_tree_model, None);
+    assert_eq!(k.best_tree_test_mcc, None);
+    assert_eq!(k.margin, None);
+    assert_eq!(k.selected_margin, None);
+    assert_unmeasured_keyword_baseline_triggers();
+}
+
+/// Part of F-LT-016: a keyword baseline with no test MCC cannot be beaten.
+fn assert_unmeasured_keyword_baseline_triggers() {
+    // Trees far above any keyword score: only the missing measurement can trigger.
+    let (full, m) = reports(0.10, 0.10, [0.90, 0.90, 0.90]);
+    assert!(!kill_1(&full, &m, None).triggered);
+    for missing in ["keyword", "keyword_family"] {
+        let mut absent = full.clone();
+        absent.remove(missing);
+        assert!(kill_1(&absent, &m, None).triggered, "{missing} absent");
+        let mut unmeasured = full.clone();
+        unmeasured.get_mut(missing).unwrap().quality = None;
+        assert!(
+            kill_1(&unmeasured, &m, None).triggered,
+            "{missing} has no quality"
+        );
+    }
+    assert!(
+        kill_1(&BTreeMap::new(), &m, None).triggered,
+        "no baseline at all"
+    );
 }
 
 // TRAIN-009 : ablation ---------------------------------------------------------------
@@ -939,6 +969,14 @@ fn test_TRAIN_010_two_runs_give_identical_model_bytes_and_report() {
         let t = pool.install(|| train(&text, 42).unwrap());
         assert_eq!(t.model_bytes, a.model_bytes, "{threads} thread(s)");
         assert_eq!(t.report, a.report, "{threads} thread(s)");
+        for ((nt, st), (na, sa)) in t.scorers.iter().zip(&a.scorers) {
+            assert_eq!(nt, na, "{threads} thread(s)");
+            assert_eq!(
+                st.scores(&t.test).unwrap(),
+                sa.scores(&a.test).unwrap(),
+                "{nt} at {threads} thread(s)"
+            );
+        }
     }
     assert_eq!(a.model_bytes, b.model_bytes);
     assert_eq!(a.report_json().unwrap(), b.report_json().unwrap());

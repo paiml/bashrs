@@ -181,7 +181,8 @@ falsification_tests:
 - id: F-LT-016
   rule: KILL-1 detector
   prediction: The training report marks KILL-1 triggered exactly when the best tree model by test MCC is below the higher
-    keyword baseline MCC plus 0.10 (at the boundary it is not triggered, just under it is), and when no tree model trained
+    keyword baseline MCC plus 0.10 (at the boundary it is not triggered, just under it is), when no tree model trained
+    (then no best model and no margin are reported), and when either keyword baseline has no measured test MCC
   test: cargo test -p bashrs-oracle --lib test_TRAIN_008_kill_1_boundary_and_variant_choice
   if_fails: 'Contract violation: the kill criterion is not reported faithfully'
   status: enforced

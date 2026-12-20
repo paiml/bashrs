@@ -317,6 +317,8 @@ fn test_TRAIN_008_no_tree_model_writes_the_report_and_fails() {
         })
         .collect();
     std::fs::write(run.path("rows.jsonl"), one_class).unwrap();
+    // A model file from an earlier run must not survive beside a "no model" report.
+    std::fs::write(run.path("model-a.bin"), b"stale").unwrap();
     run.command("a")
         .assert()
         .failure()
