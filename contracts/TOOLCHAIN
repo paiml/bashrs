@@ -1,0 +1,4 @@
+# One exact version for aprender-contracts, aprender-contracts-macros, the other
+# aprender crates and the `pv` verifier. Changed only by a pull request (#1233).
+# Checked by tests/contracts_toolchain.rs and `make contracts-toolchain`.
+version = 0.82.0
