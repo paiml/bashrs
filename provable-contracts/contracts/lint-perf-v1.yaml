@@ -66,10 +66,3 @@ falsification_tests:
   prediction: 100-line script lints in under 1 second
   test: test_PMAT226_lint_under_1_second
   if_fails: Lint exceeds 1 second bound
-kani_harnesses:
-- id: KANI-LINT_PERF-001
-  obligation: 'Sub-linear scaling: 20x lines < 5x latency'
-  property: 'Sub-linear scaling: 20x lines < 5x latency'
-  bound: 4
-  strategy: stub_float
-  harness: verify_lint_perf_invariant

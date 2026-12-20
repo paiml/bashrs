@@ -61,7 +61,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-BENCHMARK_EXPANSION-001
   obligation: Both safe and unsafe labels present for each format
-  property: Both safe and unsafe labels present for each format
-  bound: 4
-  strategy: stub_float
-  harness: verify_benchmark_expansion_invariant
+  property: 'forall n in {12, 10, 14}, t < n: some state s has template_variant(lcg_step(s)) mod n = t (every safe and every unsafe template of the bash, makefile and Dockerfile generators is selectable; the label itself comes from the linter and is not proven)'
+  bound: 14
+  strategy: bounded_int
+  harness: verify_every_template_is_reachable

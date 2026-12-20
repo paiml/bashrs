@@ -99,8 +99,8 @@ falsification_tests:
   if_fails: 'Contract violation: Merge normalizes verificar entries to conversation format'
 kani_harnesses:
 - id: KANI-SHELLSAFETYBENCH-001
-  obligation: No exact duplicates between train and test
-  property: No exact duplicates between train and test
-  bound: 4
-  strategy: stub_float
-  harness: verify_shellsafetybench_invariant
+  obligation: Class balance within acceptable range
+  property: 'forall h in u64: split_for_hash(h) = split_for_hash(h mod 10), and the ten residues give 8 train, 1 val, 1 test (so equal inputs, which hash equal, never land in two splits)'
+  bound: 10
+  strategy: bounded_int
+  harness: verify_split_is_a_fixed_80_10_10_partition

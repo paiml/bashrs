@@ -184,10 +184,3 @@ falsification_tests:
   if_fails: Operations applied in different order or subset
   status: PASS
   result: 'PASS — GPU now applies: projection → QK-norm → RoPE → interleaved-to-batched → attention (ENT-270 fix)'
-kani_harnesses:
-- id: KANI-CPU_GPU_FORWARD_PARITY-001
-  obligation: CPU/GPU forward parity
-  property: CPU/GPU forward parity
-  bound: 4
-  strategy: stub_float
-  harness: verify_cpu_gpu_forward_parity_invariant

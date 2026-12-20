@@ -120,21 +120,10 @@ falsification_tests:
   prediction: purified output preserves 'echo hello world' semantics
   test: 'Given input, verify: purified output preserves ''echo hello world'' semantics'
   if_fails: 'Contract violation: echo with literal args is preserved unchanged'
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
-  obligation: Purified output passes shellcheck -s sh
-  property: Purified output passes shellcheck -s sh
-  bound: 4
-  strategy: stub_float
-- id: KANI-PURIFICATION_PIPELINE-002
-  obligation: All $RANDOM/timestamps removed
-  property: All $RANDOM/timestamps removed
-  bound: 4
-  strategy: stub_float
-- id: KANI-PURIFICATION_PIPELINE-003
   obligation: Operations made idempotent with -p/-f flags
-  property: Operations made idempotent with -p/-f flags
+  property: 'forall byte strings of up to 4 bytes: the already-has-the-flag test of mkdir (p) and rm (f) holds iff the argument starts with - and contains the flag byte, so the inserted -p or -f is recognised and a bare word is not (the rest of purification is not proven)'
   bound: 4
-  strategy: stub_float
+  strategy: bounded_int
+  harness: verify_inserted_flag_is_recognised_and_bare_words_are_not

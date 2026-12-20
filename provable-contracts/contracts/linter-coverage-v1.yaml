@@ -94,46 +94,10 @@ falsification_tests:
     '
   test: Union of all rule firings covers every registered rule
   if_fails: 'Contract violation: No dead rules'
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-LINTER_COVERAGE-001
-  obligation: Every active rule fires on at least one corpus entry
-  property: Every active rule fires on at least one corpus entry
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-002
-  obligation: No orphan rules without test coverage
-  property: No orphan rules without test coverage
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-003
   obligation: Every SEC rule fires on at least one shell input
-  property: Every SEC rule fires on at least one shell input
+  property: 'NARROW SLICE ONLY. forall 4-character lines and indices: SEC003 brace scan needs both braces in range, and an escaped double quote is never an unescaped one, so the find -exec sh -c with braces input that the SEC003 falsification test uses is reachable. The corpus-wide claim that every registered rule fires on some input is an existential over the rule set and is NOT proven by Kani; falsify_LCOV_* tests carry it.'
   bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-004
-  obligation: Every DET rule fires on at least one shell input
-  property: Every DET rule fires on at least one shell input
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-005
-  obligation: Every IDEM rule fires on at least one shell input
-  property: Every IDEM rule fires on at least one shell input
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-006
-  obligation: Every DOCKER rule fires on at least one Dockerfile input
-  property: Every DOCKER rule fires on at least one Dockerfile input
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-007
-  obligation: Every MAKE rule fires on at least one Makefile input
-  property: Every MAKE rule fires on at least one Makefile input
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_COVERAGE-008
-  obligation: No rule is dead code (zero hits across all inputs)
-  property: No rule is dead code (zero hits across all inputs)
-  bound: 4
-  strategy: stub_float
+  strategy: bounded_int
+  harness: verify_sec003_scan_predicates_are_total_and_respect_escapes

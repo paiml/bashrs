@@ -81,21 +81,27 @@ pub(crate) fn handle_gate_command(tier: u8, report: ReportFormat) -> Result<()> 
     handle_gate_command_with(tier, &config)
 }
 
+/// The gate list that `bashrs gate --tier N` runs: tier 1, 2 and 3 each have their own list, any other
+/// tier has none.
+fn gates_for_tier(tier: u8, tiers: &crate::gates::Tiers) -> Option<&Vec<String>> {
+    match tier {
+        1 => Some(&tiers.tier1_gates),
+        2 => Some(&tiers.tier2_gates),
+        3 => Some(&tiers.tier3_gates),
+        _ => None,
+    }
+}
+
 /// PMAT-257: body of `handle_gate_command`, split so a test can pass a
 /// caller-supplied `GateConfig` instead of loading `.pmat-gates.toml` from
 /// the repository (which `GateConfig::load()` searches for from `cwd`).
 pub(crate) fn handle_gate_command_with(tier: u8, config: &crate::gates::GateConfig) -> Result<()> {
     // Determine which gates to run based on tier
-    let gates_to_run = match tier {
-        1 => &config.tiers.tier1_gates,
-        2 => &config.tiers.tier2_gates,
-        3 => &config.tiers.tier3_gates,
-        _ => {
-            return Err(Error::Validation(format!(
-                "Invalid tier: {}. Must be 1, 2, or 3.",
-                tier
-            )))
-        }
+    let Some(gates_to_run) = gates_for_tier(tier, &config.tiers) else {
+        return Err(Error::Validation(format!(
+            "Invalid tier: {}. Must be 1, 2, or 3.",
+            tier
+        )));
     };
 
     // GH-181: Status headers go to stderr to avoid contaminating structured output
@@ -272,20 +278,30 @@ pub(crate) fn cargo_deny_outcome(cargo: &str) -> DenyOutcome {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    match probe {
-        Ok(s) if s.success() => {}
-        _ => return DenyOutcome::Absent,
-    }
+    // The probe succeeded a moment ago, so a spawn failure of the check is not "not installed";
+    // it is unmeasured, and unmeasured is not a pass (see `classify_deny`).
+    classify_deny(matches!(probe, Ok(s) if s.success()), || {
+        std::process::Command::new(cargo)
+            .args(["deny", "check"])
+            .status()
+            .ok()
+            .map(|s| s.success())
+    })
+}
 
-    match std::process::Command::new(cargo)
-        .args(["deny", "check"])
-        .status()
-    {
-        Ok(s) if s.success() => DenyOutcome::Clean,
-        Ok(_) => DenyOutcome::Violations,
-        // The probe succeeded a moment ago, so a spawn failure here is not
-        // "not installed"; it is unmeasured, and unmeasured is not a pass.
-        Err(_) => DenyOutcome::Violations,
+/// Decide what `cargo deny check` did from the two things that were observed.
+///
+/// `probe_installed` is whether `cargo deny --version` succeeded. `check` runs the policy check and
+/// reports `Some(success)` when it was spawned and `None` when it could not be; it is called only
+/// when the probe succeeded, so a missing tool is decided before any policy result is read.
+/// A check that could not be spawned is a violation, never a pass: unmeasured is not clean.
+fn classify_deny(probe_installed: bool, check: impl FnOnce() -> Option<bool>) -> DenyOutcome {
+    if !probe_installed {
+        return DenyOutcome::Absent;
+    }
+    match check() {
+        Some(true) => DenyOutcome::Clean,
+        Some(false) | None => DenyOutcome::Violations,
     }
 }
 
@@ -745,5 +761,62 @@ falsifier:
             (out.as_str(), code),
             ("GATE g FAIL predicate=p left=21 op=le right=8\n", 1)
         );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// gates-quality-v1 "Tier 1 gates are a subset of tier 2 gates" is NOT what this proves (that is a
+    /// property of the configured lists, not of the code). It proves the dispatch `bashrs gate --tier N`
+    /// uses: for every `u8`, tiers 1, 2 and 3 select exactly their own list (`tier1_gates`, `tier2_gates`,
+    /// `tier3_gates`, the same objects, not another tier's) and every other tier selects none, so an invalid
+    /// tier can never run a gate list.
+    #[kani::proof]
+    fn verify_each_tier_selects_exactly_its_own_gate_list() {
+        let tiers = crate::gates::Tiers::default();
+        let tier: u8 = kani::any();
+        match gates_for_tier(tier, &tiers) {
+            Some(list) => {
+                assert!(tier == 1 || tier == 2 || tier == 3);
+                if tier == 1 {
+                    assert!(std::ptr::eq(list, &tiers.tier1_gates));
+                } else if tier == 2 {
+                    assert!(std::ptr::eq(list, &tiers.tier2_gates));
+                } else {
+                    assert!(std::ptr::eq(list, &tiers.tier3_gates));
+                }
+            }
+            None => assert!(tier == 0 || tier > 3),
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_deny_proofs {
+    use super::*;
+    use std::cell::Cell;
+
+    /// dogfood-selflint-v1 (PMAT-266): a tool that is not installed is ABSENT and the check is never
+    /// read; a tool that ran is judged on its result; a check that could not be spawned is a violation,
+    /// never clean. Proved over every combination of probe result and check result.
+    #[kani::proof]
+    fn verify_absent_tool_is_not_a_verdict_and_unmeasured_is_not_clean() {
+        let probe: bool = kani::any();
+        let check_result: Option<bool> = kani::any();
+        let called = Cell::new(false);
+        let outcome = classify_deny(probe, || {
+            called.set(true);
+            check_result
+        });
+        if !probe {
+            assert!(outcome == DenyOutcome::Absent);
+            assert!(!called.get());
+        } else {
+            assert!(called.get());
+            assert!(outcome != DenyOutcome::Absent);
+            assert!((outcome == DenyOutcome::Clean) == (check_result == Some(true)));
+        }
     }
 }

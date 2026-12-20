@@ -70,14 +70,10 @@ invariants:
 kani_harnesses:
 - id: KANI-LINT_TRIAGE-001
   obligation: Feature extraction is deterministic, bounded and total
-  property: Feature extraction is deterministic, bounded and total
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINT_TRIAGE-002
-  obligation: Triage is advisory only
-  property: Triage is advisory only
-  bound: 4
-  strategy: stub_float
+  property: 'forall n, cap <= 1024: ratio(n, cap) is finite and in [0, 1]; ratio(n, 0) = 0; ratio(n, cap) = 1 when n >= cap > 0 (the flag features are exactly 0.0 or 1.0 by construction)'
+  bound: 1024
+  strategy: bounded_int
+  harness: verify_ratio_is_finite_and_in_unit_interval
 falsification_tests:
 - id: F-LT-001
   rule: Feature determinism

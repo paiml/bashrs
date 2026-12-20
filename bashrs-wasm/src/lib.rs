@@ -118,6 +118,23 @@ pub fn lint_dockerfile_wasm(source: &str) -> String {
     serde_json::to_string(&output).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// Confidence reported for a script with no findings.
+const CLEAN_CONFIDENCE: f64 = 95.0;
+/// Floor of the confidence reported for a script with findings.
+const MIN_CONFIDENCE: f64 = 10.0;
+/// Confidence lost per unit of finding severity.
+const CONFIDENCE_PER_SEVERITY: f64 = 5.0;
+
+/// A script is classified `unsafe` exactly when the linter found a security, determinism or idempotency issue.
+fn is_unsafe_class(has_security: bool, has_determinism: bool, has_idempotency: bool) -> bool {
+    has_security || has_determinism || has_idempotency
+}
+
+/// Confidence of a script with findings: it falls by 5 per unit of total severity and never below 10.
+fn confidence_from_severity(severity_score: f64) -> f64 {
+    (CLEAN_CONFIDENCE - severity_score * CONFIDENCE_PER_SEVERITY).max(MIN_CONFIDENCE)
+}
+
 /// Classify a shell script's safety level (rule-based).
 ///
 /// Returns JSON:
@@ -142,7 +159,7 @@ pub fn classify_shell_wasm(source: &str) -> String {
         .iter()
         .any(|d| d.code.starts_with("IDEM"));
 
-    let label = if has_security || has_determinism || has_idempotency {
+    let label = if is_unsafe_class(has_security, has_determinism, has_idempotency) {
         "unsafe"
     } else {
         "safe"
@@ -166,7 +183,7 @@ pub fn classify_shell_wasm(source: &str) -> String {
                 }
             })
             .sum();
-        (95.0 - severity_score * 5.0).max(10.0)
+        confidence_from_severity(severity_score)
     };
 
     let output = ClassifyOutput {
@@ -662,5 +679,43 @@ mod tests {
         assert_eq!(parsed["has_idempotency"], false);
         assert_eq!(parsed["finding_count"], 2);
         assert_eq!(parsed["confidence"], 85.0);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// probar-shell-safety-v1 "Safe scripts produce safe classification" (and the converse): the label is
+    /// `unsafe` if and only if at least one of the three finding classes is present.
+    #[kani::proof]
+    fn verify_unsafe_class_iff_any_finding() {
+        let sec: bool = kani::any();
+        let det: bool = kani::any();
+        let idem: bool = kani::any();
+        let unsafe_class = is_unsafe_class(sec, det, idem);
+        // No finding of any class: safe.
+        if !sec && !det && !idem {
+            assert!(!unsafe_class);
+        }
+        // Any one finding class forces unsafe.
+        if sec || det || idem {
+            assert!(unsafe_class);
+        }
+        assert!(unsafe_class == (sec || det || idem));
+    }
+
+    /// wasm-linter-v1 "All functions return valid JSON (never panic)": the confidence that
+    /// `classify_shell_wasm` serialises is finite (a NaN or infinity would make `serde_json` fail and the
+    /// function fall back to `{}`) and stays within [10, 95] for every non-negative finite severity sum.
+    #[kani::proof]
+    fn verify_confidence_finite_and_bounded() {
+        let severity_score: f64 = kani::any();
+        kani::assume(severity_score.is_finite());
+        kani::assume(severity_score >= 0.0);
+        let confidence = confidence_from_severity(severity_score);
+        assert!(confidence.is_finite());
+        assert!(confidence >= MIN_CONFIDENCE);
+        assert!(confidence <= CLEAN_CONFIDENCE);
     }
 }

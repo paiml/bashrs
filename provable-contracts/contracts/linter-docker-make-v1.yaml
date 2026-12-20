@@ -143,26 +143,10 @@ falsification_tests:
   test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh257_intolerant_command_in_compound_body_is_still_reported
   if_fails: 'Contract violation: MAKE010 must still catch a genuinely unhandled
     intolerant command inside a compound recipe body (GH-257)'
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-LINTER_DOCKER_MAKE-001
   obligation: Dockerfile rules fire on known-bad Dockerfiles
-  property: Dockerfile rules fire on known-bad Dockerfiles
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_DOCKER_MAKE-002
-  obligation: Makefile rules fire on known-bad Makefiles
-  property: Makefile rules fire on known-bad Makefiles
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_DOCKER_MAKE-003
-  obligation: DOCKER rules do NOT flag Dockerfiles with proper USER/pinned images
-  property: DOCKER rules do NOT flag Dockerfiles with proper USER/pinned images
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_DOCKER_MAKE-004
-  obligation: MAKE rules do NOT flag $(sort $(wildcard)) or mkdir -p
-  property: MAKE rules do NOT flag $(sort $(wildcard)) or mkdir -p
-  bound: 4
-  strategy: stub_float
+  property: 'forall u32 values: DOCKER010 flags an interval under 5, a timeout of 0 and 0 retries and nothing above; each test is monotone; a HEALTHCHECK after CMD is flagged only when a CMD line exists (the Dockerfile parsing and the MAKE rules are not proven)'
+  bound: 4294967295
+  strategy: bounded_int
+  harness: verify_healthcheck_thresholds_are_exact_and_monotone

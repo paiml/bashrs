@@ -99,7 +99,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-WASM_LINTER-001
   obligation: All functions return valid JSON (never panic)
-  property: All functions return valid JSON (never panic)
-  bound: 4
-  strategy: stub_float
-  harness: verify_wasm_linter_invariant
+  property: 'forall finite s >= 0: confidence_from_severity(s) is finite and 10 <= confidence_from_severity(s) <= 95 (so classify_shell_wasm never serialises NaN or infinity)'
+  bound: 1
+  strategy: bounded_int
+  harness: verify_confidence_finite_and_bounded

@@ -105,7 +105,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-PROBAR_SHELL_SAFETY-001
   obligation: Safe scripts produce safe classification
-  property: Safe scripts produce safe classification
-  bound: 4
-  strategy: stub_float
-  harness: verify_probar_shell_safety_invariant
+  property: 'forall sec, det, idem in bool: is_unsafe_class(sec, det, idem) <=> (sec or det or idem)'
+  bound: 8
+  strategy: bounded_int
+  harness: verify_unsafe_class_iff_any_finding

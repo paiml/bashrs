@@ -180,26 +180,10 @@ falsification_tests:
   prediction: 'capture("echo $((1 + 2))") transpiles and prints 3 under dash; capture("echo $(date)"), capture("echo $(( $(date) ))") and a backtick each fail the transpile'
   test: cargo test -p bashrs --lib ir::pmat265_env_var_tests::test_PMAT265_arithmetic_in_capture_string_is_not_command_substitution
   if_fails: 'Contract violation: either arithmetic is refused again (the GH-237 class, in the transpiler) or a nested command substitution slips through the exec-string validator'
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-TRANSPILER_CORE-001
-  obligation: Output passes shellcheck -s sh
-  property: Output passes shellcheck -s sh
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_CORE-002
-  obligation: Same input produces identical output (deterministic)
-  property: Same input produces identical output (deterministic)
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_CORE-003
-  obligation: Output is POSIX-structured with shebang, set -euf, and main() wrapper
-  property: 'Output is POSIX-structured: #!/bin/sh, set -euf, main() wrapper'
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_CORE-004
   obligation: All variables are double-quoted to prevent word splitting
-  property: All variables are double-quoted to prevent word splitting
-  bound: 4
-  strategy: stub_float
+  property: 'forall inputs of up to 8 bytes: the escaped argument is one balanced word with no reachable shell metacharacter, so user text cannot start a second word (escaper only; shellcheck cleanliness, determinism and the main wrapper are not proven)'
+  bound: 8
+  strategy: bounded_int
+  harness: verify_injection_safety

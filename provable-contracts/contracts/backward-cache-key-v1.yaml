@@ -34,7 +34,6 @@ falsification_tests:
   prediction: PASS
   if_fails: warm! macro has hardcoded key — all kernels cached under same name
   severity: critical
-  rule: warm! macro uses $key not hardcoded string
   test: 'Verify: PASS'
 - id: FALSIFY-CACHE-002
   description: 'After warming, the cache must contain distinct entries for: silu_backward, gelu_backward, relu_backward, gemm_backward_a_*,
@@ -44,12 +43,4 @@ falsification_tests:
   prediction: PASS
   if_fails: Cache key collision — multiple kernels stored under same key
   severity: critical
-  rule: Each backward kernel has a unique cache key
   test: 'Verify: PASS'
-kani_harnesses:
-- id: KANI-BACKWARD_CACHE_KEY-001
-  obligation: Each kernel type maps to a distinct cache key
-  property: Each kernel type maps to a distinct cache key
-  bound: 4
-  strategy: stub_float
-  harness: verify_backward_cache_key_invariant

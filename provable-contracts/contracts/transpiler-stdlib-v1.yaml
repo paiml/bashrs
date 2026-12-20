@@ -155,31 +155,10 @@ falsification_tests:
     0 and stdout ''2'''
   if_fails: 'Contract violation: array_len over a local array literal reads an
     unset scalar variable and aborts under set -u (GH-293)'
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-TRANSPILER_STDLIB-001
   obligation: All mapped functions produce equivalent behavior
-  property: All mapped functions produce equivalent behavior
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_STDLIB-002
-  obligation: Unmapped functions produce clear error
-  property: Unmapped functions produce clear error
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_STDLIB-003
-  obligation: capture() produces $(...) command substitution in assignment context
-  property: capture() produces $(...) command substitution in assignment context
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_STDLIB-004
-  obligation: glob() emits unquoted pattern for shell expansion
-  property: glob(pattern) emits unquoted pattern for shell expansion
-  bound: 4
-  strategy: stub_float
-- id: KANI-TRANSPILER_STDLIB-005
-  obligation: mkdir/chmod/mv produce correct POSIX commands
-  property: mkdir/chmod/mv produce correct POSIX commands
-  bound: 4
-  strategy: stub_float
+  property: 'forall char c: every shell metacharacter and quote is special and no ASCII alphanumeric or plain path character is, so a capture command with a quote or operator goes to sh -c and a plain argv keeps the fast path (the stdlib mappings themselves are not proven)'
+  bound: 1114111
+  strategy: bounded_int
+  harness: verify_plain_words_stay_plain_and_metacharacters_are_special

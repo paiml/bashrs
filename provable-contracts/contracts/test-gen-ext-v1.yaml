@@ -113,10 +113,3 @@ falsification_tests:
     '
   test: test_PMAT223_generate_type_in_help
   if_fails: --generate-type not documented in help
-kani_harnesses:
-- id: KANI-TEST_GEN_EXT-001
-  obligation: Generated tests are syntactically valid BATS
-  property: Generated tests are syntactically valid BATS
-  bound: 4
-  strategy: stub_float
-  harness: verify_test_gen_ext_invariant

@@ -142,24 +142,19 @@ invariants:
 - 'shell_words::Expansion covers command substitutions ($( ), nested $( $( ) ), and backticks, including inside double quotes) as well as $NAME/${NAME}; SC2046 has no private quote-aware scanner of its own (PMAT-250)'
 - 'SC2075 never reports a single-quoted string whose content ends in a backslash when the closing quote is followed by a space, a shell operator, another quote or the end of the line - inside ''...'' a backslash is literal and the next quote closes (GH-439); it still reports `echo ''it\''s''`, where the closing quote runs into a word and a later quote closes the string its author meant, and not `echo ''a\''b` with no later quote, the valid word a\b'
 
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-LEXER_CONTEXT-001
-  obligation: masking preserves length for every byte string up to the bound
-  property: 'forall s with len(s) <= 64: len(mask_literals(s)) = len(s)'
-  bound: 64
-  strategy: bounded_int
-- id: KANI-LEXER_CONTEXT-002
   obligation: the quoting scanner is total - it never panics on arbitrary input up to the bound
-  property: 'forall s with len(s) <= 64: QuotedRegions::analyze(s) returns'
-  bound: 64
+  property: 'forall byte strings of up to 6 bytes, start inside them: skip_quoted and find_close of shell_words return a position past start and no further than the end (the byte scanner under the word rules; QuotedRegions::analyze is not proven)'
+  bound: 6
   strategy: bounded_int
-- id: KANI-LEXER_CONTEXT-003
+  harness: verify_quote_scanners_stay_inside_the_input
+- id: KANI-LEXER_CONTEXT-002
   obligation: an escaped special inside double quotes is classified literal
-  property: 'forall prefix, c in {$, `, ", \}: literal(position of c in "\"" + prefix + "\\" + c + "\"") with len(prefix) <= 16'
-  bound: 16
+  property: 'in a double-quoted word a backslash protects the next byte (the scanner steps over an escaped quote and stops after the closing one), in a single-quoted word a backslash is an ordinary byte (shell_words::skip_quoted; the classification of dollar, backtick and backslash specials in QuotedRegions is not proven)'
+  bound: 4
   strategy: bounded_int
+  harness: verify_escaped_quote_in_double_quotes_is_literal
 falsification_tests:
 - id: F-LCX-001
   rule: an apostrophe inside a double-quoted string is text (pinned; fixed before this contract)

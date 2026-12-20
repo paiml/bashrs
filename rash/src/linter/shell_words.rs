@@ -1401,3 +1401,49 @@ mod tests_pmat250 {
         assert_eq!(user_word.substitutions.len(), 0);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// linter-lexer-context-v1 "the quoting scanner is total - it never panics on arbitrary input up to the
+    /// bound": for every byte string of up to 6 bytes, every start inside it and every quote/bracket choice,
+    /// `skip_quoted` and `find_close` return a position past `start` and no further than the end of the input
+    /// (`find_close` returns the end when unbalanced, otherwise the index of the closing byte).
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn verify_quote_scanners_stay_inside_the_input() {
+        let buf: [u8; 6] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let bytes = &buf[..len];
+        let start: usize = kani::any();
+        kani::assume(start < len);
+        let quote: u8 = kani::any();
+        kani::assume(quote == b'\'' || quote == b'"');
+
+        let after = skip_quoted(bytes, start, quote);
+        assert!(after > start && after <= len);
+
+        let close = find_close(bytes, start, b'(', b')');
+        assert!(close > start && close <= len);
+        if close < len {
+            assert!(bytes[close] == b')');
+        }
+    }
+
+    /// linter-lexer-context-v1 "an escaped special inside double quotes is classified literal": in
+    /// `"\""` the backslash protects the inner quote, so the scanner steps over it and stops after the final
+    /// quote; in `'\'` a backslash is an ordinary byte and the second quote closes the string.
+    #[kani::proof]
+    fn verify_escaped_quote_in_double_quotes_is_literal() {
+        let dq = *b"\"\\\"\"";
+        assert!(skip_quoted(&dq, 0, b'"') == 4);
+        let sq = *b"'\\'";
+        assert!(skip_quoted(&sq, 0, b'\'') == 3);
+        let other: u8 = kani::any();
+        kani::assume(other != b'"' && other != b'\\');
+        let body = [b'"', b'\\', other, b'"'];
+        assert!(skip_quoted(&body, 0, b'"') == 4);
+    }
+}

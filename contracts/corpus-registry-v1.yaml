@@ -89,20 +89,13 @@ invariants:
 - 'a deterministic 1-in-50 sample transpiles (100%) and contains its expected_output (>= 98%) through CorpusRunner'
 - 'B-001, M-001, D-001 carry their pinned expected_output; input mass >= 2.5 MB, expected-output mass >= 300 KB'
 
-# CE-7 (#1238): no Kani proof exists for these obligations. They stay only because pv lint PV-PRV-001
-# ("Kernel contract has no kani_harnesses") is an ERROR on a contract with none; the stub harness names were removed.
 kani_harnesses:
 - id: KANI-CORPUS_REGISTRY-001
-  obligation: the registry count equals the data-file line count
-  property: 'len(parse(lines)) = |{ l in lines : l != "" }|'
-  bound: 8
-  strategy: bounded_int
-- id: KANI-CORPUS_REGISTRY-002
   obligation: subset loaders return subsets of load_full
-  property: 'forall set in 0..16: ids(load_set(set)) subset ids(load_full())'
-  bound: 16
+  property: 'forall entry_sets, set, extra in u8: set_includes(entry_sets, 0) is false; set_includes(entry_sets, set) -> set_includes(entry_sets, set | extra); the four named loads are four distinct single bits and keep an entry exactly when it carries their own bit (the count equality and the entry data are checked by the tests, not by this proof)'
+  bound: 256
   strategy: bounded_int
-
+  harness: verify_set_membership_is_a_pure_filter
 falsification_tests:
 - id: F-CORPUS-001
   rule: load_full() meets the release bar

@@ -37,7 +37,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-LEARNED_POSITION_EMBEDDING-001
   obligation: Position in range
-  property: Position in range
-  bound: 4
-  strategy: stub_float
-  harness: verify_learned_position_embedding_invariant
+  property: 'forall i in usize, c in 0..768: position_index(i) < 514 and row_offset(position_index(i), c) < 514 * 768 and (i < 514 -> position_index(i) = i)'
+  bound: 514
+  strategy: bounded_int
+  harness: verify_position_index_in_table

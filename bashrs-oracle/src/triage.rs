@@ -696,3 +696,28 @@ fn history_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
 #[cfg(test)]
 #[path = "triage_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// lint-triage-v1 "Feature extraction is deterministic, bounded and total": every graded feature goes
+    /// through `ratio` (the flags are 0.0 or 1.0), and `ratio` is finite and within [0, 1] for every count and
+    /// every cap, a zero cap included, and it reaches 1 exactly when the count has reached the cap.
+    #[kani::proof]
+    fn verify_ratio_is_finite_and_in_unit_interval() {
+        let n: usize = kani::any();
+        let cap: usize = kani::any();
+        kani::assume(n <= 1024 && cap <= 1024);
+        let r = ratio(n, cap);
+        assert!(r.is_finite());
+        assert!(r >= 0.0);
+        assert!(r <= 1.0);
+        if cap == 0 {
+            assert!(r == 0.0);
+        }
+        if cap > 0 && n >= cap {
+            assert!(r == 1.0);
+        }
+    }
+}

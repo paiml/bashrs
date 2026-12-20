@@ -33,7 +33,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Dequantization or cuBLAS call produces different values — check LUT, transpose, scale
   severity: critical
-  rule: cuBLAS GEMM produces identical output to fused NF4 kernel
   test: 'Verify: PASS'
 - id: FALSIFY-CUBLAS-002
   description: 'Time 100 GEMMs [M=4, K=2560, N=2560] on both paths. cuBLAS path must be at least 10x faster (wall time). Expected:
@@ -43,7 +42,6 @@ falsification_tests:
   prediction: PASS
   if_fails: cuBLAS overhead (handle creation, memory layout) eating the gains
   severity: high
-  rule: cuBLAS path is at least 10x faster than fused kernel
   test: 'Verify: PASS'
 - id: FALSIFY-CUBLAS-003
   description: 'In QLoRA, base weights are frozen. The dequantized f32 buffer must not change between step 1 and step 100.
@@ -53,7 +51,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Base weights being mutated — QLoRA invariant violated
   severity: critical
-  rule: Pre-dequantized weights are frozen (no mutation during training)
   test: 'Verify: PASS'
 - id: FALSIFY-CUBLAS-004
   description: 'Qwen3-4B has 7 projections × 36 layers = 252 weight matrices. Dequantized at f32: ~8GB total. This must fit
@@ -64,7 +61,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Dequantized buffers exceed memory budget — need tiled approach
   severity: high
-  rule: Memory overhead of dequantized buffers is bounded
   test: 'Verify: PASS'
 - id: FALSIFY-CUBLAS-005
   description: 'After fixing throughput, run 100 training steps on entrenar. Loss at step 100 should be within 20% of PyTorch
@@ -76,12 +72,4 @@ falsification_tests:
   prediction: PASS
   if_fails: Forward pass has additional bugs beyond throughput
   severity: medium
-  rule: Training loss matches PyTorch canary within 20% at step 100
   test: 'Verify: PASS'
-kani_harnesses:
-- id: KANI-NF4_CUBLAS_THROUGHPUT-001
-  obligation: Throughput meets baseline for each matrix size
-  property: Throughput meets baseline for each matrix size
-  bound: 4
-  strategy: stub_float
-  harness: verify_nf4_cublas_throughput_invariant

@@ -71,10 +71,3 @@ falsification_tests:
   prediction: Prompt contains <|im_start|>system, <|im_start|>user, <|im_start|>assistant markers
   test: format_explain_prompt output inspection
   if_fails: Chat template malformed
-kani_harnesses:
-- id: KANI-CHAT_INFERENCE_PIPELINE-001
-  obligation: Generation terminates
-  property: Generation terminates
-  bound: 4
-  strategy: stub_float
-  harness: verify_chat_inference_pipeline_invariant
