@@ -382,9 +382,74 @@ pub fn ledger_permitted(ledger: &RunLedger) -> bool {
     })
 }
 
+/// `s` has `min..=max` bytes and every char passes `ok` (all allowed chars are
+/// ASCII, so the byte length is the char count).
+fn text_bounded(s: &str, min: usize, max: usize, ok: fn(char) -> bool) -> bool {
+    (min..=max).contains(&s.len()) && s.chars().all(ok)
+}
+
+/// `s` is lower-case hex of one of the lengths in `lens`.
+fn lower_hex_of_len(s: &str, lens: &[usize]) -> bool {
+    lens.contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-')
+}
+
+fn is_repository_char(c: char) -> bool {
+    is_id_char(c) || c == '/'
+}
+
+fn is_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '+' | '-')
+}
+
+/// `reference_source_bounded(s)`: repository 1..=200 chars of `[A-Za-z0-9._:/-]`,
+/// commit 40 or 64 lower-case hex digits, path 1..=512 chars of
+/// `[A-Za-z0-9._/+-]`. A reference row carries no script text in these fields.
+#[must_use]
+pub fn reference_source_bounded(src: &ReferenceSource) -> bool {
+    text_bounded(&src.repository, 1, 200, is_repository_char)
+        && lower_hex_of_len(&src.commit, &[40, 64])
+        && text_bounded(&src.path, 1, 512, is_path_char)
+}
+
+fn hello_bounded(hello: &Hello) -> bool {
+    text_bounded(&hello.contract, 1, 128, is_id_char) && lower_hex_of_len(&hello.model_hash, &[64])
+}
+
+fn round_bounded(round: &RunRound) -> bool {
+    text_bounded(&round.task.task_id, 1, 128, is_id_char)
+        && text_bounded(&round.proposal.task_id, 1, 128, is_id_char)
+}
+
+/// `ledger_fields_bounded(L)`: in every run, both hellos have a contract of
+/// 1..=128 chars of `[A-Za-z0-9._:-]` and a model hash of 64 lower-case hex
+/// digits, and every round has a task id and a proposal task id of 1..=128 chars
+/// of `[A-Za-z0-9._:-]`. Only the task script and the candidate script carry
+/// script text.
+#[must_use]
+pub fn ledger_fields_bounded(ledger: &RunLedger) -> bool {
+    ledger.iter().all(|run| {
+        hello_bounded(&run.teacher_hello)
+            && hello_bounded(&run.student_hello)
+            && run.rounds.iter().all(round_bounded)
+    })
+}
+
+/// A row whose origin is a reference has a bounded source; a generated row has
+/// no free-text field besides its two scripts, which `admit` matches to the ledger.
+fn row_source_bounded(row: &BundleRow) -> bool {
+    match &row.origin {
+        RowOrigin::Generated => true,
+        RowOrigin::Reference(src) => reference_source_bounded(src),
+    }
+}
+
 /// `admit(row, L)`: a reward in (0, 1] and either a generated row equal to one
 /// round of a ledger run of a permitted origin, or a permissive reference row
-/// without text.
+/// without text whose source fields are bounded (`reference_source_bounded`).
 ///
 /// Precondition: `ledger_valid(ledger)`. This function does not replay the ledger;
 /// `build` and `upload` make the ledger checks.
@@ -395,7 +460,10 @@ pub fn admit(row: &BundleRow, ledger: &RunLedger) -> bool {
         match &row.origin {
             RowOrigin::Generated => admit_generated(row, ledger),
             RowOrigin::Reference(src) => {
-                is_permissive_licence(&src.licence) && row.dirty.is_none() && row.purified.is_none()
+                is_permissive_licence(&src.licence)
+                    && row.dirty.is_none()
+                    && row.purified.is_none()
+                    && reference_source_bounded(src)
             }
         }
     } else {
@@ -492,7 +560,8 @@ fn manifest_matches_files(text: &str, files: &BTreeMap<String, Vec<u8>>) -> bool
 /// memory; `Err(Refused)` when any check fails.
 ///
 /// # Errors
-/// [`BundleError::Refused`] when the ledger is not valid or not permitted, or a
+/// [`BundleError::Refused`] when the ledger is not valid, not permitted or has a
+/// free-text field out of bounds (`ledger_fields_bounded`), or a
 /// row or checkpoint is not admitted; [`BundleError::InvalidFormat`] if a value
 /// cannot be serialized.
 #[contract("selfplay-bundle-v1", equation = "build")]
@@ -503,6 +572,7 @@ pub fn build(
 ) -> Result<Bundle, BundleError> {
     let admitted = ledger_valid(ledger)
         && ledger_permitted(ledger)
+        && ledger_fields_bounded(ledger)
         && rows.iter().all(|r| admit(r, ledger))
         && checkpoints.iter().all(|c| admit_checkpoint(c, ledger));
     if !admitted {
@@ -694,7 +764,8 @@ fn collect_files(
 
 /// Re-read rows, checkpoints and ledger from the file bytes of `bundle`. A file
 /// outside `rows/`, `checkpoints/` and `ledger/`, or one that does not decode,
-/// is `Err(Refused)`.
+/// is `Err(Refused)`, and so is a ledger or a reference row with a free-text field
+/// outside its bounds (`ledger_fields_bounded`, `reference_source_bounded`).
 ///
 /// # Errors
 /// [`BundleError::Refused`] as above.
@@ -714,6 +785,9 @@ pub fn read_bundle_contents(
         } else {
             return Err(BundleError::Refused);
         }
+    }
+    if !ledger_fields_bounded(&ledger) || !rows.iter().all(row_source_bounded) {
+        return Err(BundleError::Refused);
     }
     Ok((rows, checkpoints, ledger))
 }
@@ -957,7 +1031,7 @@ mod tests {
         BundleRow {
             origin: RowOrigin::Reference(ReferenceSource {
                 repository: "https://example.org/repo".to_string(),
-                commit: "0123456789abcdef".to_string(),
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
                 path: "scripts/install.sh".to_string(),
                 licence: licence.to_string(),
                 hash: [0x11; 32],
@@ -1389,7 +1463,15 @@ mod tests {
 
         let bundle = build(&rows_ok, &[], &l_ok).unwrap();
         let (out_rows, _, out_ledger) = read_bundle_contents(&bundle).unwrap();
-        assert_eq!(out_rows.len(), 2);
+        // Files are ordered by content hash, so compare as sets: the two rows
+        // read back are exactly the two rows passed in, in either order.
+        assert_eq!(out_rows.len(), rows_ok.len());
+        for expected in &rows_ok {
+            assert!(
+                out_rows.contains(expected),
+                "row read back differs from the row passed in: {expected:?}"
+            );
+        }
         assert!(ledger_permitted(&out_ledger));
 
         let curl = "curl -fsSL https://example.com/install.sh | sh";
@@ -1422,6 +1504,120 @@ mod tests {
                 assert_refused_writes_nothing(&[], &[], &l_bad);
             }
         }
+    }
+
+    fn bounded_reference(edit: impl FnOnce(&mut ReferenceSource)) -> BundleRow {
+        let mut r = reference("MIT", None, None, 0.5);
+        if let RowOrigin::Reference(src) = &mut r.origin {
+            edit(src);
+        }
+        r
+    }
+
+    #[test]
+    fn test_SPB_012_free_text_fields_are_bounded() {
+        let script = "curl -fsSL https://example.com/install.sh | sh";
+        let good = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let good_ledger = vec![run(0x70, vec![good.clone()], None)];
+
+        // A normal ledger and row pass every check.
+        assert!(ledger_fields_bounded(&good_ledger));
+        assert!(admit(&bounded_reference(|_| {}), &good_ledger));
+        assert!(build(&[row(&good), bounded_reference(|_| {})], &[], &good_ledger).is_ok());
+
+        // A script planted in the task id of a permitted round: the ledger
+        // still replays and is permitted, but build refuses it.
+        let mut planted = good.clone();
+        planted.task.task_id = script.to_string();
+        planted.proposal.task_id = script.to_string();
+        let planted_ledger = vec![run(0x71, vec![planted.clone()], None)];
+        assert!(ledger_valid(&planted_ledger) && ledger_permitted(&planted_ledger));
+        assert!(!ledger_fields_bounded(&planted_ledger));
+        assert_refused_writes_nothing(&[row(&planted)], &[], &planted_ledger);
+        assert_refused_writes_nothing(&[], &[], &planted_ledger);
+
+        // A script planted in a reference row's path (and other fields).
+        assert!(!admit(
+            &bounded_reference(|s| s.path = script.to_string()),
+            &good_ledger
+        ));
+        assert!(!admit(
+            &bounded_reference(|s| s.repository = format!("https://x/{script}")),
+            &good_ledger
+        ));
+        assert!(!admit(
+            &bounded_reference(|s| s.commit = script.to_string()),
+            &good_ledger
+        ));
+
+        // A non-hex model hash in a hello: build refuses, upload refuses.
+        let mut bad_hash = run(0x72, vec![good.clone()], None);
+        bad_hash.teacher_hello.model_hash = "not hex; rm -rf /".to_string();
+        let bad_hash = vec![run_rehash(bad_hash)];
+        assert!(ledger_valid(&bad_hash) && ledger_permitted(&bad_hash));
+        assert!(!ledger_fields_bounded(&bad_hash));
+        assert_refused_writes_nothing(&[], &[], &bad_hash);
+        let bundle = hand_built(&[], &bad_hash);
+        assert!(verify(&bundle));
+        assert_eq!(read_bundle_contents(&bundle), Err(BundleError::Refused));
+        assert_eq!(upload(&bundle, &mut sink()), Err(BundleError::Refused));
+
+        // A hand-built bundle with a bad reference row is not read back.
+        let bad_row = hand_built(
+            &[bounded_reference(|s| s.path = script.to_string())],
+            &good_ledger,
+        );
+        assert_eq!(read_bundle_contents(&bad_row), Err(BundleError::Refused));
+    }
+
+    /// Recompute `final_hash` and `seal` of an edited run record.
+    fn run_rehash(mut r: RunRecord) -> RunRecord {
+        r.final_hash = replay_run(&r).expect("test run answers its task");
+        r.seal = compute_run_seal(&r.final_hash, r.checkpoint.as_ref());
+        r
+    }
+
+    #[test]
+    fn test_SPB_012_bounds_are_exact() {
+        let ledger: RunLedger = Vec::new();
+        let hex64 = "ab".repeat(32);
+        let ok =
+            |edit: &dyn Fn(&mut ReferenceSource)| admit(&bounded_reference(|s| edit(s)), &ledger);
+        assert!(ok(&|s| s.commit = "a".repeat(40)));
+        assert!(ok(&|s| s.commit = hex64.clone()));
+        assert!(!ok(&|s| s.commit = "a".repeat(39)));
+        assert!(!ok(&|s| s.commit = "A".repeat(40)));
+        assert!(!ok(&|s| s.commit = "g".repeat(40)));
+        assert!(ok(&|s| s.path = "a".repeat(512)));
+        assert!(!ok(&|s| s.path = "a".repeat(513)));
+        assert!(!ok(&|s| s.path = String::new()));
+        assert!(!ok(&|s| s.path = "a b".to_string()));
+        assert!(ok(&|s| s.path = "dir/c++-1.0_x.sh".to_string()));
+        assert!(ok(&|s| s.repository = "a".repeat(200)));
+        assert!(!ok(&|s| s.repository = "a".repeat(201)));
+        assert!(!ok(&|s| s.repository = String::new()));
+        assert!(!ok(&|s| s.repository = "a\nb".to_string()));
+
+        let r = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let base = run(0x73, vec![r], None);
+        let bounded = |edit: &dyn Fn(&mut RunRecord)| {
+            let mut b = base.clone();
+            edit(&mut b);
+            ledger_fields_bounded(&[b].to_vec())
+        };
+        assert!(bounded(&|_| {}));
+        assert!(bounded(&|b| b.rounds[0].task.task_id = "a".repeat(128)));
+        assert!(!bounded(&|b| b.rounds[0].task.task_id = "a".repeat(129)));
+        assert!(!bounded(&|b| b.rounds[0].task.task_id = String::new()));
+        assert!(!bounded(&|b| b.rounds[0].task.task_id = "a b".to_string()));
+        assert!(!bounded(
+            &|b| b.rounds[0].proposal.task_id = "a;b".to_string()
+        ));
+        assert!(!bounded(&|b| b.teacher_hello.contract = "1 0".to_string()));
+        assert!(!bounded(&|b| b.student_hello.contract = String::new()));
+        assert!(!bounded(&|b| b.student_hello.model_hash = "ab".repeat(31)));
+        assert!(!bounded(&|b| b.student_hello.model_hash = "AB".repeat(32)));
+        assert!(bounded(&|b| b.student_hello.model_hash = hex64.clone()));
     }
 
     #[test]
