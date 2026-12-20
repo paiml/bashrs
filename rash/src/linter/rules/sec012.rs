@@ -419,6 +419,25 @@ source ./config.sh
         let direct = check("YQ=$(yq -r .a f.yaml)\neval \"$(yq -r .b f.yaml) $YQ\"");
         assert_eq!(direct.diagnostics.len(), 1, "{:?}", direct.diagnostics);
     }
+
+    /// `is_name_char` is true for `a`, `z`, `A`, `Z`, `0`, `9` (the ends of the
+    /// lowercase, uppercase and digit ranges) and for `_`.
+    #[test]
+    fn test_SEC012_is_name_char_accepts_range_endpoints_and_underscore() {
+        for c in ['a', 'z', 'A', 'Z', '0', '9', '_'] {
+            assert!(is_name_char(c), "{c:?}");
+        }
+    }
+
+    /// `is_name_char` is false one code point outside each range it accepts:
+    /// `/` before `0`, `:` after `9`, `@` before `A`, `[` after `Z`, `` ` ``
+    /// before `a`, `{` after `z`. `-` and the non-ASCII letter `é` are false too.
+    #[test]
+    fn test_SEC012_is_name_char_rejects_chars_outside_name_ranges() {
+        for c in ['/', ':', '@', '[', '`', '{', '-', 'é'] {
+            assert!(!is_name_char(c), "{c:?}");
+        }
+    }
 }
 
 #[cfg(test)]
