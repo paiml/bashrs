@@ -47,6 +47,13 @@ pub(crate) fn env_var_name(b: &Binding) -> String {
 pub(crate) fn parse_bindings(src: &str) -> Result<Vec<Binding>, String> {
     let mut doc = Doc::default();
     for (idx, raw) in src.lines().enumerate() {
+        // `lines` ends a line at LF or CRLF only. YAML also ends one at a lone
+        // CR, U+0085, U+2028 and U+2029, and `trim` would drop U+00A0: none of
+        // them may appear, so this reader and a YAML parser see the same lines.
+        let odd = |c: char| (c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\t');
+        if let Some(c) = raw.chars().find(|&c| odd(c)) {
+            return Err(format!("line {}: character U+{:04X}", idx + 1, c as u32));
+        }
         doc.line(idx + 1, raw)?;
     }
     doc.finish()

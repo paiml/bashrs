@@ -65,6 +65,28 @@ fn test_CE_004_cond_refused_shapes_are_read_errors() {
             "shallower second item",
             "  ensures:\n      - x > 0\n    - y\n",
         ),
+        // Review round 2 on PR #1250: YAML ends a line at a lone carriage
+        // return and at U+0085 / U+2028, and keeps U+00A0 in a plain scalar.
+        (
+            "lone carriage return between two items",
+            "  requires:\n    - x == 1\r    - y\n",
+        ),
+        (
+            "lone carriage return inside an item",
+            "  requires:\n    - b\rc\n",
+        ),
+        (
+            "next-line character inside an item",
+            "  requires:\n    - x == 1\u{85}    - y\n",
+        ),
+        (
+            "line separator inside an item",
+            "  requires:\n    - x == 1\u{2028}    - y\n",
+        ),
+        (
+            "no-break space after an item",
+            "  requires:\n    - x > 0\u{a0}\n",
+        ),
         ("empty list", "  requires:\n"),
         (
             "empty list before another key",
@@ -231,4 +253,12 @@ fn env_of_path(root: &Path) -> Vec<(String, String)> {
         Verdict::Bound { env, .. } => env,
         other => panic!("expected a bound tree, got {other:?}"),
     }
+}
+
+/// Review round 2 on PR #1250: Windows line ends stay readable.
+#[test]
+fn test_CE_004_cond_crlf_line_ends_are_read() {
+    let tail = "  requires:\r\n    - x > 0\r\n    - y > 0\r\n";
+    let got = read(tail).unwrap();
+    assert_eq!(got[0].requires, ["x > 0", "y > 0"]);
 }
