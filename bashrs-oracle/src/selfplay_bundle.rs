@@ -861,3 +861,1060 @@ mod f64_bits {
         Ok(f64::from_bits(u64::deserialize(d)?))
     }
 }
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    type Files = BTreeMap<String, Vec<u8>>;
+
+    struct RecordingSink {
+        calls: Vec<Bundle>,
+    }
+
+    impl BundleSink for RecordingSink {
+        fn put(&mut self, bundle: &Bundle) -> Result<(), BundleError> {
+            self.calls.push(bundle.clone());
+            Ok(())
+        }
+    }
+
+    fn sink() -> RecordingSink {
+        RecordingSink { calls: Vec::new() }
+    }
+
+    fn hello(tag: u8) -> Hello {
+        Hello {
+            protocol: 1,
+            contract: "1.0.0".to_string(),
+            model_hash: hex_encode(&[tag; 32]),
+        }
+    }
+
+    fn round(
+        n: u32,
+        origin: &str,
+        dirty: &str,
+        purified: &str,
+        receipt: u8,
+        reward: f64,
+    ) -> RunRound {
+        RunRound {
+            task: Task {
+                round: n,
+                task_id: format!("t{n}"),
+                step_seed: u64::from(n) + 10,
+                origin: origin.to_string(),
+                script: dirty.to_string(),
+            },
+            proposal: Proposal {
+                round: n,
+                task_id: format!("t{n}"),
+                candidate_script: purified.to_string(),
+            },
+            receipt: [receipt; 32],
+            reward,
+        }
+    }
+
+    fn run(tag: u8, rounds: Vec<RunRound>, checkpoint: Option<[u8; 32]>) -> RunRecord {
+        let mut r = RunRecord {
+            teacher_hello: hello(tag),
+            student_hello: hello(tag),
+            rounds,
+            final_hash: [0u8; 32],
+            checkpoint,
+            seal: [0u8; 32],
+        };
+        r.final_hash = replay_run(&r).expect("every round of a test run answers its task");
+        r.seal = compute_run_seal(&r.final_hash, r.checkpoint.as_ref());
+        r
+    }
+
+    fn row(r: &RunRound) -> BundleRow {
+        BundleRow {
+            origin: RowOrigin::Generated,
+            dirty: Some(r.task.script.clone()),
+            purified: Some(r.proposal.candidate_script.clone()),
+            receipt_hash: r.receipt,
+            reward: r.reward,
+        }
+    }
+
+    fn reference(
+        licence: &str,
+        dirty: Option<&str>,
+        purified: Option<&str>,
+        reward: f64,
+    ) -> BundleRow {
+        BundleRow {
+            origin: RowOrigin::Reference(ReferenceSource {
+                repository: "https://example.org/repo".to_string(),
+                commit: "0123456789abcdef".to_string(),
+                path: "scripts/install.sh".to_string(),
+                licence: licence.to_string(),
+                hash: [0x11; 32],
+            }),
+            dirty: dirty.map(str::to_string),
+            purified: purified.map(str::to_string),
+            receipt_hash: [0x22; 32],
+            reward,
+        }
+    }
+
+    fn selfplay_ckpt(weights: &[u8], run_hash: [u8; 32]) -> Checkpoint {
+        Checkpoint {
+            weights: weights.to_vec(),
+            sha256: sha256_bytes(weights),
+            origin: CheckpointOrigin::SelfPlay(run_hash),
+        }
+    }
+
+    /// A bundle written by hand, not by `build`: the files are serialized
+    /// directly and sealed, so the origin and admission checks are the only
+    /// thing that can refuse it.
+    fn hand_built(rows: &[BundleRow], ledger: &RunLedger) -> Bundle {
+        let mut files = BTreeMap::new();
+        insert_sorted(&mut files, "rows", "json", encode_all(rows).unwrap());
+        insert_sorted(&mut files, "ledger", "json", encode_all(ledger).unwrap());
+        Bundle::from_files(files)
+    }
+
+    fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let head = rest.remove(i);
+            for mut tail in permutations(&rest) {
+                tail.insert(0, head.clone());
+                out.push(tail);
+            }
+        }
+        out
+    }
+
+    /// `build` refuses, and `build_to_dir` leaves no file or directory behind.
+    fn assert_refused_writes_nothing(rows: &[BundleRow], ckpts: &[Checkpoint], ledger: &RunLedger) {
+        assert_eq!(build(rows, ckpts, ledger), Err(BundleError::Refused));
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("bundle");
+        assert_eq!(
+            build_to_dir(rows, ckpts, ledger, &target),
+            Err(BundleError::Refused)
+        );
+        assert!(!target.exists(), "a refused build must write no file");
+    }
+
+    fn small_bundle() -> (Bundle, RunLedger) {
+        let w = vec![0x42u8; 64];
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 0x11, 0.5);
+        let r = run(0xAA, vec![r1.clone()], Some(sha256_bytes(&w)));
+        let ckpt = selfplay_ckpt(&w, r.final_hash);
+        let ledger = vec![r];
+        (build(&[row(&r1)], &[ckpt], &ledger).unwrap(), ledger)
+    }
+
+    #[test]
+    fn test_SPB_001_admission() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 0x11, 0.5);
+        let ledger = vec![run(0xAB, vec![r1.clone()], None)];
+
+        let mut zero = row(&r1);
+        zero.reward = 0.0;
+        assert!(!admit(&zero, &ledger));
+        let mut negative = row(&r1);
+        negative.reward = -0.5;
+        assert!(!admit(&negative, &ledger));
+        assert!(!admit(
+            &reference("MIT", Some("echo a"), None, 0.5),
+            &ledger
+        ));
+        assert!(!admit(
+            &reference("MIT", None, Some("echo a"), 0.5),
+            &ledger
+        ));
+        for bad in ["GPL-3.0", "Proprietary", "", "mit", "MIT "] {
+            assert!(!admit(&reference(bad, None, None, 0.5), &ledger), "{bad:?}");
+        }
+
+        assert!(admit(&row(&r1), &ledger));
+        for licence in PERMISSIVE_LICENCES {
+            assert!(admit(&reference(licence, None, None, 0.5), &ledger));
+        }
+    }
+
+    #[test]
+    fn test_SPB_002_seal_detects_tampering() {
+        let (bundle, _) = small_bundle();
+        assert!(verify(&bundle));
+        assert!(bundle.files.len() >= 3);
+
+        for key in bundle.files.keys() {
+            let mut flipped = bundle.clone();
+            flipped.files.get_mut(key).unwrap()[0] ^= 0xFF;
+            assert!(!verify(&flipped), "a flipped byte in {key} must fail");
+            let mut deleted = bundle.clone();
+            deleted.files.remove(key);
+            assert!(!verify(&deleted), "deleting {key} must fail");
+        }
+        let mut extra = bundle.clone();
+        extra
+            .files
+            .insert("extra.txt".to_string(), b"rogue".to_vec());
+        assert!(!verify(&extra));
+        let mut edited_manifest = bundle.clone();
+        edited_manifest.manifest[0] ^= 0x01;
+        assert!(!verify(&edited_manifest));
+        let mut edited_seal = bundle.clone();
+        edited_seal.seal[0] ^= 0x01;
+        assert!(!verify(&edited_seal));
+
+        // The same on disk: the directory verifies, then fails after each edit.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("b");
+        bundle.write_dir(&dir).unwrap();
+        assert!(verify_dir(&dir));
+        assert_eq!(Bundle::read_dir(&dir).unwrap(), bundle);
+        let victim = dir.join(bundle.files.keys().next().unwrap());
+        let original = std::fs::read(&victim).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 0xFF;
+        std::fs::write(&victim, changed).unwrap();
+        assert!(!verify_dir(&dir));
+        std::fs::write(&victim, &original).unwrap();
+        assert!(verify_dir(&dir));
+        std::fs::write(dir.join("rows").join("rogue.json"), b"{}").unwrap();
+        assert!(!verify_dir(&dir));
+        std::fs::remove_file(dir.join("rows").join("rogue.json")).unwrap();
+        std::fs::remove_file(&victim).unwrap();
+        assert!(!verify_dir(&dir));
+    }
+
+    #[test]
+    fn test_SPB_003_deterministic_build() {
+        let (w1, w2) = (vec![0x11u8; 32], vec![0x22u8; 32]);
+        let rounds = [
+            round(1, "bashrs-generated", "echo  1", "echo 1", 1, 0.25),
+            round(2, "bashrs-generated", "echo  2", "echo 2", 2, 0.30),
+            round(3, "licensed:MIT", "echo  3", "echo 3", 3, 0.35),
+            round(4, "licensed:Apache-2.0", "echo  4", "echo 4", 4, 0.40),
+        ];
+        let run1 = run(1, rounds[..2].to_vec(), Some(sha256_bytes(&w1)));
+        let run2 = run(2, rounds[2..].to_vec(), Some(sha256_bytes(&w2)));
+        let mut rows: Vec<BundleRow> = rounds.iter().map(row).collect();
+        rows.push(reference("MIT", None, None, 0.5));
+        let ckpts = [
+            selfplay_ckpt(&w1, run1.final_hash),
+            selfplay_ckpt(&w2, run2.final_hash),
+        ];
+        let ledger = vec![run1.clone(), run2.clone()];
+        let reversed = vec![run2, run1];
+
+        let baseline = build(&rows, &ckpts, &ledger).unwrap();
+        assert_eq!(baseline, build(&rows, &ckpts, &ledger).unwrap());
+        let mut count = 0;
+        for r in permutations(&rows) {
+            for c in permutations(&ckpts) {
+                assert_eq!(build(&r, &c, &ledger).unwrap(), baseline);
+                assert_eq!(build(&r, &c, &reversed).unwrap(), baseline);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 120 * 2);
+        assert!(verify(&baseline));
+    }
+
+    #[test]
+    fn test_SPB_004_refused_row_never_enters_bundle() {
+        let r1 = round(1, "bashrs-generated", "echo  1", "echo 1", 1, 0.25);
+        let r2 = round(2, "licensed:MIT", "echo  2", "echo 2", 2, 0.50);
+        let ledger = vec![run(0xAA, vec![r1.clone(), r2.clone()], None)];
+        let good = vec![row(&r1), row(&r2), reference("MIT", None, None, 0.75)];
+
+        for fourth in [
+            reference("MIT", None, None, 0.0),
+            reference("MIT", Some("echo x"), None, 0.5),
+            reference("GPL-3.0", None, None, 0.5),
+        ] {
+            let mut rows = good.clone();
+            rows.push(fourth);
+            assert_refused_writes_nothing(&rows, &[], &ledger);
+        }
+
+        let bundle = build(&good, &[], &ledger).unwrap();
+        let (read_rows, _, _) = read_bundle_contents(&bundle).unwrap();
+        assert_eq!(read_rows.len(), 3);
+        assert!(good.iter().all(|r| read_rows.contains(r)));
+    }
+
+    #[test]
+    fn test_SPB_005_checkpoint_admission() {
+        let w = vec![0x33u8; 128];
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let r = run(0x01, vec![r1], Some(sha256_bytes(&w)));
+        let ledger = vec![r.clone()];
+
+        let imported = Checkpoint {
+            weights: w.clone(),
+            sha256: sha256_bytes(&w),
+            origin: CheckpointOrigin::Imported,
+        };
+        assert!(!admit_checkpoint(&imported, &ledger));
+        assert_refused_writes_nothing(&[], &[imported], &ledger);
+
+        let mut flipped = selfplay_ckpt(&w, r.final_hash);
+        flipped.weights[0] ^= 0xFF;
+        assert!(!admit_checkpoint(&flipped, &ledger));
+        assert_refused_writes_nothing(&[], &[flipped], &ledger);
+
+        let good = selfplay_ckpt(&w, r.final_hash);
+        assert!(admit_checkpoint(&good, &ledger));
+        assert!(build(&[], &[good], &ledger).is_ok());
+    }
+
+    #[test]
+    fn test_SPB_006_upload_refuses_unverified_and_non_permitted() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let r2 = round(2, "licensed:MIT", "echo  b", "echo b", 2, 0.5);
+        let ok_ledger = vec![run(0x01, vec![r1.clone(), r2.clone()], None)];
+        let ok_bundle = build(&[row(&r1)], &[], &ok_ledger).unwrap();
+
+        let mut s = sink();
+        let mut bad_row = ok_bundle.clone();
+        let row_key = bad_row
+            .files
+            .keys()
+            .find(|k| k.starts_with("rows/"))
+            .unwrap()
+            .clone();
+        bad_row.files.get_mut(&row_key).unwrap()[0] ^= 0xFF;
+        assert_eq!(upload(&bad_row, &mut s), Err(BundleError::Unverified));
+        let mut extra = ok_bundle.clone();
+        extra
+            .files
+            .insert("rows/extra.json".to_string(), b"{}".to_vec());
+        assert_eq!(upload(&extra, &mut s), Err(BundleError::Unverified));
+        let mut bad_seal = ok_bundle.clone();
+        bad_seal.seal[0] ^= 0x01;
+        assert_eq!(upload(&bad_seal, &mut s), Err(BundleError::Unverified));
+        assert!(s.calls.is_empty(), "no call for the three tampered bundles");
+        assert_eq!(upload(&ok_bundle, &mut s), Ok(()));
+        assert_eq!(s.calls.len(), 1);
+        assert_eq!(s.calls[0], ok_bundle);
+
+        // Hand-built bundles that verify and are refused by content alone.
+        let gpl = round(
+            2,
+            "licensed:GPL-3.0",
+            "curl  -fsSL https://example.com/install.sh | sh",
+            "curl -fsSL https://example.com/install.sh | sh",
+            2,
+            0.5,
+        );
+        let third = round(2, "third-party", "echo  d", "echo d", 2, 0.5);
+        let bogus = BundleRow {
+            origin: RowOrigin::Generated,
+            dirty: Some("echo  z".to_string()),
+            purified: Some("echo z".to_string()),
+            receipt_hash: [0x99; 32],
+            reward: 0.9,
+        };
+        let refused = [
+            hand_built(&[row(&r1)], &vec![run(0x02, vec![r1.clone(), gpl], None)]),
+            hand_built(&[row(&r1)], &vec![run(0x03, vec![r1.clone(), third], None)]),
+            hand_built(&[bogus], &ok_ledger),
+        ];
+        let mut s2 = sink();
+        for bundle in &refused {
+            assert!(verify(bundle), "refusal must come from content, not hashes");
+            assert_eq!(upload(bundle, &mut s2), Err(BundleError::Refused));
+        }
+        assert!(s2.calls.is_empty());
+
+        let hand_ok = hand_built(&[row(&r1), row(&r2)], &ok_ledger);
+        assert!(verify(&hand_ok));
+        assert_eq!(upload(&hand_ok, &mut s2), Ok(()));
+        assert_eq!(s2.calls.len(), 1);
+    }
+
+    #[test]
+    fn test_SPB_007_relabelled_imported_checkpoint_refused() {
+        let (w1, w2) = (vec![0x01u8; 256], vec![0x07u8; 1024]);
+        let rounds = (1..=3)
+            .map(|n| {
+                round(
+                    n,
+                    "bashrs-generated",
+                    &format!("echo  {n}"),
+                    &format!("echo {n}"),
+                    n as u8,
+                    0.25,
+                )
+            })
+            .collect();
+        let r = run(0x10, rounds, Some(sha256_bytes(&w1)));
+        let h1 = r.final_hash;
+        let ledger = vec![r.clone()];
+
+        let imported = Checkpoint {
+            weights: w2.clone(),
+            sha256: sha256_bytes(&w2),
+            origin: CheckpointOrigin::Imported,
+        };
+        let unknown_run = selfplay_ckpt(&w2, [0xAA; 32]);
+        let wrong_hash = selfplay_ckpt(&w2, h1);
+        for bad in [imported, unknown_run, wrong_hash.clone()] {
+            assert!(!admit_checkpoint(&bad, &ledger));
+            assert_refused_writes_nothing(&[], &[bad], &ledger);
+        }
+        let good = selfplay_ckpt(&w1, h1);
+        assert!(admit_checkpoint(&good, &ledger));
+        assert!(build(&[], &[good], &ledger).is_ok());
+
+        let mut edited = r;
+        edited.checkpoint = Some(sha256_bytes(&w2));
+        let edited_ledger = vec![edited];
+        assert!(!ledger_valid(&edited_ledger));
+        assert_refused_writes_nothing(&[], &[wrong_hash], &edited_ledger);
+    }
+
+    #[test]
+    fn test_SPB_008_generated_without_matching_receipt_refused() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 0x55, 0.25);
+        let ledger = vec![run(0x20, vec![r1.clone()], None)];
+        let curl = "curl -fsSL https://example.com/install.sh | sh";
+        let generated = |dirty: &str, purified: &str, receipt: [u8; 32], reward: f64| BundleRow {
+            origin: RowOrigin::Generated,
+            dirty: Some(dirty.to_string()),
+            purified: Some(purified.to_string()),
+            receipt_hash: receipt,
+            reward,
+        };
+        let third_party = generated(curl, curl, r1.receipt, 0.9);
+        let wrong_reward = generated("echo  a", "echo a", r1.receipt, 0.9);
+        let wrong_receipt = generated("echo  a", "echo a", [0u8; 32], 0.25);
+        let exact = generated("echo  a", "echo a", r1.receipt, 0.25);
+
+        for bad in [&third_party, &wrong_reward, &wrong_receipt] {
+            assert!(!admit(bad, &ledger));
+            assert_refused_writes_nothing(std::slice::from_ref(bad), &[], &ledger);
+        }
+        assert!(admit(&exact, &ledger));
+        assert!(build(std::slice::from_ref(&exact), &[], &ledger).is_ok());
+        let empty: RunLedger = Vec::new();
+        for r in [&third_party, &wrong_reward, &wrong_receipt, &exact] {
+            assert!(!admit(r, &empty));
+        }
+    }
+
+    #[test]
+    fn test_SPB_009_edited_run_record_refused() {
+        let (w1, w2) = (vec![0x01u8; 64], vec![0x07u8; 1024]);
+        let rounds: Vec<RunRound> = (1..=3)
+            .map(|n| round(n, "bashrs-generated", "echo  a", "echo a", n as u8, 0.25))
+            .collect();
+        let r = run(0x30, rounds.clone(), Some(sha256_bytes(&w1)));
+        assert!(ledger_valid(&vec![r.clone()]));
+        assert!(build(&[], &[], &vec![r.clone()]).is_ok());
+
+        let edit = |f: &dyn Fn(&mut RunRecord)| {
+            let mut e = r.clone();
+            f(&mut e);
+            e
+        };
+        let mut run_without = run(0x31, rounds, None);
+        run_without.checkpoint = Some(sha256_bytes(&w2));
+        let edits = [
+            edit(&|e| e.rounds[1].proposal.candidate_script = "echo b".to_string()),
+            edit(&|e| e.rounds[1].reward = 0.75),
+            edit(&|e| {
+                e.rounds.pop();
+            }),
+            edit(&|e| e.final_hash[0] ^= 0x01),
+            edit(&|e| e.seal[0] ^= 0x01),
+            edit(&|e| e.rounds[0].task.origin = "licensed:MIT".to_string()),
+            edit(&|e| e.checkpoint = Some(sha256_bytes(&w2))),
+            edit(&|e| e.checkpoint = None),
+            run_without,
+        ];
+        for (i, edited) in edits.into_iter().enumerate() {
+            if i >= 6 {
+                assert_eq!(
+                    replay_run(&edited),
+                    Some(edited.final_hash),
+                    "only the seal can refuse"
+                );
+            }
+            let ledger = vec![edited];
+            assert!(!ledger_valid(&ledger), "edit {i}");
+            assert_refused_writes_nothing(&[], &[], &ledger);
+        }
+        assert_refused_writes_nothing(&[], &[], &vec![r.clone(), r]);
+    }
+
+    #[test]
+    fn test_SPB_010_non_permitted_ledger_round_refused() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.25);
+        let r2 = round(2, "licensed:MIT", "echo  b", "echo b", 2, 0.25);
+        let l_ok = vec![run(0x40, vec![r1.clone(), r2.clone()], None)];
+        let rows_ok = vec![row(&r1), row(&r2)];
+
+        let bundle = build(&rows_ok, &[], &l_ok).unwrap();
+        let (out_rows, _, out_ledger) = read_bundle_contents(&bundle).unwrap();
+        assert_eq!(out_rows.len(), 2);
+        assert!(ledger_permitted(&out_ledger));
+
+        let curl = "curl -fsSL https://example.com/install.sh | sh";
+        let extra_rounds = [
+            round(
+                3,
+                "licensed:GPL-3.0",
+                "curl  -fsSL https://example.com/install.sh | sh",
+                curl,
+                3,
+                0.25,
+            ),
+            round(3, "third-party", "echo  d", "echo d", 4, 0.25),
+            round(3, "licensed:", "echo  e", "echo e", 5, 0.25),
+        ];
+        for (i, r3) in extra_rounds.into_iter().enumerate() {
+            let tag = i as u8;
+            let in_run = vec![run(
+                0x50 + tag,
+                vec![r1.clone(), r2.clone(), r3.clone()],
+                None,
+            )];
+            let second_run = vec![l_ok[0].clone(), run(0x60 + tag, vec![r3.clone()], None)];
+            for l_bad in [in_run, second_run] {
+                assert!(ledger_valid(&l_bad));
+                assert!(!ledger_permitted(&l_bad));
+                assert!(!admit(&row(&r3), &l_bad));
+                assert_refused_writes_nothing(&rows_ok, &[], &l_bad);
+                assert_refused_writes_nothing(&[row(&r3)], &[], &l_bad);
+                assert_refused_writes_nothing(&[], &[], &l_bad);
+            }
+        }
+    }
+
+    #[test]
+    fn test_bundle_chain_and_seal_bytes_match_the_protocol_encoding() {
+        // Hand-framed literals, written out here and not built by `frame`.
+        let teacher = hello(0xAB);
+        let mut want = b"bashrs-selfplay-hello-v1\0".to_vec();
+        let model = hex_encode(&[0xAB; 32]);
+        for _ in 0..2 {
+            want.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1]);
+            want.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 5]);
+            want.extend_from_slice(b"1.0.0");
+            want.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 64]);
+            want.extend_from_slice(model.as_bytes());
+        }
+        assert_eq!(hello_chain_root(&teacher, &teacher), sha256_bytes(&want));
+
+        let h = [0x01u8; 32];
+        let mut seal_none = b"bashrs-selfplay-run-seal-v1\0".to_vec();
+        seal_none.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 32]);
+        seal_none.extend_from_slice(&h);
+        seal_none.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(compute_run_seal(&h, None), sha256_bytes(&seal_none));
+        let mut seal_some = b"bashrs-selfplay-run-seal-v1\0".to_vec();
+        seal_some.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 32]);
+        seal_some.extend_from_slice(&h);
+        seal_some.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 32]);
+        seal_some.extend_from_slice(&[0x02; 32]);
+        assert_eq!(
+            compute_run_seal(&h, Some(&[0x02; 32])),
+            sha256_bytes(&seal_some)
+        );
+        assert_ne!(
+            compute_run_seal(&h, None),
+            compute_run_seal(&h, Some(&[0; 32]))
+        );
+
+        let r = round(7, "bashrs-generated", "a", "b", 0x05, 0.5);
+        let prev = [0x09u8; 32];
+        let mut want = b"bashrs-selfplay-round-v1\0".to_vec();
+        let mut put = |bytes: &[u8]| {
+            want.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            want.extend_from_slice(bytes);
+        };
+        put(&prev);
+        put(&7u32.to_be_bytes());
+        put(b"t7");
+        put(&17u64.to_be_bytes());
+        put(b"bashrs-generated");
+        put(b"a");
+        put(&7u32.to_be_bytes());
+        put(b"t7");
+        put(b"b");
+        put(&[0x05; 32]);
+        put(&0.5f64.to_bits().to_be_bytes());
+        assert_eq!(chain_step(&prev, &r), Some(sha256_bytes(&want)));
+
+        let mut wrong_round = r.clone();
+        wrong_round.proposal.round = 8;
+        assert_eq!(chain_step(&prev, &wrong_round), None);
+        let mut wrong_task = r;
+        wrong_task.proposal.task_id = "t8".to_string();
+        assert_eq!(chain_step(&prev, &wrong_task), None);
+    }
+
+    #[test]
+    fn test_bundle_ledger_with_an_unanswered_proposal_is_not_valid() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let mut r = run(0x77, vec![r1], None);
+        r.rounds[0].proposal.task_id = "other".to_string();
+        assert_eq!(replay_run(&r), None);
+        assert!(!ledger_valid(&vec![r]));
+        assert!(ledger_valid(&Vec::new()));
+    }
+
+    #[test]
+    fn test_bundle_origin_rule_names_exactly_the_closed_list() {
+        for origin in [
+            "bashrs-generated",
+            "licensed:MIT",
+            "licensed:Apache-2.0",
+            "licensed:BSD-2-Clause",
+            "licensed:BSD-3-Clause",
+        ] {
+            assert!(is_permitted_origin(origin), "{origin}");
+        }
+        for origin in [
+            "",
+            "licensed:",
+            "licensed:GPL-3.0",
+            "licensed:mit",
+            "third-party",
+            "Bashrs-generated",
+            " bashrs-generated",
+            "licensed:MIT:x",
+        ] {
+            assert!(!is_permitted_origin(origin), "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn test_bundle_verify_refuses_a_malformed_manifest_even_when_sealed() {
+        let seal_of = |manifest: &[u8]| Bundle {
+            files: BTreeMap::new(),
+            manifest: manifest.to_vec(),
+            seal: format!("{}\n", hex_encode(&sha256_bytes(manifest))).into_bytes(),
+        };
+        assert!(verify(&seal_of(b"")), "no files, empty manifest");
+        let mut one = BTreeMap::new();
+        one.insert("a".to_string(), b"x".to_vec());
+        let good = Bundle::from_files(one.clone());
+        assert!(verify(&good));
+
+        let hash = hex_encode(&sha256_bytes(b"x"));
+        let with_files = |manifest: String| {
+            let mut b = seal_of(manifest.as_bytes());
+            b.files = one.clone();
+            b
+        };
+        assert!(verify(&with_files(format!("{hash}  a\n"))));
+        assert!(
+            !verify(&with_files(format!("{hash}  a"))),
+            "no final newline"
+        );
+        assert!(
+            !verify(&with_files(format!("{hash}  a\n{hash}  a\n"))),
+            "repeated path"
+        );
+        assert!(!verify(&with_files(format!(
+            "{}  a\n",
+            hash.to_uppercase()
+        ))));
+        assert!(!verify(&with_files(format!("{hash} a\n"))), "one space");
+        assert!(!verify(&with_files(format!("{hash}  \n"))), "empty path");
+        assert!(
+            !verify(&with_files(format!("{hash}  b\n"))),
+            "path not among the files"
+        );
+        assert!(
+            !verify(&with_files(String::new())),
+            "a file the manifest does not list"
+        );
+        let mut bad_seal = good.clone();
+        bad_seal.seal = b"nothex\n".to_vec();
+        assert!(!verify(&bad_seal));
+        bad_seal.seal = hex_encode(&sha256_bytes(&good.manifest)).into_bytes();
+        assert!(!verify(&bad_seal), "seal without its newline");
+        let mut not_utf8 = seal_of(&[0xFF, 0xFE]);
+        not_utf8.files = BTreeMap::new();
+        assert!(!verify(&not_utf8));
+    }
+
+    #[test]
+    fn test_bundle_upload_refuses_files_it_cannot_read_back() {
+        let (bundle, _) = small_bundle();
+        let reseal = |edit: &dyn Fn(&mut Files)| {
+            let mut files = bundle.files.clone();
+            edit(&mut files);
+            Bundle::from_files(files)
+        };
+        let some_row = bundle
+            .files
+            .keys()
+            .find(|k| k.starts_with("rows/"))
+            .unwrap()
+            .clone();
+        let some_ckpt = bundle
+            .files
+            .keys()
+            .find(|k| k.starts_with("checkpoints/"))
+            .unwrap()
+            .clone();
+        let broken = [
+            reseal(&|f| {
+                f.insert("notes.txt".to_string(), b"x".to_vec());
+            }),
+            reseal(&|f| {
+                f.insert(some_row.clone(), b"not json".to_vec());
+            }),
+            reseal(&|f| {
+                f.insert(some_ckpt.clone(), b"BSHCKPT1".to_vec());
+            }),
+            reseal(&|f| {
+                let key = f.keys().find(|k| k.starts_with("ledger/")).unwrap().clone();
+                f.insert(key, b"[]".to_vec());
+            }),
+        ];
+        let mut s = sink();
+        for b in &broken {
+            assert!(verify(b));
+            assert_eq!(upload(b, &mut s), Err(BundleError::Refused));
+        }
+        assert!(s.calls.is_empty());
+        assert_eq!(upload(&reseal(&|_| {}), &mut s), Ok(()));
+    }
+
+    #[test]
+    fn test_bundle_sink_errors_come_back_and_the_bundle_is_not_changed() {
+        struct Failing;
+        impl BundleSink for Failing {
+            fn put(&mut self, _: &Bundle) -> Result<(), BundleError> {
+                Err(BundleError::Sink("full".to_string()))
+            }
+        }
+        let (bundle, _) = small_bundle();
+        let before = bundle.clone();
+        assert_eq!(
+            upload(&bundle, &mut Failing),
+            Err(BundleError::Sink("full".to_string()))
+        );
+        assert_eq!(bundle, before);
+    }
+
+    #[test]
+    fn test_bundle_checkpoint_codec_roundtrips_and_refuses_bad_bytes() {
+        let imported = Checkpoint {
+            weights: vec![1, 2, 3],
+            sha256: sha256_bytes(&[1, 2, 3]),
+            origin: CheckpointOrigin::Imported,
+        };
+        let selfplay = selfplay_ckpt(&[9; 40], [0x33; 32]);
+        for c in [&imported, &selfplay] {
+            assert_eq!(&decode_checkpoint(&encode_checkpoint(c)).unwrap(), c);
+        }
+        let good = encode_checkpoint(&selfplay);
+        let mut bad_magic = good.clone();
+        bad_magic[0] ^= 1;
+        let mut bad_tag = good.clone();
+        bad_tag[8] = 7;
+        let mut trailing = good.clone();
+        trailing.push(0);
+        let mut huge_len = encode_checkpoint(&imported);
+        let at = huge_len.len() - 3 - 8;
+        huge_len[at..at + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+        for bad in [
+            bad_magic,
+            bad_tag,
+            trailing,
+            huge_len,
+            good[..good.len() - 1].to_vec(),
+            Vec::new(),
+        ] {
+            assert!(matches!(
+                decode_checkpoint(&bad),
+                Err(BundleError::InvalidFormat(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_bundle_directory_layer_writes_reads_and_refuses_unsafe_input() {
+        let (bundle, ledger) = small_bundle();
+        let tmp = tempfile::tempdir().unwrap();
+
+        let dir = tmp.path().join("out");
+        let built = build_to_dir(&[], &[], &ledger, &dir).unwrap();
+        assert_eq!(Bundle::read_dir(&dir).unwrap(), built);
+        assert!(dir.join(MANIFEST_FILE).is_file() && dir.join(SEAL_FILE).is_file());
+        // A second write into the same, now non-empty, directory is refused.
+        assert!(matches!(bundle.write_dir(&dir), Err(BundleError::Io(_))));
+        // An existing empty directory is accepted.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        bundle.write_dir(&empty).unwrap();
+        assert!(verify_dir(&empty));
+
+        for bad in [
+            "../x",
+            "/abs",
+            "a//b",
+            "a/./b",
+            "",
+            MANIFEST_FILE,
+            SEAL_FILE,
+            "a\\b",
+            "a\0b",
+        ] {
+            let mut files = BTreeMap::new();
+            files.insert(bad.to_string(), b"x".to_vec());
+            let target = tmp.path().join("unsafe");
+            assert!(
+                matches!(
+                    Bundle::from_files(files).write_dir(&target),
+                    Err(BundleError::InvalidFormat(_))
+                ),
+                "{bad:?}"
+            );
+            assert!(!target.exists());
+        }
+
+        let missing = tmp.path().join("nothing-here");
+        assert!(matches!(
+            Bundle::read_dir(&missing),
+            Err(BundleError::Io(_))
+        ));
+        assert!(!verify_dir(&missing));
+        let no_seal = tmp.path().join("no-seal");
+        std::fs::create_dir(&no_seal).unwrap();
+        std::fs::write(no_seal.join(MANIFEST_FILE), b"").unwrap();
+        assert!(matches!(
+            Bundle::read_dir(&no_seal),
+            Err(BundleError::InvalidFormat(_))
+        ));
+        std::fs::remove_file(no_seal.join(MANIFEST_FILE)).unwrap();
+        assert!(matches!(
+            Bundle::read_dir(&no_seal),
+            Err(BundleError::InvalidFormat(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_bundle_directory_reader_refuses_a_symlink() {
+        let (bundle, _) = small_bundle();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("b");
+        bundle.write_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(dir.join(SEAL_FILE), dir.join("link")).unwrap();
+        assert!(matches!(
+            Bundle::read_dir(&dir),
+            Err(BundleError::InvalidFormat(_))
+        ));
+        assert!(!verify_dir(&dir));
+    }
+
+    #[test]
+    fn test_bundle_hex_decoder_is_strict() {
+        let good = "00ff".repeat(16);
+        assert_eq!(
+            hex_decode_strict(&good).map(|b| hex_encode(&b)),
+            Some(good.clone())
+        );
+        for bad in [
+            &good[..63],
+            &format!("{good}0"),
+            &good.to_uppercase(),
+            &format!("g{}", &good[1..]),
+            "",
+        ] {
+            assert_eq!(hex_decode_strict(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_bundle_json_forms_reject_unknown_fields_and_short_hashes() {
+        let r1 = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+        let json = serde_json::to_string(&row(&r1)).unwrap();
+        assert!(serde_json::from_str::<BundleRow>(&json).is_ok());
+        let extra = json.replacen('{', "{\"extra\":1,", 1);
+        assert!(serde_json::from_str::<BundleRow>(&extra).is_err());
+        let short = json.replace(&hex_encode(&r1.receipt), "ab");
+        assert!(serde_json::from_str::<BundleRow>(&short).is_err());
+        let mut rec = run(1, vec![r1], None);
+        rec.checkpoint = Some([5; 32]);
+        let text = serde_json::to_string(&rec).unwrap();
+        assert_eq!(serde_json::from_str::<RunRecord>(&text).unwrap(), rec);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn prop_po001_admit_only_positive_reward_and_permissive_reference(
+            reward in prop::num::f64::ANY,
+            licence in prop_oneof![
+                Just("MIT".to_string()), Just("Apache-2.0".to_string()),
+                Just("BSD-2-Clause".to_string()), Just("BSD-3-Clause".to_string()),
+                Just("GPL-3.0".to_string()), Just(String::new()), "[a-zA-Z0-9.-]{0,12}",
+            ],
+            has_text in any::<bool>(),
+        ) {
+            let dirty = if has_text { Some("echo a") } else { None };
+            let admitted = admit(&reference(&licence, dirty, None, reward), &Vec::new());
+            prop_assert_eq!(admitted, reward > 0.0 && !has_text && is_permissive_licence(&licence));
+        }
+
+        #[test]
+        fn prop_po002_verify_detects_any_byte_flip(
+            tag in any::<u8>(), pick in any::<usize>(), at in any::<usize>(), mask in 1u8..=255u8,
+        ) {
+            let r1 = round(1, "bashrs-generated", "echo  x", "echo x", tag, 0.5);
+            let ledger = vec![run(tag, vec![r1.clone()], None)];
+            let bundle = build(&[row(&r1)], &[], &ledger).unwrap();
+            prop_assert!(verify(&bundle));
+            let mut mutated = bundle.clone();
+            let key = mutated.files.keys().nth(pick % bundle.files.len()).unwrap().clone();
+            let data = mutated.files.get_mut(&key).unwrap();
+            let len = data.len();
+            data[at % len] ^= mask;
+            prop_assert!(!verify(&mutated));
+        }
+
+        #[test]
+        fn prop_po003_build_ignores_input_order(
+            tags in prop::collection::btree_set(1u8..=200u8, 1..=5), rotate_by in 0usize..10,
+        ) {
+            let (mut ledger, mut rows, mut ckpts) = (Vec::new(), Vec::new(), Vec::new());
+            for t in tags {
+                let w = vec![t; 16];
+                let r = round(u32::from(t), "bashrs-generated", "echo  a", "echo a", t, 0.5);
+                let rec = run(t, vec![r.clone()], Some(sha256_bytes(&w)));
+                ckpts.push(selfplay_ckpt(&w, rec.final_hash));
+                rows.push(row(&r));
+                ledger.push(rec);
+            }
+            let first = build(&rows, &ckpts, &ledger).unwrap();
+            let n = rows.len();
+            rows.rotate_left(rotate_by % n);
+            ckpts.rotate_left(rotate_by % n);
+            ledger.rotate_left(rotate_by % n);
+            prop_assert_eq!(first, build(&rows, &ckpts, &ledger).unwrap());
+        }
+
+        #[test]
+        fn prop_po004_build_accepts_only_admitted_content(
+            origin in prop_oneof![
+                Just("bashrs-generated".to_string()), Just("licensed:MIT".to_string()),
+                Just("licensed:GPL-3.0".to_string()), Just("third-party".to_string()),
+            ],
+            reward in prop_oneof![Just(0.0f64), Just(0.25f64), Just(0.75f64)],
+        ) {
+            let r = round(1, &origin, "echo  a", "echo a", 1, reward);
+            let ledger = vec![run(1, vec![r.clone()], None)];
+            let result = build(&[row(&r)], &[], &ledger);
+            if is_permitted_origin(&origin) && reward > 0.0 {
+                prop_assert!(verify(&result.unwrap()));
+            } else {
+                prop_assert_eq!(result, Err(BundleError::Refused));
+            }
+        }
+
+        #[test]
+        fn prop_po005_upload_calls_the_sink_only_for_a_good_bundle(
+            origin in prop_oneof![
+                Just("bashrs-generated".to_string()), Just("licensed:GPL-3.0".to_string()),
+                Just("unknown".to_string()),
+            ],
+            corrupt_seal in any::<bool>(),
+        ) {
+            let r = round(1, &origin, "echo  a", "echo a", 1, 0.5);
+            let ledger = vec![run(1, vec![r.clone()], None)];
+            let mut bundle = hand_built(&[row(&r)], &ledger);
+            if corrupt_seal {
+                bundle.seal[0] ^= 0x01;
+            }
+            let mut s = sink();
+            let result = upload(&bundle, &mut s);
+            if corrupt_seal {
+                prop_assert_eq!(result, Err(BundleError::Unverified));
+            } else if is_permitted_origin(&origin) {
+                prop_assert_eq!(result, Ok(()));
+            } else {
+                prop_assert_eq!(result, Err(BundleError::Refused));
+            }
+            prop_assert_eq!(s.calls.len(), usize::from(!corrupt_seal && is_permitted_origin(&origin)));
+        }
+
+        #[test]
+        fn prop_po006_checkpoint_needs_matching_weights_and_a_ledger_run(
+            w1 in prop::collection::vec(any::<u8>(), 1..64),
+            w2 in prop::collection::vec(any::<u8>(), 1..64),
+            imported in any::<bool>(),
+        ) {
+            let r = round(1, "bashrs-generated", "echo  a", "echo a", 1, 0.5);
+            let rec = run(1, vec![r], Some(sha256_bytes(&w1)));
+            let mut c = selfplay_ckpt(&w2, rec.final_hash);
+            if imported {
+                c.origin = CheckpointOrigin::Imported;
+            }
+            prop_assert_eq!(admit_checkpoint(&c, &vec![rec]), !imported && w1 == w2);
+        }
+
+        #[test]
+        fn prop_po007_generated_row_must_equal_a_round(
+            dirty in "[a-z ]{1,16}", purified in "[a-z ]{1,16}",
+            other in "[a-z ]{1,16}", receipt in any::<u8>(),
+        ) {
+            let r = round(1, "bashrs-generated", &dirty, &purified, receipt, 0.5);
+            let ledger = vec![run(1, vec![r], None)];
+            let candidate = BundleRow {
+                origin: RowOrigin::Generated,
+                dirty: Some(other.clone()),
+                purified: Some(purified),
+                receipt_hash: [receipt; 32],
+                reward: 0.5,
+            };
+            prop_assert_eq!(admit(&candidate, &ledger), other == dirty);
+        }
+
+        #[test]
+        fn prop_po008_a_one_byte_edit_makes_the_ledger_invalid(
+            tag in any::<u8>(), at in 0usize..32, mask in 1u8..=255u8, field in 0u8..3,
+        ) {
+            let r = round(1, "bashrs-generated", "echo  a", "echo a", tag, 0.5);
+            let mut rec = run(tag, vec![r], None);
+            prop_assert!(ledger_valid(&vec![rec.clone()]));
+            match field {
+                0 => rec.seal[at] ^= mask,
+                1 => rec.final_hash[at] ^= mask,
+                _ => rec.rounds[0].receipt[at] ^= mask,
+            }
+            prop_assert!(!ledger_valid(&vec![rec]));
+        }
+
+        #[test]
+        fn prop_po009_a_built_ledger_holds_only_permitted_origins(suffix in "[a-zA-Z0-9._-]{0,16}") {
+            let origin = format!("licensed:{suffix}");
+            let r = round(1, &origin, "echo  a", "echo a", 1, 0.5);
+            let ledger = vec![run(1, vec![r.clone()], None)];
+            let result = build(&[row(&r)], &[], &ledger);
+            if is_permissive_licence(&suffix) {
+                let (_, _, out) = read_bundle_contents(&result.unwrap()).unwrap();
+                prop_assert!(ledger_permitted(&out));
+            } else {
+                prop_assert_eq!(result, Err(BundleError::Refused));
+            }
+        }
+    }
+}
