@@ -190,6 +190,10 @@ pub(super) fn handle_corpus_analysis_pipeline_ops(
         CorpusAnalysisPipelineCommands::ExportSplits { output, input } => {
             super::corpus_config_commands::corpus_export_splits(output, input)
         }
+        #[cfg(feature = "oracle")]
+        CorpusAnalysisPipelineCommands::ExportTriage(args) => {
+            super::corpus_triage_commands::corpus_export_triage(args)
+        }
         CorpusAnalysisPipelineCommands::SscReport { json, gate } => {
             super::corpus_config_commands::corpus_ssc_report(json, gate)
         }
