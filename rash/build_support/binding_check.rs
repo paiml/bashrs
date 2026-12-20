@@ -46,15 +46,32 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
         }
         if !line.starts_with([' ', '\t']) {
             top.read(strip_comment(line), line_no)?;
-        } else if !top.content {
-            return Err(format!("line {line_no}: the document is indented"));
-        } else if top.in_block {
-            out.extend(block_key(line, line_no, &mut block)?);
+        } else {
+            out.extend(indented(line, line_no, &top, &mut block)?);
         }
     }
     match repeated(&out) {
         Some(key) => Err(format!("equation `{key}` is written twice")),
         None => Ok(out),
+    }
+}
+
+/// An indented line: an equation key when it sits in the equations block.
+fn indented(
+    line: &str,
+    n: usize,
+    top: &TopLevel,
+    block: &mut Block,
+) -> Result<Option<String>, String> {
+    if !top.content {
+        return Err(format!("line {n}: the document is indented"));
+    }
+    if top.empty {
+        return Err(format!("line {n}: a line under `equations: {{}}`"));
+    }
+    match top.in_block {
+        true => block_key(line, n, block),
+        false => Ok(None),
     }
 }
 
@@ -230,6 +247,8 @@ struct Block {
     indent: Option<usize>,
     /// The last key has a value on its own line, so no deeper line may follow.
     inline: bool,
+    /// The indent of the first line under the last key: none may sit left of it.
+    child: Option<usize>,
 }
 
 /// What the top-level lines read so far say about the document.
@@ -241,6 +260,8 @@ struct TopLevel {
     equations: bool,
     /// The last top-level line opened the `equations` block.
     in_block: bool,
+    /// The last top-level line was `equations: {}`, which no line may sit under.
+    empty: bool,
 }
 
 impl TopLevel {
@@ -249,7 +270,9 @@ impl TopLevel {
             return Ok(());
         }
         self.content = true;
+        let seen = self.equations;
         self.in_block = opens_equations(text, n, self.in_block, &mut self.equations)?;
+        self.empty = self.equations && !seen && !self.in_block;
         Ok(())
     }
 }
@@ -318,9 +341,13 @@ fn block_key(line: &str, n: usize, block: &mut Block) -> Result<Option<String>, 
             true => Err(format!(
                 "line {n}: a deeper line after an equation with a value"
             )),
+            false if depth < *block.child.get_or_insert(depth) => {
+                Err(format!("line {n}: mixed indent under an equation"))
+            }
             false => Ok(None),
         };
     }
+    block.child = None;
     let text = strip_comment(&line[depth..]);
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     let key = text

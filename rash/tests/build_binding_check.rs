@@ -575,3 +575,32 @@ fn test_CE_003_binding_yaml_parser_comparison_reads_real_keys() {
     assert_eq!(parsed_equations(src), ["w", "z"]);
     assert_eq!(contract_equations(src).unwrap(), ["z", "w"]);
 }
+
+// Review round 6 on PR #1244 (lane 2 at 7428c36).
+#[test]
+fn test_CE_003_binding_contract_equations_refuses_lines_under_an_empty_flow_or_at_mixed_depth() {
+    let refused = [
+        "equations: {}\n  z: 1\n",
+        "equations: {} # none\n  z: 1\n",
+        "equations:\n  z: |\n    a\n   b: 1\n  w: 1\n",
+        "equations:\n  z:\n     a: 1\n   w: 2\n",
+        "equations:\n  z: >\n      a\n    b\n  w: 1\n",
+    ];
+    for src in refused {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    let read = [
+        ("equations: {}\nnotes:\n  z: 1\n", vec![]),
+        (
+            "equations:\n  z: |\n    a\n      b\n    c\n  w: 1\n",
+            vec!["z", "w"],
+        ),
+        (
+            "equations:\n  z:\n    a: 1\n    b:\n      c: 2\n    d: 3\n  w: 1\n",
+            vec!["z", "w"],
+        ),
+    ];
+    for (src, want) in read {
+        assert_eq!(contract_equations(src).unwrap(), want, "{src:?}");
+    }
+}
