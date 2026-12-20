@@ -675,7 +675,15 @@ mod tests {
     }
 
     fn arb_weights() -> impl Strategy<Value = Weights> {
-        prop::array::uniform8(prop::array::uniform8(arb_weight()))
+        // Built from a Vec: the 64 nested value trees of an array-of-arrays strategy
+        // overflow the 2 MiB test-thread stack in a debug build.
+        prop::collection::vec(arb_weight(), ARMS * CONTEXT_DIM).prop_map(|flat| {
+            let mut w: Weights = [[0; CONTEXT_DIM]; ARMS];
+            for (i, v) in flat.into_iter().enumerate() {
+                w[i / CONTEXT_DIM][i % CONTEXT_DIM] = v;
+            }
+            w
+        })
     }
 
     fn arb_rounds() -> impl Strategy<Value = Vec<RecordedRound>> {
