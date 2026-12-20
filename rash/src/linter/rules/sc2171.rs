@@ -278,7 +278,7 @@ echo "after heredoc""#;
 
     #[test]
     fn test_sc2171_should_exit_heredoc_exact_marker() {
-        // Two different markers, so a hardcoded return value fails one of them.
+        // Two different markers, so a check against one literal marker fails one of them.
         assert!(should_exit_heredoc("EOF", "EOF"));
         assert!(should_exit_heredoc("END", "END"));
     }
