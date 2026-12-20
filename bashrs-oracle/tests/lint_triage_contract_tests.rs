@@ -1,7 +1,7 @@
-//! Falsification tests for `contracts/lint-triage-v1.yaml` (GH-1222, GH-1223).
+//! Falsification tests for `contracts/lint-triage-v1.yaml` (GH-1222, GH-1223, GH-1224).
 //!
 //! Only the claims marked `status: enforced` in the contract are tested here.
-//! Pending claims (F-LT-010..014) have no test yet and prove nothing.
+//! Pending claims (F-LT-011..014) have no test yet and prove nothing.
 #![allow(
     non_snake_case,
     clippy::unwrap_used,
@@ -234,4 +234,73 @@ fn test_LT_005_dependency_direction() {
             .any(|l| l.trim_start().starts_with("oracle = [\"bashrs-oracle\"]")),
         "the oracle feature must exist and gate bashrs-oracle"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Label pipeline (GH-1224): F-LT-010
+// ---------------------------------------------------------------------------
+
+mod labels {
+    use bashrs_oracle::triage::FileKind;
+    use bashrs_oracle::triage_labels::{
+        build_rows, finalize, script_hash, split_of_hash, Finding, Label, Source, Split, TriageRow,
+    };
+    use proptest::prelude::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn finding(code: &str, line: usize) -> Finding {
+        Finding {
+            code: code.to_string(),
+            severity: "warning".to_string(),
+            start_line: line,
+            start_col: 1,
+            end_line: line,
+            end_col: 4,
+        }
+    }
+
+    fn any_source() -> impl Strategy<Value = Source> {
+        prop::sample::select(Source::ALL.to_vec())
+    }
+
+    fn rows_for(script: &str, source: Source) -> Vec<TriageRow> {
+        let findings = [finding("SC2086", 1), finding("DET002", 2)];
+        let label = |_: &Finding| {
+            Some(Label {
+                value: 0,
+                rule: "clean_corpus",
+            })
+        };
+        build_rows(script, FileKind::Shell, source, &findings, &label)
+    }
+
+    proptest! {
+        /// F-LT-010: one split per script hash, whatever the sources; a wild
+        /// script is test for every source; otherwise the split is the hash rule.
+        #[test]
+        fn test_LT_010_no_hash_in_two_splits(
+            scripts in prop::collection::vec(("[ -~]{0,12}", any_source()), 1..24)
+        ) {
+            let mut rows = Vec::new();
+            for (text, source) in &scripts {
+                rows.extend(rows_for(text, *source));
+            }
+            let wild: BTreeSet<String> = scripts
+                .iter()
+                .filter(|(_, s)| *s == Source::Wild)
+                .map(|(t, _)| script_hash(t))
+                .collect();
+            let out = finalize(rows).unwrap();
+            let mut seen: BTreeMap<&str, Split> = BTreeMap::new();
+            for row in &out {
+                let prior = seen.insert(row.script_hash.as_str(), row.split);
+                prop_assert!(prior.is_none() || prior == Some(row.split));
+                if wild.contains(&row.script_hash) {
+                    prop_assert_eq!(row.split, Split::Test);
+                } else {
+                    prop_assert_eq!(row.split, split_of_hash(&row.script_hash));
+                }
+            }
+        }
+    }
 }

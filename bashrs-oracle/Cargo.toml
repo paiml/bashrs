@@ -35,6 +35,9 @@ tracing = { workspace = true }
 # Regex for pattern matching
 regex = "1.13"
 
+# Script hashing for the triage label export (GH-1224); sha2 0.10 is already in Cargo.lock
+sha2 = "0.10"
+
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = { workspace = true }

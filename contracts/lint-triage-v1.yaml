@@ -114,11 +114,13 @@ falsification_tests:
   status: enforced
 - id: F-LT-010
   rule: Split hygiene
-  prediction: No script hash is shared between train, validation and test in the exported triage set
-  test: 'pending: built with the label pipeline'
+  prediction: No script hash is shared between train, validation and test in the exported triage set. The split is a pure
+    function of the script hash (first byte mod 10; 8 is val, 9 is test, else train), except that a hash with any wild row
+    is test for every source
+  test: lint_triage_contract_tests.rs test_LT_010_no_hash_in_two_splits (proptest over scripts and all five sources); CLI
+    rash/tests/cli_export_triage_1224.rs test_LABEL_002_split_is_function_of_hash_and_unique_per_script
   if_fails: 'Contract violation: leakage between splits'
-  status: pending
-  ticket: GH-1224
+  status: enforced
 - id: F-LT-011
   rule: Baseline beaten
   prediction: Best tree model MCC on test is at least keyword baseline MCC plus 0.10
