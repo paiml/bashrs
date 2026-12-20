@@ -41,6 +41,7 @@ static TARGET_DECL: std::sync::LazyLock<Regex> =
 ///    continued line is part of the recipe whatever its indentation, so it
 ///    gets the same `$$` → `$` treatment as any other recipe line — 7.0.2
 ///    let shell rules see it, and blanking it here would be a regression.
+#[contract("linter-lexer-context-v1", equation = "recipe")]
 pub fn preprocess_for_linting(source: &str) -> String {
     if source.is_empty() {
         return String::new();

@@ -19,6 +19,7 @@ static LONE_REDIRECT: std::sync::LazyLock<Regex> =
 ///
 /// Only an ODD number of trailing backslashes continues: `foo \` continues,
 /// while `foo \\` ends in an escaped literal backslash and does not.
+#[contract("linter-logical-lines-v1", equation = "continuation_parity")]
 fn ends_with_continuation(line: &str) -> bool {
     line.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
 }

@@ -247,6 +247,7 @@ fn is_inside_quoted_string(before_context: &str, after_context: &str) -> bool {
 }
 
 /// Check if variable is already quoted
+#[contract("linter-lexer-context-v1", equation = "quoted")]
 pub fn is_already_quoted(line: &str, dollar_pos: usize, var_end: usize) -> bool {
     let before_context = &line[..dollar_pos];
     let after_context = &line[var_end..];

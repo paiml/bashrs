@@ -506,6 +506,7 @@ name = "bashrs"
 version = "7.6.0"
 dependencies = [
  "anyhow",
+ "aprender-contracts-macros",
  "aprender-core",
  "aprender-train",
  "aprender-update",
@@ -559,6 +560,7 @@ name = "bashrs-oracle"
 version = "7.6.0"
 dependencies = [
  "anyhow",
+ "aprender-contracts-macros",
  "aprender-core",
  "criterion",
  "proptest",

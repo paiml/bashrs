@@ -42,9 +42,14 @@ fn enforce_bindings() {
     }
     match binding_check::check_repo(repo_root) {
         binding_check::Verdict::NotARepository => {}
-        binding_check::Verdict::Bound { watched, .. } => {
+        binding_check::Verdict::Bound { watched, env, .. } => {
             for path in watched {
                 println!("cargo:rerun-if-changed={}", path.display());
+            }
+            // MACRO-002 (#1235): the registry the `#[contract]` macro reads.
+            println!("cargo:rustc-env=CONTRACT_BINDING_SOURCE=binding.yaml");
+            for (key, status) in env {
+                println!("cargo:rustc-env={key}={status}");
             }
         }
         binding_check::Verdict::Problems(problems) => {

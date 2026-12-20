@@ -76,6 +76,7 @@ pub struct EvalConfig {
 /// which costs minutes. Contract `training-config-v1` equation `composition`:
 /// this is exactly [`generate_training_config_from`] over
 /// `CorpusRegistry::load_full()`, so tests exercise the halves separately.
+#[contract("training-config-v1", equation = "composition")]
 pub fn generate_training_config() -> TrainingConfig {
     generate_training_config_from(&crate::corpus::registry::CorpusRegistry::load_full())
 }
@@ -84,6 +85,7 @@ pub fn generate_training_config() -> TrainingConfig {
 ///
 /// Contract `training-config-v1` equation `counts`: `total_entries` equals
 /// `registry.len()` and `safe_count + unsafe_count == total_entries`.
+#[contract("training-config-v1", equation = "counts")]
 pub fn generate_training_config_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> TrainingConfig {
@@ -99,6 +101,8 @@ pub fn generate_training_config_from(
 /// Pure: no I/O and no corpus access. Contract `training-config-v1` equations
 /// `weights` (sqrt-inverse class weights, unsafe second, zero guard) and
 /// `constants` (model and evaluation sections do not depend on the counts).
+#[contract("training-config-v1", equation = "weights")]
+#[contract("training-config-v1", equation = "constants")]
 pub fn training_config_from_counts(
     total: usize,
     safe_count: usize,

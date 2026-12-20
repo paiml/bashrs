@@ -223,6 +223,7 @@ pub fn shell_escape(s: &str) -> String {
 /// live there. Byte-for-byte equivalent to the pre-GH-225 implementation — see
 /// `super::escape_differential_tests`, which diffs this against a frozen copy of that
 /// implementation on every test run.
+#[contract("encoder-roundtrip-v1", equation = "escape_roundtrip")]
 pub fn escape_shell_string(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();

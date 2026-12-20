@@ -139,6 +139,7 @@ fn is_default_word_cmdsub(word: &ShellWord, sub: &Expansion) -> bool {
 /// recurses into every `$( … )` / `` ` … ` `` body as its own command, so a
 /// nested substitution is visited again, separately, as a word of that
 /// recursed command.
+#[contract("linter-lexer-context-v1", equation = "arith")]
 fn word_offences(word: &ShellWord, out: &mut Vec<Offence>) {
     for sub in &word.substitutions {
         if sub.quoted {

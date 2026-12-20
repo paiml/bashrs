@@ -192,6 +192,7 @@ impl BashParser {
     /// // Should parse the if statement
     /// assert!(!ast.statements.is_empty());
     /// ```
+    #[contract("parser-soundness-v1", equation = "parse_soundness")]
     pub fn parse(&mut self) -> ParseResult<BashAst> {
         // Contract: parser-soundness-v1.yaml precondition (pv codegen)
         contract_pre_parse!(self.tokens);

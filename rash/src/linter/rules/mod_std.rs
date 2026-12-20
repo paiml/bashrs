@@ -72,6 +72,7 @@ pub fn lint_dockerfile_with_profile(source: &str, profile: LintProfile) -> LintR
 }
 
 /// Lint a Makefile and return all diagnostics
+#[contract("linter-docker-make-v1", equation = "multi_format_linting")]
 pub fn lint_makefile(source: &str) -> LintResult {
     let mut result = LintResult::new();
 

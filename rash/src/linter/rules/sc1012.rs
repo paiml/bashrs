@@ -27,6 +27,7 @@ enum QuoteCtx {
 }
 
 /// Check for escape-like sequences the shell drops (unquoted `\t`, `\n`, `\r`)
+#[contract("linter-lexer-context-v1", equation = "format_escape")]
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 

@@ -1547,6 +1547,7 @@ fn flush(parts: &mut Vec<Part>, lit: &mut String, glob: &mut bool) {
 }
 
 /// Parses a whole script; any construct it cannot model is an `Unparsed` error.
+#[contract("bash-parse-json-v1", equation = "fail_closed")]
 pub fn parse_script(src: &str) -> R<Vec<Node>> {
     if src.contains('\0') {
         return Err(Unparsed {

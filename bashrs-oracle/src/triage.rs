@@ -143,6 +143,7 @@ impl DiagnosticFeatures {
     ///
     /// Total and deterministic: any source text and any span are accepted.
     #[must_use]
+    #[contract("lint-triage-v1", equation = "feature_determinism")]
     pub fn extract(input: &DiagnosticInput<'_>) -> Self {
         let mut f = [0.0_f32; Self::SIZE];
         let line = line_text(input.source, input.start_line);

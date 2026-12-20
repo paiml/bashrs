@@ -25,15 +25,17 @@ pub(crate) struct Binding {
     pub(crate) ticket: Option<String>,
 }
 
+/// The contract name a `#[contract]` attribute uses: the file name without `.yaml`.
+pub(crate) fn contract_name(b: &Binding) -> &str {
+    b.contract.strip_suffix(".yaml").unwrap_or(&b.contract)
+}
+
 /// The `cargo:rustc-env` variable name `build.rs` emits for a binding.
 pub(crate) fn env_var_name(b: &Binding) -> String {
     format!(
         "CONTRACT_{}_{}",
-        b.contract
-            .trim_end_matches(".yaml")
-            .to_uppercase()
-            .replace('-', "_"),
-        b.equation.to_uppercase().replace('-', "_")
+        contract_name(b).to_uppercase().replace(['-', '.'], "_"),
+        b.equation.to_uppercase().replace(['-', '.'], "_")
     )
 }
 

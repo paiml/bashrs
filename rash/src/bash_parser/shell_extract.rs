@@ -165,6 +165,7 @@ impl Walker {
     }
 }
 
+#[contract("bash-parse-json-v1", equation = "commands")]
 pub fn extract(program: &[Node]) -> Vec<Command> {
     let mut w = Walker {
         ctx: Vec::new(),

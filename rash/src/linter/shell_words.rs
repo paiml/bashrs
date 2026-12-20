@@ -212,6 +212,7 @@ pub fn simple_commands(line: &str) -> Vec<SimpleCommand> {
 ///
 /// Returns `(first_physical_line_number, text)` per logical line; the number is
 /// 1-based. A trailing `\` is dropped and the next line appended after a space.
+#[contract("linter-logical-lines-v1", equation = "logical_head")]
 pub fn logical_lines(source: &str) -> Vec<(usize, String)> {
     let mut out: Vec<(usize, String)> = Vec::new();
     let mut open = false;

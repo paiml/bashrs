@@ -21,6 +21,10 @@
 //! - Predictions/sec: >1000
 //! - Model size: <1MB (with zstd compression)
 
+// `#[contract]` on the function contracts/binding.yaml binds (CE-4, #1235).
+#[macro_use]
+extern crate provable_contracts_macros;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

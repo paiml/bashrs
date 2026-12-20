@@ -19,6 +19,7 @@ compressed-models = ["aprender/format-compression"]  # zstd lossless (14x smalle
 # ML models from aprender (crates.io v0.26)
 # GPU acceleration opt-in via `features = ["gpu"]` (adds wgpu/trueno ~120 deps)
 aprender = { package = "aprender-core", version = "=0.82.0", default-features = false, features = ["parallel"] }
+aprender-contracts-macros = "=0.82.0"  # #[contract] on the function contracts/binding.yaml binds (CE-4, #1235)
 
 # Serialization
 serde = { workspace = true }

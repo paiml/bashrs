@@ -78,6 +78,7 @@ pub fn generate_ssc_report() -> SscStatusReport {
     }
 }
 
+#[contract("corpus-derived-generators-v1", equation = "structure")]
 fn corpus_section_from(registry: &crate::corpus::registry::CorpusRegistry) -> SscSection {
     let total = registry.entries.len();
     let bash = registry

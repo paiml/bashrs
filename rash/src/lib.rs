@@ -64,6 +64,10 @@
 //! ```
 
 // Contract assertions from YAML (pv codegen)
+// `#[contract]` on every function contracts/binding.yaml binds (CE-4, #1235).
+#[macro_use]
+extern crate provable_contracts_macros;
+
 #[macro_use]
 #[allow(unused_macros)]
 mod generated_contracts;
@@ -278,6 +282,7 @@ pub use transpiler::Transpiler;
 /// - IR generation fails
 /// - Shell code emission fails
 /// - Output validation fails (shellcheck, safety checks)
+#[contract("transpiler-core-v1", equation = "transpilation")]
 pub fn transpile(input: &str, config: &Config) -> Result<String> {
     let validation_pipeline = validation::pipeline::ValidationPipeline::new(config);
 

@@ -4,7 +4,7 @@
 //!
 //! Contract: `.pmat-work/1234/contract.json` (BIND-001 to BIND-006).
 
-use crate::binding_yaml::{parse_bindings, Binding};
+use crate::binding_yaml::{contract_name, env_var_name, parse_bindings, Binding};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,6 +18,8 @@ pub(crate) enum Verdict {
         implemented: usize,
         pending: usize,
         watched: Vec<PathBuf>,
+        /// MACRO-002: one `(variable, status)` per entry, for the macro.
+        env: Vec<(String, String)>,
     },
     /// The build must fail; one line per problem.
     Problems(Vec<String>),
@@ -618,12 +620,7 @@ fn implemented_problem(root: &Path, b: &Binding) -> Option<String> {
         return Some(format!("`{file}` resolves outside the repository"));
     }
     match b.function.as_deref() {
-        Some(function) => {
-            let declared = std::fs::read_to_string(&full)
-                .map(|src| declares_fn(&src, function))
-                .unwrap_or(false);
-            (!declared).then(|| format!("`{file}` does not declare `fn {function}`"))
-        }
+        Some(function) => function_problem(&full, file, b, function),
         None => {
             let rust_source =
                 file.ends_with(".rs") && rel.components().any(|c| c.as_os_str() == "src");
@@ -693,7 +690,8 @@ pub(crate) fn check_repo(root: &Path) -> Verdict {
         Ok(e) => e,
         Err(e) => return fail(e),
     };
-    let found = problems(root, &bindings, &equations);
+    let mut found = problems(root, &bindings, &equations);
+    found.extend(key_problems(&bindings));
     if !found.is_empty() {
         return Verdict::Problems(found);
     }
@@ -704,10 +702,114 @@ pub(crate) fn check_repo(root: &Path) -> Verdict {
     Verdict::Bound {
         implemented,
         pending: bindings.len() - implemented,
+        env: bindings
+            .iter()
+            .map(|b| (env_var_name(b), b.status.clone()))
+            .collect(),
         watched: bindings
             .iter()
             .filter_map(|b| b.file.as_deref())
             .map(|f| root.join(f))
             .collect(),
     }
+}
+
+/// BIND-003 and MACRO-001 for an entry that names a `function`.
+fn function_problem(full: &Path, file: &str, b: &Binding, function: &str) -> Option<String> {
+    let src = std::fs::read_to_string(full).ok();
+    if !src.as_deref().is_some_and(|s| declares_fn(s, function)) {
+        return Some(format!("`{file}` does not declare `fn {function}`"));
+    }
+    let (contract, equation) = (contract_name(b), b.equation.as_str());
+    let carried = !file.ends_with(".rs")
+        || src.is_some_and(|s| carries_contract(&s, contract, equation, function));
+    (!carried).then(|| {
+        format!(
+            "`{file}`: `fn {function}` does not carry `#[contract(\"{contract}\", equation = \"{equation}\")]`"
+        )
+    })
+}
+
+/// MACRO-001: whether Rust source carries, as code, the attribute
+/// `#[contract("<contract>", equation = "<equation>")]` on `fn <function>`:
+/// after it come only blank space, comments and further attributes, then a
+/// function header that declares the name.
+pub(crate) fn carries_contract(src: &str, contract: &str, equation: &str, function: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| is_ident(c) || c == '-' || c == '.');
+    if !plain(contract) || !plain(equation) {
+        return false;
+    }
+    let text: Vec<char> = src.chars().collect();
+    let code: Vec<char> = code_only(src).chars().collect();
+    let open: Vec<char> = "#[contract(".chars().collect();
+    let want: Vec<char> = format!("#[contract(\"{contract}\", equation = \"{equation}\")]")
+        .chars()
+        .collect();
+    (0..code.len()).any(|at| {
+        code[at..].starts_with(&open)
+            && text[at..].starts_with(&want)
+            && heads_fn(&code[at + want.len()..], function)
+    })
+}
+
+/// Whether `code` (comments and literals already blanked) is attributes and
+/// then a function header declaring `name`.
+fn heads_fn(code: &[char], name: &str) -> bool {
+    let rest: String = code.iter().collect();
+    let mut rest = rest.trim_start();
+    while rest.starts_with("#[") {
+        let Some(end) = attribute_end(rest) else {
+            return false;
+        };
+        rest = rest[end..].trim_start();
+    }
+    let qualifier = |c: char| is_ident(c) || c.is_whitespace() || matches!(c, '(' | ')' | ':');
+    let words = rest.find(|c| !qualifier(c)).unwrap_or(rest.len());
+    let header = &rest[..words];
+    let mut from = 0;
+    while let Some(offset) = header[from..].find("fn") {
+        let at = from + offset;
+        from = at + 2;
+        if !header[..at].ends_with(is_ident) {
+            return names_fn(&rest[at + 2..], name);
+        }
+    }
+    false
+}
+
+/// The end of the attribute that starts `text` (`#[` ... its matching `]`).
+fn attribute_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// MACRO-003: every entry's variable is a plain name and no two entries share one.
+fn key_problems(bindings: &[Binding]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for b in bindings {
+        let key = env_var_name(b);
+        let label = format!("{}#{}", b.contract, b.equation);
+        let plain = key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !plain {
+            out.push(format!("{label}: `{key}` is not a variable name"));
+        } else if !seen.insert(key.clone()) {
+            out.push(format!("{label}: entries share the variable `{key}`"));
+        }
+    }
+    out
 }

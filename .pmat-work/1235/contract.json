@@ -1,0 +1,19 @@
+{
+  "ticket": "1235",
+  "contract": "CE-4a contract macro wiring",
+  "claim": "Every Rust function that contracts/binding.yaml names as the implementation of a contract equation carries the `#[contract]` attribute for that equation, `cargo build -p bashrs` in a repository checkout fails when one does not, and rash/build.rs hands the binding registry to the macro so a `#[contract]` in rash that names an unbound equation does not compile.",
+  "inputs": {
+    "binding": "contracts/binding.yaml as read by CE-3 (.pmat-work/1234/contract.json); the entries this contract adds rules for are those with status `implemented`, a `function`, and a `file` ending in `.rs`",
+    "source": "the Rust files those entries name",
+    "macro": "aprender-contracts-macros at the version in contracts/TOOLCHAIN"
+  },
+  "obligations": [
+    "MACRO-001: for such an entry the file holds, as code (not inside a comment or a string or character literal), the text `#[contract(\"<contract file name without .yaml>\", equation = \"<equation>\")]` written exactly so, followed by nothing but blank space, comments and further `#[...]` attributes, then a function header whose words before `fn` are visibility and qualifiers only, and which declares `fn <function>`; an entry whose file does not is reported; a contract name or equation with a character other than a letter, a digit, `_`, `-` or `.` is never matched",
+    "MACRO-002: when the tree has no problem, rash/build.rs prints `cargo:rustc-env=CONTRACT_BINDING_SOURCE=binding.yaml` and, for every entry, `cargo:rustc-env=<KEY>=<status>`, where <KEY> is the name `aprender_contracts_macros::contract_env_key!` gives for the contract (without `.yaml`) and equation; with those set the macro refuses a `#[contract]` in the bashrs crate that names a pair with no entry",
+    "MACRO-003: an entry whose <KEY> has a character other than A-Z, 0-9 or `_`, and two entries that share one <KEY>, are each reported, so no printed line can carry a second directive or overwrite another entry",
+    "MACRO-004: with no `contracts` beside the crate (a crates.io package) nothing is printed and the attribute adds no check",
+    "MACRO-005: the committed tree has no reported problem: every such entry's function carries its attribute"
+  ],
+  "falsification": "rash/tests/build_contract_macros.rs includes rash/build_support/binding_check.rs and binding_yaml.rs with #[path] and runs the functions build.rs runs: sources that must and must not count as carrying the attribute (in a comment, in a string, on another function, with another contract or equation, a different spelling), planted trees (attribute missing, wrong equation, key not a variable name, shared key), the key compared with `contract_env_key!`, and the committed repository. A `#[contract]` naming an unbound pair failing to compile, and the package build, are measured by hand and recorded in the pull request.",
+  "out_of_scope": "preconditions and postconditions in the contract YAML and removal of the hand-written `contract_pre_*` helpers (second pull request of #1235); bashrs-oracle has no build script, so a `#[contract]` there that names an unbound pair still compiles (the bound function's attribute is checked by MACRO-001 from the bashrs build); a function written by a macro; whether the bound function is the right one for the formula"
+}

@@ -52,6 +52,7 @@ fn is_safe_eval_indirection(line: &str, col: usize) -> bool {
 }
 
 /// Check for command injection via eval
+#[contract("linter-security-rules-v1", equation = "security_detection")]
 pub fn check(source: &str) -> LintResult {
     if source.is_empty() { return LintResult::new(); }
     // Contract: safety-classifier-v1.yaml precondition (pv codegen)
