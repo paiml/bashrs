@@ -2118,25 +2118,34 @@ fn test_CE_006_gate_takes_three_forms_that_only_the_compiler_refuses() {
 fn test_CE_006_gate_reads_a_raw_name_as_libtest_lists_it() {
     let alone = "#[test]\nfn r#falsify_x() {}\n";
     let in_loop = "mod outer {\nmod r#loop {\n#[test]\nfn falsify_x() {}\n}\n}\n";
-    // Each of these filters selected exactly one test in the measured run.
+    // Each of these filters selected exactly one test when the source was built and
+    // run (rustc 1.100.1, edition 2021: probes raw, raw_loop, raw_try, raw_union).
     for (filter, source) in [
         ("falsify_x", alone),
         ("r#match", "#[test]\nfn r#match() {}\n"),
         ("falsify_x", in_loop),
         ("falsify_x", "#[test]\nfn falsify_x() {}\nfn r#try() {}\n"),
+        ("union", "#[test]\nfn r#union() {}\n"),
     ] {
         assert_eq!(one_file_fault(filter, source), None, "{filter}: {source}");
     }
-    // The first selected none, the second two. (A filter with a module path is
+    // Measured too (probes raw, raw_union, raw_twin): the first two selected none,
+    // the third two. (A filter with a module path is
     // refused by an older rule, so the listed module name is not pinned here.)
     let twin = format!("{alone}mod m {{\n#[test]\nfn falsify_x() {{}}\n}}\n");
-    for (filter, source) in [("r#falsify_x", alone), ("falsify_x", twin.as_str())] {
+    for (filter, source) in [
+        ("r#falsify_x", alone),
+        ("r#union", "#[test]\nfn r#union() {}\n"),
+        ("falsify_x", twin.as_str()),
+    ] {
         assert!(
             one_file_fault(filter, source).is_some(),
             "{filter}: {source}"
         );
     }
-    // A word that is a keyword in some editions only.
+    // A word that is a keyword in some editions only. (A raw name inside
+    // `proptest!` was not measured under libtest; the gate refuses these five there
+    // and names the others by the same rule.)
     for word in ["async", "await", "dyn", "try", "gen"] {
         for source in [
             format!("#[test]\nfn falsify_x() {{}}\nmod r#{word} {{}}\n"),
