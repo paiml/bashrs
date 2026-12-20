@@ -1,0 +1,107 @@
+# CE-2 (#1233): open a pull request when aprender publishes a newer contracts toolchain.
+#
+# contracts/TOOLCHAIN pins one exact version for aprender-contracts, its macros, the other
+# aprender crates and the `pv` verifier (#1232). This job reads the newest stable version of
+# aprender-contracts-cli on crates.io, runs scripts/contracts-bump.sh and, when files changed,
+# pushes a branch and opens a pull request. It never merges: the pull request passes the same
+# gates and reviews as any other. Schedule and dispatch only, never pull_request.
+#
+# Tools the job calls, all on the ubuntu-latest image: sh, git, curl, jq, gh, cargo, sed, grep.
+# Contract: .pmat-work/1233/contract.json. Tests: tests/contracts_bump.rs.
+name: Contracts Bump
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+concurrency: { group: 'contracts-bump', cancel-in-progress: false }
+permissions: { contents: read }
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # persist-credentials stays on: the last step pushes the bump branch with this token.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Newest published version
+        id: latest
+        run: |
+          set -eu
+          version=$(curl -fsS --max-time 30 -A 'contracts-bump-workflow' \
+            https://crates.io/api/v1/crates/aprender-contracts-cli | jq -r '.crate.max_stable_version')
+          echo "newest aprender-contracts-cli: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Bump the pin
+        id: bump
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -eu
+          # No pipe: a pipe would hide the exit code of the script.
+          sh scripts/contracts-bump.sh --to "$VERSION" > bump.out || { cat bump.out; exit 1; }
+          cat bump.out
+          status=$(tail -n 1 bump.out | sed -n -E 's/^status=([a-z]+)( .*)?$/\1/p')
+          rm -f bump.out
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: Is there already a branch for this version
+        id: branch
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -eu
+          name="chore/contracts-bump-$VERSION"
+          rc=0
+          git ls-remote --exit-code --heads origin "refs/heads/$name" >/dev/null || rc=$?
+          case "$rc" in
+            0) exists=yes ;;
+            2) exists=no ;;
+            *) echo "git ls-remote failed with $rc" >&2; exit 1 ;;
+          esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+
+      - name: Push the branch and open the pull request
+        if: steps.bump.outputs.status == 'bumped' && steps.branch.outputs.exists == 'no'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          set -eu
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add contracts/TOOLCHAIN Cargo.lock Cargo.toml ./*/Cargo.toml
+          git commit -m "chore(contracts): bump the contracts toolchain to $VERSION (Refs #1233)"
+          git push -u origin "$BRANCH"
+          notes=$(gh api "repos/paiml/aprender/releases/tags/v$VERSION" --jq '.body' 2>/dev/null \
+            | grep -i -E 'pv |contract|#\[' | head -n 40 || true)
+          [ -n "$notes" ] || notes="No matching line in the release notes of aprender v$VERSION (or no release with that tag). Read the release before merging."
+          milestone=$(gh api "repos/$GITHUB_REPOSITORY/milestones?state=open&sort=due_on&direction=asc" --jq '.[0].title // empty')
+          {
+            echo "Moves contracts/TOOLCHAIN and every exact aprender pin to $VERSION, and re-resolves Cargo.lock."
+            echo "Written by scripts/contracts-bump.sh in the Contracts Bump workflow. Not merged by it."
+            echo
+            echo "## Lines of the aprender v$VERSION release notes that name pv, contracts or macros"
+            echo
+            echo "$notes"
+            echo
+            echo "## Before merging"
+            echo
+            echo "- Checks may not start on a pull request opened by a workflow token: close and reopen it, or push to the branch."
+            echo "- Hosts need \`cargo install aprender-contracts-cli@$VERSION --locked\` before \`make contracts\` passes there."
+          } > pr-body.md
+          if [ -n "$milestone" ]; then
+            gh pr create --base main --head "$BRANCH" --milestone "$milestone" \
+              --title "chore(contracts): bump the contracts toolchain to $VERSION" --body-file pr-body.md
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore(contracts): bump the contracts toolchain to $VERSION" --body-file pr-body.md
+          fi

@@ -1,0 +1,21 @@
+{
+  "ticket": "1233",
+  "contract": "CE-2 contracts toolchain bump",
+  "claim": "scripts/contracts-bump.sh moves the one version in contracts/TOOLCHAIN and every exact aprender-family pin in the workspace manifests from the current version to a newer one, all or nothing, and re-resolves the lockfile. A scheduled workflow runs it against the newest published version and opens a pull request; it never merges and never runs on a pull request.",
+  "inputs": {
+    "toolchain": "contracts/TOOLCHAIN, one `version = X.Y.Z` line (the grammar of CE-1, #1232)",
+    "manifests": "Cargo.toml and */Cargo.toml under the root, except fuzz/ and rash-mcp/ (outside the workspace)",
+    "target": "`--to X.Y.Z`, three decimal numbers without leading zeros",
+    "cargo": "the command in $CARGO (default `cargo`), used only for `update --workspace`"
+  },
+  "obligations": [
+    "BUMP-001: when the target equals the current version, no file changes, the last output line is `status=current version=V` and the exit code is 0",
+    "BUMP-002: when the target is newer, the TOOLCHAIN version line and every `\"=CUR\"` on a manifest line that names an aprender crate become the target, no other byte of those files changes, and the last output line is `status=bumped from=CUR to=V`",
+    "BUMP-003: a target that is not X.Y.Z, a target older than the current version, a TOOLCHAIN without exactly one version line, and a tree with no aprender pin at the current version are each refused with exit code 2 and no file changes",
+    "BUMP-004: when the lockfile cannot be re-resolved (`$CARGO update --workspace` fails, for example because one crate of the family is not yet published at the target), every edited file is restored byte for byte, the last output line is `status=unavailable to=V` and the exit code is 0",
+    "BUMP-005: .github/workflows/contracts-bump.yml has only `schedule` and `workflow_dispatch` triggers, never merges or approves a pull request, opens a pull request only when the script reports `status=bumped`, and opens none when a branch for that version already exists",
+    "BUMP-006: the script passes `shellcheck -s sh` and `bashrs lint`"
+  ],
+  "falsification": "tests/contracts_bump.rs runs the script with assert_cmd over planted trees (current, newer, older, malformed target, malformed TOOLCHAIN, no pin, a failing fake cargo) and compares every file byte for byte; it reads the workflow as parsed YAML for BUMP-005 and runs shellcheck for BUMP-006. A dry run with real cargo from 0.81.0 to 0.82.0 is recorded in the pull request.",
+  "out_of_scope": "merging the bump pull request; installing the new pv on hosts; adapting source code to a breaking release (the bump pull request goes red and a person or agent fixes it there); a first run of the workflow on GitHub (it can run only once it is on the default branch); whether checks start on a pull request opened with the workflow token"
+}

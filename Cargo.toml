@@ -46,6 +46,9 @@ name = "contract_traits"
 name = "contracts_toolchain"
 
 [[test]]
+name = "contracts_bump"
+
+[[test]]
 name = "runner_labels"
 
 [[test]]
