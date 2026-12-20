@@ -459,6 +459,7 @@ test-contracts: ## Run all provable contract falsification tests
 		--test purification_contract_tests \
 		--test property_falsification_tests \
 		--test corpus_registry_contract_tests
+	@cargo test -p bashrs-oracle --test lint_triage_contract_tests
 	@echo "✅ All provable contracts passed falsification!"
 
 .PHONY: contracts

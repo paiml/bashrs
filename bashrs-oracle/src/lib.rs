@@ -34,6 +34,7 @@ pub mod categories;
 pub mod classifier;
 pub mod corpus;
 pub mod features;
+pub mod triage;
 
 pub use categories::ErrorCategory;
 pub use classifier::ErrorClassifier;

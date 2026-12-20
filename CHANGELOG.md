@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Lint-triage feature extractor in `bashrs-oracle`** (Refs #1221, #1222, #1223). `triage::DiagnosticFeatures::extract` maps one lint diagnostic to 32 values in `[0, 1]` (rule family, severity, span geometry, quoting and substitution context, heredoc, `disable=` directives, literal-assigned variables). Contract `contracts/lint-triage-v1.yaml`. No model ships yet and no lint or purify output changes.
+
 ### Changed
 
 - **The unknown double-quote backslash-escape check is now `BRS0038`, not `SC1117`** (Closes #1013). ShellCheck retired `SC1117` in 0.6.0 and is silent on inputs such as `echo "a\tb"` and `x="\d"`. What the rule detects is unchanged. `SC1117` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0038`.

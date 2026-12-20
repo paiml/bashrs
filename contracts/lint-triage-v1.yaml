@@ -1,0 +1,149 @@
+metadata:
+  version: 1.0.0
+  verification_level: L3
+  description: Lint-triage decision model contract. An advisory model in bashrs-oracle scores each lint diagnostic as true
+    defect vs false positive. The model never changes lint or purify output; it only adds a score and a rank. This file
+    fixes the claims before any model code exists. Claims whose code is not built yet carry status pending and the ticket
+    that owns them; a pending claim is not evidence of anything.
+  verification_command: cargo test -p bashrs-oracle --test lint_triage_contract_tests
+  depends_on:
+  - linter-coverage-v1
+  - linter-lexer-context-v1
+  references:
+  - 'GH-1221: EPIC lint-triage decision model'
+  - 'GH-1222: contract and falsification tests'
+  - 'GH-1223: DiagnosticFeatures extractor'
+kernel_structure:
+  phases:
+  - name: extract_features
+    description: Map one diagnostic (rule code, severity, span, source text, file kind, neighbour codes) to a fixed-width
+      feature vector
+    invariant: Same input gives the same vector, bit for bit; every value is finite and in [0, 1]
+  - name: score
+    description: A tree model from aprender-core maps the vector to P(true defect)
+    invariant: Scoring is a pure function of the vector and the frozen model file
+  - name: annotate
+    description: The score and rank are attached to the diagnostic for display
+    invariant: The set, order and text of diagnostics and all purified output are unchanged by scoring
+equations:
+  feature_determinism:
+    formula: 'forall d: extract(d) == extract(d)'
+    domain: 'd: DiagnosticInput (any UTF-8 source, any span, any code)'
+    codomain: '[f32; DiagnosticFeatures::SIZE]'
+    invariants:
+    - Width is DiagnosticFeatures::SIZE for every input
+    - Every value is finite and within [0, 1]
+    - Extraction never panics, including on out-of-range spans
+  advisory_only:
+    formula: 'forall s: lint(s, triage=on).diagnostics == lint(s, triage=off).diagnostics and purify(s, triage=on) == purify(s,
+      triage=off)'
+    domain: 's: any input script'
+    codomain: bool
+    invariants:
+    - Triage adds fields; it never removes, reorders or rewrites a diagnostic
+    - Purified output is byte-identical with the oracle feature on and off
+  model_quality:
+    formula: MCC(model, test) >= MCC(keyword_baseline, test) + 0.10
+    domain: held-out test split, split by script hash
+    codomain: bool
+    invariants:
+    - No script hash appears in more than one of train, validation, test
+    - The operating threshold is chosen on validation only
+    - The serialized model is under 1 MB
+proof_obligations:
+- type: invariant
+  property: Feature extraction is deterministic, bounded and total
+  formal: 'forall d: extract(d) == extract(d) and all(0 <= x <= 1 and x.is_finite() for x in extract(d))'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  property: Triage is advisory only
+  formal: Diagnostics and purified output are identical with triage on and off
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- Feature vector width is constant
+- Every feature value is finite and in [0, 1]
+- Extraction is total over arbitrary source text and spans
+- bashrs-oracle does not depend on the bashrs crate
+- The oracle feature is not in the default feature set of bashrs
+kani_harnesses:
+- id: KANI-LINT_TRIAGE-001
+  obligation: Feature extraction is deterministic, bounded and total
+  property: Feature extraction is deterministic, bounded and total
+  bound: 4
+  strategy: stub_float
+- id: KANI-LINT_TRIAGE-002
+  obligation: Triage is advisory only
+  property: Triage is advisory only
+  bound: 4
+  strategy: stub_float
+falsification_tests:
+- id: F-LT-001
+  rule: Feature determinism
+  prediction: Two extractions of the same input are bit-identical
+  test: proptest over arbitrary source, span, code, severity, file kind, neighbours; compare to_bits of every value
+  if_fails: 'Contract violation: features are not deterministic (KILL-3)'
+  status: enforced
+- id: F-LT-002
+  rule: Bounded features
+  prediction: Every value of every vector is finite and within [0, 1]
+  test: proptest over arbitrary inputs
+  if_fails: 'Contract violation: a feature escaped [0, 1] or is not finite'
+  status: enforced
+- id: F-LT-003
+  rule: Total extraction
+  prediction: Extraction returns for spans outside the source, zero spans, reversed spans and non-ASCII text
+  test: proptest with unconstrained usize spans plus fixed edge cases
+  if_fails: 'Contract violation: extraction panicked'
+  status: enforced
+- id: F-LT-004
+  rule: Features discriminate context
+  prediction: A diagnostic inside double quotes, inside a comment, under a shellcheck disable directive, and on a variable
+    assigned from a literal each differ from the same diagnostic on bare code in the named feature and in no quoting feature
+    otherwise
+  test: Fixed inputs, one per context, asserting the named feature index
+  if_fails: 'Contract violation: a context feature is dead'
+  status: enforced
+- id: F-LT-005
+  rule: Dependency direction
+  prediction: bashrs-oracle/Cargo.toml has no dependency named bashrs, and rash/Cargo.toml default features do not list
+    oracle
+  test: Parse both manifests
+  if_fails: 'Contract violation: the model leaked into the default or WASM build'
+  status: enforced
+- id: F-LT-010
+  rule: Split hygiene
+  prediction: No script hash is shared between train, validation and test in the exported triage set
+  test: 'pending: built with the label pipeline'
+  if_fails: 'Contract violation: leakage between splits'
+  status: pending
+  ticket: GH-1224
+- id: F-LT-011
+  rule: Baseline beaten
+  prediction: Best tree model MCC on test is at least keyword baseline MCC plus 0.10
+  test: 'pending: built with the models'
+  if_fails: 'KILL-1: stop, keep rules only'
+  status: pending
+  ticket: GH-1225
+- id: F-LT-012
+  rule: Model size
+  prediction: The serialized model file is under 1 MB
+  test: 'pending: built with the models'
+  if_fails: 'Contract violation: model too large to embed'
+  status: pending
+  ticket: GH-1225
+- id: F-LT-013
+  rule: Advisory only
+  prediction: lint diagnostics and purify output are identical with --triage on and off across the corpus
+  test: 'pending: built with the CLI wiring'
+  if_fails: 'Contract violation: the model changed output'
+  status: pending
+  ticket: GH-1227
+- id: F-LT-014
+  rule: Real-world transfer
+  prediction: MCC gap between corpus test split and real-world test set is at most 0.20
+  test: 'pending: built with the feedback loop'
+  if_fails: 'KILL-2: do not ship; collect wild data first'
+  status: pending
+  ticket: GH-1229

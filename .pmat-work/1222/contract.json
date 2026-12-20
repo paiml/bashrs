@@ -1,0 +1,16 @@
+{
+  "ticket": "1222",
+  "contract": "lint-triage-v1",
+  "yaml": "contracts/lint-triage-v1.yaml",
+  "claim": "Feature extraction for the lint-triage model is deterministic, bounded to [0, 1], total over arbitrary input, and lives in bashrs-oracle with no dependency on bashrs; the model is advisory only.",
+  "enforced_now": ["F-LT-001", "F-LT-002", "F-LT-003", "F-LT-004", "F-LT-005"],
+  "pending": {
+    "F-LT-010": "GH-1224",
+    "F-LT-011": "GH-1225",
+    "F-LT-012": "GH-1225",
+    "F-LT-013": "GH-1227",
+    "F-LT-014": "GH-1229"
+  },
+  "done_test": "cargo test -p bashrs-oracle --test lint_triage_contract_tests",
+  "covers_tickets": ["1222", "1223"]
+}

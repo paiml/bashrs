@@ -1,0 +1,523 @@
+//! Feature extraction for the lint-triage decision model (GH-1221, GH-1223).
+//!
+//! One lint diagnostic maps to one fixed-width vector. A tree model (later
+//! phases) reads the vector and scores the diagnostic as true defect vs false
+//! positive. The score is advisory: nothing here can change lint or purify
+//! output.
+//!
+//! Contract: `contracts/lint-triage-v1.yaml`.
+//! - Same input gives the same vector, bit for bit.
+//! - Every value is finite and in `[0, 1]`.
+//! - Extraction never panics, whatever the source text or span.
+//!
+//! This crate has no parser, so context is read lexically from the diagnostic's
+//! own line. The scan is an approximation with known limits:
+//! - quotes nested inside `"$( ... )"` are read as closing the outer quote;
+//! - a variable counts as "literal" from its last plain `name=value` line above
+//!   the diagnostic; `read`, `for` and function-local rebinding are not seen.
+
+/// Index of each feature in [`DiagnosticFeatures::features`].
+pub mod idx {
+    /// Rule family is `SC` (shellcheck-compatible).
+    pub const FAMILY_SC: usize = 0;
+    /// Rule family is `SEC`.
+    pub const FAMILY_SEC: usize = 1;
+    /// Rule family is `DET`.
+    pub const FAMILY_DET: usize = 2;
+    /// Rule family is `IDEM`.
+    pub const FAMILY_IDEM: usize = 3;
+    /// Rule family is `MAKE`.
+    pub const FAMILY_MAKE: usize = 4;
+    /// Rule family is `DOCKER`.
+    pub const FAMILY_DOCKER: usize = 5;
+    /// Any other rule family.
+    pub const FAMILY_OTHER: usize = 6;
+    /// Numeric part of the rule code, over 9999.
+    pub const CODE_NUMBER: usize = 7;
+    /// Severity ordinal (0 = lowest, 3 = highest), over 3.
+    pub const SEVERITY: usize = 8;
+    /// The file is a shell script.
+    pub const KIND_SHELL: usize = 9;
+    /// The file is a Makefile.
+    pub const KIND_MAKEFILE: usize = 10;
+    /// The file is a Dockerfile.
+    pub const KIND_DOCKERFILE: usize = 11;
+    /// Start line over total lines.
+    pub const LINE_POSITION: usize = 12;
+    /// Span width in columns, over 80; 1 for a multi-line span.
+    pub const SPAN_WIDTH: usize = 13;
+    /// The span covers more than one line.
+    pub const MULTI_LINE: usize = 14;
+    /// Length of the diagnostic's line in characters, over 200.
+    pub const LINE_LENGTH: usize = 15;
+    /// Leading whitespace of the line (tab = 4), over 32.
+    pub const INDENT: usize = 16;
+    /// The span starts inside double quotes.
+    pub const IN_DOUBLE_QUOTES: usize = 17;
+    /// The span starts inside single quotes.
+    pub const IN_SINGLE_QUOTES: usize = 18;
+    /// The span starts inside a comment.
+    pub const IN_COMMENT: usize = 19;
+    /// The span starts inside `$( ... )`.
+    pub const IN_COMMAND_SUBST: usize = 20;
+    /// The span starts inside `$(( ... ))`.
+    pub const IN_ARITHMETIC: usize = 21;
+    /// Unclosed `(`, `{`, `$(` and `$((` before the span on its line, over 8.
+    pub const OPEN_DEPTH: usize = 22;
+    /// The line has a `$` outside single quotes and comments.
+    pub const HAS_VARIABLE: usize = 23;
+    /// The line has an unquoted `|`.
+    pub const HAS_PIPE: usize = 24;
+    /// The line has an unquoted `<` or `>`.
+    pub const HAS_REDIRECT: usize = 25;
+    /// The line has an unquoted `*` or `?`.
+    pub const HAS_GLOB: usize = 26;
+    /// The line is inside a heredoc body.
+    pub const IN_HEREDOC: usize = 27;
+    /// Other diagnostics on the same line, over 8.
+    pub const NEIGHBOUR_COUNT: usize = 28;
+    /// Another diagnostic of the same rule family is on the same line.
+    pub const NEIGHBOUR_SAME_FAMILY: usize = 29;
+    /// A `disable=` directive anywhere in the file names this rule code.
+    pub const DISABLE_DIRECTIVE: usize = 30;
+    /// The first variable in the span was last assigned a literal value.
+    pub const LITERAL_VARIABLE: usize = 31;
+}
+
+/// Kind of file the diagnostic was raised on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    /// POSIX sh or bash script.
+    Shell,
+    /// Makefile.
+    Makefile,
+    /// Dockerfile.
+    Dockerfile,
+}
+
+/// One lint diagnostic, described without any type from the `bashrs` crate.
+#[derive(Debug, Clone, Copy)]
+pub struct DiagnosticInput<'a> {
+    /// Rule code, for example `SC2086` or `SEC001`.
+    pub code: &'a str,
+    /// Severity ordinal: 0 lowest, 3 highest. Larger values count as 3.
+    pub severity: u8,
+    /// First line of the span, 1-based.
+    pub start_line: usize,
+    /// First column of the span, 1-based, counted in characters.
+    pub start_col: usize,
+    /// Last line of the span, 1-based.
+    pub end_line: usize,
+    /// End column of the span, 1-based, counted in characters.
+    pub end_col: usize,
+    /// Full text of the file.
+    pub source: &'a str,
+    /// Kind of file.
+    pub file_kind: FileKind,
+    /// Rule codes of the other diagnostics on the same line.
+    pub neighbour_codes: &'a [&'a str],
+}
+
+/// Fixed-width feature vector for one diagnostic.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagnosticFeatures {
+    /// One value per index in [`idx`], each in `[0, 1]`.
+    pub features: [f32; DiagnosticFeatures::SIZE],
+}
+
+impl DiagnosticFeatures {
+    /// Number of features.
+    pub const SIZE: usize = 32;
+
+    /// Extract the feature vector for one diagnostic.
+    ///
+    /// Total and deterministic: any source text and any span are accepted.
+    #[must_use]
+    pub fn extract(input: &DiagnosticInput<'_>) -> Self {
+        let mut f = [0.0_f32; Self::SIZE];
+        let line = line_text(input.source, input.start_line);
+        rule_features(input, &mut f);
+        geometry_features(input, line, &mut f);
+        context_features(input, line, &mut f);
+        history_features(input, line, &mut f);
+        Self { features: f }
+    }
+}
+
+type Vector = [f32; DiagnosticFeatures::SIZE];
+
+fn put(f: &mut Vector, index: usize, value: f32) {
+    if let Some(slot) = f.get_mut(index) {
+        *slot = value;
+    }
+}
+
+fn flag(f: &mut Vector, index: usize, on: bool) {
+    put(f, index, if on { 1.0 } else { 0.0 });
+}
+
+/// `n / cap`, clamped to `[0, 1]`. `cap` of 0 gives 0.
+fn ratio(n: usize, cap: usize) -> f32 {
+    if cap == 0 {
+        return 0.0;
+    }
+    n.min(cap) as f32 / cap as f32
+}
+
+/// Text of a 1-based line; empty when the line does not exist.
+fn line_text(source: &str, line: usize) -> &str {
+    match line.checked_sub(1) {
+        Some(n) => source.lines().nth(n).unwrap_or(""),
+        None => "",
+    }
+}
+
+fn family(code: &str) -> usize {
+    let prefix: String = code
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    match prefix.as_str() {
+        "SC" => idx::FAMILY_SC,
+        "SEC" => idx::FAMILY_SEC,
+        "DET" => idx::FAMILY_DET,
+        "IDEM" => idx::FAMILY_IDEM,
+        "MAKE" => idx::FAMILY_MAKE,
+        "DOCKER" => idx::FAMILY_DOCKER,
+        _ => idx::FAMILY_OTHER,
+    }
+}
+
+fn code_number(code: &str) -> usize {
+    code.chars()
+        .skip_while(char::is_ascii_alphabetic)
+        .map_while(|c| c.to_digit(10))
+        .fold(0_usize, |n, d| {
+            n.saturating_mul(10).saturating_add(d as usize)
+        })
+}
+
+fn rule_features(input: &DiagnosticInput<'_>, f: &mut Vector) {
+    let fam = family(input.code);
+    flag(f, fam, true);
+    put(f, idx::CODE_NUMBER, ratio(code_number(input.code), 9999));
+    put(f, idx::SEVERITY, ratio(usize::from(input.severity), 3));
+    let kind = match input.file_kind {
+        FileKind::Shell => idx::KIND_SHELL,
+        FileKind::Makefile => idx::KIND_MAKEFILE,
+        FileKind::Dockerfile => idx::KIND_DOCKERFILE,
+    };
+    flag(f, kind, true);
+    put(
+        f,
+        idx::NEIGHBOUR_COUNT,
+        ratio(input.neighbour_codes.len(), 8),
+    );
+    let same = input.neighbour_codes.iter().any(|c| family(c) == fam);
+    flag(f, idx::NEIGHBOUR_SAME_FAMILY, same);
+}
+
+fn indent(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn geometry_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
+    let total = input.source.lines().count();
+    let multi = input.end_line > input.start_line;
+    let width = if multi {
+        1.0
+    } else {
+        ratio(input.end_col.saturating_sub(input.start_col), 80)
+    };
+    put(f, idx::LINE_POSITION, ratio(input.start_line, total));
+    put(f, idx::SPAN_WIDTH, width);
+    flag(f, idx::MULTI_LINE, multi);
+    put(f, idx::LINE_LENGTH, ratio(line.chars().count(), 200));
+    put(f, idx::INDENT, ratio(indent(line), 32));
+}
+
+/// Lexical state at one point of a line.
+#[derive(Debug, Clone, Copy, Default)]
+struct LineState {
+    single: bool,
+    double: bool,
+    comment: bool,
+    subst: u32,
+    arith: u32,
+    param: u32,
+    open: u32,
+}
+
+impl LineState {
+    /// Consume `c`; return how many characters were consumed.
+    fn step(
+        &mut self,
+        c: char,
+        prev: Option<char>,
+        next: Option<char>,
+        next2: Option<char>,
+    ) -> usize {
+        if self.comment {
+            return 1;
+        }
+        if self.single {
+            self.single = c != '\'';
+            return 1;
+        }
+        match c {
+            '\\' => 2,
+            '\'' if !self.double => {
+                self.single = true;
+                1
+            }
+            '"' => {
+                self.double = !self.double;
+                1
+            }
+            '$' => self.dollar(next, next2),
+            ')' => self.close_paren(next),
+            '}' => self.close_brace(),
+            '(' | '{' if !self.double => {
+                self.open = self.open.saturating_add(1);
+                1
+            }
+            '#' if self.starts_comment(prev) => {
+                self.comment = true;
+                1
+            }
+            _ => 1,
+        }
+    }
+
+    fn dollar(&mut self, next: Option<char>, next2: Option<char>) -> usize {
+        match (next, next2) {
+            (Some('('), Some('(')) => {
+                self.arith = self.arith.saturating_add(1);
+                3
+            }
+            (Some('('), _) => {
+                self.subst = self.subst.saturating_add(1);
+                2
+            }
+            (Some('{'), _) => {
+                self.param = self.param.saturating_add(1);
+                2
+            }
+            _ => 1,
+        }
+    }
+
+    fn close_paren(&mut self, next: Option<char>) -> usize {
+        if self.arith > 0 && next == Some(')') {
+            self.arith -= 1;
+            return 2;
+        }
+        if self.subst > 0 {
+            self.subst -= 1;
+        } else if !self.double {
+            self.open = self.open.saturating_sub(1);
+        }
+        1
+    }
+
+    fn close_brace(&mut self) -> usize {
+        if self.param > 0 {
+            self.param -= 1;
+        } else if !self.double {
+            self.open = self.open.saturating_sub(1);
+        }
+        1
+    }
+
+    fn starts_comment(&self, prev: Option<char>) -> bool {
+        !self.double && self.param == 0 && prev.is_none_or(char::is_whitespace)
+    }
+
+    fn depth(&self) -> usize {
+        let sum = self
+            .open
+            .saturating_add(self.subst)
+            .saturating_add(self.arith);
+        sum as usize
+    }
+}
+
+/// What one pass over a line found.
+#[derive(Debug, Clone, Copy, Default)]
+struct LineFacts {
+    /// State just before the span's first character.
+    at: LineState,
+    has_variable: bool,
+    has_pipe: bool,
+    has_redirect: bool,
+    has_glob: bool,
+}
+
+impl LineFacts {
+    fn note(&mut self, c: char, prev: Option<char>, st: &LineState) {
+        if st.comment || st.single {
+            return;
+        }
+        self.has_variable |= c == '$';
+        if st.double || st.arith > 0 {
+            return;
+        }
+        self.has_pipe |= c == '|';
+        self.has_redirect |= c == '<' || c == '>';
+        self.has_glob |= (c == '*' || c == '?') && prev != Some('$');
+    }
+}
+
+/// Scan `line`; `col0` is the 0-based character index where the span starts.
+fn scan_line(line: &str, col0: usize) -> LineFacts {
+    let chars: Vec<char> = line.chars().collect();
+    let mut st = LineState::default();
+    let mut facts = LineFacts::default();
+    let mut at: Option<LineState> = None;
+    let mut i = 0_usize;
+    while let Some(c) = chars.get(i).copied() {
+        if i >= col0 && at.is_none() {
+            at = Some(st);
+        }
+        let prev = i.checked_sub(1).and_then(|p| chars.get(p)).copied();
+        let next = chars.get(i.saturating_add(1)).copied();
+        let next2 = chars.get(i.saturating_add(2)).copied();
+        facts.note(c, prev, &st);
+        i = i.saturating_add(st.step(c, prev, next, next2));
+    }
+    facts.at = at.unwrap_or(st);
+    facts
+}
+
+fn context_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
+    let facts = scan_line(line, input.start_col.saturating_sub(1));
+    flag(f, idx::IN_DOUBLE_QUOTES, facts.at.double);
+    flag(f, idx::IN_SINGLE_QUOTES, facts.at.single);
+    flag(f, idx::IN_COMMENT, facts.at.comment);
+    flag(f, idx::IN_COMMAND_SUBST, facts.at.subst > 0);
+    flag(f, idx::IN_ARITHMETIC, facts.at.arith > 0);
+    put(f, idx::OPEN_DEPTH, ratio(facts.at.depth(), 8));
+    flag(f, idx::HAS_VARIABLE, facts.has_variable);
+    flag(f, idx::HAS_PIPE, facts.has_pipe);
+    flag(f, idx::HAS_REDIRECT, facts.has_redirect);
+    flag(f, idx::HAS_GLOB, facts.has_glob);
+}
+
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Delimiter word of a heredoc opened on this line, if any.
+fn heredoc_delimiter(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("<<")?;
+    if rest.starts_with('<') {
+        return None;
+    }
+    let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+    let rest = rest.trim_start_matches(['\'', '"', '\\']);
+    if !rest.starts_with(is_name_start) {
+        return None;
+    }
+    Some(rest.chars().take_while(|c| is_name_char(*c)).collect())
+}
+
+/// Whether the 1-based `line` is inside a heredoc body.
+fn in_heredoc(source: &str, line: usize) -> bool {
+    let mut open: Option<String> = None;
+    for text in source.lines().take(line.saturating_sub(1)) {
+        open = match open {
+            Some(delim) if text.trim() == delim => None,
+            Some(delim) => Some(delim),
+            None => heredoc_delimiter(text),
+        };
+    }
+    open.is_some()
+}
+
+/// Whether a `disable=` directive on this line names `code`.
+fn directive_names(line: &str, code: &str) -> bool {
+    let Some((_, comment)) = line.split_once('#') else {
+        return false;
+    };
+    let Some((_, rest)) = comment.split_once("disable=") else {
+        return false;
+    };
+    let list = rest.split_whitespace().next().unwrap_or("");
+    list.split(',').any(|rule| rule.eq_ignore_ascii_case(code))
+}
+
+/// Name of the variable after one `$`, given the text that follows the `$`.
+fn variable_name(after_dollar: &str) -> Option<String> {
+    let body = after_dollar.strip_prefix('{').unwrap_or(after_dollar);
+    if !body.starts_with(is_name_start) {
+        return None;
+    }
+    Some(body.chars().take_while(|c| is_name_char(*c)).collect())
+}
+
+/// First variable referenced in the span (or to end of line for an empty span).
+fn span_variable(input: &DiagnosticInput<'_>, line: &str) -> Option<String> {
+    let same_line = input.end_line == input.start_line;
+    let width = input.end_col.saturating_sub(input.start_col);
+    let take = if same_line && width > 0 {
+        width
+    } else {
+        usize::MAX
+    };
+    let region: String = line
+        .chars()
+        .skip(input.start_col.saturating_sub(1))
+        .take(take)
+        .collect();
+    region.split('$').skip(1).find_map(variable_name)
+}
+
+/// Right-hand side of a plain `name=value` assignment on this line.
+fn assignment_value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let mut text = line.trim_start();
+    for keyword in ["export ", "readonly ", "local ", "declare "] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            text = rest.trim_start();
+        }
+    }
+    text.strip_prefix(name)?.strip_prefix('=')
+}
+
+/// Whether the last assignment to `name` above the 1-based `line` is a literal.
+fn last_assignment_is_literal(source: &str, line: usize, name: &str) -> bool {
+    source
+        .lines()
+        .take(line.saturating_sub(1))
+        .filter_map(|text| assignment_value(text, name))
+        .last()
+        .is_some_and(|value| !value.contains('$') && !value.contains('`'))
+}
+
+fn history_features(input: &DiagnosticInput<'_>, line: &str, f: &mut Vector) {
+    flag(
+        f,
+        idx::IN_HEREDOC,
+        in_heredoc(input.source, input.start_line),
+    );
+    let disabled = !input.code.is_empty()
+        && input
+            .source
+            .lines()
+            .any(|text| directive_names(text, input.code));
+    flag(f, idx::DISABLE_DIRECTIVE, disabled);
+    let literal = span_variable(input, line)
+        .is_some_and(|name| last_assignment_is_literal(input.source, input.start_line, &name));
+    flag(f, idx::LITERAL_VARIABLE, literal);
+}
+
+#[cfg(test)]
+#[path = "triage_tests.rs"]
+mod tests;
