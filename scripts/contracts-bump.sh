@@ -110,6 +110,8 @@ manifests=
 for m in "$root"/Cargo.toml "$root"/*/Cargo.toml; do
     case "$m" in
         "$root"/fuzz/Cargo.toml | "$root"/rash-mcp/Cargo.toml) continue ;;
+        *"
+"*) refuse "a directory under --root holds a line break in its name" ;;
     esac
     [ ! -L "$m" ] || refuse "$m is a symbolic link"
     [ ! -L "${m%/Cargo.toml}" ] || refuse "${m%/Cargo.toml} is a symbolic link"
@@ -132,9 +134,9 @@ function code_len(s,    i, c, q) {
     q = ""
     for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
-        if (q == "\"" && c == "\\") { i++; continue }
+        if (q == "\"" && c == "\\") { if (substr(s, i + 1, 1) ~ /[uU]/) uesc = 1; i++; continue }
         if (q != "") { if (c == q) q = ""; continue }
-        if (c == "\"" || c == "\047") q = c
+        if (c == "\"" || c == "\047") { if (substr(s, i, 3) == c c c) multi = 1; q = c }
         else if (c == "#") return i - 1
     }
     return length(s)
@@ -149,10 +151,11 @@ BEGIN {
     exact_re = "[\"\047][ \t]*=[ \t]*[0-9]"
 }
 {
-    n = code_len($0); code = substr($0, 1, n); rest = substr($0, n + 1)
-    if (code ~ /\\[uU]/) { bad = "line " NR " uses a \\u escape; write the character itself"; exit }
+    uesc = 0; multi = 0; n = code_len($0); code = substr($0, 1, n); rest = substr($0, n + 1)
+    if (multi) { bad = "line " NR " opens a multi-line string; write it on one line"; exit }
+    if (uesc) { bad = "line " NR " uses a \\u escape; write the character itself"; exit }
     if (index(code, "aprender") == 0) { if (mode == "rewrite") print; next }
-    if (code ~ /^[ \t]*\[/ || code ~ /^[ \t]*package[ \t]*=/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
+    if (code ~ /^[ \t]*\[/ || code ~ /^[ \t]*([^=]*\.)?[ \t]*["\047]?package["\047]?[ \t]*=/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
     pins = count(code, old)
     any = code
     if (gsub(exact_re, "", any) != pins) { bad = "line " NR " pins an aprender crate in a form other than " old; exit }

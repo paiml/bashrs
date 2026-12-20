@@ -681,3 +681,89 @@ fn test_CE_002_bump_pins_the_line_reader_cannot_follow_are_refused() {
         assert_eq!(cargo_calls(root), "", "{text:?}");
     }
 }
+
+// Review round 4 on PR #1245 (lane 2 at fe17e11).
+#[test]
+fn test_CE_002_bump_package_keys_in_any_spelling_are_refused() {
+    let odd = [
+        "foo.package = \"aprender-x\"\nfoo.version = \"=0.82.0\"\n",
+        "foo . package = \"aprender-x\"\nfoo.version = \"=0.82.0\"\n",
+        "[dependencies.foo]\n\"package\" = \"aprender-x\"\nversion = \"=0.82.0\"\n",
+        "[dependencies.foo]\n'package' = 'aprender-x'\nversion = \"=0.82.0\"\n",
+        "foo.\"package\" = \"aprender-x\"\nfoo.version = \"=0.82.0\"\n",
+        "note = \"\"\"\naprender-x = \"=0.82.0\"\n\"\"\"\n",
+        "note = '''\naprender-x = \"=0.82.0\"\n'''\n",
+    ];
+    for text in odd {
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        append(&root.join("rash/Cargo.toml"), text);
+        let before = snapshot(root);
+        refused(bump(root, "0.83.0"));
+        assert_eq!(snapshot(root), before, "{text:?}");
+        assert_eq!(cargo_calls(root), "", "{text:?}");
+    }
+}
+
+#[test]
+fn test_CE_002_bump_backslashes_that_are_not_unicode_escapes_are_bumped() {
+    let fine = [
+        "note = \"C:\\\\user\\\\cache\"\n",
+        "note = 'C:\\users\\Up'\n",
+        "note = \"a\\\\\\\\u\" # \\u in a comment\n",
+        "note = \"a'''b\"\n",
+        "note = 'a\"\"\"b' # \"\"\"\n",
+    ];
+    for text in fine {
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        append(&root.join("rash/Cargo.toml"), text);
+        let assert = bump(root, "0.83.0").success();
+        assert_eq!(
+            last_line(&assert),
+            "status=bumped from=0.82.0 to=0.83.0",
+            "{text:?}"
+        );
+        let member = fs::read_to_string(root.join("rash/Cargo.toml")).unwrap();
+        assert!(
+            member.ends_with(text) && !member.contains("=0.82.0"),
+            "{member}"
+        );
+    }
+    // A real escape is still refused, also after an escaped backslash.
+    let dir = plant(TOOLCHAIN, 0);
+    append(
+        &dir.path().join("rash/Cargo.toml"),
+        "aprender-e = \"\\\\\\u003d0.82.0\"\n",
+    );
+    refused(bump(dir.path(), "0.83.0"));
+}
+
+#[test]
+fn test_CE_002_bump_manifest_directory_with_a_line_break_is_refused() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    fs::write(root.join("x"), "").unwrap();
+    fs::create_dir(root.join("x\ny")).unwrap();
+    fs::write(root.join("x\ny/Cargo.toml"), MEMBER_MANIFEST).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(outside.path().join("y")).unwrap();
+    fs::write(outside.path().join("y/Cargo.toml"), MEMBER_MANIFEST).unwrap();
+    let before = snapshot(root);
+    let assert = Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--root", root.to_str().unwrap(), "--to", "0.83.0"])
+        .env("CARGO", root.join("bin/cargo"))
+        .current_dir(outside.path())
+        .assert();
+    refused(assert);
+    assert_eq!(snapshot(root), before);
+    assert_eq!(
+        fs::read_to_string(outside.path().join("y/Cargo.toml")).unwrap(),
+        MEMBER_MANIFEST
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("x\ny/Cargo.toml")).unwrap(),
+        MEMBER_MANIFEST
+    );
+}
