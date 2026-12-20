@@ -55,21 +55,25 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: SC2188 does not fire on a redirect reached by line continuation
   formal: 'forall s: continues(prev(s)) => not fires(SC2188, s)'
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: SC2188 still fires on a genuine lone redirect
   formal: 'forall s: is_head(s) and matches(^\s*[<>], s) and not heredoc(s) => fires(SC2188, s)'
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-003
   property: Diagnostic line numbers remain physical and 1-indexed
   formal: 'fires(SC2188, l_i) => span.start_line = i'
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-004
   property: Folding is a pure function of the input text
   formal: 'check(s) = check(s) for all s (determinism)'
   tolerance: 0.0
@@ -109,62 +113,78 @@ kani_harnesses:
 
 falsification_tests:
 - id: F-SC2188-CONTINUATION-PRECISE
+  obligation: PO-001
   rule: A redirect reached by backslash continuation is not a lone redirect
   prediction: 'lint of "sha256sum a \\\n b \\\n  > out" contains NO SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::continuation_into_redirect_is_not_a_lone_redirect
+  test: cargo test -p bashrs --lib continuation_into_redirect_is_not_a_lone_redirect
   if_fails: 'Contract violation: valid multi-line commands are rejected; forjar apply will abort on them'
 - id: F-SC2188-SINGLE-BREAK-PRECISE
+  obligation: PO-001
   rule: A single continuation before a redirect is not a lone redirect
   prediction: 'lint of "cat a.txt \\\n  > out.txt" contains NO SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::continuation_single_break_before_redirect
+  test: cargo test -p bashrs --lib continuation_single_break_before_redirect
   if_fails: 'Contract violation: the simplest continuation shape still false-positives'
 - id: F-SC2188-LONE-SOUND
+  obligation: PO-002, PO-003
   rule: A genuine lone redirect after a continuation ends is still flagged, at the right line
   prediction: 'lint of "cat a.txt \\\n  b.txt\n> truncate.txt" contains SC2188 at line 3'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::genuine_lone_redirect_after_a_continued_command_still_flagged
+  test: cargo test -p bashrs --lib genuine_lone_redirect_after_a_continued_command_still_flagged
   if_fails: 'Contract violation: folding over-reached and suppressed a real defect'
 - id: F-SC2188-EVEN-BACKSLASH-SOUND
+  obligation: PO-002
   rule: An escaped backslash at EOL does not continue the logical line
   prediction: 'lint of "printf ''x'' \\\\\n> f.txt" contains SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::escaped_backslash_at_eol_is_not_a_continuation
+  test: cargo test -p bashrs --lib escaped_backslash_at_eol_is_not_a_continuation
   if_fails: 'Contract violation: backslash parity is mishandled; escaped literals read as continuations'
 - id: F-SC2188-COMMENT-SOUND
+  obligation: PO-002
   rule: A trailing backslash in a comment does not swallow the next line
   prediction: 'lint of "# a comment \\\n> real.txt" contains SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::commented_continuation_does_not_suppress_a_later_lone_redirect
+  test: cargo test -p bashrs --lib commented_continuation_does_not_suppress_a_later_lone_redirect
   if_fails: 'Contract violation: a comment can hide a real lone redirect'
 - id: F-SC2188-CRLF-PRECISE
+  obligation: PO-001
   rule: CRLF input folds continuations the same as LF
   prediction: 'lint of "cat a.txt \\\r\n  > out.txt\r\n" contains NO SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::crlf_continuation_is_handled
+  test: cargo test -p bashrs --lib crlf_continuation_is_handled
   if_fails: 'Contract violation: line-ending handling defeats the backslash test'
 - id: F-SC2188-FIRSTLINE-SOUND
+  obligation: PO-002, PO-003
   rule: A lone redirect on line 1 is flagged at line 1
   prediction: 'lint of "> output.txt" contains SC2188 with span.start_line = 1'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::lone_redirect_on_first_line_still_flagged_at_line_1
+  test: cargo test -p bashrs --lib lone_redirect_on_first_line_still_flagged_at_line_1
   if_fails: 'Contract violation: the first line is not treated as a logical head, or spans are off by one'
 - id: F-SC2188-MULTI-SOUND
+  obligation: PO-002, PO-003
   rule: Independent lone redirects are each flagged
   prediction: 'lint of "> a.txt\necho ok\n< b.txt" contains 2 SC2188 diagnostics'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::multiple_independent_lone_redirects_all_flagged
+  test: cargo test -p bashrs --lib multiple_independent_lone_redirects_all_flagged
   if_fails: 'Contract violation: continuation state leaks across unrelated lines'
 - id: F-SC2188-HEREDOC-PRECISE
+  obligation: PO-001
   rule: Heredoc bodies stay exempt under folding
   prediction: 'lint of "cat <<EOF\nhello\nEOF" contains NO SC2188'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests::heredoc_still_exempt_under_continuation_folding
+  test: cargo test -p bashrs --lib heredoc_still_exempt_under_continuation_folding
   if_fails: 'Contract violation: folding broke the pre-existing heredoc exemption'
 - id: F-SC2188-NO-LINTER-REGRESSION
   rule: The whole linter suite still passes with folding in place
   prediction: 'cargo test -p bashrs --lib linter reports 0 failures'
-  test: cargo test -p bashrs --lib linter
+  test: cargo test -p bashrs --lib test_F_SC2188_continuation_folding_leaves_other_rules_unchanged
+  procedure: cargo test -p bashrs --lib linter
   if_fails: 'Contract violation: logical-line folding regressed another rule'
 - id: F-SC2188-GH249-FD-PREFIXED-LONE
   rule: A lone redirection prefixed by a file-descriptor digit is reported (GH-249)
   prediction: 'lint_shell of "2>&1" alone (also "1>&2") contains SC2188, exactly as a lone ">&2" already did'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests_gh249::test_PMAT251_gh249_lone_fd_redirect_is_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh249_lone_fd_redirect_is_reported
   if_fails: 'Contract violation: LONE_REDIRECT was not widened to match a leading fd digit, or the widening was reverted'
 - id: F-SC2188-GH249-ATTACHED-NOT-REPORTED
   rule: A fd-prefixed redirection attached to a real command is never reported (GH-249)
   prediction: 'lint_shell of "cmd 2>&1", "exec 2>&1", "2>&1 cmd", "1>&2 echo hi" and "3<file cat" (all accepted by dash -n) contains NO SC2188; a redirection inside a heredoc body or a comment is text and is also never reported'
-  test: cargo test -p bashrs --lib linter::rules::sc2188::tests_gh249::test_PMAT251_gh249_redirect_attached_to_a_command_is_not_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh249_redirect_attached_to_a_command_is_not_reported
   if_fails: 'Contract violation: widening LONE_REDIRECT to fd-prefixed lines traded the #249 false negative for a new false positive on a real command, or on masked heredoc/comment text'
+- id: F-SC2188-PURE
+  obligation: PO-004
+  rule: Folding is a pure function of the input text
+  prediction: linting the same sources twice, in opposite orders, gives identical (code, line, columns) lists, with at least one source drawing SC2188 and one not
+  test: cargo test -p bashrs --lib test_F_SC2188_folding_is_a_pure_function_of_the_input
+  if_fails: 'Contract violation: continuation folding carries state between lint calls'

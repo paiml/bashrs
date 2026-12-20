@@ -207,3 +207,55 @@ fn falsify_PARSE_012_case_statement() {
     });
     assert!(has_case, "F-PARSE-012: case must parse to Case with 2 arms");
 }
+
+/// F-PARSE-013: parse -> generate -> parse -> generate reaches a fixed point,
+/// and the regenerated script keeps each construct. Generating once loses
+/// nothing that a second pass could still change.
+#[test]
+fn falsify_PARSE_013_roundtrip_reaches_a_fixed_point_and_keeps_constructs() {
+    use bashrs::bash_parser::codegen::generate_purified_bash;
+    let cases = [
+        ("echo hello world", "echo"),
+        ("x=5\necho \"$x\"", "x=5"),
+        ("if [ -f /etc/hosts ]; then echo yes; fi", "fi"),
+        ("for f in a b c; do echo \"$f\"; done", "done"),
+        ("greet() { echo hi; }\ngreet", "greet()"),
+        ("while [ -f /tmp/lock ]; do sleep 1; done", "while"),
+        (
+            "case \"$1\" in start) echo go;; stop) echo halt;; esac",
+            "esac",
+        ),
+        ("echo a | tr a b", "|"),
+    ];
+    for (source, marker) in cases {
+        let once = generate_purified_bash(
+            &bashrs::bash_parser::BashParser::new(source)
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let twice = generate_purified_bash(
+            &bashrs::bash_parser::BashParser::new(&once)
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        // The second pass inserts a blank line after the shebang, so the texts
+        // are compared without blank lines (see the note in the contract).
+        let content = |s: &str| -> Vec<String> {
+            s.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(
+            content(&once),
+            content(&twice),
+            "F-PARSE-013: not a fixed point for {source:?}"
+        );
+        assert!(
+            once.contains(marker),
+            "F-PARSE-013: {marker:?} lost from {source:?}, got:\n{once}"
+        );
+    }
+}

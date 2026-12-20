@@ -80,11 +80,13 @@ falsification_tests:
     prediction: >
       adding a bash fence to README.md whose command no workflow runs makes `pv-readme --check` exit 1 naming
       `readme:verifiedCommand unresolved: <cmd>`; relabelling it `text` makes it pass again
-    test: bash tests/readme-shape-falsifier.sh
+    test: cargo test -p bashrs-specs --lib falsify_RDM_001_an_unrun_bash_claim_is_refused_and_a_text_fence_is_not
+    procedure: bash tests/readme-shape-falsifier.sh
     if_fails: the README can advertise a command nothing has ever run
   - id: FALSIFY-RDM-002
     rule: a README without its frontmatter is refused
     prediction: >
       removing the `kind:` line, or the whole frontmatter, makes `pv-readme --check` exit 1
-    test: bash tests/readme-shape-falsifier.sh
+    test: cargo test -p bashrs-specs --lib falsify_RDM_002_a_readme_without_its_frontmatter_is_refused
+    procedure: bash tests/readme-shape-falsifier.sh
     if_fails: the README can drop the facts the shape grades and still pass

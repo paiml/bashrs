@@ -208,3 +208,59 @@ fn falsify_CORE_011_capture_simple_direct_subst() {
         output
     );
 }
+
+// ============================================================================
+// F-CORE-013: live command substitution in exec() stays refused (GH-294)
+// ============================================================================
+
+#[test]
+fn falsify_CORE_013_exec_with_live_substitution_is_refused() {
+    for source in [
+        "fn main() { exec(\"echo `date`\"); }",
+        "fn main() { exec(\"echo $(date)\"); }",
+    ] {
+        let result = bashrs::transpile(source, &bashrs::Config::default());
+        assert!(
+            result.is_err(),
+            "F-CORE-013: exec() must still refuse live substitution, got:\n{}",
+            result.unwrap_or_default()
+        );
+    }
+    // The inert case stays accepted: the same bytes in a printed literal are text.
+    let literal = "fn main() { let s = \"a `b` c\"; println!(\"{}\", s); }";
+    assert!(bashrs::transpile(literal, &bashrs::Config::default()).is_ok());
+}
+
+/// Run `shellcheck -s sh` on `script` through stdin and return its stdout.
+/// Fails loudly when shellcheck is not installed: a missing tool must never
+/// read as a clean script (CI installs it for `shellcheck_validation_tests`).
+fn shellcheck_sh(script: &str) -> (bool, String) {
+    let out = assert_cmd::Command::new("shellcheck")
+        .args(["-s", "sh", "-"])
+        .write_stdin(script)
+        .output()
+        .expect("shellcheck must be installed to check the contract");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// F-CORE-014: transpiled output passes `shellcheck -s sh`.
+#[test]
+fn falsify_CORE_014_transpiled_output_passes_shellcheck_sh() {
+    let programs = [
+        r#"fn main() { let x = 42; println!("{}", x); }"#,
+        r#"fn main() { let user = capture("whoami"); mkdir("/tmp/t"); println!("{}", user); }"#,
+        r#"fn main() { for f in glob("*.txt") { println!("{}", f); } }"#,
+        r#"fn main() { let n = 3; if n > 2 { println!("big"); } else { println!("small"); } }"#,
+    ];
+    for source in programs {
+        let script = bashrs::transpile(source, &bashrs::Config::default()).unwrap();
+        let (ok, report) = shellcheck_sh(&script);
+        assert!(ok, "F-CORE-014: shellcheck rejected\n{script}\n{report}");
+    }
+    // Control: the checker can fail, so a pass above is not vacuous.
+    let (ok, report) = shellcheck_sh("#!/bin/sh\necho $unquoted_var\nrm -rf $dir/*\n");
+    assert!(!ok && report.contains("SC2086"), "control failed: {report}");
+}

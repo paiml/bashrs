@@ -32,11 +32,13 @@ equations:
     - Makefile rules fire on known-bad Makefiles
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Dockerfile rules fire on known-bad Dockerfiles
   formal: Dockerfile rules fire on known-bad Dockerfiles
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: Makefile rules fire on known-bad Makefiles
   formal: Makefile rules fire on known-bad Makefiles
   tolerance: 0.0
@@ -48,99 +50,128 @@ invariants:
 - MAKE rules do NOT flag $(sort $(wildcard)) or mkdir -p
 falsification_tests:
 - id: F-DOCKER001-SOUND
+  obligation: PO-001
   rule: DOCKER001 detects Dockerfile running as root
   prediction: lint result contains DOCKER001
-  test: 'Given input, verify: lint result contains DOCKER001'
+  test: cargo test -p bashrs --lib falsify_DOCKER001_SOUND_no_user
+  procedure: 'Given input, verify: lint result contains DOCKER001'
   if_fails: 'Contract violation: DOCKER001 detects Dockerfile running as root'
 - id: F-DOCKER001-PRECISE
+  obligation: PO-001
   rule: DOCKER001 does NOT flag Dockerfile with USER directive
   prediction: lint result does NOT contain DOCKER001
-  test: 'Given input, verify: lint result does NOT contain DOCKER001'
+  test: cargo test -p bashrs --lib falsify_DOCKER001_PRECISE_has_user
+  procedure: 'Given input, verify: lint result does NOT contain DOCKER001'
   if_fails: 'Contract violation: DOCKER001 does NOT flag Dockerfile with USER directive'
 - id: F-DOCKER002-SOUND
+  obligation: PO-001
   rule: DOCKER002 detects :latest tag
   prediction: lint result contains DOCKER002
-  test: 'Given input, verify: lint result contains DOCKER002'
+  test: cargo test -p bashrs --lib falsify_DOCKER002_SOUND_latest_tag
+  procedure: 'Given input, verify: lint result contains DOCKER002'
   if_fails: 'Contract violation: DOCKER002 detects :latest tag'
 - id: F-DOCKER002-PRECISE
+  obligation: PO-001
   rule: DOCKER002 does NOT flag sha256-pinned image
   prediction: lint result does NOT contain DOCKER002
-  test: 'Given input, verify: lint result does NOT contain DOCKER002'
+  test: cargo test -p bashrs --lib falsify_DOCKER002_PRECISE_sha256_pinned
+  procedure: 'Given input, verify: lint result does NOT contain DOCKER002'
   if_fails: 'Contract violation: DOCKER002 does NOT flag sha256-pinned image'
 - id: F-DOCKER006-SOUND
+  obligation: PO-001
   rule: DOCKER006 detects ADD used for local files
   prediction: lint result contains DOCKER006
-  test: 'Given input, verify: lint result contains DOCKER006'
+  test: cargo test -p bashrs --lib falsify_DOCKER006_SOUND_add_local
+  procedure: 'Given input, verify: lint result contains DOCKER006'
   if_fails: 'Contract violation: DOCKER006 detects ADD used for local files'
 - id: F-DOCKER006-PRECISE
+  obligation: PO-001
   rule: DOCKER006 does NOT flag COPY
   prediction: lint result does NOT contain DOCKER006
-  test: 'Given input, verify: lint result does NOT contain DOCKER006'
+  test: cargo test -p bashrs --lib falsify_DOCKER006_PRECISE_copy
+  procedure: 'Given input, verify: lint result does NOT contain DOCKER006'
   if_fails: 'Contract violation: DOCKER006 does NOT flag COPY'
 - id: F-MAKE001-SOUND
+  obligation: PO-002
   rule: MAKE001 detects $(wildcard) without $(sort)
   prediction: lint result contains MAKE001
-  test: 'Given input, verify: lint result contains MAKE001'
+  test: cargo test -p bashrs --lib falsify_MAKE001_SOUND_bare_wildcard
+  procedure: 'Given input, verify: lint result contains MAKE001'
   if_fails: 'Contract violation: MAKE001 detects $(wildcard) without $(sort)'
 - id: F-MAKE001-PRECISE
+  obligation: PO-002
   rule: MAKE001 does NOT flag $(sort $(wildcard))
   prediction: lint result does NOT contain MAKE001
-  test: 'Given input, verify: lint result does NOT contain MAKE001'
+  test: cargo test -p bashrs --lib falsify_MAKE001_PRECISE_sorted_wildcard
+  procedure: 'Given input, verify: lint result does NOT contain MAKE001'
   if_fails: 'Contract violation: MAKE001 does NOT flag $(sort $(wildcard))'
 - id: F-MAKE002-SOUND
+  obligation: PO-002
   rule: MAKE002 detects mkdir without -p in recipe
   prediction: lint result contains MAKE002
-  test: 'Given input, verify: lint result contains MAKE002'
+  test: cargo test -p bashrs --lib falsify_MAKE002_SOUND_mkdir_bare
+  procedure: 'Given input, verify: lint result contains MAKE002'
   if_fails: 'Contract violation: MAKE002 detects mkdir without -p in recipe'
 - id: F-MAKE002-PRECISE
+  obligation: PO-002
   rule: MAKE002 does NOT flag mkdir -p
   prediction: lint result does NOT contain MAKE002
-  test: 'Given input, verify: lint result does NOT contain MAKE002'
+  test: cargo test -p bashrs --lib falsify_MAKE002_PRECISE_mkdir_p
+  procedure: 'Given input, verify: lint result does NOT contain MAKE002'
   if_fails: 'Contract violation: MAKE002 does NOT flag mkdir -p'
 - id: F-MAKE004-SOUND
+  obligation: PO-002
   rule: MAKE004 detects target without .PHONY
   prediction: lint result contains MAKE004
-  test: 'Given input, verify: lint result contains MAKE004'
+  test: cargo test -p bashrs --lib falsify_MAKE004_SOUND_no_phony
+  procedure: 'Given input, verify: lint result contains MAKE004'
   if_fails: 'Contract violation: MAKE004 detects target without .PHONY'
 - id: F-MAKE004-PRECISE
+  obligation: PO-002
   rule: MAKE004 does NOT flag .PHONY target
   prediction: lint result does NOT contain MAKE004
-  test: 'Given input, verify: lint result does NOT contain MAKE004'
+  test: cargo test -p bashrs --lib falsify_MAKE004_PRECISE_has_phony
+  procedure: 'Given input, verify: lint result does NOT contain MAKE004'
   if_fails: 'Contract violation: MAKE004 does NOT flag .PHONY target'
 - id: F-MAKE010-GH256-STRING
+  obligation: PO-002
   rule: MAKE010 does NOT flag a command word that only appears inside a double-quoted string
   prediction: lint result does NOT contain MAKE010
-  test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh256_command_word_inside_string_is_not_a_command
+  test: cargo test -p bashrs --lib test_PMAT251_gh256_command_word_inside_string_is_not_a_command
   if_fails: 'Contract violation: MAKE010 does NOT flag a command word that only appears
     inside a double-quoted string (GH-256)'
 - id: F-MAKE010-GH256-SUBCOMMAND
+  obligation: PO-002
   rule: MAKE010 does NOT flag a subcommand token as the command name (e.g. `install`
     in `cargo install`)
   prediction: lint result does NOT contain MAKE010
-  test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh256_subcommand_token_is_not_the_command
+  test: cargo test -p bashrs --lib test_PMAT251_gh256_subcommand_token_is_not_the_command
   if_fails: 'Contract violation: MAKE010 does NOT flag a subcommand token as the command
     name (GH-256)'
 - id: F-MAKE010-GH256-PLAIN-LINE
+  obligation: PO-002
   rule: MAKE010 does NOT flag a critical command that is the sole command on a plain
     (non-continued) recipe line, because its exit status IS the recipe line's exit
     status and Make already aborts the target on failure there
   prediction: lint result does NOT contain MAKE010
-  test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh256_plain_recipe_line_not_flagged
+  test: cargo test -p bashrs --lib test_PMAT251_gh256_plain_recipe_line_not_flagged
   if_fails: 'Contract violation: MAKE010 does NOT flag a lone command on a plain
     recipe line (GH-256)'
 - id: F-MAKE010-GH257-TOLERANT-FLAG
+  obligation: PO-002
   rule: MAKE010 does NOT flag a command whose flag already expresses the tolerance
     the rule asks for (rm -f, rm -rf, mkdir -p, ln -sf, cp -f)
   prediction: lint result does NOT contain MAKE010
-  test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh257_tolerant_flags_are_not_missing_error_handling
+  test: cargo test -p bashrs --lib test_PMAT251_gh257_tolerant_flags_are_not_missing_error_handling
   if_fails: 'Contract violation: MAKE010 does NOT flag a command whose flag already
     declares the failure mode tolerated (GH-257)'
 - id: F-MAKE010-GH257-TRUE-POSITIVE
+  obligation: PO-002
   rule: MAKE010 still detects an intolerant command (no tolerant flag) inside a
     `\`-continued, `;`-joined compound recipe body, even after the GH-256/GH-257
     precision fixes
   prediction: lint result contains MAKE010
-  test: cargo test -p bashrs --lib linter::rules::make010::tests_gh256_gh257::test_PMAT251_gh257_intolerant_command_in_compound_body_is_still_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh257_intolerant_command_in_compound_body_is_still_reported
   if_fails: 'Contract violation: MAKE010 must still catch a genuinely unhandled
     intolerant command inside a compound recipe body (GH-257)'
 kani_harnesses:

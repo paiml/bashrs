@@ -23,10 +23,12 @@ equations:
     - Empty strings produce valid shell output
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Shell metacharacters ($, `, |, ;) are always neutralized
   formal: Shell metacharacters ($, `, |, ;) are always neutralized
   applies_to: all
 - type: invariant
+  id: PO-002
   property: Empty strings produce valid shell output
   formal: Empty strings produce valid shell output
   applies_to: all
@@ -39,74 +41,96 @@ invariants:
 - Variable names are sanitized to [A-Za-z0-9_]
 falsification_tests:
 - id: F-ESC-001
+  obligation: PO-001
   rule: Shell metacharacters ($, `, |, ;) are always quoted
   prediction: escape_shell_string wraps input in quotes — metachar cannot execute
-  test: 'Given input, verify: escape_shell_string wraps input in quotes — metachar cannot execute'
+  test: cargo test -p bashrs --lib falsify_ESC_001_metachar_injection
+  procedure: 'Given input, verify: escape_shell_string wraps input in quotes — metachar cannot execute'
   if_fails: 'Contract violation: Shell metacharacters ($, `, |, ;) are always quoted'
 - id: F-ESC-002
+  obligation: PO-002
   rule: Empty string produces '' (not empty output)
   prediction: escape_shell_string('') == "''"
-  test: escape_shell_string('') == "''"
+  test: cargo test -p bashrs --lib falsify_ESC_002_empty_string
+  procedure: escape_shell_string('') == "''"
   if_fails: 'Contract violation: Empty string produces '''' (not empty output)'
 - id: F-ESC-003
+  obligation: PO-001
   rule: Single quotes in input are safely escaped
   prediction: output uses '...''"'"''...' pattern — no unmatched quotes
-  test: 'Given input, verify: output uses ''...''''"''"''''...'' pattern — no unmatched quotes'
+  test: cargo test -p bashrs --lib falsify_ESC_003_single_quote_handling
+  procedure: 'Given input, verify: output uses ''...''''"''"''''...'' pattern — no unmatched quotes'
   if_fails: 'Contract violation: Single quotes in input are safely escaped'
 - id: F-ESC-004
   rule: Safe alphanumeric strings are passed through unquoted
   prediction: escape_shell_string('hello') == 'hello' (no unnecessary quoting)
-  test: 'Given input, verify: escape_shell_string(''hello'') == ''hello'' (no unnecessary quoting)'
+  test: cargo test -p bashrs --lib falsify_ESC_004_safe_passthrough
+  procedure: 'Given input, verify: escape_shell_string(''hello'') == ''hello'' (no unnecessary quoting)'
   if_fails: 'Contract violation: Safe alphanumeric strings are passed through unquoted'
 - id: F-ESC-005
+  obligation: PO-001
   rule: Newlines are quoted (prevent command injection via newline)
   prediction: output is single-quoted — newline cannot split commands
-  test: 'Given input, verify: output is single-quoted — newline cannot split commands'
+  test: cargo test -p bashrs --lib falsify_ESC_005_newline_quoted
+  procedure: 'Given input, verify: output is single-quoted — newline cannot split commands'
   if_fails: 'Contract violation: Newlines are quoted (prevent command injection via newline)'
 - id: F-ESC-006
+  obligation: PO-001
   rule: Unicode/bidi characters are always quoted (CVE-2021-42574)
   prediction: non-ASCII input is single-quoted — bidi attack neutralized
-  test: 'Given input, verify: non-ASCII input is single-quoted — bidi attack neutralized'
+  test: cargo test -p bashrs --lib falsify_ESC_006_unicode_bidi_quoted
+  procedure: 'Given input, verify: non-ASCII input is single-quoted — bidi attack neutralized'
   if_fails: 'Contract violation: Unicode/bidi characters are always quoted (CVE-2021-42574)'
 - id: F-ESC-007
   rule: Valid shell identifier passes through unchanged
   prediction: escape_variable_name('my_var_123') == 'my_var_123'
-  test: 'Given input, verify: escape_variable_name(''my_var_123'') == ''my_var_123'''
+  test: cargo test -p bashrs --lib falsify_ESC_007_valid_identifier
+  procedure: 'Given input, verify: escape_variable_name(''my_var_123'') == ''my_var_123'''
   if_fails: 'Contract violation: Valid shell identifier passes through unchanged'
 - id: F-ESC-008
   rule: Hyphens in variable names replaced with underscores
   prediction: escape_variable_name('my-var') == 'my_var'
-  test: 'Given input, verify: escape_variable_name(''my-var'') == ''my_var'''
+  test: cargo test -p bashrs --lib falsify_ESC_008_hyphen_sanitized
+  procedure: 'Given input, verify: escape_variable_name(''my-var'') == ''my_var'''
   if_fails: 'Contract violation: Hyphens in variable names replaced with underscores'
 - id: F-ESC-009
   rule: Leading digit replaced with underscore (POSIX requirement)
   prediction: result starts with _ not digit
-  test: 'Given input, verify: result starts with _ not digit'
+  test: cargo test -p bashrs --lib falsify_ESC_009_leading_digit
+  procedure: 'Given input, verify: result starts with _ not digit'
   if_fails: 'Contract violation: Leading digit replaced with underscore (POSIX requirement)'
 - id: F-ESC-010
+  obligation: PO-001
   rule: Injection attempt in variable name is sanitized
   prediction: all non-identifier chars become underscores
-  test: 'Given input, verify: all non-identifier chars become underscores'
+  test: cargo test -p bashrs --lib falsify_ESC_010_varname_injection
+  procedure: 'Given input, verify: all non-identifier chars become underscores'
   if_fails: 'Contract violation: Injection attempt in variable name is sanitized'
 - id: F-ESC-011
   rule: Simple command name passes through
   prediction: escape_command_name('ls') == 'ls'
-  test: 'Given input, verify: escape_command_name(''ls'') == ''ls'''
+  test: cargo test -p bashrs --lib falsify_ESC_011_simple_command
+  procedure: 'Given input, verify: escape_command_name(''ls'') == ''ls'''
   if_fails: 'Contract violation: Simple command name passes through'
 - id: F-ESC-012
   rule: Path command name passes through
   prediction: escape_command_name('/usr/bin/grep') == '/usr/bin/grep'
-  test: 'Given input, verify: escape_command_name(''/usr/bin/grep'') == ''/usr/bin/grep'''
+  test: cargo test -p bashrs --lib falsify_ESC_012_path_command
+  procedure: 'Given input, verify: escape_command_name(''/usr/bin/grep'') == ''/usr/bin/grep'''
   if_fails: 'Contract violation: Path command name passes through'
 - id: F-ESC-013
+  obligation: PO-001
   rule: Command name with spaces is escaped
   prediction: output is quoted — space cannot cause argument splitting
-  test: 'Given input, verify: output is quoted — space cannot cause argument splitting'
+  test: cargo test -p bashrs --lib falsify_ESC_013_space_in_command
+  procedure: 'Given input, verify: output is quoted — space cannot cause argument splitting'
   if_fails: 'Contract violation: Command name with spaces is escaped'
 - id: F-ESC-014
+  obligation: PO-001
   rule: Command name with shell metachar is escaped
   prediction: output is quoted — semicolon cannot inject second command
-  test: 'Given input, verify: output is quoted — semicolon cannot inject second command'
+  test: cargo test -p bashrs --lib falsify_ESC_014_semicolon_in_command
+  procedure: 'Given input, verify: output is quoted — semicolon cannot inject second command'
   if_fails: 'Contract violation: Command name with shell metachar is escaped'
 kani_harnesses:
 - id: KANI-ENCODER_ROUNDTRIP-001
