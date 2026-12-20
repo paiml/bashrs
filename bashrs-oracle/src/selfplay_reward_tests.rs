@@ -998,6 +998,29 @@ fn test_SPR_008_an_input_set_needs_unique_names_and_both_kinds() {
     assert!(InputSet::new(Vec::new()).is_none());
 }
 
+// F-SPR-012 -----------------------------------------------------------------
+
+#[test]
+fn test_SPR_012_input_set_is_the_oracle_list() {
+    let expected = [
+        ("clean-plain", CaseKind::Clean),
+        ("adv-space", CaseKind::Adversarial),
+        ("adv-single-quote", CaseKind::Adversarial),
+        ("adv-double-quote", CaseKind::Adversarial),
+        ("adv-newline", CaseKind::Adversarial),
+        ("adv-command-substitution", CaseKind::Adversarial),
+        ("adv-leading-dash-filename", CaseKind::Adversarial),
+    ];
+    let set = InputSet::oracle();
+    let actual: Vec<(&str, CaseKind)> = set
+        .cases()
+        .iter()
+        .map(|c| (c.name.as_str(), c.kind))
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(set, InputSet::oracle());
+}
+
 // F-SPR-009 -----------------------------------------------------------------
 
 #[test]

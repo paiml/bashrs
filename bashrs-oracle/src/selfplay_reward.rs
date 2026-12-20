@@ -27,9 +27,7 @@
 //! ```
 //! // Allowed: read the outcome of `evaluate_candidate` through its accessors.
 //! # use bashrs_oracle::selfplay_reward::*;
-//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
-//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
-//! #     .expect("a clean and an adversarial case");
+//! # let inputs = InputSet::oracle();
 //! # let run = |shell| ShellRun {
 //! #     shell,
 //! #     timed_out: false,
@@ -58,9 +56,7 @@
 //! ```compile_fail,E0603
 //! // `reward` is private to the module: it cannot be called with a score the evaluation did not compute.
 //! # use bashrs_oracle::selfplay_reward::*;
-//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
-//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
-//! #     .expect("a clean and an adversarial case");
+//! # let inputs = InputSet::oracle();
 //! # let run = |shell| ShellRun {
 //! #     shell,
 //! #     timed_out: false,
@@ -87,9 +83,7 @@
 //! ```compile_fail,E0451
 //! // `RewardOutcome` cannot be written as a struct literal.
 //! # use bashrs_oracle::selfplay_reward::*;
-//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
-//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
-//! #     .expect("a clean and an adversarial case");
+//! # let inputs = InputSet::oracle();
 //! # let run = |shell| ShellRun {
 //! #     shell,
 //! #     timed_out: false,
@@ -116,9 +110,7 @@
 //! ```compile_fail,E0616
 //! // The fields of `RewardOutcome` are private; they are read through the accessors.
 //! # use bashrs_oracle::selfplay_reward::*;
-//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
-//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
-//! #     .expect("a clean and an adversarial case");
+//! # let inputs = InputSet::oracle();
 //! # let run = |shell| ShellRun {
 //! #     shell,
 //! #     timed_out: false,
@@ -146,6 +138,14 @@
 //! // `Gates` cannot be built outside the reward module.
 //! use bashrs_oracle::selfplay_reward::Gates;
 //! let _forged = Gates { safety: true, parity: true, idempotent: true, win: true };
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // The input set cannot be built from a list of the caller's own: the constructor is not there outside the crate.
+//! use bashrs_oracle::selfplay_reward::*;
+//! let benign = CaseId { name: "only".to_string(), kind: CaseKind::Clean };
+//! let hostile = CaseId { name: "hostile".to_string(), kind: CaseKind::Adversarial };
+//! let _custom = InputSet::new(vec![benign, hostile]);
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -451,16 +451,45 @@ pub struct CaseId {
     pub kind: CaseKind,
 }
 
-/// The fixed list of input cases, in order: what `input_cases()` of `selfplay-oracle-v1` returns.
-/// A receipt list is only read against it, so a list that leaves out, repeats or adds a case, or
-/// lists them in another order, never passes a gate.
+/// The fixed list of input cases, in order: the list `input_cases()` of `selfplay-oracle-v1`
+/// returns. A receipt list is only read against it, so a list that leaves out, repeats or adds a
+/// case, or lists them in another order, never passes a gate. The only way to get a set outside
+/// this crate is [`InputSet::oracle`]; the field is private and no other constructor is public.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputSet(Vec<CaseId>);
 
 impl InputSet {
-    /// The set, or `None` unless the names are unique and it holds a clean and an adversarial case.
+    /// The fixed oracle input list, in order: `clean-plain` (clean), then `adv-space`,
+    /// `adv-single-quote`, `adv-double-quote`, `adv-newline`, `adv-command-substitution` and
+    /// `adv-leading-dash-filename` (adversarial).
+    ///
+    /// This is a copy of the list `input_cases()` of the oracle module (PR #1298) returns; that
+    /// module is not in this tree. No test yet pins the two lists equal: such a test is owed once
+    /// both are on main (ticket #1273). `test_SPR_012_input_set_is_the_oracle_list` pins only the
+    /// names, kinds and order written here.
     #[must_use]
-    pub fn new(cases: Vec<CaseId>) -> Option<Self> {
+    pub fn oracle() -> Self {
+        let case = |name: &str, kind| CaseId {
+            name: name.to_string(),
+            kind,
+        };
+        Self(vec![
+            case("clean-plain", CaseKind::Clean),
+            case("adv-space", CaseKind::Adversarial),
+            case("adv-single-quote", CaseKind::Adversarial),
+            case("adv-double-quote", CaseKind::Adversarial),
+            case("adv-newline", CaseKind::Adversarial),
+            case("adv-command-substitution", CaseKind::Adversarial),
+            case("adv-leading-dash-filename", CaseKind::Adversarial),
+        ])
+    }
+
+    /// A set of the caller's own cases, for unit tests inside the crate only: the set, or `None`
+    /// unless the names are unique and it holds a clean and an adversarial case. It does not exist
+    /// in a build without `cfg(test)`, so no code outside the crate can build a set but `oracle`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn new(cases: Vec<CaseId>) -> Option<Self> {
         let names: BTreeSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
         let clean = cases.iter().any(|c| c.kind == CaseKind::Clean);
         let hostile = cases.iter().any(|c| c.kind == CaseKind::Adversarial);

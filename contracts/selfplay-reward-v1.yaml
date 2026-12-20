@@ -110,8 +110,13 @@ equations:
       ref(O[i]).timed_out and behaviour(ref(O[i])) == behaviour(ref(C[i]))))'
     domain: 'O, C: the oracle receipts of original and candidate. INPUTS and suite_parity are those of
       selfplay-oracle-v1 (the fixed set holds clean and adversarial cases; suite_parity(C) needs one receipt per case
-      and cross-shell parity on each). ref(r) is the dash observation of r; behaviour is (stdout, exit code,
-      filesystem diff)'
+      and cross-shell parity on each). INPUTS is fixed in code by InputSet::oracle(): clean-plain (clean), then
+      adv-space, adv-single-quote, adv-double-quote, adv-newline, adv-command-substitution and
+      adv-leading-dash-filename (adversarial), in that order. The field of InputSet is private and its only other
+      constructor exists only under cfg(test), so no code outside the crate can build another set; the gates and
+      Runs.inputs take that type. Not yet tested: that this list equals the list input_cases() of selfplay-oracle-v1
+      returns (the oracle module is not in this change); that test is owed once both are on main, under ticket #1273.
+      ref(r) is the dash observation of r; behaviour is (stdout, exit code, filesystem diff)'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::parity_gate
     invariants:
@@ -310,11 +315,12 @@ falsification_tests:
   rule: Win is true only through measured_win
   prediction: 'For arbitrary evaluations the outcome win gate equals measured_win(mo, mc). With safety, parity and
     idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A true win gate on equal measures falsifies. Not checked by this
-    --lib test: that no code outside the module can build a Gates value or a reward of its own. That is checked by five
+    --lib test: that no code outside the module can build a Gates value or a reward of its own. That is checked by six
     doc tests on the module, run by `cargo test -p bashrs-oracle --doc selfplay_reward` and not by the bound test nor
-    by the `ci / test` job: one that compiles and runs (an outcome read through `gates()`, `reward()` and `win_score()`), and four marked
+    by the `ci / test` job: one that compiles and runs (an outcome read through `gates()`, `reward()` and `win_score()`), and five marked
     `compile_fail` with the error code they expect, E0603 for a call of `reward(gates, 1.0)`, E0451 for a `RewardOutcome`
-    struct literal, E0616 for a read of the field `out.reward`, and E0451 for a `Gates { .. }` literal. A compile_fail
+    struct literal, E0616 for a read of the field `out.reward`, E0451 for a `Gates { .. }` literal, and E0599 for a call
+    of `InputSet::new` (F-SPR-012). A compile_fail
     doc test also passes on an unrelated compile error; the passing sibling over the same setup rules out an error
     in the setup, and the error codes are only checked on a nightly compiler'
   test: cargo test -p bashrs-oracle --lib test_SPR_007_win_gate_is_true_only_through_measured_win
@@ -371,4 +377,18 @@ falsification_tests:
     not that caller'
   test: cargo test -p bashrs-oracle --lib test_SPR_011_one_original_for_every_reward
   if_fails: 'Contract violation: the reward was measured against the rules-only output, so a rewrite that changed behaviour was paid'
+  status: enforced
+- id: F-SPR-012
+  obligation: PO-007
+  rule: The parity and idempotency gates are measured on the fixed oracle input list, and no other list can be built outside the crate
+  prediction: 'InputSet::oracle() holds exactly seven cases, in this order: clean-plain (clean), adv-space,
+    adv-single-quote, adv-double-quote, adv-newline, adv-command-substitution and adv-leading-dash-filename
+    (adversarial). A different name, kind, order or count falsifies. Not checked by this --lib test: that no code
+    outside the crate can build another InputSet. That is checked by one `compile_fail` doc test on the module (a call of
+    `InputSet::new(vec![..])` from outside the crate gives E0599, because the constructor exists only under cfg(test)),
+    run by `cargo test -p bashrs-oracle --doc selfplay_reward` and not by the bound test nor by the `ci / test` job.
+    Not checked either: that this list equals the list `input_cases()` of selfplay-oracle-v1 returns. The oracle
+    module is not in this change; a test that pins the two equal is owed once both are on main, under ticket #1273'
+  test: cargo test -p bashrs-oracle --lib test_SPR_012_input_set_is_the_oracle_list
+  if_fails: 'Contract violation: the gates may be measured on a list of cases that is not the oracle list'
   status: enforced
