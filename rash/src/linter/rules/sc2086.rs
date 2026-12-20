@@ -102,7 +102,7 @@ pub fn check(source: &str) -> LintResult {
                 .with_fix(Fix::new(format!("\"{}\"", e.text))),
             );
         }
-        for uv in lines.unquoted_vars(line, &pattern, &cstyle_vars) {
+        for uv in lines.unquoted_vars(line, subst.is_some(), &pattern, &cstyle_vars) {
             if subst.is_some_and(|s| !s.contains(&(uv.col - 1))) {
                 continue;
             }
@@ -426,5 +426,75 @@ mod continuation_context_tests_1259 {
         ] {
             assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![(5, 3)], "{body}");
         }
+    }
+}
+
+#[cfg(test)]
+mod continuation_lexer_tests_1259 {
+    use super::check;
+
+    // Review round 1 of PR #1285: a line is a continuation only where the shell says so.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    const HEAD: &str = "#!/bin/bash\na=$1\nb=$2\n";
+
+    #[test]
+    fn test_1259_backslash_inside_a_multi_line_string_is_not_a_command_continuation() {
+        for body in [
+            // A double-quoted string opened on an earlier line.
+            "msg=\"hello\nworld \\\n$b is here\"\necho \"$msg\"\n",
+            // A single-quoted string opened on an earlier line.
+            "echo 'hello\nworld \\\n$b x'\n",
+            // An escaped quote inside $'...' does not close it.
+            "echo $'a\\'b \\\n$b x'\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_backslash_at_the_end_of_a_comment_does_not_continue() {
+        for body in [
+            // A trailing comment: the next line is a new command and `$b` is its name.
+            "echo x # note \\\n$b x\n",
+            // A comment line inside a continuation ends the logical line.
+            "echo x \\\n# note \\\n$b x\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+        // `#` inside a word is not a comment, so this line still continues.
+        let src = format!("{HEAD}echo x#y \\\n  $b\n");
+        assert_eq!(sc2086_at(&src), vec![(5, 3)]);
+    }
+
+    #[test]
+    fn test_1259_a_string_closed_before_the_backslash_still_continues() {
+        for body in [
+            "echo \"one\" \\\n  $b\n",
+            "echo 'one' \\\n  $b\n",
+            "echo $'o\\'ne' \\\n  $b\n",
+            "echo \"a # b\" \\\n  $b\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![(5, 3)], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_a_very_long_continuation_stays_bounded_and_silent_past_the_limit() {
+        // Past the joined-text limit the first word of a continuation line is not judged
+        // (a stated limit); every line before the limit is judged as usual.
+        let mut src = format!("{HEAD}echo x \\\n  $b \\\n");
+        for _ in 0..3_000 {
+            src.push_str("  word \\\n");
+        }
+        src.push_str("  $b\n");
+        assert_eq!(sc2086_at(&src), vec![(5, 3)]);
     }
 }

@@ -355,34 +355,53 @@ fn case_subject_range(line: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// The text of `line` before a trailing unescaped backslash, if the next physical line
-/// continues it (bashrs#1259). A comment line never continues.
-fn continuation_body(line: &str, in_continuation: bool) -> Option<&str> {
-    let body = line.strip_suffix('\\')?;
-    let comment = !in_continuation && line.trim_start().starts_with('#');
-    (!comment && !is_backslash_escaped(line, line.len() - 1)).then_some(body)
-}
-
 /// True if the 1-based column `col` starts the first word of `line`.
 fn is_first_word(line: &str, col: usize) -> bool {
     line.get(..col.saturating_sub(1))
         .is_some_and(|before| before.trim().is_empty())
 }
 
-/// True if `text` ends inside a single-quoted string, where a backslash is literal.
-fn ends_in_single_quote(text: &str) -> bool {
-    let (mut single, mut double, mut escaped) = (false, false, false);
-    for ch in text.chars() {
-        match ch {
-            _ if escaped => escaped = false,
-            '\'' if !double => single = !single,
-            _ if single => {}
-            '\\' => escaped = true,
-            '"' => double = !double,
+/// Quoting at a point in the script, carried from one physical line to the next.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Quote {
+    #[default]
+    None,
+    Single,
+    Double,
+    AnsiC,
+}
+
+/// Scan one physical line that starts in `state`, where `prev` is the byte before it in the
+/// logical line (a space when the line starts a new one).
+///
+/// Returns the quoting at the end of the line and whether the line ends in a backslash-newline
+/// that joins the next line. A backslash is literal in `'...'`, and one in a comment or at the
+/// end of `$'...'` joins nothing.
+fn scan_line(line: &str, mut state: Quote, mut prev: u8) -> (Quote, bool) {
+    let mut bytes = line.bytes();
+    while let Some(b) = bytes.next() {
+        match (state, b) {
+            (Quote::Single | Quote::AnsiC, b'\'') | (Quote::Double, b'"') => state = Quote::None,
+            (Quote::Single, _) => {}
+            (Quote::AnsiC, b'\\') => {
+                bytes.next();
+            }
+            (_, b'\\') => {
+                if bytes.next().is_none() {
+                    return (state, true);
+                }
+            }
+            (Quote::None, b'\'') if prev == b'$' => state = Quote::AnsiC,
+            (Quote::None, b'\'') => state = Quote::Single,
+            (Quote::None, b'"') => state = Quote::Double,
+            (Quote::None, b'#') if matches!(prev, b' ' | b'\t' | b';' | b'&' | b'|' | b'(') => {
+                return (Quote::None, false);
+            }
             _ => {}
         }
+        prev = b;
     }
-    single
+    (state, false)
 }
 
 /// Find unquoted variables in a line
@@ -438,43 +457,93 @@ pub fn find_unquoted_vars(
 #[path = "sc2086_logic_tests.rs"]
 mod tests;
 
+/// Longest joined logical line that is kept. Past it the first word of a continuation line is
+/// not judged, so a file of nothing but continuation lines costs linear time.
+const MAX_JOINED: usize = 4096;
+
 /// Physical lines joined by backslash-newline, so the first word of a continuation line is
 /// judged in its logical line (bashrs#1259).
 #[derive(Default)]
 pub struct LogicalLines {
     /// The logical line so far, without the continuation backslashes.
     joined: String,
+    /// Quoting at the end of the previous physical line.
+    quote: Quote,
+    /// The previous physical line joins this one.
+    continued: bool,
+    /// The logical line began inside a string or outgrew `MAX_JOINED`: its text is not kept.
+    unjudged: bool,
 }
 
 impl LogicalLines {
     /// Unquoted variables of the next physical `line`, with columns on that line.
     ///
-    /// Read alone, the first word of a continuation line looks like a command name. The joined
-    /// text says whether it is one, and whether it sits in quotes, arithmetic or an assignment.
+    /// Read alone, the first word of a continuation line looks like a command name. Where the
+    /// line starts outside any string, the joined text says whether that word is an argument;
+    /// if it is, the finding is added. Findings of the line read alone are never removed.
+    /// A heredoc body line (`heredoc_body`) is text: it joins nothing and changes no quoting.
     pub fn unquoted_vars(
         &mut self,
         line: &str,
+        heredoc_body: bool,
         pattern: &Regex,
         cstyle_vars: &HashSet<String>,
     ) -> Vec<UnquotedVar> {
-        let offset = self.joined.len();
-        let in_continuation = offset > 0;
-        let logical = format!("{}{line}", self.joined);
-        match continuation_body(line, in_continuation).filter(|_| !ends_in_single_quote(&logical)) {
-            Some(body) => self.joined.push_str(body),
-            None => self.joined.clear(),
-        }
         let mut found = find_unquoted_vars(line, pattern, cstyle_vars);
-        if in_continuation && !found.iter().any(|uv| is_first_word(line, uv.col)) {
-            let first = find_unquoted_vars(&logical, pattern, cstyle_vars)
-                .into_iter()
-                .find(|uv| uv.col > offset && is_first_word(line, uv.col - offset));
-            if let Some(mut uv) = first {
-                uv.col -= offset;
-                uv.end_col -= offset;
-                found.insert(0, uv);
-            }
+        if heredoc_body {
+            return found;
         }
+        let start = self.quote;
+        let judged = self.continued && !self.unjudged && start == Quote::None;
+        if judged && !found.iter().any(|uv| is_first_word(line, uv.col)) {
+            found.splice(0..0, self.first_word(line, pattern, cstyle_vars));
+        }
+        self.advance(line, start);
         found
+    }
+
+    /// The first word of `line` as an unquoted variable of the joined logical line, if it is one.
+    fn first_word(
+        &self,
+        line: &str,
+        pattern: &Regex,
+        cstyle_vars: &HashSet<String>,
+    ) -> Option<UnquotedVar> {
+        if !line.trim_start().starts_with('$') {
+            return None;
+        }
+        let offset = self.joined.len();
+        let logical = format!("{}{line}", self.joined);
+        let mut uv = find_unquoted_vars(&logical, pattern, cstyle_vars)
+            .into_iter()
+            .find(|uv| uv.col > offset && is_first_word(line, uv.col - offset))?;
+        uv.col -= offset;
+        uv.end_col -= offset;
+        Some(uv)
+    }
+
+    /// Take `line`, which started in `start`, into the state for the next line.
+    fn advance(&mut self, line: &str, start: Quote) {
+        let prev = match self.joined.as_bytes().last() {
+            Some(&b) if self.continued => b,
+            _ => b' ',
+        };
+        let (end, continues) = scan_line(line, start, prev);
+        self.quote = end;
+        if !continues {
+            self.joined.clear();
+            self.continued = false;
+            self.unjudged = false;
+            return;
+        }
+        let body = line.strip_suffix('\\').unwrap_or(line);
+        self.unjudged |= !self.continued && start != Quote::None;
+        self.unjudged |= self.joined.len() + body.len() > MAX_JOINED;
+        if self.unjudged {
+            self.joined.clear();
+        } else {
+            self.joined.push_str(body);
+        }
+        self.continued = true;
     }
 }
