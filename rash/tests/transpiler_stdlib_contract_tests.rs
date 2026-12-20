@@ -165,10 +165,10 @@ fn falsify_STDLIB_018_capture_with_and_and_uses_an_sh_wrapper() {
 /// F-STDLIB-021: a method call that has no lowering is refused with an error
 /// that names the method; it never becomes a silent no-op.
 ///
-/// What this does NOT show, and the test pins so a change is visible: a call to
-/// an unknown plain function (`no_such_stdlib_fn("x")`) is not refused; it is
-/// emitted as an external command call, `$(no_such_stdlib_fn x)`. The contract
-/// obligation "unmapped functions produce clear error" holds for methods only.
+/// The other half of PO-002, pinned so a change is visible: a call to an unknown
+/// plain function (`no_such_stdlib_fn("x")`) is not refused; it is emitted as an
+/// external command call, `$(no_such_stdlib_fn x)`, by design (bashrs#1260; see
+/// `test_1260_unknown_plain_function_is_emitted_as_external_command`).
 #[test]
 fn falsify_STDLIB_021_unlowerable_method_is_refused_by_name() {
     for method in ["exec", "frobnicate"] {
@@ -191,4 +191,31 @@ fn falsify_STDLIB_021_unlowerable_method_is_refused_by_name() {
     assert!(!is_stdlib_function("no_such_stdlib_fn"));
     let out = emit(r#"let r = no_such_stdlib_fn("x"); println!("{}", r);"#);
     assert!(out.contains("no_such_stdlib_fn x"), "{out}");
+}
+
+/// bashrs#1260: a call to a plain function that is neither a stdlib function
+/// nor defined in the input is emitted as an external command call, by design.
+/// The IR converter does not tell it apart from a user-defined function, and the
+/// repo relies on the shape: tests call `echo(..)`, `curl(..)`, `wget(..)`,
+/// `whoami()` and `date()`, and `calling_an_external_command_still_runs`
+/// (stdlib_roundtrip_tests.rs) says so. Measured by making the lowering refuse
+/// it: 57 of 16909 `--lib` tests and 40 of 18814 corpus entries stopped
+/// transpiling (the corpus ones call `String::from`, `std::process::exit` and
+/// the like, which are not commands either; emitting those is not by design, it
+/// is the open defect bashrs#1294, and this test does not pin it as correct).
+///
+/// Pins both positions: a statement is a bare command, a `let` is `$(cmd args)`.
+#[test]
+fn test_1260_unknown_plain_function_is_emitted_as_external_command() {
+    assert!(!is_stdlib_function("frobnicate"));
+
+    let stmt = emit("frobnicate(1);");
+    assert!(stmt.lines().any(|l| l.trim() == "frobnicate 1"), "{stmt}");
+    assert!(!stmt.contains("$(frobnicate"), "{stmt}");
+
+    let bound = emit(r#"let x = frobnicate(1); println!("{}", x);"#);
+    assert!(
+        bound.lines().any(|l| l.trim() == r#"x="$(frobnicate 1)""#),
+        "{bound}"
+    );
 }
