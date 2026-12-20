@@ -212,11 +212,16 @@ fn test_CE_004_macro_build_refuses_a_key_that_is_not_a_variable_name_or_is_share
         entry("c-v1.yaml", "a_b", "two")
     );
     let found = problems_of(&planted(source, "c-v1.yaml", &shared));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(
-        found[0].contains("CONTRACT_C_V1_A_B") && found[0].contains("share"),
-        "{found:?}"
-    );
+    // Review round 2 on #1247: each of the two entries is reported, not only the second.
+    assert_eq!(found.len(), 2, "{found:?}");
+    for label in ["c-v1.yaml#a-b:", "c-v1.yaml#a_b:"] {
+        assert!(
+            found.iter().any(|p| p.starts_with(label)
+                && p.contains("CONTRACT_C_V1_A_B")
+                && p.contains("share")),
+            "{label} {found:?}"
+        );
+    }
 
     let odd = format!(
         "{}{}{}",
@@ -249,4 +254,53 @@ fn test_CE_004_macro_committed_repository_is_bound_and_keyed() {
     assert!(env
         .iter()
         .any(|(k, v)| k == "CONTRACT_ENCODER_ROUNDTRIP_V1_ESCAPE_ROUNDTRIP" && v == "implemented"));
+}
+
+/// Review round 2 on #1247: the macro reads `<KEY>_PRE_COUNT`, `<KEY>_PRE_<n>`,
+/// `<KEY>_POST_COUNT` and `<KEY>_POST_<n>` as the conditions of `<KEY>`, so an
+/// equation whose own key ends that way would be read as another equation's
+/// condition. Such a key is refused whether or not the other equation exists.
+#[test]
+fn test_CE_004_macro_build_refuses_a_key_the_macro_reads_as_a_condition() {
+    for reserved in [
+        "a_pre_count",
+        "a-post-count",
+        "a_pre_0",
+        "a_post_12",
+        "pre_count",
+    ] {
+        let entries = format!(
+            "{}{}",
+            pending("c-v1.yaml", "a"),
+            pending("c-v1.yaml", reserved)
+        );
+        let dir = planted_with("", "c-v1.yaml", &["a", reserved], &entries);
+        let found = problems_of(&dir);
+        assert_eq!(found.len(), 1, "{reserved}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("c-v1.yaml#{reserved}:"))
+                && found[0].contains("condition"),
+            "{reserved}: {found:?}"
+        );
+    }
+    for fine in [
+        "a_pre",
+        "a_post_x",
+        "a_pre_counts",
+        "precount",
+        "a_pre_1x",
+        "pre_",
+        "a_post_",
+    ] {
+        let entries = format!(
+            "{}{}",
+            pending("c-v1.yaml", "a"),
+            pending("c-v1.yaml", fine)
+        );
+        let dir = planted_with("", "c-v1.yaml", &["a", fine], &entries);
+        assert!(
+            matches!(check_repo(dir.path()), Verdict::Bound { .. }),
+            "{fine}"
+        );
+    }
 }

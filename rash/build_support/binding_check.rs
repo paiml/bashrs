@@ -5,7 +5,7 @@
 //! Contract: `.pmat-work/1234/contract.json` (BIND-001 to BIND-006).
 
 use crate::binding_yaml::{contract_name, env_var_name, parse_bindings, Binding};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 /// What `build.rs` does with a repository root.
@@ -795,9 +795,14 @@ fn attribute_end(text: &str) -> Option<usize> {
     None
 }
 
-/// MACRO-003: every entry's variable is a plain name and no two entries share one.
+/// MACRO-003: every entry's variable is a plain name, no two entries share one
+/// (each of them is reported), and none is a name the macro reads as a condition
+/// of another entry.
 fn key_problems(bindings: &[Binding]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
+    let mut uses: BTreeMap<String, usize> = BTreeMap::new();
+    for b in bindings {
+        *uses.entry(env_var_name(b)).or_insert(0) += 1;
+    }
     let mut out = Vec::new();
     for b in bindings {
         let key = env_var_name(b);
@@ -807,9 +812,24 @@ fn key_problems(bindings: &[Binding]) -> Vec<String> {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
         if !plain {
             out.push(format!("{label}: `{key}` is not a variable name"));
-        } else if !seen.insert(key.clone()) {
+        } else if uses.get(&key).copied().unwrap_or(0) > 1 {
             out.push(format!("{label}: entries share the variable `{key}`"));
+        } else if reads_as_condition(&key) {
+            out.push(format!(
+                "{label}: `{key}` is a name `#[contract]` reads as a condition of another equation"
+            ));
         }
     }
     out
+}
+
+/// The macro reads `<KEY>_PRE_COUNT`, `<KEY>_PRE_<n>`, `<KEY>_POST_COUNT` and
+/// `<KEY>_POST_<n>` as the conditions of `<KEY>`.
+fn reads_as_condition(key: &str) -> bool {
+    ["_PRE_", "_POST_"].iter().any(|marker| {
+        key.rfind(marker).is_some_and(|at| {
+            let tail = &key[at + marker.len()..];
+            tail == "COUNT" || (!tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()))
+        })
+    })
 }
