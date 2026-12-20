@@ -792,7 +792,7 @@ mod continuation_lexer_tests_1259 {
     }
 
     #[test]
-    fn test_1259_multibyte_blank_does_not_panic_and_is_judged() {
+    fn test_1259_multibyte_character_does_not_panic_and_is_judged() {
         // U+00A0, U+2003 and U+3000 are more than one byte long; to the shell they
         // are word characters, so the continuation word here is still an argument.
         for before in [

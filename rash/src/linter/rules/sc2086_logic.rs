@@ -604,12 +604,6 @@ impl Nest {
     }
 }
 
-/// The word after `joined` (the logical line so far) can be judged as an argument.
-///
-/// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
-/// word, glued to one of those bytes or not: `;then` is `; then`) and where a command
-/// substitution is open or was used, because quoting inside `$( )` and backticks is not
-/// tracked here. False means no finding is added.
 /// The characters that separate words: bash and dash split on space and tab
 /// (newline ends the command). U+00A0, U+3000 and the like are word characters.
 fn is_blank(c: char) -> bool {
@@ -620,6 +614,12 @@ fn trim_blank_end(text: &str) -> &str {
     text.trim_end_matches(is_blank)
 }
 
+/// The word after `joined` (the logical line so far) can be judged as an argument.
+///
+/// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
+/// word, glued to one of those bytes or not: `;then` is `; then`) and where a command
+/// substitution is open or was used, because quoting inside `$( )` and backticks is not
+/// tracked here. False means no finding is added.
 fn is_argument_position(joined: &str) -> bool {
     let before = trim_blank_end(joined);
     if before.is_empty() || before.contains("$(") || before.contains('`') {
