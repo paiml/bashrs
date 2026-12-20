@@ -301,3 +301,32 @@ fn test_TRAIN_011_a_real_export_is_readable_by_the_trainer() {
         "bashrs-lint-triage-train-report/1"
     );
 }
+
+// TRAIN-008 : no tree model ---------------------------------------------------
+
+#[test]
+fn test_TRAIN_008_no_tree_model_writes_the_report_and_fails() {
+    let run = Run::new();
+    // Every label 0: no tree model can be trained on one class.
+    let one_class: String = rows_text(900)
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            row["label"] = serde_json::json!(0);
+            format!("{row}\n")
+        })
+        .collect();
+    std::fs::write(run.path("rows.jsonl"), one_class).unwrap();
+    run.command("a")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("no tree model could be trained"));
+    let report = json(&run.report("a"));
+    assert_eq!(report["kill_1"]["triggered"], true);
+    assert!(report["kill_1"]["best_tree_model"].is_null());
+    assert!(report["selected_model"].is_null());
+    assert!(
+        !run.path("model-a.bin").exists(),
+        "no model file is written"
+    );
+}

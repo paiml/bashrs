@@ -596,6 +596,7 @@ dependencies = [
  "aprender-core",
  "criterion",
  "proptest",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

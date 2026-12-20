@@ -723,6 +723,12 @@ fn test_TRAIN_008_kill_1_boundary_and_variant_choice() {
     // Just under the margin triggers.
     let (b, m) = reports(0.40, 0.10, [0.20, 0.49, 0.30]);
     assert!(kill_1(&b, &m, None).triggered);
+    // Exactly at the margin does not trigger (0.40 + 0.10 == 0.50 in f64).
+    assert_eq!(0.40_f64 + KILL_1_MARGIN, 0.50);
+    let (b, m) = reports(0.40, 0.10, [0.20, 0.50, 0.30]);
+    let k = kill_1(&b, &m, None);
+    assert!(!k.triggered, "the best tree is exactly keyword + 0.10");
+    assert_eq!(k.best_tree_test_mcc, Some(0.50));
     // The stronger keyword variant is the one compared.
     let (b, m) = reports(0.10, 0.50, [0.20, 0.55, 0.30]);
     let k = kill_1(&b, &m, None);
@@ -787,6 +793,36 @@ fn test_TRAIN_009_ablation_resolves_conflicts_after_the_drop() {
 }
 
 #[test]
+fn test_TRAIN_009_ablate_resolves_the_raw_rows_after_the_drop() {
+    // Same key twice: corpus says 0, shellcheck says 1. The resolved training
+    // set holds only the shellcheck row. `ablate` must drop from the raw rows
+    // and resolve again, so the corpus row comes back; filtering the resolved
+    // rows instead would leave nothing.
+    let h = hash_in(Split::Train, "abl-fn");
+    let train_raw = samples(&[spec("corpus", 0, &h), spec("shellcheck_diff", 1, &h)]);
+    let (train, _) = resolve(&train_raw);
+    assert_eq!(train.len(), 1);
+    let data = Data {
+        train_raw,
+        train,
+        val: Vec::new(),
+        test: Vec::new(),
+        splits: BTreeMap::new(),
+    };
+    let dropped = ablate(&data, None, Source::ShellcheckDiff, 42);
+    assert_eq!(dropped.raw_rows_removed, 1);
+    assert_eq!(dropped.train_rows_after, 1, "the corpus row came back");
+    // Dropping the losing source removes a raw row and changes nothing else.
+    let kept = ablate(&data, None, Source::Corpus, 42);
+    assert_eq!(kept.raw_rows_removed, 1);
+    assert_eq!(kept.train_rows_after, 1);
+    // A source with no rows removes nothing.
+    let none = ablate(&data, None, Source::Wild, 42);
+    assert_eq!(none.raw_rows_removed, 0);
+    assert_eq!(none.train_rows_after, 1);
+}
+
+#[test]
 fn test_TRAIN_009_ablation_reports_a_failure_instead_of_dropping_the_entry() {
     // Only one source supplies positives; dropping it leaves a single class.
     let mut specs = fixture(1200, true, 8);
@@ -816,6 +852,16 @@ fn test_TRAIN_010_two_runs_give_identical_model_bytes_and_report() {
     let text = learnable_text();
     let a = train(&text, 42).unwrap();
     let b = train(&text, 42).unwrap();
+    // One rayon thread and eight give the same bytes as the default pool.
+    for threads in [1, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let t = pool.install(|| train(&text, 42).unwrap());
+        assert_eq!(t.model_bytes, a.model_bytes, "{threads} thread(s)");
+        assert_eq!(t.report, a.report, "{threads} thread(s)");
+    }
     assert_eq!(a.model_bytes, b.model_bytes);
     assert_eq!(a.report_json().unwrap(), b.report_json().unwrap());
     assert_eq!(a.report, b.report);
@@ -894,6 +940,32 @@ fn test_TRAIN_006_train_errors_when_no_tree_model_can_be_trained() {
     }
     let err = train(&text_of(&specs), 42).err().unwrap();
     assert!(err.0.contains("no tree model"), "{}", err.0);
+}
+
+#[test]
+fn test_TRAIN_008_no_tree_model_still_gives_a_report_with_kill_1_triggered() {
+    let mut specs = fixture(900, true, 8);
+    for s in &mut specs {
+        s.label = 0;
+    }
+    let Outcome::NoModel(report) = run(&text_of(&specs), 42).unwrap() else {
+        panic!("a single-class export cannot train a tree model");
+    };
+    assert!(report.kill_1.triggered);
+    assert_eq!(report.kill_1.best_tree_model, None);
+    assert_eq!(report.kill_1.best_tree_test_mcc, None);
+    assert_eq!(report.selected_model, None);
+    // Every tree model is listed with the reason it failed.
+    for kind in TreeKind::ALL {
+        assert!(report.models.contains_key(kind.name()), "{}", kind.name());
+    }
+    let json = report.to_json().unwrap();
+    assert!(json.contains("\"triggered\": true"), "{json}");
+    // The same export, twice: the report is still deterministic.
+    let Outcome::NoModel(again) = run(&text_of(&specs), 42).unwrap() else {
+        panic!("second run differs in kind");
+    };
+    assert_eq!(report, again);
 }
 
 // TRAIN-012 : test rows with a twin in training ------------------------------------------

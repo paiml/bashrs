@@ -320,15 +320,26 @@ fn render_speed(speeds: &[bashrs_oracle::triage_train::Speed]) -> String {
 pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
     let text = std::fs::read_to_string(&args.input)
         .map_err(|e| invalid(format!("cannot read {}: {e}", args.input.display())))?;
-    let trained = bashrs_oracle::triage_train::train(&text, args.seed).map_err(|e| invalid(e.0))?;
+    use bashrs_oracle::triage_train::{render_summary, run, Outcome, NO_TREE_MODEL};
+    let trained = match run(&text, args.seed).map_err(|e| invalid(e.0))? {
+        Outcome::Trained(trained) => trained,
+        Outcome::NoModel(report) => {
+            // KILL-1 is still written: the report says "triggered" and why
+            // each model failed. No model file is written and the run fails.
+            let json = report.to_json().map_err(|e| invalid(e.0))?;
+            write_file(&args.report, json.as_bytes())?;
+            eprint!("{}", render_summary(&report));
+            return Err(invalid(format!(
+                "{NO_TREE_MODEL} ({})",
+                args.report.display()
+            )));
+        }
+    };
     let report = trained.report_json().map_err(|e| invalid(e.0))?;
     write_file(&args.report, report.as_bytes())?;
     write_file(&args.out, &trained.model_bytes)?;
     let speed = render_speed(&trained.measure_speed(SPEED_BUDGET));
-    eprint!(
-        "{}",
-        bashrs_oracle::triage_train::render_summary(&trained.report)
-    );
+    eprint!("{}", render_summary(&trained.report));
     eprint!("{speed}");
     if let Some(path) = &args.perf {
         write_file(path, speed.as_bytes())?;

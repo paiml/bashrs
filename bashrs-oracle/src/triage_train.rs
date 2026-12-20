@@ -217,13 +217,20 @@ pub struct Trained {
     test: Vec<Sample>,
 }
 
-impl Trained {
+impl Report {
     /// The report as pretty JSON with a final newline.
-    pub fn report_json(&self) -> Result<String, TrainError> {
-        let mut text = serde_json::to_string_pretty(&self.report)
+    pub fn to_json(&self) -> Result<String, TrainError> {
+        let mut text = serde_json::to_string_pretty(self)
             .map_err(|e| fail(format!("cannot write the report: {e}")))?;
         text.push('\n');
         Ok(text)
+    }
+}
+
+impl Trained {
+    /// The report as pretty JSON with a final newline.
+    pub fn report_json(&self) -> Result<String, TrainError> {
+        self.report.to_json()
     }
 
     /// Time every scorer on the test rows: whole passes until `budget` has
@@ -455,11 +462,35 @@ fn novel_test(data: &Data, scorers: &[(String, Scorer)]) -> NovelTest {
     }
 }
 
+/// What a run produced.
+pub enum Outcome {
+    /// A tree model trained: the report and the selected model.
+    Trained(Box<Trained>),
+    /// No tree model could be trained. The report is still complete (its
+    /// KILL-1 section says "triggered"); there is no model to write.
+    NoModel(Box<Report>),
+}
+
+/// Message used when no tree model could be trained.
+pub const NO_TREE_MODEL: &str = "no tree model could be trained; see the report's errors";
+
 /// Run everything on the text of an export.
 ///
 /// Errors when the text is not a valid export, when the training or test
-/// split is empty, or when no tree model could be trained.
+/// split is empty, or when no tree model could be trained. Use [`run`] to
+/// get the report in that last case.
 pub fn train(text: &str, seed: u64) -> Result<Trained, TrainError> {
+    match run(text, seed)? {
+        Outcome::Trained(trained) => Ok(*trained),
+        Outcome::NoModel(_) => Err(fail(NO_TREE_MODEL)),
+    }
+}
+
+/// Run everything on the text of an export and always build the report.
+///
+/// Errors when the text is not a valid export or when the training or test
+/// split is empty.
+pub fn run(text: &str, seed: u64) -> Result<Outcome, TrainError> {
     let samples = parse_rows(text)?;
     let data = prepare(&samples)?;
     let (val, test) = (&data.val, &data.test);
@@ -485,14 +516,17 @@ pub fn train(text: &str, seed: u64) -> Result<Trained, TrainError> {
     }
 
     let selected = best_of(&models, val_mcc).map(|b| b.0);
-    let chosen =
-        selected.ok_or_else(|| fail("no tree model could be trained; see the report's errors"))?;
-    let model_bytes = scorers
-        .iter()
-        .find(|(n, _)| n == chosen)
-        .and_then(|(_, s)| s.model())
-        .map(|m| m.to_bytes())
-        .ok_or_else(|| fail("the selected model is missing"))?;
+    let model_bytes = match selected {
+        Some(chosen) => Some(
+            scorers
+                .iter()
+                .find(|(n, _)| n == chosen)
+                .and_then(|(_, s)| s.model())
+                .map(|m| m.to_bytes())
+                .ok_or_else(|| fail("the selected model is missing"))?,
+        ),
+        None => None,
+    };
 
     let report = Report {
         schema: "bashrs-lint-triage-train-report/1",
@@ -508,11 +542,14 @@ pub fn train(text: &str, seed: u64) -> Result<Trained, TrainError> {
         models,
         selected_model: selected,
     };
-    Ok(Trained {
-        report,
-        model_bytes,
-        scorers,
-        test: data.test,
+    Ok(match model_bytes {
+        Some(model_bytes) => Outcome::Trained(Box::new(Trained {
+            report,
+            model_bytes,
+            scorers,
+            test: data.test,
+        })),
+        None => Outcome::NoModel(Box::new(report)),
     })
 }
 
