@@ -458,8 +458,8 @@ pub fn find_unquoted_vars(
 mod tests;
 
 /// Words after which the next word is a command name, not an argument.
-const COMMAND_STARTERS: [&str; 10] = [
-    "then", "do", "else", "elif", "if", "while", "until", "time", "in", "coproc",
+const COMMAND_STARTERS: [&str; 11] = [
+    "then", "do", "else", "elif", "if", "while", "until", "time", "in", "coproc", "exec",
 ];
 
 /// Bytes that end a command or open a group, so the word after one is a command name.
@@ -508,7 +508,11 @@ struct Nest {
 }
 
 impl Nest {
-    /// Levels past this are not told apart: the substitution then counts as open to the end.
+    /// Levels past this are not told apart: their quoting is not remembered, and the
+    /// substitution stays open until the depth comes back down.
+    ///
+    /// Limit: `$'a\'b'` is read as a plain single-quoted string, so the quote state can be
+    /// wrong until the next `'`. That can hide a finding; no case is known where it adds one.
     const MAX_DEPTH: u32 = 63;
 
     fn is_open(self) -> bool {
@@ -543,7 +547,8 @@ impl Nest {
                     bytes.next();
                 }
                 b'"' => self.double = !self.double,
-                b'#' if self.is_outside() && matches!(prev, b' ' | b'\t') => break,
+                // A comment starts after a blank inside `$( )` too.
+                b'#' if !self.double && matches!(prev, b' ' | b'\t') => break,
                 b'`' => self.backtick = !self.backtick,
                 b'(' if prev == b'$' || (self.depth > 0 && !self.double) => self.open(),
                 b')' if self.depth > 0 && !self.double => self.close(),
@@ -552,11 +557,6 @@ impl Nest {
             prev = b;
         }
         self
-    }
-
-    /// Outside every string and substitution, where a `#` after a blank starts a comment.
-    fn is_outside(self) -> bool {
-        !self.double && !self.is_open()
     }
 }
 
@@ -576,11 +576,32 @@ fn is_argument_position(joined: &str) -> bool {
     {
         return false;
     }
-    let last = before
+    // `NAME=value` words alone are prefix assignments: the word after them is the command
+    // name, as it would be without them.
+    let command = without_prefix_assignments(&bare);
+    if command.is_empty() || command.ends_with(COMMAND_BREAKS) {
+        return false;
+    }
+    let last = command
         .rsplit(|c: char| c.is_whitespace() || COMMAND_BREAKS.contains(&c))
         .next()
-        .unwrap_or(before);
+        .unwrap_or(command);
     !COMMAND_STARTERS.contains(&last)
+}
+
+/// `text` without the `NAME=value` words it ends with.
+fn without_prefix_assignments(text: &str) -> &str {
+    let mut rest = text.trim_end();
+    loop {
+        let word = rest
+            .rsplit(|c: char| c.is_whitespace() || COMMAND_BREAKS.contains(&c))
+            .next()
+            .unwrap_or(rest);
+        if !is_assign_word(word) {
+            return rest;
+        }
+        rest = rest[..rest.len() - word.len()].trim_end();
+    }
 }
 
 /// Longest joined logical line that is kept. Past it the first word of a continuation line is

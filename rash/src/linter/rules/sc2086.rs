@@ -596,9 +596,9 @@ mod continuation_lexer_tests_1259 {
 
     #[test]
     fn test_1259_closer_in_a_string_and_open_substitution_are_not_judged() {
-        // A `]]` or `))` inside quotes closes nothing, and a string inside a `$( )` or
-        // backticks opened on an earlier line is not tracked. shellcheck 0.8.0 is silent on
-        // each of these.
+        // A `]]` or `))` inside quotes closes nothing, and nothing is judged while a `$( )`
+        // or backticks opened on an earlier line is still open (its quoting is tracked per
+        // level only to find where it closes). shellcheck 0.8.0 is silent on each of these.
         for silent in [
             "[[ \"]]\" == \\\n  $b ]]\n",
             "[[ ']]' == \\\n  $b ]]\n",
@@ -618,6 +618,48 @@ mod continuation_lexer_tests_1259 {
         assert_eq!(
             sc2086_at(&format!("{HEAD}x=\"$(echo \"one\")\"\necho \\\n  $b x\n")),
             vec![(6, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_word_after_prefix_assignments_or_exec_is_not_judged() {
+        // After `NAME=value` words alone the next word is the command name, and `exec` takes a
+        // command name. shellcheck 0.8.0 is silent on each of these.
+        for silent in [
+            "x=1 \\\n  $b\n",
+            "x=1 y=2 \\\n  $b\n",
+            "if true; then x=1 \\\n  $b\nfi\n",
+            "true && x=1 y=\"a b\" \\\n  $b\n",
+            // `$b; do` on one line is flagged on main as well (single-line path), so the
+            // word stands alone on its line here.
+            "while x=1 \\\n  $b\ndo :; done\n",
+            "exec \\\n  $b\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{silent}")), vec![], "{silent}");
+        }
+        // Beside them: an assignment-looking word after a command is an argument, and so is
+        // the word after it; `exec CMD` takes arguments like any command.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true; then echo x=1 \\\n  $b\nfi\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}exec ls \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_comment_inside_a_substitution_does_not_leave_it_open() {
+        // A `#` after a blank starts a comment inside `$( )` too, so a `(` or a `'` in that
+        // comment opens nothing and the lines after the closing `)` are judged again.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # (\n)\necho \\\n  $b\n")),
+            vec![(7, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # don't\n)\necho \\\n  $b\n")),
+            vec![(7, 3)]
         );
     }
 }
