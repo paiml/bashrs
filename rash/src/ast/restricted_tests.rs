@@ -350,6 +350,80 @@ fn test_stmt_collect_calls_variants() {
 }
 
 // ============================================================================
+// Stmt::validate: identifier rules on Let bindings (validate_identifier)
+// ============================================================================
+
+fn identifier_let_stmt(name: &str) -> Stmt {
+    Stmt::Let {
+        name: name.to_string(),
+        value: Expr::Literal(Literal::U32(1)),
+        declaration: true,
+    }
+}
+
+#[test]
+fn test_let_identifier_accepts_plain_names() {
+    assert!(identifier_let_stmt("count").validate().is_ok());
+    assert!(identifier_let_stmt("x_2").validate().is_ok());
+}
+
+#[test]
+fn test_let_identifier_accepts_one_char_name_boundary() {
+    // Length one is the shortest accepted name: the empty check must not fire at 1.
+    assert!(identifier_let_stmt("a").validate().is_ok());
+}
+
+#[test]
+fn test_let_identifier_rejects_empty_name() {
+    assert_eq!(
+        identifier_let_stmt("").validate(),
+        Err("Identifiers cannot be empty".to_string())
+    );
+}
+
+#[test]
+fn test_let_identifier_rejects_null_byte_at_each_position() {
+    assert_eq!(
+        identifier_let_stmt("a\0b").validate(),
+        Err("Null characters not allowed in identifiers".to_string())
+    );
+    assert_eq!(
+        identifier_let_stmt("\0").validate(),
+        Err("Null characters not allowed in identifiers".to_string())
+    );
+}
+
+#[test]
+fn test_let_identifier_null_check_runs_before_unsafe_check() {
+    // "\0$" hits both rules; the null message wins because it is checked first.
+    assert_eq!(
+        identifier_let_stmt("\0$").validate(),
+        Err("Null characters not allowed in identifiers".to_string())
+    );
+}
+
+#[test]
+fn test_let_identifier_rejects_each_shell_unsafe_char_and_echoes_name() {
+    // The message embeds the name, so each input gets its own expected string.
+    for name in ["a$b", "x`y", "p\\q"] {
+        assert_eq!(
+            identifier_let_stmt(name).validate(),
+            Err(format!("Unsafe characters in identifier: {name}"))
+        );
+    }
+}
+
+#[test]
+fn test_let_identifier_unsafe_boundary_one_step_each_side() {
+    // "ab" is one step short of an unsafe char; "ab$" is one step over.
+    assert!(identifier_let_stmt("ab").validate().is_ok());
+    assert_eq!(
+        identifier_let_stmt("ab$").validate(),
+        Err("Unsafe characters in identifier: ab$".to_string())
+    );
+}
+
+// ============================================================================
 // Expr::validate edge cases
 // ============================================================================
 
