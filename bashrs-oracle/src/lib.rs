@@ -39,8 +39,13 @@ pub mod classifier;
 pub mod corpus;
 pub mod features;
 pub mod triage;
+pub mod triage_data;
 pub mod triage_labels;
+pub mod triage_metrics;
+pub mod triage_model;
+pub mod triage_scorers;
 pub mod triage_sources;
+pub mod triage_train;
 
 pub use categories::ErrorCategory;
 pub use classifier::ErrorClassifier;
