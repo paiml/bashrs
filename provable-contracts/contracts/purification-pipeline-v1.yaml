@@ -50,7 +50,7 @@ proof_obligations:
   lean:
     theorem: purify_deterministic
     module: ProvableContracts.Theorems.Purify.Determinism
-    status: wip
+    status: proved
     notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 - type: invariant
   property: Operations made idempotent with -p/-f flags
@@ -61,7 +61,7 @@ proof_obligations:
   lean:
     theorem: purify_idempotent
     module: ProvableContracts.Theorems.Purify.Idempotence
-    status: wip
+    status: proved
     notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 invariants:
 - 'Purified output is deterministic: same input produces identical output'
