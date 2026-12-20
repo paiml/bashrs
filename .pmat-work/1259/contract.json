@@ -11,12 +11,14 @@
     "FALS-002: test_1259_continuation_after_separator_stays_command_name keeps `$b` silent after `|`, `&&`, `||`, `;` and `(` followed by a backslash-newline",
     "FALS-003: test_1259_blank_continuation_inherits_position checks a line holding only a backslash passes the position on unchanged",
     "FALS-004: test_1259_comment_or_escaped_backslash_does_not_continue checks a comment line ending in a backslash and a line ending in two backslashes do not continue",
-    "FALS-005: test_1259_joined_and_split_forms_agree checks the split form reports the same variables as the joined one-line form"
+    "FALS-005: test_1259_joined_and_split_forms_agree checks the split form reports the same variables as the joined one-line form",
+    "FALS-006: test_1259_backslash_inside_a_multi_line_string_is_not_a_command_continuation, test_1259_backslash_at_the_end_of_a_comment_does_not_continue, test_1259_a_string_closed_before_the_backslash_still_continues and test_1259_a_very_long_continuation_stays_bounded_and_silent_past_the_limit (all four failed on the first head of the PR)"
   ],
   "limits": [
-    "Only the first word of a continuation line is re-read in its joined logical line; other words on the line are judged as before.",
-    "A backslash at the end of a line inside a single-quoted string is not a continuation (measured against shellcheck 0.8.0); a heredoc body is still dropped by the heredoc filter in check().",
-    "Two disagreements with shellcheck 0.8.0 exist before and after this change and are not touched here: `[[ $a == x && \\\\<newline> $b == y ]]` (bashrs flags $a) and `for i in x \\\\<newline> $b` (bashrs flags $b).",
-    "Corpus: 809 scripts in four local directories; 10 have a continuation line that starts with an expansion; SC2086 count on those 10 is 345 before and 345 after, so the corpus holds no real instance of the bug. The evidence is the 17 constructed cases."
+    "The change only adds a finding, for the first word of a continuation line; every finding of the per-line rule is kept, including existing false positives such as a double-quoted string that spans a backslash-newline.",
+    "The added finding is not attempted when the chain starts inside a string or once the joined text passes 4,096 bytes; a continuation inside a command substitution (`x=$(echo` backslash-newline `$b x)`) stays silent.",
+    "Heredoc body lines do not feed the quote scanner; a heredoc body is still dropped by the heredoc filter in check().",
+    "Two disagreements with shellcheck 0.8.0 exist before and after this change and are not touched here: `[[ $a == x &&` backslash-newline `$b == y ]]` (bashrs flags $a) and `for i in x` backslash-newline `$b` (bashrs flags $b).",
+    "Corpus: 809 scripts in four local directories; 10 have a continuation line that starts with an expansion; SC2086 count on those 10 is 345 before and 345 after, so the corpus holds no real instance of the bug. The evidence is the 24 constructed cases (22 agree with shellcheck 0.8.0)."
   ]
 }
