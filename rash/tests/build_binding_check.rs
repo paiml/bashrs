@@ -364,3 +364,62 @@ fn test_CE_003_binding_unquoted_hash_ticket_is_a_yaml_comment_not_a_ticket() {
         assert!(found[0].contains("ticket"), "{bad}: {found:?}");
     }
 }
+
+// Review round 2 on PR #1244 (lane 2 at 0912645): layouts of the whole
+// document that a YAML reader accepts and the equation reader skipped.
+#[test]
+fn test_CE_003_binding_contract_equations_refuses_document_layouts_it_cannot_read() {
+    let hidden = [
+        "equations :\n  z:\n    formula: q\n",
+        "  equations:\n    z:\n      formula: q\n",
+        "\u{feff}equations:\n  z:\n    formula: q\n",
+        "{equations: {z: {formula: q}}}\n",
+        "? equations\n: {z: {formula: q}}\n",
+        "base: &b\n  equations:\n    z:\n      formula: q\n<<: *b\n",
+    ];
+    for src in hidden {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    // The supported layout still reads, with a document marker and a comment.
+    let ok = "---\n# c\nmetadata:\n  equations: not-top-level\nequations:\n  z:\n    formula: q\n";
+    assert_eq!(contract_equations(ok).unwrap(), ["z"]);
+}
+
+#[test]
+fn test_CE_003_binding_planted_contract_with_a_byte_order_mark_fails_the_check() {
+    let dir = planted(Some(&format!("{HEAD}{A_OK}{B_OK}")));
+    assert!(matches!(check_repo(dir.path()), Verdict::Bound { .. }));
+    let bom = "\u{feff}equations:\n  z:\n    formula: q\n";
+    std::fs::write(dir.path().join("contracts/d-v1.yaml"), bom).unwrap();
+    let Verdict::Problems(found) = check_repo(dir.path()) else {
+        panic!("a contract that cannot be read must not pass");
+    };
+    assert!(
+        found.iter().any(|p| p.contains("contracts/d-v1.yaml")),
+        "{found:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_CE_003_binding_contract_name_that_is_not_utf8_is_reported() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = planted(Some(&format!("{HEAD}{A_OK}{B_OK}")));
+    let name = std::ffi::OsString::from_vec(b"bad\xff-v1.yaml".to_vec());
+    std::fs::write(dir.path().join("contracts").join(name), "equations: {}\n").unwrap();
+    let Verdict::Problems(found) = check_repo(dir.path()) else {
+        panic!("a contract name that is not UTF-8 must not be skipped");
+    };
+    assert!(found.iter().any(|p| p.contains("not UTF-8")), "{found:?}");
+}
+
+#[test]
+fn test_CE_003_binding_declares_fn_reads_unicode_and_raw_names_and_c_strings() {
+    assert!(declares_fn("fn café() {}\n", "café"));
+    assert!(!declares_fn("fn café() {}\n", "caf"));
+    assert!(declares_fn("pub fn r#match() {}\n", "match"));
+    assert!(declares_fn("pub fn r#match() {}\n", "r#match"));
+    assert!(!declares_fn("let s = cr#\"x\"; fn real() {}\"#;\n", "real"));
+    assert!(!declares_fn("let s = c\"fn real() {}\";\n", "real"));
+    assert!(declares_fn("let c = 1; fn real() {}\n", "real"));
+}

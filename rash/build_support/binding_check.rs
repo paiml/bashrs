@@ -33,13 +33,20 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
     let mut seen = false;
     let mut in_block = false;
     let mut indent = None;
+    let mut top_seen = false;
+    if src.starts_with('\u{feff}') {
+        return Err("line 1: the file starts with a byte order mark".to_string());
+    }
     for (n, line) in src.lines().enumerate() {
         let line_no = n + 1;
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
+            top_seen = true;
             in_block = opens_equations(line, line_no, in_block, &mut seen)?;
+        } else if !top_seen {
+            return Err(format!("line {line_no}: the document is indented"));
         } else if in_block {
             out.extend(block_key(line, line_no, &mut indent)?);
         }
@@ -53,10 +60,7 @@ fn opens_equations(line: &str, n: usize, in_block: bool, seen: &mut bool) -> Res
     if in_block && text.starts_with('-') {
         return Err(format!("line {n}: `equations` is a list, not a mapping"));
     }
-    let quoted = ["\"equations\"", "'equations'"];
-    if quoted.iter().any(|q| text.starts_with(q)) {
-        return Err(format!("line {n}: write the `equations` key unquoted"));
-    }
+    unsupported_top_level(text, n)?;
     let Some(value) = text.strip_prefix("equations:") else {
         return Ok(false);
     };
@@ -70,6 +74,21 @@ fn opens_equations(line: &str, n: usize, in_block: bool, seen: &mut bool) -> Res
             "line {n}: `equations: {other}` is not a block mapping"
         )),
     }
+}
+
+/// Top-level YAML that could carry an `equations` mapping this reader does not
+/// follow: a flow document, a complex key, a merge key, or the key written any
+/// other way than `equations:`.
+fn unsupported_top_level(text: &str, n: usize) -> Result<(), String> {
+    if text.starts_with(['{', '[', '?']) || text.starts_with("<<") {
+        return Err(format!("line {n}: `{text}` is not a plain top-level key"));
+    }
+    let key = text.split(':').next().unwrap_or(text);
+    let bare = key.trim().trim_matches(['"', '\'']);
+    if bare == "equations" && key != "equations" {
+        return Err(format!("line {n}: write the key as `equations:`"));
+    }
+    Ok(())
 }
 
 /// An indented line inside the equations block: an equation key at the block
@@ -126,7 +145,7 @@ pub(crate) fn declares_fn(src: &str, name: &str) -> bool {
 }
 
 fn is_ident(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_alphanumeric() || c == '_'
 }
 
 /// `after` is the text right after an `fn` keyword.
@@ -135,6 +154,8 @@ fn names_fn(after: &str, name: &str) -> bool {
     if rest.len() == after.len() {
         return false;
     }
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
+    let name = name.strip_prefix("r#").unwrap_or(name);
     let ident_len = rest.find(|c| !is_ident(c)).unwrap_or(rest.len());
     let next = rest[ident_len..].trim_start().chars().next();
     &rest[..ident_len] == name && matches!(next, Some('(' | '<'))
@@ -171,7 +192,7 @@ fn non_code_end(c: &[char], i: usize) -> usize {
         ('/', Some('*')) => block_comment_end(c, i),
         ('"', _) => string_end(c, i + 1),
         ('\'', _) => char_end(c, i),
-        ('r' | 'b', _) if !after_word => prefixed_literal_end(c, i),
+        ('r' | 'b' | 'c', _) if !after_word => prefixed_literal_end(c, i),
         _ => i,
     }
 }
@@ -228,9 +249,9 @@ fn char_end(c: &[char], i: usize) -> usize {
 /// starts an identifier instead (`r#fn`, `bar`).
 fn prefixed_literal_end(c: &[char], i: usize) -> usize {
     let mut j = i;
-    if c[j] == 'b' {
+    if c[j] == 'b' || c[j] == 'c' {
         j += 1;
-        if c.get(j) == Some(&'\'') {
+        if c[i] == 'b' && c.get(j) == Some(&'\'') {
             return char_end(c, j);
         }
         if c.get(j) == Some(&'"') {
