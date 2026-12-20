@@ -160,3 +160,6 @@ contracts/work/
 !lean/lake-manifest.json
 lean/.lake/
 lean/discharge.json
+
+# pv cache, rebuilt on every run
+.pv/
