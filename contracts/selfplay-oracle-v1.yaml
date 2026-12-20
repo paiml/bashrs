@@ -4,8 +4,8 @@ metadata:
   description: Multi-shell oracle for self-play. One script is run under dash, bash --posix and busybox ash inside the
     sandbox, once per case of a fixed input set that holds clean and adversarial inputs, and the observed behaviour
     (stdout, stderr, exit code, filesystem diff) of each case is sealed in a receipt. zsh is run for information only
-    and is not part of parity. This file fixes the claims before the oracle exists; every falsification entry is
-    pending under its ticket, and a pending entry is evidence of nothing.
+    and is not part of parity. This file fixes the claims; every falsification entry is bound to a test that runs without a
+    container.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_oracle
   depends_on:
   - selfplay-sandbox-v1
@@ -151,19 +151,17 @@ falsification_tests:
   rule: Parity needs all three shells
   prediction: A receipt where one shell differs in stdout, in exit code or in one file hash has parity false; so does a
     receipt with a timed-out or absent shell; a zsh difference alone leaves parity true
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_001_parity_needs_all_three_shells_to_agree
   if_fails: 'Contract violation: a cross-shell difference was scored as parity'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-002
   obligation: PO-002
   rule: Receipt hash is deterministic and order-free
   prediction: Hashing the same observations in any shell order gives the same 32 bytes, and flipping one observed byte
     changes them
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_002_receipt_hash_is_order_free_and_one_byte_changes_it
   if_fails: 'Contract violation: receipts cannot be compared across runs (kill criterion: same seed, different receipt)'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-003
   obligation: PO-001
   rule: Real shells disagree where they should
@@ -172,30 +170,27 @@ falsification_tests:
     example `5.2.21(1)-release`), which is not `none`; all three exit 0. The script `printf ''a\n''` gets parity
     true: each of the three shells prints `a` and a newline and exits 0. Parity true for the first script, parity
     false for the second, or `none` from bash --posix, falsifies'
-  test: 'pending: built with the oracle; runs only where the container runtime is present'
+  test: cargo test -p bashrs-oracle --lib test_SPO_003_recorded_bashism_run_is_not_parity_and_a_posix_run_is
   if_fails: 'Contract violation: the oracle cannot tell a bashism from POSIX sh'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-004
   obligation: PO-003
   rule: Suite parity covers adversarial inputs
   prediction: 'A receipt list with parity on every clean case and one adversarial case where busybox ash prints one
     different stdout byte has suite_parity false. So does a list with parity on every receipt that leaves out the
     leading-dash case, and a list of the clean receipts only. A true result for any of the three falsifies'
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_004_suite_parity_needs_every_case_including_adversarial
   if_fails: 'Contract violation: a script that breaks on hostile input was scored as portable'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-005
   obligation: PO-004
   rule: The input set is fixed and holds every named class
   prediction: 'input_cases() returns equal lists on two calls, with unique names, at least one Clean case, and an
     Adversarial case for each of: a space, a single quote, a double quote, a newline, the text `$(...)` and a file
     whose name begins with `-`. A missing class, a duplicate name or a list that differs between calls falsifies'
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_005_input_set_is_fixed_and_covers_every_named_class
   if_fails: 'Contract violation: parity is not measured on the inputs that break unquoted shell'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-006
   obligation: PO-005
   rule: A receipt names each shell version
@@ -203,10 +198,9 @@ falsification_tests:
     strings on dash, bash --posix and busybox ash. With a runner that reports an empty version for one shell,
     run_oracle returns Err. Changing `5.2.21` to `5.2.22` in a receipt changes receipt_hash and leaves parity true. A
     receipt with an empty or different version, or an unchanged hash, falsifies'
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_006_a_receipt_names_each_shell_version_and_refuses_an_empty_one
   if_fails: 'Contract violation: a receipt cannot be traced to the shells that produced it'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPO-007
   obligation: PO-006
   rule: The oracle runs shells only through the sandbox
@@ -218,7 +212,6 @@ falsification_tests:
     that the script `touch /tmp/selfplay-oracle-marker` would create does not exist afterwards. With a runner that
     refuses only the busybox ash request, run_oracle returns Err, not a two-shell receipt. An observation without a
     matching request, a request without an observation, a receipt after a refusal, or the marker file falsifies'
-  test: 'pending: built with the oracle'
+  test: cargo test -p bashrs-oracle --lib test_SPO_007_the_oracle_runs_shells_only_through_the_sandbox
   if_fails: 'KILL: the oracle ran, or reported, a shell outside the sandbox'
-  status: pending
-  ticket: GH-1268
+  status: enforced

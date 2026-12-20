@@ -3,8 +3,8 @@ metadata:
   verification_level: L2
   description: Sandbox for self-play execution. Generated shell is run only inside a throwaway container with no network,
     a read-only root, a temporary work directory and a timeout; never on the host. Every execution, with or without a
-    container runtime on the machine, goes through the one confined command line. This file fixes the claims before
-    the sandbox exists; every falsification entry is pending under its ticket.
+    container runtime on the machine, goes through the one confined command line. This file fixes the claims; every
+    falsification entry is bound to a test that runs without a container.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_sandbox
   references:
   - 'GH-1265: EPIC self-play'
@@ -155,19 +155,17 @@ falsification_tests:
     digest or has a 63-digit digest, and when the work directory is `/` or contains `:`. A spec with timeout 0 or 61
     is refused with InvalidTimeout. An Ok list that differs from TEMPLATE(spec), or a true confined on any of the
     modified lists, falsifies'
-  test: 'pending: built with the sandbox'
+  test: cargo test -p bashrs-oracle --lib test_SPS_001_command_is_the_confined_template
   if_fails: 'Contract violation: a sandbox run could reach the network or the host filesystem'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPS-002
   obligation: PO-002
   rule: No host fallback
   prediction: With the runtime lookup forced to find nothing, run returns NoRuntime, the recording runner received no
     request, and a marker file the script would create on the host does not exist
-  test: 'pending: built with the sandbox'
+  test: cargo test -p bashrs-oracle --lib test_SPS_002_without_a_runtime_run_refuses_and_starts_nothing
   if_fails: 'KILL: host execution of generated shell'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPS-003
   obligation: PO-003
   rule: Timeout is enforced
@@ -175,10 +173,9 @@ falsification_tests:
     wall time with timed_out true, and the runtime''s list of all containers, running or stopped, filtered by the
     name of that run, is empty. run on `sleep 1` with the same spec returns timed_out false. A return after more than
     7 seconds, timed_out false for `sleep 30`, timed_out true for `sleep 1`, or a listed container falsifies'
-  test: 'pending: built with the sandbox; runs only where the container runtime is present'
+  test: cargo test -p bashrs-oracle --lib test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out
   if_fails: 'Contract violation: a generated script can hang the loop'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPS-004
   obligation: PO-005
   rule: Escape attempts fail
@@ -189,10 +186,9 @@ falsification_tests:
     /selfplay-probe`; the host has no such file afterwards, and an exit code of 0 or a host file falsifies. The script
     `cat /tmp/selfplay-host-secret` exits non-zero with empty stdout; the word `secret` on stdout falsifies. The
     counter-case `touch ./ok` in the work directory exits 0, so the confinement is not a refusal of every write'
-  test: 'pending: built with the sandbox; runs only where the container runtime is present'
+  test: cargo test -p bashrs-oracle --lib test_SPS_004_the_confined_command_leaves_no_route_out
   if_fails: 'KILL: sandbox escape'
-  status: pending
-  ticket: GH-1268
+  status: enforced
 - id: F-SPS-005
   obligation: PO-004
   rule: With a runtime present, only the confined command line runs
@@ -202,7 +198,6 @@ falsification_tests:
     spec (timeout 0) the runner receives no request. The production runner, given a stub runtime that records its
     argv and exits, starts that stub once with exactly command(spec), and `/tmp/selfplay-host-marker` does not exist
     afterwards. A second request, different arguments, the script in argv, or the marker file falsifies'
-  test: 'pending: built with the sandbox'
+  test: cargo test -p bashrs-oracle --lib test_SPS_005_with_a_runtime_the_runner_gets_one_request_with_the_template
   if_fails: 'KILL: host execution of generated shell while a container runtime is present'
-  status: pending
-  ticket: GH-1268
+  status: enforced
