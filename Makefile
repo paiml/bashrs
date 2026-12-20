@@ -484,7 +484,7 @@ contracts-toolchain: ## Refuse a pv whose version is not the one in contracts/TO
 
 .PHONY: contracts
 contracts: contracts-toolchain ## Validate provable contracts via pv lint and pv obligations
-	$(PV) lint contracts
+	$(PV) lint contracts --strict-test-binding --strict
 	$(PV) obligations --gate .
 
 validate-contracts: test-contracts contracts ## Validate contracts: run tests + pv gates + count coverage

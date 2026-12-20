@@ -61,18 +61,22 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: load_full() returns at least 18,592 entries
   formal: 'len(load_full()) >= 18592'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: the registry count equals the data-file line count
   formal: 'len(load_full()) = |{ l in lines(corpus_data.jsonl) : l != "" }|'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: entry ids are unique
   formal: 'forall e1 != e2 in load_full(): e1.id != e2.id'
   applies_to: all
 - type: invariant
+  id: PO-004
   property: subset loaders return subsets of load_full
   formal: 'ids(load_tier1()) subset ids(load_tier1_and_tier2()) subset ids(load_all()) subset ids(load_full())'
   applies_to: all
@@ -105,62 +109,80 @@ kani_harnesses:
 
 falsification_tests:
 - id: F-CORPUS-001
+  obligation: PO-001
   rule: load_full() meets the release bar
   prediction: 'CorpusRegistry::load_full().len() >= 18_592'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_001
+  test: cargo test -p bashrs --lib F_CORPUS_001_load_full_meets_release_bar
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_001
   if_fails: 'Contract violation: the corpus has been stubbed or truncated again; bashrs corpus run would score a fraction of the corpus as if it were the whole (GH-284)'
 - id: F-CORPUS-002
   rule: a known entry is present and is not filler
   prediction: 'entry B-001 exists with non-empty input and expected_output'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_002
+  test: cargo test -p bashrs --lib F_CORPUS_002_b001_is_pinned_and_not_filler
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_002
   if_fails: 'Contract violation: the registry is populated but not with the corpus - a count alone is satisfiable by synthetic filler'
 - id: F-CORPUS-003
+  obligation: PO-003
   rule: entry ids are unique
   prediction: 'no two entries share an id'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_003
+  test: cargo test -p bashrs --lib F_CORPUS_003_entry_ids_are_unique
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_003
   if_fails: 'Contract violation: a duplicated block inflates the count without adding coverage'
 - id: F-CORPUS-004
+  obligation: PO-003
   rule: no entry is empty
   prediction: 'every entry has non-empty id, name, input and expected_output'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_004
+  test: cargo test -p bashrs --lib F_CORPUS_004_no_entry_is_empty
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_004
   if_fails: 'Contract violation: an entry with nothing to transpile or compare passes every dimension vacuously'
 - id: F-CORPUS-005
+  obligation: PO-001
   rule: all three formats are represented at their measured scale
   prediction: 'Bash >= 16_000, Makefile >= 800, Dockerfile >= 700'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_005
+  test: cargo test -p bashrs --lib F_CORPUS_005_all_three_formats_present
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_005
   if_fails: 'Contract violation: a format has silently dropped out of the corpus; its FormatScore would read as clean on nothing'
 - id: F-CORPUS-006
   rule: load_full() is deterministic
   prediction: 'two calls return the same ids in the same order'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_006
+  test: cargo test -p bashrs --lib F_CORPUS_006_load_full_is_deterministic
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_006
   if_fails: 'Contract violation: the V2 score is not reproducible between runs'
 - id: F-CORPUS-007
+  obligation: PO-002
   rule: the registry agrees with the data file
   prediction: 'load_full().len() == number of non-empty lines in corpus_data.jsonl'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_007
+  test: cargo test -p bashrs --lib F_CORPUS_007_registry_agrees_with_data_file
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_007
   if_fails: 'Contract violation: the parser dropped lines; the count the runner reports is not the corpus that ships'
 - id: F-CORPUS-008
+  obligation: PO-004
   rule: tier loaders are non-empty subsets of load_full()
   prediction: 'ids(load_tier1) subset ids(load_tier1_and_tier2) subset ids(load_all) subset ids(load_full), each non-empty'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_008
+  test: cargo test -p bashrs --lib F_CORPUS_008_tier_loads_are_subsets_of_full
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_008
   if_fails: 'Contract violation: a tier loader selects entries the full corpus does not contain, or nothing at all'
 - id: F-CORPUS-009
   rule: a deterministic sample transpiles to its pinned output through the scoring runner
   prediction: 'every 50th entry: transpiled for 100%, output_contains for >= 98%'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_009
+  test: cargo test -p bashrs --lib F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_009
+  scope: 'The negative control is F_CORPUS_009_negative_control_filler_is_rejected, a second test the entry id does not select'
   if_fails: 'Contract violation: the registry holds entries that are not the corpus - structurally valid filler would pass F-001..F-008 (review quorum on PR #285, 3/3 lanes)'
 - id: F-CORPUS-010
+  obligation: PO-001
   rule: pinned entries per format and corpus mass
   prediction: 'B-001/M-001/D-001 expected_output as pinned in the test source; sum(input) >= 2.5 MB; sum(expected_output) >= 300 KB'
-  test: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_010
+  test: cargo test -p bashrs --lib F_CORPUS_010_pinned_entries_per_format_and_corpus_mass
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_010
   if_fails: 'Contract violation: a format has been swapped for filler, or the corpus has been thinned to minimal inputs'
 - id: F-CORPUS-011
   rule: a corpus run writes nothing outside its own temporary directory, whatever an entry does
   prediction: 'an entry that writes into its working directory leaves the file under the temporary root and nothing in the repository'
-  test: cargo test -p bashrs --lib corpus::runner_checks::pmat258_sandbox_tests::test_PMAT258_sandbox_writes_confined_to_tempdir
+  test: cargo test -p bashrs --lib test_PMAT258_sandbox_writes_confined_to_tempdir
   if_fails: 'Contract violation: the runner executes entries with the callers cwd again, which is how an untracked copy of the source tree was written into the repository (GH-318)'
 - id: F-CORPUS-012
   rule: a corpus run writes nothing into the real home directory
   prediction: 'an entry that writes to HOME leaves the callers home untouched'
-  test: cargo test -p bashrs --lib corpus::runner_checks::pmat258_sandbox_tests::test_PMAT258_sandbox_home_writes_confined_to_tempdir
+  test: cargo test -p bashrs --lib test_PMAT258_sandbox_home_writes_confined_to_tempdir
   if_fails: 'Contract violation: HOME is inherited from the caller again'

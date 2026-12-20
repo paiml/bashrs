@@ -224,3 +224,44 @@ fn falsify_PURIFY_010_echo_literal_preserved() {
         output
     );
 }
+
+/// F-PURIFY-011: purified output passes `shellcheck -s sh`.
+#[test]
+fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
+    use bashrs::bash_parser::codegen::generate_purified_bash;
+    use bashrs::bash_parser::parser::BashParser;
+    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
+
+    let inputs = [
+        "#!/bin/bash\nx=$RANDOM\necho $x\n",
+        "#!/bin/bash\nmkdir /tmp/foo\nrm /tmp/bar\nln -s /a /b\n",
+        "#!/bin/bash\nfor f in *.txt; do echo $f; done\n",
+        "#!/bin/bash\nif [ -f /etc/hosts ]; then echo yes; fi\n",
+    ];
+    // The `bashrs purify` path: parse, purify, generate (see F-PURIFY-005).
+    // `purify_bash` keeps the bash shebang and `[[`, so it is not that path.
+    for input in inputs {
+        let ast = BashParser::new(input).unwrap().parse().unwrap();
+        let purified = Purifier::new(PurificationOptions::default())
+            .purify(&ast)
+            .unwrap();
+        let output = generate_purified_bash(&purified);
+        let out = assert_cmd::Command::new("shellcheck")
+            .args(["-s", "sh", "-"])
+            .write_stdin(output.clone())
+            .output()
+            .expect("shellcheck must be installed to check the contract");
+        assert!(
+            out.status.success(),
+            "F-PURIFY-011: shellcheck rejected\n{output}\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    // Control: shellcheck rejects a bashism, so the passes above are not vacuous.
+    let raw = assert_cmd::Command::new("shellcheck")
+        .args(["-s", "sh", "-"])
+        .write_stdin("#!/bin/sh\nif [[ -e /etc/hosts ]]; then echo yes; fi\n")
+        .output()
+        .expect("shellcheck must be installed to check the contract");
+    assert!(!raw.status.success(), "control: [[ must fail under -s sh");
+}

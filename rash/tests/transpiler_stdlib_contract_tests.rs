@@ -161,3 +161,34 @@ fn falsify_STDLIB_018_capture_with_and_and_uses_an_sh_wrapper() {
     assert!(out.contains("sh -c") || out.contains("sh '-c'"), "{out}");
     assert!(out.contains("&&"), "{out}");
 }
+
+/// F-STDLIB-021: a method call that has no lowering is refused with an error
+/// that names the method; it never becomes a silent no-op.
+///
+/// What this does NOT show, and the test pins so a change is visible: a call to
+/// an unknown plain function (`no_such_stdlib_fn("x")`) is not refused; it is
+/// emitted as an external command call, `$(no_such_stdlib_fn x)`. The contract
+/// obligation "unmapped functions produce clear error" holds for methods only.
+#[test]
+fn falsify_STDLIB_021_unlowerable_method_is_refused_by_name() {
+    for method in ["exec", "frobnicate"] {
+        let source =
+            format!("fn main() {{ let m = \"echo hi\"; m.{method}(); println!(\"{{}}\", m); }}");
+        let err = bashrs::transpile(&source, &bashrs::Config::default())
+            .expect_err("a method with no lowering must not transpile");
+        assert!(
+            err.to_string().contains(method),
+            "the error must name the method {method}, got: {err}"
+        );
+    }
+    // Control: the same program without the method call transpiles.
+    assert!(bashrs::transpile(
+        r#"fn main() { let m = "echo hi"; println!("{}", m); }"#,
+        &bashrs::Config::default()
+    )
+    .is_ok());
+    // Pinned boundary: an unknown plain function is passed through as a command.
+    assert!(!is_stdlib_function("no_such_stdlib_fn"));
+    let out = emit(r#"let r = no_such_stdlib_fn("x"); println!("{}", r);"#);
+    assert!(out.contains("no_such_stdlib_fn x"), "{out}");
+}

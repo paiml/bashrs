@@ -352,3 +352,47 @@ fn falsify_LCX_010_tier1_corpus_runs_without_failures() {
             .collect::<Vec<_>>()
     );
 }
+
+/// F-LCX-022: masking preserves the byte length, every newline and every byte
+/// of code. A masked byte is replaced by the filler `x` and nothing else
+/// changes, so a rule's reported offsets stay valid against the original.
+#[test]
+fn falsify_LCX_022_mask_preserves_length_and_code_bytes() {
+    use crate::linter::quoting::mask_literals;
+    let sources = [
+        "echo 'a b' && ls -la\n",
+        "x=1 # a comment\necho \"$x and text\"\n",
+        "echo $'tab\\there' | tr a b\n",
+        "cat <<'EOF'\nbody $x\nEOF\necho done\n",
+        "echo 'caf\u{e9} \u{1f600}' \"\u{e9}\"; echo ok\n",
+        "echo 'unterminated\n[ -f x]\n",
+        "",
+    ];
+    let mut masked_anything = false;
+    for src in sources {
+        let out = mask_literals(src);
+        assert_eq!(out.len(), src.len(), "length changed for {src:?}");
+        assert_eq!(
+            out.matches('\n').count(),
+            src.matches('\n').count(),
+            "line count changed for {src:?}"
+        );
+        for (i, (a, b)) in src.bytes().zip(out.bytes()).enumerate() {
+            assert!(
+                a == b || b == b'x',
+                "byte {i} of {src:?} became {:?}, not the filler",
+                b as char
+            );
+            if a == b'\n' {
+                assert_eq!(b, b'\n', "a newline moved in {src:?}");
+            }
+        }
+        masked_anything |= out != src;
+    }
+    assert!(masked_anything, "control: at least one literal was masked");
+    // Code outside any literal survives byte for byte.
+    let out = mask_literals("echo 'a b' && ls -la\n");
+    assert!(out.starts_with("echo "), "{out}");
+    assert!(out.ends_with(" && ls -la\n"), "{out}");
+    assert!(!out.contains("a b"), "the literal text must be gone: {out}");
+}

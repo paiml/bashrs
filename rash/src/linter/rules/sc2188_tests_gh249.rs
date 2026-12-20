@@ -113,3 +113,37 @@ fn test_F_SC2188_continuation_folding_leaves_other_rules_unchanged() {
     );
     assert!(!codes(continued).contains(&"SC2188".to_string()));
 }
+
+/// F-SC2188-PURE: folding is a pure function of the input text. The same
+/// source gives the same diagnostics (code, line, columns) however many times
+/// it is linted and whatever was linted in between, so no state is carried
+/// from one script's continuations into the next one's.
+#[test]
+fn test_F_SC2188_folding_is_a_pure_function_of_the_input() {
+    let run = |src: &str| -> Vec<(String, usize, usize, usize)> {
+        lint_shell(src)
+            .diagnostics
+            .into_iter()
+            .map(|d| (d.code, d.span.start_line, d.span.start_col, d.span.end_col))
+            .collect()
+    };
+    let sources = [
+        "#!/bin/sh\necho a \\\n  > out\n",
+        "#!/bin/sh\necho a\n> out\n",
+        "#!/bin/sh\necho a \\\r\n  > out\r\n> lone\r\n",
+        "#!/bin/sh\n# note \\\n> lone\n",
+    ];
+    let first: Vec<_> = sources.iter().map(|s| run(s)).collect();
+    // Lint them again in the opposite order: any carried state would show.
+    let mut again: Vec<_> = sources.iter().rev().map(|s| run(s)).collect();
+    again.reverse();
+    assert_eq!(first, again, "diagnostics depend on what was linted before");
+    assert!(
+        first.iter().any(|d| d.iter().any(|x| x.0 == "SC2188")),
+        "control: at least one source must draw SC2188"
+    );
+    assert!(
+        first.iter().any(|d| !d.iter().any(|x| x.0 == "SC2188")),
+        "control: at least one source must not"
+    );
+}
