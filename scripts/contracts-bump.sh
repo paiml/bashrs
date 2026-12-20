@@ -47,7 +47,11 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$have_to" = yes ] || refuse "usage: contracts-bump.sh --to X.Y.Z [--root DIR]"
 # One canonical absolute path, so every file below is named from a resolved directory.
-root=$(realpath "$root" 2>/dev/null) || refuse "--root is not a directory that can be resolved"
+# A command substitution drops trailing line breaks: the `x` keeps the ones in the name.
+root=$(realpath "$root" 2>/dev/null && echo x) || refuse "--root is not a directory that can be resolved"
+root=${root%x}
+root=${root%"
+"}
 [ -d "$root" ] || refuse "--root is not a directory"
 # The manifest list below is one path per line.
 case $root in

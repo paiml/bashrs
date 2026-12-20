@@ -831,3 +831,35 @@ fn test_CE_002_bump_aprender_key_for_another_package_is_refused() {
         assert_eq!(snapshot(root), before, "{text:?}");
     }
 }
+
+// Review round 6 on PR #1245 (lane 2 at 77f3e3d).
+#[test]
+fn test_CE_002_bump_root_ending_in_a_line_break_is_refused_and_its_sibling_untouched() {
+    let parent = tempfile::tempdir().unwrap();
+    for name in ["x", "x\n", "x\n\n"] {
+        let tree = parent.path().join(name);
+        fs::create_dir_all(tree.join("contracts")).unwrap();
+        fs::write(tree.join("contracts/TOOLCHAIN"), TOOLCHAIN).unwrap();
+        fs::write(tree.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
+    }
+    for name in ["x\n", "x\n\n"] {
+        let run = Command::new("sh")
+            .arg(repo().join(SCRIPT))
+            .args(["--to", "0.83.0", "--root"])
+            .arg(parent.path().join(name))
+            .env("CARGO", "true")
+            .assert();
+        refused(run);
+    }
+    for name in ["x", "x\n", "x\n\n"] {
+        let tree = parent.path().join(name);
+        assert_eq!(
+            fs::read_to_string(tree.join("Cargo.toml")).unwrap(),
+            ROOT_MANIFEST
+        );
+        assert_eq!(
+            fs::read_to_string(tree.join("contracts/TOOLCHAIN")).unwrap(),
+            TOOLCHAIN
+        );
+    }
+}
