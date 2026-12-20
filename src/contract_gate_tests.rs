@@ -702,11 +702,16 @@ fn mentions_test(tokens: proc_macro2::TokenStream) -> bool {
 }
 
 /// True when rustc accepts a `#[test]` on this signature: no parameter, not
-/// `async`, no generic parameter, and a return type that is written as nothing,
-/// `()` or `Result<(), _>`. Any other return type is refused, also one libtest
-/// would take (`ExitCode`, an alias of one of these).
+/// `async`, not `unsafe`, no generic parameter, and a return type that is written as
+/// nothing, `()` or `Result<(), _>`. Any other return type is refused, also one
+/// libtest would take (`ExitCode`, `!`, an alias of one of these). This reads the
+/// syntax only: whether `Result` is the std one and its error is `Debug` is left to
+/// the compiler.
 fn can_be_a_test(sig: &syn::Signature) -> bool {
-    let plain = sig.inputs.is_empty() && sig.asyncness.is_none() && sig.generics.params.is_empty();
+    let plain = sig.inputs.is_empty()
+        && sig.asyncness.is_none()
+        && matches!(sig.safety, syn::Safety::Default)
+        && sig.generics.params.is_empty();
     plain && returns_unit(&sig.output)
 }
 
@@ -2033,5 +2038,50 @@ fn test_CE_006_gate_refuses_a_package_with_a_path_it_cannot_read() {
         let fault = one_file_fault("falsify_x", &format!("{alone}{unread}"));
         let fault = fault.expect("the module file may hold a test the filter selects");
         assert!(fault.contains("cannot resolve"), "{unread}: {fault}");
+    }
+}
+
+// Review round 8 on PR #1263 (lane 2 at 18abee2): an `unsafe fn` under `#[test]`,
+// and three forms the gate takes that rustc does not.
+
+#[test]
+fn test_CE_006_gate_refuses_an_unsafe_test_fn() {
+    // rustc 1.100.1 compiles and runs both of these as tests.
+    for taken in [
+        "#[test]\nextern \"C\" fn falsify_x() {}\n",
+        "#[test]\nconst fn falsify_x() {}\n",
+    ] {
+        assert_eq!(one_file_fault("falsify_x", taken), None, "{taken}");
+    }
+    // rustc: "unsafe functions cannot be used for tests".
+    for refused in [
+        "#[test]\nunsafe fn falsify_x() {}\n",
+        "#[test]\nunsafe extern \"C\" fn falsify_x() {}\n",
+    ] {
+        let fault = one_file_fault("falsify_x", refused).expect("rustc refuses an unsafe test fn");
+        assert!(fault.contains("no runnable test fn"), "{refused}: {fault}");
+    }
+}
+
+/// The gate reads syntax. It does not resolve names or check types, so it takes
+/// these three sources, and rustc 1.100.1 refuses each one (measured with
+/// `rustc --test`): `Opaque` is not `Debug`, the local `Result` is not
+/// `Termination`, and no `proptest` macro is in scope. Such a source cannot back a
+/// merged binding: the sure reading only counts code compiled into
+/// `cargo test -p <package> --lib`, and that build is the same `ci / test` job, so
+/// the job fails on the compile error before this gate's answer matters. This test
+/// pins what the gate takes, so the limit stays written down.
+#[test]
+fn test_CE_006_gate_takes_three_forms_that_only_the_compiler_refuses() {
+    for taken_but_does_not_compile in [
+        "struct Opaque;\n#[test]\nfn falsify_x() -> Result<(), Opaque> { Ok(()) }\n",
+        "struct Result<T>(T);\n#[test]\nfn falsify_x() -> Result<()> { Result(()) }\n",
+        "proptest! {\n#[test]\nfn falsify_x(x in 0..3u8) {}\n}\n",
+    ] {
+        assert_eq!(
+            one_file_fault("falsify_x", taken_but_does_not_compile),
+            None,
+            "{taken_but_does_not_compile}"
+        );
     }
 }
