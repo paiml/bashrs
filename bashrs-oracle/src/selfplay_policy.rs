@@ -354,12 +354,12 @@ pub struct RecordedRound {
 /// The learning state: weights, the generator that issues step seeds and a step count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BanditPolicy {
-    /// Weights, one row per arm.
-    pub weights: Weights,
+    /// Weights, one row per arm. Private: every weight stays within [`WEIGHT_BOUND`].
+    weights: Weights,
     /// Generator of the step seeds.
-    pub rng: SplitMix64,
+    rng: SplitMix64,
     /// Number of arms chosen so far.
-    pub steps: u64,
+    steps: u64,
 }
 
 /// Why bytes are not a policy.
@@ -428,6 +428,25 @@ impl BanditPolicy {
             rng: SplitMix64::new(seed),
             steps: 0,
         }
+    }
+
+    /// The weights, one row per arm; each is within [`WEIGHT_BOUND`].
+    ///
+    /// The fields are private, so a caller cannot plant a weight the reader refuses:
+    ///
+    /// ```compile_fail
+    /// let mut p = bashrs_oracle::selfplay_policy::BanditPolicy::new(1);
+    /// p.weights[0][0] = i64::MAX;
+    /// ```
+    #[must_use]
+    pub const fn weights(&self) -> &Weights {
+        &self.weights
+    }
+
+    /// Number of arms chosen so far.
+    #[must_use]
+    pub const fn steps(&self) -> u64 {
+        self.steps
     }
 
     /// Choose an arm for `context` with the next step seed of the policy.
@@ -829,7 +848,17 @@ mod tests {
             }
         }
         let source = fs::read_to_string(dir.join(format!("{module}.rs"))).unwrap_or_default();
-        declared && source.contains(".with_fix(")
+        // Only rule code counts: stop at the test module, drop `//` comments.
+        let builds_fix = source
+            .lines()
+            .take_while(|l| l.trim() != "#[cfg(test)]")
+            .any(|l| {
+                l.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .contains(".with_fix(")
+            });
+        declared && builds_fix
     }
 
     /// F-SPP-003 (PO-003): every pass of every arm is a lint rule of the purifier with a fix.
@@ -873,6 +902,20 @@ mod tests {
         assert!(
             !rule_offers_fix(planted.path(), "X1"),
             "declared, but no fix"
+        );
+        fs::write(planted.path().join("x1.rs"), "// d.with_fix(f);\n").expect("write");
+        assert!(
+            !rule_offers_fix(planted.path(), "X1"),
+            "a fix named only in a comment is not a fix"
+        );
+        fs::write(
+            planted.path().join("x1.rs"),
+            "fn check() {}\n#[cfg(test)]\nmod tests { fn t() { d.with_fix(f); } }\n",
+        )
+        .expect("write");
+        assert!(
+            !rule_offers_fix(planted.path(), "X1"),
+            "a fix built only in test code is not a fix"
         );
         fs::write(planted.path().join("x1.rs"), "d.with_fix(f);\n").expect("write");
         assert!(rule_offers_fix(planted.path(), "X1"));

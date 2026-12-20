@@ -116,7 +116,9 @@ falsification_tests:
 - id: F-SPP-003
   obligation: PO-003
   rule: Arms are existing passes
-  prediction: Every pass named by every arm is in the purifier's own pass list
+  prediction: Every pass named by every arm names a lint rule whose module is declared in the rules directory and whose
+    source builds an automatic fix outside comments and outside its test module. The test reads rule source text; it
+    does not run the rule or check what its fix does
   test: cargo test -p bashrs-oracle --lib test_SPP_003_arms_are_existing_passes
   if_fails: 'Contract violation: the policy can apply a transform the rules do not have'
   status: enforced
