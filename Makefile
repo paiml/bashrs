@@ -310,7 +310,8 @@ pr-gate: ## Pareto PR gate — 97.7 percent of the tests in a fraction of the pr
 	else \
 		cargo test -p bashrs --lib; \
 	fi
-	@pv lint contracts
+	@$(MAKE) --no-print-directory contracts-toolchain
+	@$(PV) lint contracts
 	@echo "✅ PR gate green. Run 'make release-gate' before cutting a tag."
 
 coverage-gate: ## Line coverage of the library must be at least 95 percent (repository standard)
@@ -323,7 +324,8 @@ release-gate: ## Full pre-release gate — every test target, the corpus and the
 	@cargo clippy --workspace --all-targets --all-features -- -D warnings
 	@cargo test --workspace
 	@$(MAKE) latency-gate
-	@pv lint contracts
+	@$(MAKE) --no-print-directory contracts-toolchain
+	@$(PV) lint contracts
 	@$(MAKE) coverage-gate
 	@$(MAKE) dogfood-selflint
 	@$(MAKE) corpus-score
@@ -462,12 +464,28 @@ test-contracts: ## Run all provable contract falsification tests
 	@cargo test -p bashrs-oracle --test lint_triage_contract_tests
 	@echo "✅ All provable contracts passed falsification!"
 
+PV ?= pv
+TOOLCHAIN_FILE ?= contracts/TOOLCHAIN
+# One grammar for the version line; tests/contracts_toolchain.rs reads the same one.
+TOOLCHAIN_LINE := version *= *[0-9]+\.[0-9]+\.[0-9]+
+
+.PHONY: contracts-toolchain
+contracts-toolchain: ## Refuse a pv whose version is not the one in contracts/TOOLCHAIN
+	@command -v $(PV) >/dev/null 2>&1 || { echo "ERROR: $(PV) not installed (cargo install aprender-contracts-cli)" >&2; exit 1; }
+	@$(PV) --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: $(PV) must be the provable-contracts verifier (not pipe viewer)" >&2; exit 1; }
+	@want=$$(sed -n -E 's/^($(TOOLCHAIN_LINE))$$/\1/p' $(TOOLCHAIN_FILE) | sed -E 's/^version *= *//'); \
+	lines=$$(grep -c -E '^$(TOOLCHAIN_LINE)$$' $(TOOLCHAIN_FILE)); \
+	other=$$(grep -c -v -E '^(#.*|$(TOOLCHAIN_LINE))?$$' $(TOOLCHAIN_FILE)); \
+	bad=$$(LC_ALL=C tr -d '\n -~' < $(TOOLCHAIN_FILE) | wc -c | tr -d ' '); \
+	[ "$$bad" = 0 ] && [ "$$lines" = 1 ] && [ "$$other" = 0 ] && [ -n "$$want" ] || { echo "ERROR: $(TOOLCHAIN_FILE) must hold exactly one 'version = X.Y.Z' line, plus '#' comment lines and empty lines only, in printable ASCII" >&2; exit 1; }; \
+	out=$$($(PV) --version 2>&1) || { echo "ERROR: '$(PV) --version' failed" >&2; exit 1; }; \
+	have=$$(printf '%s\n' "$$out" | awk 'NR==1{print $$2}'); \
+	[ "$$have" = "$$want" ] || { echo "ERROR: $(PV) is version '$$have', $(TOOLCHAIN_FILE) wants '$$want' (cargo install aprender-contracts-cli@$$want --locked)" >&2; exit 1; }
+
 .PHONY: contracts
-contracts: ## Validate provable contracts via pv lint and pv obligations
-	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli)" >&2; exit 1; }
-	@pv --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: pv must be provable-contracts-cli (not pipe viewer)" >&2; exit 1; }
-	pv lint contracts
-	pv obligations --gate .
+contracts: contracts-toolchain ## Validate provable contracts via pv lint and pv obligations
+	$(PV) lint contracts
+	$(PV) obligations --gate .
 
 validate-contracts: test-contracts contracts ## Validate contracts: run tests + pv gates + count coverage
 	@echo "📋 Contract inventory:"
