@@ -302,7 +302,8 @@ const PACKAGES: [(&str, &str); 3] = [
 /// The test functions of one `--lib` test target: name -> number of definitions.
 type LibTests = BTreeMap<String, usize>;
 /// The two readings of one lib test target. `sure` holds the tests a default host
-/// build is known to compile and run. `wide` holds every test some build could
+/// build runs, provided the lib target compiles (the reader checks no type and
+/// resolves no name). `wide` holds every test some build could
 /// compile: each `cfg` taken as on, `#[ignore]` not honoured, any attribute whose
 /// name holds `test` taken as a test. cargo's filter can select any test of `wide`.
 #[derive(Default)]
@@ -770,7 +771,8 @@ impl Walk<'_> {
                 Item::Fn(f) => {
                     let runs = self.marks(&f.attrs).is_some_and(|m| m.test && !m.ignored);
                     if runs && (self.wide || can_be_a_test(&f.sig)) {
-                        self.count(at, &f.sig.ident.to_string());
+                        let listed = self.listed(&f.sig.ident.to_string());
+                        self.count(at, &listed);
                     }
                 }
                 Item::Mod(m) => self.module(m, at),
@@ -785,14 +787,34 @@ impl Walk<'_> {
     /// read from the file rustc reads: the one `#[path]` names (which then owns its
     /// directory, as `mod.rs` does), else `name.rs` or `name/mod.rs`. `#[path]` on
     /// or inside an inline module is not worked out, so that module is not read.
+    /// The name libtest lists for a written identifier. A raw one loses its `r#`
+    /// unless the word is a keyword (rustc 1.100.1, edition 2021, measured:
+    /// `r#falsify_x` is listed as `falsify_x`, `r#loop` and `r#match` keep the
+    /// prefix). Five words are a keyword in some editions only; the gate does not
+    /// read the edition, so a package that writes one of them raw is refused.
+    fn listed(&mut self, written: &str) -> String {
+        let Some(word) = written.strip_prefix("r#") else {
+            return written.to_string();
+        };
+        if ["async", "await", "dyn", "try", "gen"].contains(&word) {
+            self.unread += 1;
+        }
+        if syn::parse_str::<syn::Ident>(word).is_ok() {
+            word.to_string()
+        } else {
+            written.to_string()
+        }
+    }
+
     fn module(&mut self, m: &syn::ItemMod, at: &Place) {
         let Some(marks) = self.marks(&m.attrs) else {
             return;
         };
         let name = m.ident.to_string();
+        let listed = self.listed(&name);
         let name = name.trim_start_matches("r#");
         let inside = at.dir.join(name);
-        let module = at.path_of(name);
+        let module = at.path_of(&listed);
         if marks.unread {
             self.unread += 1;
         }
@@ -883,7 +905,8 @@ impl Walk<'_> {
             }
             Some("proptest") => {
                 for test in macro_tests(m.mac.tokens.clone(), self.wide) {
-                    self.count(at, &test);
+                    let listed = self.listed(&test);
+                    self.count(at, &listed);
                 }
             }
             _ => {}
@@ -991,7 +1014,7 @@ fn binding_fault(test: &str, index: &Index) -> Option<String> {
     };
     if target.unread > 0 {
         return Some(format!(
-            "package {package:?} has {} `include!` or `#[path]` the gate cannot resolve to a file",
+            "package {package:?} has {} `include!`, `#[path]` or edition-dependent raw name the gate cannot resolve",
             target.unread
         ));
     }
@@ -2046,7 +2069,7 @@ fn test_CE_006_gate_refuses_a_package_with_a_path_it_cannot_read() {
 
 #[test]
 fn test_CE_006_gate_refuses_an_unsafe_test_fn() {
-    // rustc 1.100.1 compiles and runs both of these as tests.
+    // rustc 1.100.1 compiles both of these, and each ran as one passing test.
     for taken in [
         "#[test]\nextern \"C\" fn falsify_x() {}\n",
         "#[test]\nconst fn falsify_x() {}\n",
@@ -2083,5 +2106,45 @@ fn test_CE_006_gate_takes_three_forms_that_only_the_compiler_refuses() {
             None,
             "{taken_but_does_not_compile}"
         );
+    }
+}
+
+// Review round 9 on PR #1263 (lane 2 at d43effe): a raw identifier. libtest lists
+// `fn r#falsify_x` as `falsify_x`, and `fn r#match` and `mod r#loop` with the
+// prefix (rustc 1.100.1, edition 2021, measured with `--list` and filtered runs),
+// so the written name is not always the listed one.
+
+#[test]
+fn test_CE_006_gate_reads_a_raw_name_as_libtest_lists_it() {
+    let alone = "#[test]\nfn r#falsify_x() {}\n";
+    let in_loop = "mod outer {\nmod r#loop {\n#[test]\nfn falsify_x() {}\n}\n}\n";
+    // Each of these filters selected exactly one test in the measured run.
+    for (filter, source) in [
+        ("falsify_x", alone),
+        ("r#match", "#[test]\nfn r#match() {}\n"),
+        ("falsify_x", in_loop),
+        ("falsify_x", "#[test]\nfn falsify_x() {}\nfn r#try() {}\n"),
+    ] {
+        assert_eq!(one_file_fault(filter, source), None, "{filter}: {source}");
+    }
+    // The first selected none, the second two. (A filter with a module path is
+    // refused by an older rule, so the listed module name is not pinned here.)
+    let twin = format!("{alone}mod m {{\n#[test]\nfn falsify_x() {{}}\n}}\n");
+    for (filter, source) in [("r#falsify_x", alone), ("falsify_x", twin.as_str())] {
+        assert!(
+            one_file_fault(filter, source).is_some(),
+            "{filter}: {source}"
+        );
+    }
+    // A word that is a keyword in some editions only.
+    for word in ["async", "await", "dyn", "try", "gen"] {
+        for source in [
+            format!("#[test]\nfn falsify_x() {{}}\nmod r#{word} {{}}\n"),
+            format!("#[test]\nfn falsify_x() {{}}\n#[test]\nfn r#{word}() {{}}\n"),
+            format!("#[test]\nfn falsify_x() {{}}\nproptest! {{\n#[test]\nfn r#{word}(x in 0..3u8) {{}}\n}}\n"),
+        ] {
+            let fault = one_file_fault("falsify_x", &source).expect("refused");
+            assert!(fault.contains("cannot resolve"), "{source}: {fault}");
+        }
     }
 }
