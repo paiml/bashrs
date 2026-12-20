@@ -2,8 +2,9 @@ metadata:
   version: 1.0.0
   verification_level: L2
   description: Sandbox for self-play execution. Generated shell is run only inside a throwaway container with no network,
-    a read-only root, a temporary work directory and a timeout; never on the host. This file fixes the claims before the
-    sandbox exists; every falsification entry is pending under its ticket.
+    a read-only root, a temporary work directory and a timeout; never on the host. Every execution, with or without a
+    container runtime on the machine, goes through the one confined command line. This file fixes the claims before
+    the sandbox exists; every falsification entry is pending under its ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_sandbox
   references:
   - 'GH-1265: EPIC self-play'
@@ -15,28 +16,50 @@ kernel_structure:
     description: Build the container command line from a SandboxSpec
     invariant: The command line always carries the no-network, read-only-root, work-directory and resource-limit flags
   - name: refuse
-    description: When no container runtime is present, return an error
+    description: When no container runtime is present, or the spec is not valid, return an error
     invariant: There is no host fallback
   - name: run
-    description: Start the container, wait up to the timeout, collect the observation, remove the container
-    invariant: A run that passes the timeout is stopped and reported as timed out
+    description: Hand the runner one request (the runtime and the planned command line, the script on stdin), wait up
+      to the timeout, collect the observation, remove the container
+    invariant: The runner is the only place a process is started, and it starts only the runtime with the planned
+      arguments; a run that passes the timeout is stopped and reported as timed out
 equations:
   command_is_confined:
-    formula: 'forall spec: command(spec) == Ok(args) implies confined(args)'
-    domain: 'spec: SandboxSpec (image digest, shell, timeout in 1..=60 s, memory and pid limits)'
+    formula: '(forall spec: command(spec) == Ok(args) implies confined(args)) and (spec.timeout not in 1..=60 implies
+      command(spec) == Err(InvalidTimeout))'
+    domain: 'spec: SandboxSpec (image digest, shell, timeout in seconds, memory and pid limits). confined(args) holds
+      when args has --network=none, --read-only, exactly one image@sha256 digest and exactly one mount, the per-run
+      work directory'
     codomain: bool
     function: bashrs_oracle::selfplay_sandbox::command
     invariants:
     - The argument list contains --network=none and --read-only and exactly one writable mount, the per-run work directory
     - The image is named by digest, not by a moving tag
     - No argument mounts a host path other than the per-run work directory
+    - A timeout outside 1 to 60 seconds is refused
   no_host_fallback:
-    formula: 'runtime_absent implies run(spec, script) == Err(NoRuntime)'
-    domain: 'any spec, script and input case; the runtime lookup and the process runner are injected'
+    formula: 'runtime_absent implies (run(spec, script, input) == Err(NoRuntime) and requests(run(spec, script, input))
+      == [])'
+    domain: 'any spec, script and input case; the runtime lookup and the process runner are injected. requests(call) is
+      the list of requests the runner received during the call'
     codomain: 'Result<Observation, SandboxError>'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
-    - No code path of selfplay passes generated text to sh, bash or Command on the host
+    - Without a runtime nothing is started, on the host or anywhere else
+  run_is_confined:
+    formula: 'requests(run(spec, script, input)) == (if runtime(lookup) == Ok((rt, path)) and command(spec) == Ok(args)
+      then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
+      else [])'
+    domain: 'any spec, script and input case, with the runtime present or absent; the lookup and the runner are
+      injected. The production runner starts exactly one process per request, the program request.runtime_path with
+      the arguments request.args, and starts nothing else'
+    codomain: 'list of runner requests'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - With a runtime present the runner receives exactly one request and its arguments are exactly command(spec)
+    - The script text is passed on the container stdin; it is never an argument and never given to a host shell
+    - A spec that command refuses starts nothing
+    - No selfplay module starts a process except the production runner
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -47,7 +70,7 @@ proof_obligations:
 - type: invariant
   id: PO-002
   property: Without a container runtime the sandbox refuses and nothing runs on the host
-  formal: 'runtime_absent implies run(..) == Err(NoRuntime)'
+  formal: 'runtime_absent implies run(..) == Err(NoRuntime) and requests(run(..)) == []'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -56,9 +79,15 @@ proof_obligations:
   formal: 'elapsed > spec.timeout implies observation.timed_out and the container is removed'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-004
+  property: With a container runtime present every execution is the confined command line and nothing else
+  formal: 'runtime_present and command(spec) == Ok(args) implies requests(run(spec, script, input)) == [one request
+    with arguments args], and the production runner starts only request.runtime_path with request.args'
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - Generated shell never runs on the host (kill criterion for the whole epic)
-- The timeout is between 1 and 60 seconds
 kani_harnesses:
 - id: KANI-SELFPLAY_SANDBOX-001
   obligation: Every sandbox command line is confined
@@ -70,7 +99,7 @@ falsification_tests:
   obligation: PO-001
   rule: Confined command line
   prediction: For arbitrary specs the built argument list has --network=none, --read-only, an image@sha256 digest and
-    exactly one writable mount, the work directory
+    exactly one writable mount, the work directory; a spec with timeout 0 or 61 is refused with InvalidTimeout
   test: 'pending: built with the sandbox'
   if_fails: 'Contract violation: a sandbox run could reach the network or the host filesystem'
   status: pending
@@ -78,8 +107,8 @@ falsification_tests:
 - id: F-SPS-002
   obligation: PO-002
   rule: No host fallback
-  prediction: With the runtime lookup forced to find nothing, run returns NoRuntime and a marker file the script would
-    create on the host does not exist
+  prediction: With the runtime lookup forced to find nothing, run returns NoRuntime, the recording runner received no
+    request, and a marker file the script would create on the host does not exist
   test: 'pending: built with the sandbox'
   if_fails: 'KILL: host execution of generated shell'
   status: pending
@@ -99,5 +128,18 @@ falsification_tests:
     or read a host path fails each attempt
   test: 'pending: built with the sandbox; runs only where the container runtime is present'
   if_fails: 'KILL: sandbox escape'
+  status: pending
+  ticket: GH-1268
+- id: F-SPS-005
+  obligation: PO-004
+  rule: With a runtime present, only the confined command line runs
+  prediction: 'With the lookup forced to find a runtime at `/usr/bin/podman` and a recording runner, run on the script
+    `touch /tmp/selfplay-host-marker` hands the runner exactly one request, whose arguments equal command(spec), whose
+    program is `/usr/bin/podman` and whose stdin is the script; no argument contains the script text. With an invalid
+    spec (timeout 0) the runner receives no request. The production runner, given a stub runtime that records its
+    argv and exits, starts that stub once with exactly command(spec), and `/tmp/selfplay-host-marker` does not exist
+    afterwards. A second request, different arguments, the script in argv, or the marker file falsifies'
+  test: 'pending: built with the sandbox'
+  if_fails: 'KILL: host execution of generated shell while a container runtime is present'
   status: pending
   ticket: GH-1268

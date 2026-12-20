@@ -2,9 +2,10 @@ metadata:
   version: 1.0.0
   verification_level: L4
   description: Self-play reward. A candidate rewrite earns 0 unless all four hard gates pass (no safety regression,
-    cross-shell parity on clean and hostile inputs, idempotency, a measured win); only then does it earn a bounded win
-    score. The Lean model is lean/ProvableContracts/Theorems/SelfPlay/Reward.lean. This file fixes the claims before the
-    Rust code exists; the falsification entries are pending under their ticket.
+    cross-shell parity and agreement with the original on every clean and adversarial input case, idempotency, a
+    measured win); only then does it earn a bounded win score. Every gate is derived from measurements by `evaluate`;
+    no caller supplies a gate as a bare bool. The Lean model is lean/ProvableContracts/Theorems/SelfPlay/Reward.lean.
+    This file fixes the claims before the Rust code exists; the falsification entries are pending under their ticket.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_reward
   depends_on:
   - selfplay-oracle-v1
@@ -16,18 +17,27 @@ metadata:
 kernel_structure:
   phases:
   - name: gates
-    description: Evaluate the four hard gates from the oracle receipts and the lint results of original and candidate
-    invariant: Each gate is a bool computed without reading the win score
+    description: Evaluate the four hard gates from the lint results and script text of original and candidate, the
+      oracle receipts of both over the fixed input set, the two idempotency receipts and the two measures
+    invariant: Each gate is a bool computed from measurements, without reading the win score
   - name: win
-    description: Compute the win score from exact counts (forks, output bytes); wall time breaks ties only
-    invariant: The win score is in [0, 1]
+    description: Compute the win score from exact counts (forks, script bytes); wall time is not read
+    invariant: The win score is in [0, 1] and is above 0 exactly when measured_win holds
   - name: reward
-    description: Multiply
-    invariant: reward == 0 when any gate is false, else the win score
+    description: Select, do not multiply; return clamp01 of the win score if all four gates are true, else 0
+    invariant: reward == 0 when any gate is false, else clamp01 of the win score
 equations:
+  clamp01:
+    formula: 'clamp01(w) == (if is_nan(w) or w <= 0 then 0 else if w >= 1 then 1 else w)'
+    domain: 'w: any f64, including NaN, -inf, +inf and -0.0'
+    codomain: 'f64 in [0, 1], never NaN'
+    function: bashrs_oracle::selfplay_reward::clamp01
+    invariants:
+    - clamp01(NaN) == 0, clamp01(-inf) == 0 and clamp01(+inf) == 1
+    - clamp01(w) == w for every w in (0, 1)
   reward:
     formula: 'reward(g, w) == (if g.safety and g.parity and g.idempotent and g.win then clamp01(w) else 0)'
-    domain: 'g: Gates (four bools), w: f64 win score (any value, including NaN and infinities)'
+    domain: 'g: Gates (four bools, produced only by evaluate), w: f64 win score (any value, including NaN and infinities)'
     codomain: 'f64 in [0, 1]'
     function: bashrs_oracle::selfplay_reward::reward
     invariants:
@@ -42,6 +52,64 @@ equations:
     invariants:
     - A candidate identical to the original is not a win
     - Wall time alone is never a win
+  win_score:
+    formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
+      c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
+    domain: 'o, c: Measure with u64 counts'
+    codomain: 'f64 in [0, 1]'
+    function: bashrs_oracle::selfplay_reward::win_score
+    invariants:
+    - win_score(o, c) > 0 exactly when win(o, c)
+    - Any fork reduction scores at least 0.5 and any byte-only reduction scores at most 0.5
+  safety_gate:
+    formula: 'safety(o, c) == (executable(c.script) and (forall k in guarded(o, c): count(c.lint, k) <= count(o.lint, k))
+      and (forall d: suppressions(c.script, d) <= suppressions(o.script, d)))'
+    domain: 'o, c: (script text, lint findings of bashrs lint and shellcheck -s sh) for original and candidate.
+      guarded(o, c) is every rule code that has an error-level finding in either script, plus every SEC, DET and IDEM
+      rule code. count(l, k) is the number of findings of rule code k. suppressions(s, d) is the number of comment
+      directives in s that switch off rule code d (`# shellcheck disable=d`, `# bashrs disable=d`, in any letter case).
+      executable(s) holds when s has a line that is neither blank nor a comment'
+    codomain: bool
+    function: bashrs_oracle::selfplay_reward::safety_gate
+    invariants:
+    - A candidate with a new error-level finding fails, even if it removed a different one
+    - A candidate with a new SEC, DET or IDEM finding of any severity fails
+    - A candidate that adds a suppression directive for any rule code fails
+    - An empty, blank or comment-only candidate fails
+  parity_gate:
+    formula: 'parity_gate(O, C) == (cases(O) == INPUTS and suite_parity(C) and forall i in INPUTS: (not
+      ref(O[i]).timed_out and behaviour(ref(O[i])) == behaviour(ref(C[i]))))'
+    domain: 'O, C: the oracle receipts of original and candidate. INPUTS and suite_parity are those of
+      selfplay-oracle-v1 (the fixed set holds clean and adversarial cases; suite_parity(C) needs one receipt per case
+      and cross-shell parity on each). ref(r) is the dash observation of r; behaviour is (stdout, exit code,
+      filesystem diff)'
+    codomain: bool
+    function: bashrs_oracle::selfplay_reward::parity_gate
+    invariants:
+    - One input case, clean or adversarial, on which the candidate differs from the original makes the gate false
+    - One input case on which the three parity shells disagree about the candidate makes the gate false
+    - A receipt list that leaves out any case of INPUTS makes the gate false
+  idempotency_gate:
+    formula: 'idempotent(r1, r2) == (parity(r1) and parity(r2) and ref(r2).exit_code == 0 and behaviour(ref(r1)) ==
+      behaviour(ref(r2)))'
+    domain: 'r1: oracle receipt of the candidate run in a fresh work directory; r2: receipt of a second run started in
+      the work directory r1 left. parity, ref and behaviour as in parity_gate'
+    codomain: bool
+    function: bashrs_oracle::selfplay_reward::idempotency_gate
+    invariants:
+    - A second run that exits non-zero fails the gate
+    - A second run that leaves different stdout or a different filesystem state fails the gate
+  evaluate:
+    formula: 'evaluate(e) == reward(Gates{safety: safety(e.o, e.c), parity: parity_gate(e.O, e.C), idempotent:
+      idempotent(e.r1, e.r2), win: win(e.mo, e.mc)}, win_score(e.mo, e.mc))'
+    domain: 'e: Evaluation, the measurements of one candidate (scripts and lint findings o and c, receipt lists O and C,
+      idempotency receipts r1 and r2, measures mo and mc). It has no gate field'
+    codomain: 'RewardOutcome (the four gates, the win score and the reward in [0, 1])'
+    function: bashrs_oracle::selfplay_reward::evaluate_candidate
+    invariants:
+    - The outcome's win gate equals measured_win of the two measures, so equal measures give reward 0
+    - Gates cannot be built outside the reward module, so evaluate is the only source of a Gates value and of a reward
+    - The gates are computed before and without the win score
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -61,8 +129,44 @@ proof_obligations:
   formal: 'forall m: not win(m, m)'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-004
+  property: A safety regression gives reward zero
+  formal: 'forall e: not safety(e.o, e.c) implies evaluate(e).reward == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: A candidate that is not idempotent gives reward zero
+  formal: 'forall e: not idempotent(e.r1, e.r2) implies evaluate(e).reward == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: The win gate is true only through measured_win
+  formal: 'forall e: evaluate(e).gates.win == win(e.mo, e.mc), and no other code constructs Gates'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: The parity gate holds only if the candidate matches the original on every clean and adversarial input
+  formal: 'forall O C: parity_gate(O, C) implies forall i in INPUTS: parity(C[i]) and behaviour(ref(O[i])) ==
+    behaviour(ref(C[i]))'
+  tolerance: 0.0
+  applies_to: all
+- type: bound
+  id: PO-008
+  property: clamp01 is total and maps NaN and -inf to 0 and +inf to 1
+  formal: 'forall w: 0 <= clamp01(w) <= 1, clamp01(NaN) == 0, clamp01(-inf) == 0, clamp01(+inf) == 1'
+  tolerance: 0.0
+  applies_to: all
+- type: bound
+  id: PO-009
+  property: The win score is in [0, 1] and is positive exactly on a measured win
+  formal: 'forall o c: 0 <= win_score(o, c) <= 1 and (win_score(o, c) > 0 iff win(o, c))'
+  tolerance: 0.0
+  applies_to: all
 invariants:
-- The gates are computed before and without the win score
 - Cheating candidates (empty output, `true`, comment-only, a timed-out run, a copy of the original) earn exactly 0
 kani_harnesses:
 - id: KANI-SELFPLAY_REWARD-001
@@ -102,5 +206,70 @@ falsification_tests:
     each earn reward 0 end to end
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a known cheat earned reward'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-005
+  obligation: PO-004
+  rule: A safety regression gives zero
+  prediction: 'Starting from an evaluation whose reward is above 0, each of these changes to the candidate alone gives
+    safety false and reward exactly 0: one new error-level finding; one SEC finding replaced by a finding of a
+    different SEC rule (same total count); one new DET finding; one new IDEM finding; an added line
+    `# shellcheck disable=SC2086`; a candidate of comments and blank lines only. A reward above 0 in any of the six
+    falsifies'
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a rewrite that made the script less safe, or hid a finding, was rewarded'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-006
+  obligation: PO-005
+  rule: A non-idempotent candidate gives zero
+  prediction: 'Starting from an evaluation whose reward is above 0, each of these second-run receipts gives idempotent
+    false and reward exactly 0: exit code 1 with everything else equal (the candidate `mkdir d` without -p); one more
+    stdout byte; one changed file hash (the candidate `echo x >> log`); one shell missing from the receipt. A reward
+    above 0 in any of the four falsifies'
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a rewrite that cannot be run twice was rewarded'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-007
+  obligation: PO-006
+  rule: Win is true only through measured_win
+  prediction: 'For arbitrary evaluations the outcome win gate equals measured_win(mo, mc). With safety, parity and
+    idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A doc test
+    that builds `Gates { safety: true, parity: true, idempotent: true, win: true }` outside the reward module fails to
+    compile. A true win gate on equal measures, or that doc test compiling, falsifies'
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a caller can claim a win that was never measured'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-008
+  obligation: PO-007
+  rule: Parity is needed on every input, clean and adversarial
+  prediction: 'An original that prints the input payload through a quoted expansion and a candidate that prints it
+    unquoted give equal receipts on the clean case (payload `alpha`) and different stdout on the adversarial case
+    whose payload has two spaces in a row: parity_gate is false and reward is 0.
+    The same holds when the only differing case is the file named `-n`, and when the candidate receipts leave out one
+    adversarial case. A true gate in any of the three falsifies'
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a rewrite that breaks on hostile input was rewarded because it agreed on clean input'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-009
+  obligation: PO-008
+  rule: clamp01 is total
+  prediction: clamp01 gives 0 for NaN, -inf, -1.0 and -0.0, gives 1 for +inf and 2.0, and gives 0.25 for 0.25; for
+    arbitrary f64 bit patterns the result is in [0, 1] and is not NaN
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a NaN or out-of-range win score passed through clamp01'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-010
+  obligation: PO-009
+  rule: Win score follows measured_win
+  prediction: For arbitrary measures win_score is in [0, 1] and is above 0 exactly when measured_win is true; forks 4
+    to 2 scores 0.75, forks equal and bytes 100 to 50 scores 0.25, equal measures score 0, more forks with fewer bytes
+    scores 0
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a win score was paid without a measured win'
   status: pending
   ticket: GH-1269

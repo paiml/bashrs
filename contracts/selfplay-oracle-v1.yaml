@@ -2,9 +2,10 @@ metadata:
   version: 1.0.0
   verification_level: L2
   description: Multi-shell oracle for self-play. One script is run under dash, bash --posix and busybox ash inside the
-    sandbox, and the observed behaviour (stdout, stderr, exit code, filesystem diff) is sealed in a receipt. zsh is run
-    for information only and is not part of parity. This file fixes the claims before the oracle exists; every
-    falsification entry is pending under its ticket, and a pending entry is evidence of nothing.
+    sandbox, once per case of a fixed input set that holds clean and adversarial inputs, and the observed behaviour
+    (stdout, stderr, exit code, filesystem diff) of each case is sealed in a receipt. zsh is run for information only
+    and is not part of parity. This file fixes the claims before the oracle exists; every falsification entry is
+    pending under its ticket, and a pending entry is evidence of nothing.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_oracle
   depends_on:
   - selfplay-sandbox-v1
@@ -15,24 +16,50 @@ metadata:
 kernel_structure:
   phases:
   - name: run
-    description: Run the script once per parity shell in a fresh sandbox work directory with a fixed input set
+    description: For each case of the fixed input set, run the script once per parity shell through the sandbox `run`
+      in a fresh work directory
     invariant: Each run starts from the same empty work directory and the same environment
   - name: observe
-    description: Record stdout, stderr, exit code and the sorted list of (path, kind, sha256) left in the work directory
+    description: Record stdout, stderr, exit code, the shell version and the sorted list of (path, kind, sha256) left
+      in the work directory
     invariant: The observation is a pure function of what the run produced
   - name: seal
-    description: Hash the observations into one receipt
+    description: Hash the observations of one input case into one receipt
     invariant: Equal observations give equal receipt hashes; any changed byte changes the hash
 equations:
+  input_set:
+    formula: 'INPUTS == input_cases() and (exists i in INPUTS: i.kind == Clean) and (forall k in {space, single_quote,
+      double_quote, newline, command_substitution, leading_dash_filename}: exists i in INPUTS: i.kind == Adversarial
+      and covers(i, k))'
+    domain: 'input_cases() takes no argument and returns the same named cases, in the same order, on every call.
+      covers(i, k) holds when the payload of case i contains a space, a single quote, a double quote, a newline or the
+      text `$(...)` respectively, or when the case puts a file whose name begins with `-` in the work directory'
+    codomain: 'list of InputCase (name, kind, payload)'
+    function: bashrs_oracle::selfplay_oracle::input_cases
+    invariants:
+    - Case names are unique
+    - The set is fixed in the binary; no caller, task or model chooses or shortens it
   parity:
-    formula: 'parity(r) == (r.dash.obs == r.bash.obs and r.bash.obs == r.ash.obs)'
-    domain: 'r: OracleReceipt with one observation per parity shell'
+    formula: 'parity(r) == (ran(r.dash) and ran(r.bash) and ran(r.ash) and behaviour(r.dash) == behaviour(r.bash) and
+      behaviour(r.bash) == behaviour(r.ash))'
+    domain: 'r: OracleReceipt of one input case. ran(o) holds when exactly one observation of that shell is present and
+      it did not time out. behaviour(o) is (stdout, exit code, filesystem diff)'
     codomain: bool
     function: bashrs_oracle::selfplay_oracle::parity
     invariants:
-    - Parity compares stdout, exit code and filesystem diff; stderr is recorded and not compared
+    - Parity compares stdout, exit code and filesystem diff; stderr and the shell version are recorded and not compared
     - A shell that timed out or was not run makes parity false
     - zsh is never read by parity
+  suite_parity:
+    formula: 'suite_parity(R) == (cases(R) == INPUTS and forall i in INPUTS: parity(R[i]))'
+    domain: 'R: list of OracleReceipt for one script. cases(R) is the list of (name, kind) of the receipts, which must
+      equal that of INPUTS with no case missing, repeated or added'
+    codomain: bool
+    function: bashrs_oracle::selfplay_oracle::suite_parity
+    invariants:
+    - Parity on the clean cases alone is not suite parity
+    - One adversarial case on which the shells disagree makes suite parity false
+    - A missing, repeated or unknown input case makes suite parity false
   receipt_hash:
     formula: 'receipt_hash(r) == sha256(canonical(r))'
     domain: 'r: OracleReceipt'
@@ -40,7 +67,19 @@ equations:
     function: bashrs_oracle::selfplay_oracle::receipt_hash
     invariants:
     - canonical(r) orders shells and paths, so the hash does not depend on run order
+    - canonical(r) holds the input case name and kind and, per shell, its version string, stdout, stderr, exit code,
+      timeout flag and filesystem entries
     - Two receipts with the same hash have the same observations (up to sha256 collision)
+  shell_versions:
+    formula: 'run_oracle(spec, script, input) == Ok(r) implies forall o in r.observations: o.shell_version ==
+      reported(o.shell) and o.shell_version != ""'
+    domain: 'any spec, script and input case; reported(s) is the version string the run of shell s returned. A run that
+      reports an empty version makes run_oracle return Err'
+    codomain: 'Result<OracleReceipt, SandboxError>'
+    function: bashrs_oracle::selfplay_oracle::run_oracle
+    invariants:
+    - A receipt names the version of each shell that ran
+    - Changing one version string changes the receipt hash and leaves parity unchanged
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -51,13 +90,32 @@ proof_obligations:
 - type: invariant
   id: PO-002
   property: The receipt hash is a deterministic function of the observations
-  formal: 'forall r: receipt_hash(r) == receipt_hash(r), independent of shell run order'
+  formal: 'forall r, forall permutation p of r.observations: receipt_hash(p(r)) == receipt_hash(r), and r1 != r2 in any
+    canonical field implies receipt_hash(r1) != receipt_hash(r2) up to sha256 collision'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Suite parity needs parity on every case of the fixed input set, clean and adversarial
+  formal: 'forall R: suite_parity(R) implies cases(R) == INPUTS and forall i in INPUTS: parity(R[i])'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: The fixed input set holds a clean case and an adversarial case of every named class
+  formal: 'INPUTS has a Clean case and, for each of space, single quote, double quote, newline, $(...) and a file name
+    beginning with -, an Adversarial case that covers it'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: A receipt names the version of each shell that ran
+  formal: 'forall r from run_oracle, forall o in r.observations: o.shell_version is the reported, non-empty version'
   tolerance: 0.0
   applies_to: all
 invariants:
-- The oracle never runs a script outside the sandbox
+- The oracle starts a shell only through the sandbox `run` of selfplay-sandbox-v1
 - The parity shells are exactly dash, bash --posix and busybox ash
-- A receipt names the version of each shell that ran
 kani_harnesses:
 - id: KANI-SELFPLAY_ORACLE-001
   obligation: Parity is true only when all three parity shells agree on stdout, exit code and filesystem diff
@@ -89,5 +147,36 @@ falsification_tests:
     fixed POSIX script gets parity true
   test: 'pending: built with the oracle; runs only where the container runtime is present'
   if_fails: 'Contract violation: the oracle cannot tell a bashism from POSIX sh'
+  status: pending
+  ticket: GH-1268
+- id: F-SPO-004
+  obligation: PO-003
+  rule: Suite parity covers adversarial inputs
+  prediction: 'A receipt list with parity on every clean case and one adversarial case where busybox ash prints one
+    different stdout byte has suite_parity false. So does a list with parity on every receipt that leaves out the
+    leading-dash case, and a list of the clean receipts only. A true result for any of the three falsifies'
+  test: 'pending: built with the oracle'
+  if_fails: 'Contract violation: a script that breaks on hostile input was scored as portable'
+  status: pending
+  ticket: GH-1268
+- id: F-SPO-005
+  obligation: PO-004
+  rule: The input set is fixed and holds every named class
+  prediction: 'input_cases() returns equal lists on two calls, with unique names, at least one Clean case, and an
+    Adversarial case for each of: a space, a single quote, a double quote, a newline, the text `$(...)` and a file
+    whose name begins with `-`. A missing class, a duplicate name or a list that differs between calls falsifies'
+  test: 'pending: built with the oracle'
+  if_fails: 'Contract violation: parity is not measured on the inputs that break unquoted shell'
+  status: pending
+  ticket: GH-1268
+- id: F-SPO-006
+  obligation: PO-005
+  rule: A receipt names each shell version
+  prediction: 'With a runner that reports versions `0.5.12`, `5.2.21` and `1.36.1`, the receipt carries exactly those
+    strings on dash, bash --posix and busybox ash. With a runner that reports an empty version for one shell,
+    run_oracle returns Err. Changing `5.2.21` to `5.2.22` in a receipt changes receipt_hash and leaves parity true. A
+    receipt with an empty or different version, or an unchanged hash, falsifies'
+  test: 'pending: built with the oracle'
+  if_fails: 'Contract violation: a receipt cannot be traced to the shells that produced it'
   status: pending
   ticket: GH-1268

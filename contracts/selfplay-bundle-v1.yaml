@@ -16,8 +16,9 @@ metadata:
 kernel_structure:
   phases:
   - name: admit
-    description: Admit a row only if its reward is above 0 and its origin is generated or by-reference permissive
-    invariant: A row with third-party text, an unknown licence or reward 0 is refused
+    description: Admit a row only if its reward is above 0 and its origin is generated or by-reference permissive; admit
+      a checkpoint only if a recorded self-play run trained it and its hash matches
+    invariant: A row with third-party text, an unknown licence or reward 0 is refused; so is an imported checkpoint
   - name: write
     description: Write rows and checkpoints in a fixed order with fixed serialization
     invariant: Same rows give the same bytes
@@ -40,13 +41,38 @@ equations:
     function: bashrs_oracle::selfplay_bundle::verify
     invariants:
     - A changed, missing or extra file makes verify false
+  admit_checkpoint:
+    formula: 'admit_checkpoint(c) == (c.origin == SelfPlay(run_hash) and c.sha256 == sha256(c.weights))'
+    domain: 'c: Checkpoint (weights bytes, their sha256, and an origin that is either SelfPlay(run_hash), the final
+      chain hash of the self-play run of this binary that trained it, or Imported)'
+    codomain: bool
+    function: bashrs_oracle::selfplay_bundle::admit_checkpoint
+    invariants:
+    - Weights that were not trained by a recorded self-play run are refused, whatever their licence
+    - A checkpoint whose bytes do not match its stated hash is refused
   build:
-    formula: 'build(rows, checkpoints) == build(rows, checkpoints), byte for byte'
-    domain: 'the same rows and checkpoints in any input order'
-    codomain: bundle bytes
+    formula: '(build(R, C) == Ok(b) implies (forall p in permutations(R), q in permutations(C): build(p, q) == Ok(b),
+      byte for byte) and rows(b) == sorted(R) and checkpoints(b) == sorted(C) and (forall r in R: admit(r)) and
+      (forall c in C: admit_checkpoint(c)) and verify(b)) and ((exists r in R: not admit(r)) or (exists c in C: not
+      admit_checkpoint(c)) implies build(R, C) == Err(Refused))'
+    domain: 'R: list of BundleRow, C: list of Checkpoint, in any order. b is the whole bundle (every file, the manifest
+      and the seal). sorted orders rows and checkpoints by the sha256 of their serialized bytes'
+    codomain: 'Result<bundle bytes, BundleError>'
     function: bashrs_oracle::selfplay_bundle::build
     invariants:
+    - Every permutation of the same rows and checkpoints gives the same bytes
+    - One refused row or checkpoint refuses the whole build and writes no bundle; a caller filters with admit first
+    - Every row in a built bundle satisfies admit and every checkpoint satisfies admit_checkpoint
     - No timestamp, host name or user name is written
+  upload:
+    formula: 'upload(b, sink) == (if verify(b) then sink.put(b) else Err(Unverified)) and (not verify(b) implies
+      calls(sink) == [])'
+    domain: 'b: bundle directory, sink: the injected upload target'
+    codomain: 'Result<(), BundleError>'
+    function: bashrs_oracle::selfplay_bundle::upload
+    invariants:
+    - A bundle that does not verify is never sent, in whole or in part
+    - verify runs on the bytes that are sent, in the same call
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -63,12 +89,24 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: Building a bundle is deterministic
-  formal: 'same rows and checkpoints give the same seal'
+  formal: 'forall R C, forall permutations p of R and q of C: build(p, q) == build(R, C), byte for byte'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: A built bundle holds only admitted rows and admitted checkpoints
+  formal: 'build(R, C) == Ok(b) implies forall r in rows(b): admit(r) and forall c in checkpoints(b):
+    admit_checkpoint(c); a refused row or checkpoint gives build(R, C) == Err(Refused)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: Upload refuses a bundle that does not verify
+  formal: 'forall b sink: not verify(b) implies upload(b, sink) == Err(Unverified) and calls(sink) == []'
   tolerance: 0.0
   applies_to: all
 invariants:
 - The bundle contains no third-party script text
-- The upload step refuses a bundle that does not verify
 kani_harnesses:
 - id: KANI-SELFPLAY_BUNDLE-001
   obligation: Only verified rows of permitted origin enter the bundle
@@ -97,8 +135,40 @@ falsification_tests:
 - id: F-SPB-003
   obligation: PO-003
   rule: Deterministic build
-  prediction: Building twice, and building from the rows in shuffled order, gives the same seal
+  prediction: Building twice, and building from the rows and the checkpoints in every order of a five-row,
+    two-checkpoint input, gives byte-identical files, manifest and seal
   test: 'pending: built with the bundle'
   if_fails: 'KILL: dataset differs between two runs with the same seed'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-004
+  obligation: PO-004
+  rule: A refused row never enters a bundle
+  prediction: 'build of three admitted rows plus one row with reward 0 returns Err(Refused) and writes no file. The same
+    holds when the fourth row is a reference row that carries script text, and when it has licence GPL-3.0. build of
+    the three admitted rows alone returns a bundle whose rows are exactly those three. A bundle that contains the
+    refused row, or an Ok result for any of the three inputs, falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: an unverified or unlicensed row was published through build'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-005
+  obligation: PO-004
+  rule: Checkpoint admission
+  prediction: 'A checkpoint with origin Imported is refused by admit_checkpoint and makes build return Err(Refused). So
+    does a SelfPlay checkpoint with one weight byte flipped after its hash was taken. A SelfPlay checkpoint whose hash
+    matches is admitted. An admitted imported or mismatched checkpoint falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: weights of unknown origin were published in a bundle'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-006
+  obligation: PO-005
+  rule: Upload refuses an unverified bundle
+  prediction: 'With a recording sink, upload of a bundle with one flipped byte in a row file returns Err(Unverified) and
+    the sink has no call. The same holds for a bundle with an extra file and for one with an edited seal. Upload of
+    the untouched bundle calls the sink once. Any sink call for the three tampered bundles falsifies'
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: a bundle that does not match its seal was published'
   status: pending
   ticket: GH-1276

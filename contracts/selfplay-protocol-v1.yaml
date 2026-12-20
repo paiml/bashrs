@@ -24,7 +24,8 @@ kernel_structure:
     invariant: Any mismatch ends the session before a task is sent
   - name: round
     description: Teacher sends a task with its step seed; student answers with a proposal and the oracle receipt hash
-    invariant: The round hash covers the previous round hash, the task, the proposal and the receipt hash
+    invariant: The round hash covers the previous round hash, the task, the proposal and the receipt hash, each field
+      framed by its length
   - name: promote
     description: Compare student and teacher on the held-out tasks
     invariant: Promotion needs a strictly higher held-out score; held-out tasks were never sent as training tasks
@@ -44,13 +45,39 @@ equations:
     function: bashrs_oracle::selfplay_protocol::accept
     invariants:
     - A mismatch in any one of the three fields is refused
+  canonical:
+    formula: 'lp(b) == u64be(len(b)) || b, and enc(f1, .., fk) == lp(bytes(f1)) || .. || lp(bytes(fk)), so enc(f1, ..,
+      fk) == enc(g1, .., gk) implies bytes(fi) == bytes(gi) for every i'
+    domain: 'any list of fields. bytes(f) is the UTF-8 bytes of a string, the 4 big-endian bytes of a u32, the 8
+      big-endian bytes of a u64, or the 32 raw bytes of a hash. u64be(n) is n as 8 big-endian bytes. Every field,
+      fixed-width or not, is framed'
+    codomain: bytes
+    function: bashrs_oracle::selfplay_protocol::canonical
+    invariants:
+    - Each field is prefixed by its length as a u64, big-endian, so no byte can move from one field to the next
+      without changing the encoding
+    - The encoding is never the JSON text of a message
+  chain_root:
+    formula: 'h[0] == sha256("bashrs-selfplay-hello-v1" || 0x00 || enc(t.protocol, t.contract, t.model_hash, s.protocol,
+      s.contract, s.model_hash))'
+    domain: 't: the Hello the teacher sent, s: the Hello the student sent, in that order; protocol is a u32, contract
+      and model_hash are strings'
+    codomain: '[u8; 32]'
+    function: bashrs_oracle::selfplay_protocol::hello_chain_root
+    invariants:
+    - Changing any of the six hello fields changes h[0]
+    - The tag differs from the round tag, so a hello pair cannot be replayed as a round
   chain:
-    formula: 'h[n] == sha256(h[n-1] || task[n] || proposal[n] || receipt[n]), h[0] == sha256(hello pair)'
-    domain: 'rounds n >= 1'
+    formula: 'h[n] == sha256("bashrs-selfplay-round-v1" || 0x00 || enc(h[n-1], task[n].round, task[n].task_id,
+      task[n].step_seed, task[n].script, proposal[n].round, proposal[n].task_id, proposal[n].candidate_script,
+      receipt[n]))'
+    domain: 'rounds n >= 1; h[0] is chain_root; receipt[n] is the 32-byte oracle receipt hash of round n; enc is the
+      canonical encoding'
     codomain: '[u8; 32]'
     function: bashrs_oracle::selfplay_protocol::chain
     invariants:
     - Changing, dropping or reordering any round changes every later hash
+    - Moving bytes between two neighbouring fields (task id and script, script and candidate script) changes the hash
   step_seed:
     formula: 'step_seed(run_seed, n) is a pure function, and n != m implies step_seed(s, n) != step_seed(s, m) for n, m < 2^32'
     domain: 'run_seed: u64, n: round number'
@@ -96,6 +123,20 @@ proof_obligations:
   id: PO-005
   property: Held-out tasks never enter training
   formal: 'forall rounds: task.id not in heldout_ids'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: The canonical encoding is injective, so the chain hash separates every field
+  formal: 'enc(f1, .., fk) == enc(g1, .., gk) implies fi == gi for every i; hence two rounds that differ in where one
+    field ends and the next begins have different hashes (up to sha256 collision)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: The chain root is the hash of the framed teacher hello followed by the framed student hello
+  formal: 'h[0] == sha256(hello tag || enc(teacher hello fields, student hello fields)), and a change to any hello field
+    changes h[0]'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -166,5 +207,27 @@ falsification_tests:
     sides report the same final hash'
   test: 'pending: built with the two-binary loop'
   if_fails: 'Contract violation: the loop does not work across a process boundary'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-008
+  obligation: PO-006
+  rule: Field boundaries are part of the hash
+  prediction: 'Round A has task script `ab` and candidate script `c`; round B has task script `a` and candidate script
+    `bc`; everything else is equal. chain(A) != chain(B). The same holds for task id `t1` with script `x` against task
+    id `t` with script `1x`. enc of the field `ab` begins with the bytes 00 00 00 00 00 00 00 02. Equal hashes for
+    either pair, or a different length prefix, falsifies'
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: a run can be edited across a field boundary and keep its hash'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-009
+  obligation: PO-007
+  rule: The chain root covers both hellos
+  prediction: 'For a fixed hello pair, h[0] equals sha256 of the tag `bashrs-selfplay-hello-v1`, a zero byte and the six
+    framed fields, teacher first, computed by hand in the test. Changing the contract version `1.0.0` to `1.0.1` on
+    either side changes h[0]. Contract `1.0` with model hash `0ab` and contract `1.00` with model hash `ab` give
+    different h[0]. Equal roots in either case, or a root that differs from the hand-computed one, falsifies'
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: two different sessions share a chain root'
   status: pending
   ticket: GH-1271

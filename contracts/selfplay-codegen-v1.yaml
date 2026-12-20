@@ -28,11 +28,15 @@ kernel_structure:
     invariant: The result is one of exactly those two texts
 equations:
   propose:
-    formula: 'propose(s, M, seed) == propose(s, M, seed) and len(propose(s, M, seed)) <= MAX_OUT'
-    domain: 's: script bytes, M: frozen weights, seed: u64'
+    formula: '(forall e1 e2: propose_in(e1, s, M, seed) == propose_in(e2, s, M, seed)) and len(propose(s, M, seed)) <=
+      MAX_OUT'
+    domain: 's: script bytes, M: frozen weights, seed: u64. e1 and e2 range over everything else a call could read; the
+      wall clock, the number of threads available, the process and thread ids, the environment, the global RNG state
+      and the calls made before it. propose_in(e, ..) is propose called in surroundings e'
     codomain: 'bytes, at most MAX_OUT'
     function: bashrs_oracle::selfplay_codegen::propose
     invariants:
+    - The output bytes depend on s, M and seed only; no clock, thread, process id or random source is read
     - Output is byte-identical across runs and thread counts
     - Decoding always stops within MAX_OUT bytes
   select:
@@ -43,6 +47,18 @@ equations:
     invariants:
     - With learned false the result is rules, for every cand and g
     - With any gate false the result is rules
+  learned_output:
+    formula: 'output(learned, s, M, seed) == (if not learned then rules(s) else select(true, rules(s), cand,
+      evaluate(measure(s, cand)).gates) where cand == propose(s, M, seed)) and (not learned implies calls(M) == 0 and loads(M) == 0)'
+    domain: 'learned: the --learned flag, s: script bytes, M: the embedded model behind an injected handle, seed: u64.
+      calls(M) and loads(M) count the proposals asked of the model and the times its weights were read during the
+      call. evaluate is that of selfplay-reward-v1 and measure(s, cand) is the Evaluation that the linters, the sandbox
+      and the oracle produce for original s and candidate cand'
+    codomain: text
+    function: bashrs_oracle::selfplay_codegen::learned_output
+    invariants:
+    - With learned false the model is neither loaded nor called, and the result is the rules-only output
+    - With learned true the gates come from evaluate on the proposal, not from the caller or the model
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -59,7 +75,13 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: Proposals are deterministic and bounded
-  formal: 'forall s M seed: propose(s, M, seed) == propose(s, M, seed) and len <= MAX_OUT'
+  formal: 'forall s M seed e1 e2: propose_in(e1, s, M, seed) == propose_in(e2, s, M, seed) and len <= MAX_OUT'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: With --learned off the model is never loaded or called
+  formal: 'forall s M seed: calls(M) == 0 and loads(M) == 0 during output(false, s, M, seed), and the result is rules(s)'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -94,7 +116,8 @@ falsification_tests:
   obligation: PO-003
   rule: Deterministic, bounded proposals
   prediction: Two proposals for the same script, weights and seed are byte-identical, with 1 and with 8 threads
-    available, and none exceeds MAX_OUT
+    available, in two separate processes started a second apart with different environment variables, and after a
+    different number of earlier proposals in the same process; none exceeds MAX_OUT
   test: 'pending: built with the model'
   if_fails: 'KILL: same seed, different output'
   status: pending
@@ -113,3 +136,13 @@ falsification_tests:
   if_fails: 'KILL: ship the policy and the loop; report the model as failed'
   status: pending
   ticket: GH-1274
+- id: F-SPC-006
+  obligation: PO-004
+  rule: With --learned off the model is never called
+  prediction: 'With a model handle that counts loads and calls and panics on either, output(false, s, M, seed) returns
+    rules(s) for every script of a fixed 100-script sample and both counts stay 0. With learned on, the same handle
+    (not panicking) is called once per script. A count above 0 with learned off, or a panic, falsifies'
+  test: 'pending: built with purify --learned'
+  if_fails: 'Contract violation: default purify ran the model'
+  status: pending
+  ticket: GH-1275

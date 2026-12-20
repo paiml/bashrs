@@ -212,6 +212,14 @@ bindings:
   equation: verify
   status: pending
   ticket: '#1276'
+- contract: selfplay-bundle-v1.yaml
+  equation: admit_checkpoint
+  status: pending
+  ticket: '#1276'
+- contract: selfplay-bundle-v1.yaml
+  equation: upload
+  status: pending
+  ticket: '#1276'
 - contract: selfplay-codegen-v1.yaml
   equation: propose
   status: pending
@@ -220,12 +228,28 @@ bindings:
   equation: select
   status: pending
   ticket: '#1275'
+- contract: selfplay-codegen-v1.yaml
+  equation: learned_output
+  status: pending
+  ticket: '#1275'
 - contract: selfplay-oracle-v1.yaml
   equation: parity
   status: pending
   ticket: '#1268'
 - contract: selfplay-oracle-v1.yaml
   equation: receipt_hash
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: input_set
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: suite_parity
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: shell_versions
   status: pending
   ticket: '#1268'
 - contract: selfplay-policy-v1.yaml
@@ -238,6 +262,14 @@ bindings:
   ticket: '#1272'
 - contract: selfplay-protocol-v1.yaml
   equation: chain
+  status: pending
+  ticket: '#1271'
+- contract: selfplay-protocol-v1.yaml
+  equation: canonical
+  status: pending
+  ticket: '#1271'
+- contract: selfplay-protocol-v1.yaml
+  equation: chain_root
   status: pending
   ticket: '#1271'
 - contract: selfplay-protocol-v1.yaml
@@ -264,12 +296,40 @@ bindings:
   equation: reward
   status: pending
   ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: clamp01
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: win_score
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: safety_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: parity_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: idempotency_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: evaluate
+  status: pending
+  ticket: '#1269'
 - contract: selfplay-sandbox-v1.yaml
   equation: command_is_confined
   status: pending
   ticket: '#1268'
 - contract: selfplay-sandbox-v1.yaml
   equation: no_host_fallback
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: run_is_confined
   status: pending
   ticket: '#1268'
 - contract: training-config-v1.yaml
