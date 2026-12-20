@@ -1,5 +1,5 @@
 {
-  "tree_sha": "f62465fbae77b25983aa8ceccd3a937728a4f978",
+  "tree_sha": "2253e5cd43650ced8df6fa58f44c8584d0a9b39a",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": null,
   "build_exit": 0,
@@ -11,7 +11,7 @@
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "4813116fcdb6c4c4e408d0a805c6b537dc4e309b69e30896bc4b14e9e3959351",
+      "blake3": "2bd5a3b1ab228371fd4d92a44dc7d596cb6761cbbf2f476ee74c7c5ff091a0dd",
       "theorems": []
     },
     {
@@ -48,6 +48,39 @@
       "path": "ProvableContracts/Theorems/Purify/Model.lean",
       "blake3": "6a39412e1b61cf89bafe47ecd061650bf18d5f801aee1f8ac0056db7f513e84c",
       "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Theorems/SelfPlay/LearnedRewrite.lean",
+      "blake3": "7cdf3ef6c9facba47a75d2c307d2bc62434506daab116ef82857f8d769af0415",
+      "theorems": [
+        "ProvableContracts.SelfPlay.flag_off_is_rules_only",
+        "ProvableContracts.SelfPlay.no_candidate_is_rules_only",
+        "ProvableContracts.SelfPlay.failed_candidate_is_rules_only",
+        "ProvableContracts.SelfPlay.learned_output_is_rules_or_verified"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/SelfPlay/Promotion.lean",
+      "blake3": "c0f620f35613ea75939c3652f57078aa5d122ddadb3a1d87c82122312d960d4d",
+      "theorems": [
+        "ProvableContracts.SelfPlay.promote_monotone",
+        "ProvableContracts.SelfPlay.promote_keeps_teacher_unless_better",
+        "ProvableContracts.SelfPlay.promote_changes_only_on_strict_gain",
+        "ProvableContracts.SelfPlay.run_monotone",
+        "ProvableContracts.SelfPlay.heldOut_never_in_training",
+        "ProvableContracts.SelfPlay.training_subset_of_tasks"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/SelfPlay/Reward.lean",
+      "blake3": "6732e2d31e5ea55557c5157b8e4d2b811d3f7d382f99c8b3c10913f7bbe187cd",
+      "theorems": [
+        "ProvableContracts.SelfPlay.reward_zero_of_failed_gate",
+        "ProvableContracts.SelfPlay.all_false_of_any_false",
+        "ProvableContracts.SelfPlay.reward_bounded",
+        "ProvableContracts.SelfPlay.reward_pos_iff",
+        "ProvableContracts.SelfPlay.bonus_never_compensates"
+      ]
     }
   ]
 }
