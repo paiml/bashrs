@@ -1,0 +1,31 @@
+{
+  "ticket": "1238",
+  "contract": "Every Kani harness a contract cites is a real proof with a recorded successful run",
+  "claim": "Each `harness:` name under `kani_harnesses:` in contracts/*.yaml resolves to a `#[kani::proof]` function in tracked Rust source, and contracts/kani-runs.json holds a record of a `cargo kani` run of that harness that returned `VERIFICATION:- SUCCESSFUL`. A cited name with no proof, or a proof with no successful record, fails `cargo test -p bashrs-specs --lib`. The test does not run Kani.",
+  "inputs": {
+    "contracts": "contracts/*.yaml (not binding.yaml), field kani_harnesses[].harness, read with provable_contracts::schema::parse_contract_str",
+    "records": "contracts/kani-runs.json: runs[] of {harness, package, file, verdict, seconds, kani_version, unwind}",
+    "source": "tracked *.rs files (git ls-files), scanned for `#[kani::proof]` followed by `fn <name>` and an optional `#[kani::unwind(N)]`",
+    "measurement": "`cargo kani -p <package> --harness <name>` run alone under `timeout 900` on this host, kani 0.67.0; logs /mnt/nvme-raid0/tmp/ce7b-kani-<name>.log (this branch) and ce7-kani-<name>.log (earlier runs)"
+  },
+  "obligations": [
+    "KANI-001: every cited harness name is the name of a `#[kani::proof] fn` in a tracked .rs file; a citation with no such function is reported by name",
+    "KANI-002: every cited harness has a record in contracts/kani-runs.json whose verdict is SUCCESSFUL; a cited harness with no record, or with another verdict, is reported by name",
+    "KANI-003: every record names a harness that exists as a `#[kani::proof] fn` and a file that exists; a record whose file no longer holds that function (deleted, renamed, moved) is reported by name",
+    "KANI-004: a record's `unwind` equals the `#[kani::unwind(N)]` of the function it names (null when the function has none), so a changed bound must be re-measured and re-recorded",
+    "KANI-005: a record carries a non-empty kani_version, a positive integer seconds and a verdict that is SUCCESSFUL or a measured non-success (FAILURE, TIMEOUT); no verdict is recorded that was not read from a Kani run on this host",
+    "KANI-006: a `kani_harnesses` entry whose harness has no real proof loses its stub `harness:` name, so it is not a citation. The entry itself is deleted unless the contract would be left with none: pv lint PV-PRV-001 (\"Kernel contract has no kani_harnesses\") is an ERROR, so in the contracts where every entry was a stub the entries stay, nameless, under a comment that says so. The gate does not treat a nameless entry as a proof claim.",
+    "KANI-007: each harness added by this ticket (verify_weight_guard, verify_model_card_weight_guard, and the rewritten verify_continuation_parity) calls production code (compute_sqrt_inverse_weight, compute_class_weight, ends_with_continuation) over symbolic inputs without allocation; it is recorded SUCCESSFUL only after a measured run returned that verdict",
+    "KANI-008: the pv gates of src/contract_gate_tests.rs still pass on the edited contracts, unweakened"
+  ],
+  "limits": [
+    "The test reads contracts/kani-runs.json; it cannot run Kani (CI has no Kani). A record is evidence of a run at some commit; the test does not re-run the proof and does not detect that the production function under proof changed after the run. It does detect a changed `#[kani::unwind]` bound and a missing or renamed harness.",
+    "The records are measured on one host with kani 0.67.0; a record is not a CI result and `actually_verified` is not set in the contracts for that reason.",
+    "A proof is bounded: it covers the symbolic domain of the harness (the unwind bound and the input assumptions in its body), not all inputs of the production function.",
+    "Measured on this branch (seconds = wall time of the whole cargo kani command, including the Kani build): verify_weight_guard 38 SUCCESSFUL, verify_model_card_weight_guard 30 SUCCESSFUL, verify_continuation_parity 34 SUCCESSFUL, verify_escape_roundtrip 64, verify_variable_expansion_safety 21, verify_injection_safety 41, verify_escape_safety 43. verify_escape_buffer_contract 60 SUCCESSFUL was measured in a sibling worktree whose source for that file is byte-identical.",
+    "verify_continuation_suppresses_redirect and verify_lone_redirect_still_detected (call the whole `check()` rule) returned no verdict in 900 s; they and their citations are deleted, not recorded as successful. Not-cited harnesses that timed out or failed are recorded with their non-success verdict.",
+    "Nameless kept entries (the contracts bound by PV-PRV-001) are an undischarged-obligation list, not proofs; no Kani harness exists for them.",
+    "Tracked means `git ls-files`: an untracked file does not satisfy the test.",
+    "contracts/binding.yaml is not edited by this ticket."
+  ]
+}
