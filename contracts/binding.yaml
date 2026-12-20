@@ -200,6 +200,38 @@ bindings:
   status: implemented
   file: tests/readme-shape-falsifier.sh
   notes: the script is the implementation and fails when a README claim does not resolve
+- contract: selfplay-reward-v1.yaml
+  equation: measured_win
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: reward
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: clamp01
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: win_score
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: safety_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: parity_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: idempotency_gate
+  status: pending
+  ticket: '#1269'
+- contract: selfplay-reward-v1.yaml
+  equation: evaluate
+  status: pending
+  ticket: '#1269'
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented
