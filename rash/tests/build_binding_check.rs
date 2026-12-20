@@ -50,9 +50,9 @@ fn planted(binding: Option<&str>) -> tempfile::TempDir {
 
 const HEAD: &str = "version: 1.0.0\ntarget_crate: bashrs\nbindings:\n";
 const A_OK: &str =
-    "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/m.rs\n  function: real\n";
+    "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/m.rs\n  function: real\n  module_path: bashrs::m\n";
 const B_OK: &str =
-    "- contract: c-v1.yaml\n  equation: b\n  status: implemented\n  file: scripts/s.sh\n";
+    "- contract: c-v1.yaml\n  equation: b\n  status: implemented\n  file: scripts/s.sh\n  notes: the script is the implementation\n";
 
 fn planted_problems(entries: &str) -> Vec<String> {
     let dir = planted(None);
@@ -102,10 +102,10 @@ fn test_CE_003_binding_complete_planted_binding_has_no_problem() {
 fn test_CE_003_binding_missing_unknown_and_duplicate_pairs_are_reported() {
     assert_eq!(planted_problems(A_OK).len(), 1, "missing b");
     let unknown =
-        "- contract: c-v1.yaml\n  equation: zzz\n  status: implemented\n  file: scripts/s.sh\n";
+        "- contract: c-v1.yaml\n  equation: zzz\n  status: implemented\n  file: scripts/s.sh\n  notes: the script is the implementation\n";
     assert_eq!(planted_problems(&format!("{A_OK}{B_OK}{unknown}")).len(), 1);
     let other_contract =
-        "- contract: d-v1.yaml\n  equation: a\n  status: implemented\n  file: scripts/s.sh\n";
+        "- contract: d-v1.yaml\n  equation: a\n  status: implemented\n  file: scripts/s.sh\n  notes: the script is the implementation\n";
     assert_eq!(
         planted_problems(&format!("{A_OK}{B_OK}{other_contract}")).len(),
         1
@@ -623,5 +623,103 @@ fn test_CE_003_binding_contract_equations_checks_the_depth_of_lines_that_start_w
     ];
     for src in read {
         assert_eq!(contract_equations(src).unwrap(), ["z", "w"], "{src:?}");
+    }
+}
+
+// ------------------------------------------------------------------ #1254
+// `pv validate` refuses an implemented entry that names neither a
+// `module_path`+`function` nor `notes`. The build refuses the same entries, and
+// holds `module_path` to the entry's `file` so the two cannot drift apart.
+
+const A_NO_MODULE: &str =
+    "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/m.rs\n  function: real\n";
+const B_NO_NOTES: &str =
+    "- contract: c-v1.yaml\n  equation: b\n  status: implemented\n  file: scripts/s.sh\n";
+
+#[test]
+fn test_BIND_002_implemented_function_without_module_path_is_reported() {
+    let found = planted_problems(&format!("{A_NO_MODULE}{B_OK}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("module_path"), "{found:?}");
+    let null = format!("{A_NO_MODULE}  module_path:\n{B_OK}");
+    assert_eq!(planted_problems(&null).len(), 1);
+}
+
+#[test]
+fn test_BIND_003_module_path_must_match_the_file() {
+    for bad in [
+        "bashrs::other",
+        "bashrs::m::extra",
+        "m",
+        "bashrs",
+        "::m",
+        "Bashrs::m",
+        "bashrs:m",
+        "bashrs::m::",
+    ] {
+        let entry = format!("{A_NO_MODULE}  module_path: '{bad}'\n{B_OK}");
+        let found = planted_problems(&entry);
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert!(found[0].contains("module_path"), "{bad}: {found:?}");
+    }
+    for good in ["bashrs::m", "some_crate2::m"] {
+        let entry = format!("{A_NO_MODULE}  module_path: {good}\n{B_OK}");
+        assert_eq!(planted_problems(&entry), Vec::<String>::new(), "{good}");
+    }
+}
+
+#[test]
+fn test_BIND_003_module_path_drops_mod_lib_and_main() {
+    use binding_check::module_tail;
+    assert_eq!(module_tail("rash/src/a/b.rs"), ["a", "b"]);
+    assert_eq!(module_tail("rash/src/a/mod.rs"), ["a"]);
+    assert_eq!(module_tail("rash/src/lib.rs"), Vec::<String>::new());
+    assert_eq!(module_tail("src/main.rs"), Vec::<String>::new());
+    assert_eq!(module_tail("bashrs-oracle/src/triage.rs"), ["triage"]);
+    assert_eq!(module_tail("rash/tests/t.rs"), ["t"]);
+    // Only the file name is dropped: a directory called `main`, `mod` or `lib`
+    // is a module like any other.
+    assert_eq!(module_tail("rash/src/a/main/b.rs"), ["a", "main", "b"]);
+    assert_eq!(module_tail("rash/src/lib/mod/x.rs"), ["lib", "mod", "x"]);
+    assert_eq!(module_tail("rash/src/a/lib/mod.rs"), ["a", "lib"]);
+}
+
+#[test]
+fn test_BIND_004_implemented_entry_without_function_needs_notes() {
+    let found = planted_problems(&format!("{A_OK}{B_NO_NOTES}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("notes"), "{found:?}");
+    for blank in ["  notes:\n", "  notes: ''\n", "  notes: '   '\n"] {
+        let found = planted_problems(&format!("{A_OK}{B_NO_NOTES}{blank}"));
+        assert_eq!(found.len(), 1, "{blank:?}: {found:?}");
+    }
+}
+
+#[test]
+fn test_BIND_005_committed_registry_has_no_problem() {
+    match check_repo(repo_root()) {
+        Verdict::Bound { implemented, .. } => assert!(implemented >= 35),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn test_BIND_003_crate_root_module_path_has_no_trailing_separator() {
+    let root = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/lib.rs\n  function: real\n";
+    let dir = planted(None);
+    std::fs::write(
+        dir.path().join("rash/src/lib.rs"),
+        "#[contract(\"c-v1\", equation = \"a\")]\npub fn real() {}\n",
+    )
+    .unwrap();
+    let equations = vec![
+        ("c-v1.yaml".to_string(), "a".to_string()),
+        ("c-v1.yaml".to_string(), "b".to_string()),
+    ];
+    for (path, count) in [("bashrs", 0), ("'bashrs::'", 1), ("'bashrs::lib'", 1)] {
+        let text = format!("{HEAD}{root}  module_path: {path}\n{B_OK}");
+        let bindings = parse_bindings(&text).expect("parses");
+        let found = problems(dir.path(), &bindings, &equations);
+        assert_eq!(found.len(), count, "{path}: {found:?}");
     }
 }

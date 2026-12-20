@@ -152,9 +152,18 @@ fn test_CE_005_gate_obligations_fail_without_falsification_tests() {
 
 #[test]
 fn test_CE_005_gate_bindings_resolve_on_the_committed_tree() {
-    let binding = contracts().join("binding.yaml");
+    // pv looks for the source tree in `<three parents of the binding>/<target_crate>`
+    // first, and only then in the nearest ancestor holding `src/` or `crates/`.
+    // Reached through a link named after `target_crate` in a directory of our own,
+    // both rules name this checkout, whatever it is called and whatever sits
+    // beside it (a sibling checkout named `bashrs` would otherwise be read instead).
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("bashrs");
+    std::os::unix::fs::symlink(repo(), &link).unwrap();
+    let dir = link.join("contracts");
+    let binding = dir.join("binding.yaml");
     assert_eq!(
-        pv(&[p("proof-status"), p("--binding"), &binding, &contracts()]),
+        pv(&[p("proof-status"), p("--binding"), &binding, &dir]),
         0,
         "`pv proof-status --binding` must find every bound function"
     );
@@ -163,15 +172,26 @@ fn test_CE_005_gate_bindings_resolve_on_the_committed_tree() {
 
 #[test]
 fn test_CE_005_gate_bindings_fail_for_functions_that_are_not_there() {
+    // Same two rules as above. The copy sits two levels inside a directory of
+    // our own, so `<three parents>/bashrs` is a path we know is absent, and the
+    // empty `src/` beside the copy makes the nearest ancestor a tree with no
+    // function in it. pv also reads `src/` under the working directory, which
+    // here is this checkout, so one binding is renamed to a function that no
+    // tree has: the failure cannot depend on what this checkout holds (#1253).
     let tmp = tempfile::tempdir().unwrap();
-    // pv takes the nearest ancestor of the binding file that holds `src/` or
-    // `crates/` as the source root, and the working directory when there is
-    // none. An empty `src/` beside the copy pins that root to a tree with no
-    // function in it, wherever the temp directory lives (#1253: without it the
-    // case passed only on a host with a stray `src/` above its temp directory).
-    std::fs::create_dir(tmp.path().join("src")).unwrap();
-    let dir = copy_contracts(tmp.path());
+    let root = tmp.path().join("outer").join("tree");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let dir = copy_contracts(&root);
     let binding = dir.join("binding.yaml");
+    let text = std::fs::read_to_string(&binding).unwrap();
+    let absent = ["ce5", "planted", "absent", "function"].join("_");
+    let planted = text.replacen(
+        "  function: extract\n",
+        &format!("  function: {absent}\n"),
+        1,
+    );
+    assert_ne!(planted, text, "the binding to rename is gone");
+    std::fs::write(&binding, planted).unwrap();
     assert_ne!(
         pv(&[p("proof-status"), p("--binding"), &binding, &dir]),
         0,
@@ -441,8 +461,7 @@ fn parse_contract(text: &str) -> Result<Value, String> {
 /// only while they are listed here AND carry `status: pending` with a `ticket:`. The
 /// list is closed: a new entry cannot join it by marking itself pending, and a
 /// finished feature has to leave it by getting a real test.
-const PENDING: [(&str, &str); 5] = [
-    ("lint-triage-v1", "F-LT-010"),
+const PENDING: [(&str, &str); 4] = [
     ("lint-triage-v1", "F-LT-011"),
     ("lint-triage-v1", "F-LT-012"),
     ("lint-triage-v1", "F-LT-013"),
@@ -747,7 +766,7 @@ fn test_CE_006_gate_refuses_a_pending_mark_that_is_not_on_the_list_or_not_well_f
     assert!(binding_problems("lint-triage-v1", &text, &index).is_empty());
     for (what, cut) in [
         ("status", "  status: pending\n"),
-        ("ticket", "  ticket: GH-1224\n"),
+        ("ticket", "  ticket: GH-1225\n"),
     ] {
         let broken = text.replacen(cut, "", 1);
         assert_ne!(broken, text, "the {what} line must exist to be removed");
@@ -815,4 +834,61 @@ fn test_CE_006_gate_refuses_an_uncited_or_unknown_obligation() {
     assert!(obligation_problems(SAMPLE, &unnamed)
         .iter()
         .any(|p| p.contains("has no id")));
+}
+
+// ------------------------------------------------------------------ #1254
+// `pv validate` is what dogfood gate G runs on each file under `contracts/`.
+// It was red on main for the binding registry while every CI check was green.
+
+/// `text` without the lines that start with `prefix`.
+fn without_lines(text: &str, prefix: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(prefix))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[test]
+fn test_BIND_001_every_committed_contract_file_validates() {
+    let mut files = contract_files(&contracts());
+    files.push(contracts().join("binding.yaml"));
+    assert!(files.len() >= 20, "{} files", files.len());
+    let red: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| pv(&[p("validate"), file.as_path()]) != 0)
+        .collect();
+    assert_eq!(red, Vec::<&PathBuf>::new());
+}
+
+#[test]
+fn test_BIND_001_registry_without_a_module_path_or_notes_does_not_validate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = copy_contracts(tmp.path()).join("binding.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        pv(&[p("validate"), &file]),
+        0,
+        "the unchanged copy must pass, or the planted failure proves nothing"
+    );
+    for key in ["  module_path: ", "  notes: "] {
+        let cut = without_lines(&text, key);
+        assert_ne!(cut, text, "the registry must have `{key}` lines to lose");
+        std::fs::write(&file, cut).unwrap();
+        assert_ne!(pv(&[p("validate"), &file]), 0, "without `{key}`");
+    }
+}
+
+#[test]
+fn test_BIND_001_registry_with_one_entry_missing_its_module_path_does_not_validate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = copy_contracts(tmp.path()).join("binding.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let first = text
+        .lines()
+        .find(|line| line.starts_with("  module_path: "))
+        .expect("the registry has a module_path line");
+    let cut = text.replacen(&format!("{first}\n"), "", 1);
+    assert_eq!(cut.lines().count() + 1, text.lines().count());
+    std::fs::write(&file, cut).unwrap();
+    assert_ne!(pv(&[p("validate"), &file]), 0);
 }

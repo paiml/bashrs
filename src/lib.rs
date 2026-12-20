@@ -14,6 +14,9 @@ mod release_floor_tests;
 // contract tests under tests/ are compiled into this target so that job runs them.
 #[cfg(test)]
 mod contract_gate_tests;
+// CE-9 (#1240): the Lean model proofs and the discharge summary, checked without `lean` or `lake`.
+#[cfg(test)]
+mod contract_lean_tests;
 #[cfg(test)]
 #[path = "../tests/contract_traits.rs"]
 mod contract_traits;

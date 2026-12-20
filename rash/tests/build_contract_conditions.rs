@@ -16,7 +16,7 @@ use std::path::Path;
 
 const HEAD: &str = "version: 1.0.0\ntarget_crate: bashrs\nbindings:\n";
 const ENTRY: &str =
-    "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/m.rs\n  function: real\n";
+    "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/m.rs\n  function: real\n  module_path: bashrs::m\n";
 const SOURCE: &str = "#[contract(\"c-v1\", equation = \"a\")]\nfn real() {}\n";
 const PENDING_B: &str = "- contract: c-v1.yaml\n  equation: b\n  status: pending\n  ticket: '#1'\n";
 
@@ -207,7 +207,7 @@ fn test_CE_004_cond_build_prints_none_for_an_entry_without_conditions() {
 #[test]
 fn test_CE_004_cond_on_an_entry_the_macro_never_reads_is_reported() {
     let pending = "- contract: c-v1.yaml\n  equation: a\n  status: pending\n  ticket: '#1'\n  requires:\n    - x > 0\n";
-    let outside = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: other/src/m.rs\n  function: real\n  ensures:\n    - ret > 0\n";
+    let outside = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: other/src/m.rs\n  function: real\n  module_path: other::m\n  ensures:\n    - ret > 0\n";
     for (why, entries) in [("pending", pending), ("outside rash/src", outside)] {
         let found = problems_of(&planted(SOURCE, &format!("{entries}{PENDING_B}")));
         assert!(
@@ -218,7 +218,7 @@ fn test_CE_004_cond_on_an_entry_the_macro_never_reads_is_reported() {
         );
     }
     // The same entry without conditions is accepted outside rash/src.
-    let fine = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: other/src/m.rs\n  function: real\n";
+    let fine = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: other/src/m.rs\n  function: real\n  module_path: other::m\n";
     assert_eq!(
         env_of(&planted(SOURCE, &format!("{fine}{PENDING_B}"))).len(),
         2

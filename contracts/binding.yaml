@@ -5,7 +5,10 @@
 # A Rust `function` must carry `#[contract("<contract without .yaml>",
 # equation = "<equation>")]` (CE-4, #1235); the build fails when it does not.
 #
-# implemented: `file` (repository-relative) and, for Rust source, `function`.
+# implemented: `file` (repository-relative). Rust source also names `function`
+#              and `module_path` (`<crate>::<modules of the file>`); anything
+#              else carries `notes` saying what discharges the equation.
+#              `pv validate` refuses an entry with neither (#1254).
 # pending:     `ticket: '#N'` for the issue that will build it.
 #
 # Optional on an implemented Rust function under rash/src/ (CE-4, #1235):
@@ -20,125 +23,150 @@ bindings:
   status: implemented
   file: rash/src/bash_parser/shell_extract.rs
   function: extract
+  module_path: bashrs::bash_parser::shell_extract
 - contract: bash-parse-json-v1.yaml
   equation: fail_closed
   status: implemented
   file: rash/src/bash_parser/shell_parse.rs
   function: parse_script
+  module_path: bashrs::bash_parser::shell_parse
 - contract: corpus-derived-generators-v1.yaml
   equation: injection
   status: implemented
   file: rash/src/corpus/model_card.rs
   function: generate_model_card_from
+  module_path: bashrs::corpus::model_card
 - contract: corpus-derived-generators-v1.yaml
   equation: composition
   status: implemented
   file: rash/src/corpus/contract_validation.rs
   function: run_all_contracts
+  module_path: bashrs::corpus::contract_validation
 - contract: corpus-derived-generators-v1.yaml
   equation: structure
   status: implemented
   file: rash/src/corpus/ssc_report.rs
   function: corpus_section_from
+  module_path: bashrs::corpus::ssc_report
 - contract: corpus-derived-generators-v1.yaml
   equation: cost
   status: implemented
   file: rash/src/corpus/model_card_tests_generate_mod.rs
   function: test_F_CDG_006_model_card_entry_point_is_full_registry_path
+  module_path: bashrs::corpus::model_card_tests_generate_mod
 - contract: corpus-registry-v1.yaml
   equation: entry_count
   status: implemented
   file: rash/src/corpus/registry/mod_corpusentry.rs
   function: load_full
+  module_path: bashrs::corpus::registry::mod_corpusentry
 - contract: corpus-registry-v1.yaml
   equation: identity
   status: implemented
   file: rash/src/corpus/registry/mod_corpusentry.rs
   function: load_full
+  module_path: bashrs::corpus::registry::mod_corpusentry
 - contract: corpus-registry-v1.yaml
   equation: substance
   status: implemented
   file: rash/src/corpus/registry/mod_corpusentry.rs
   function: load_full
+  module_path: bashrs::corpus::registry::mod_corpusentry
 - contract: dogfood-selflint-v1.yaml
   equation: verdict
   status: implemented
   file: scripts/dogfood/selflint.sh
+  notes: the script is the implementation and its exit code is the verdict
 - contract: dogfood-selflint-v1.yaml
   equation: ratchet_monotone
   status: implemented
   file: scripts/dogfood/selflint.sh
+  notes: the script is the implementation and its exit code is the verdict
 - contract: encoder-roundtrip-v1.yaml
   equation: escape_roundtrip
   status: implemented
   file: rash/src/emitter/escape.rs
   function: escape_shell_string
+  module_path: bashrs::emitter::escape
   ensures:
     - '!ret.is_empty()'
 - contract: linter-coverage-v1.yaml
   equation: rule_coverage
   status: implemented
   file: rash/tests/linter_coverage_contract_tests.rs
+  notes: discharged by the tests in this file
 - contract: linter-det-idem-v1.yaml
   equation: determinism_detection
   status: implemented
   file: rash/src/linter/rules/det001.rs
   function: check
+  module_path: bashrs::linter::rules::det001
 - contract: linter-docker-make-v1.yaml
   equation: multi_format_linting
   status: implemented
   file: rash/src/linter/rules/mod_std.rs
   function: lint_makefile
+  module_path: bashrs::linter::rules::mod_std
 - contract: linter-lexer-context-v1.yaml
   equation: literal
   status: implemented
   file: rash/src/linter/quoting.rs
   function: is_literal
+  module_path: bashrs::linter::quoting
 - contract: linter-lexer-context-v1.yaml
   equation: arith
   status: implemented
   file: rash/src/linter/rules/sc2046.rs
   function: word_offences
+  module_path: bashrs::linter::rules::sc2046
 - contract: linter-lexer-context-v1.yaml
   equation: quoted
   status: implemented
   file: rash/src/linter/rules/sc2086_logic.rs
   function: is_already_quoted
+  module_path: bashrs::linter::rules::sc2086_logic
 - contract: linter-lexer-context-v1.yaml
   equation: recipe
   status: implemented
   file: rash/src/linter/make_preprocess.rs
   function: preprocess_for_linting
+  module_path: bashrs::linter::make_preprocess
 - contract: linter-lexer-context-v1.yaml
   equation: format_escape
   status: implemented
   file: rash/src/linter/rules/sc1012.rs
   function: check
+  module_path: bashrs::linter::rules::sc1012
 - contract: linter-lexer-context-v1.yaml
   equation: guard
   status: implemented
   file: rash/src/linter/lexer_context_tests.rs
   function: assert_fires
+  module_path: bashrs::linter::lexer_context_tests
 - contract: linter-logical-lines-v1.yaml
   equation: continuation_parity
   status: implemented
   file: rash/src/linter/rules/sc2188.rs
   function: ends_with_continuation
+  module_path: bashrs::linter::rules::sc2188
 - contract: linter-logical-lines-v1.yaml
   equation: logical_head
   status: implemented
   file: rash/src/linter/shell_words.rs
   function: logical_lines
+  module_path: bashrs::linter::shell_words
 - contract: linter-security-rules-v1.yaml
   equation: security_detection
   status: implemented
   file: rash/src/linter/rules/sec001.rs
   function: check
+  module_path: bashrs::linter::rules::sec001
 - contract: lint-triage-v1.yaml
   equation: feature_determinism
   status: implemented
   file: bashrs-oracle/src/triage.rs
   function: extract
+  module_path: bashrs_oracle::triage
 - contract: lint-triage-v1.yaml
   equation: advisory_only
   status: pending
@@ -152,6 +180,7 @@ bindings:
   status: implemented
   file: rash/src/bash_parser/parser.rs
   function: parse
+  module_path: bashrs::bash_parser::parser
   requires:
     - '!self.tokens.is_empty()'
 - contract: property-invariants-v1.yaml
@@ -159,25 +188,30 @@ bindings:
   status: implemented
   file: rash/src/verifier/mod.rs
   function: verify
+  module_path: bashrs::verifier
 - contract: purification-pipeline-v1.yaml
   equation: purification
   status: implemented
   file: rash/src/bash_transpiler/purification/mod.rs
   function: purify
+  module_path: bashrs::bash_transpiler::purification
 - contract: readme-root.yaml
   equation: claim_resolves
   status: implemented
   file: tests/readme-shape-falsifier.sh
+  notes: the script is the implementation and fails when a README claim does not resolve
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented
   file: rash/src/corpus/training_config.rs
   function: generate_training_config_from
+  module_path: bashrs::corpus::training_config
 - contract: training-config-v1.yaml
   equation: weights
   status: implemented
   file: rash/src/corpus/training_config.rs
   function: training_config_from_counts
+  module_path: bashrs::corpus::training_config
   ensures:
     - ret.training.class_weights.len() == 2
 - contract: training-config-v1.yaml
@@ -185,20 +219,24 @@ bindings:
   status: implemented
   file: rash/src/corpus/training_config.rs
   function: training_config_from_counts
+  module_path: bashrs::corpus::training_config
 - contract: training-config-v1.yaml
   equation: composition
   status: implemented
   file: rash/src/corpus/training_config.rs
   function: generate_training_config
+  module_path: bashrs::corpus::training_config
 - contract: transpiler-core-v1.yaml
   equation: transpilation
   status: implemented
   file: rash/src/lib.rs
   function: transpile
+  module_path: bashrs
 - contract: transpiler-stdlib-v1.yaml
   equation: stdlib_mapping
   status: implemented
   file: rash/src/stdlib.rs
   function: get_shell_function_name
+  module_path: bashrs::stdlib
   ensures:
     - 'ret.starts_with("rash_")'

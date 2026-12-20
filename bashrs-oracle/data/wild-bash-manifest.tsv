@@ -1,0 +1,26 @@
+# Wild-bash manifest (GH-1224): real-world shell scripts BY REFERENCE ONLY, no third-party text is stored in this repo.
+# Columns (tab-separated): repo URL, commit SHA (40 hex), path in the repo, SPDX licence, SHA-256 of the file at that commit.
+# Licence allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause. Fetch with scripts/fetch-wild-bash.sh.
+https://github.com/nvm-sh/nvm	2c3c81460220c3164d991cfcd68f130dc85e25e2	install.sh	MIT	0c41bdc6d7fb9aa87d07a6e2dbac8584bc0ef76d59a2bfab625a83fe36917b80
+https://github.com/nvm-sh/nvm	2c3c81460220c3164d991cfcd68f130dc85e25e2	.github/scripts/docker-image.sh	MIT	65f42a75bab43540011e38d1ea1b8673b680ccf9aaed017e6947c1a33e56c374
+https://github.com/Homebrew/install	6e00322e1cb8d4a9f048a35857771ab8a3f4eb00	uninstall.sh	BSD-2-Clause	135878e8e970e0ae72db8ee68b18a6cc99a1a43423a679d82b26943171acbb05
+https://github.com/rbenv/rbenv	305403b95d9676f60218904ea7bdd33694ba366e	libexec/rbenv-init	MIT	56a584c625e226cbdf5d444885a9b2cf036a77d072c4cb601fc58507936b316c
+https://github.com/rbenv/rbenv	305403b95d9676f60218904ea7bdd33694ba366e	libexec/rbenv-help	MIT	1d110766ea2ca3e9577a4f1c9ce7a11dff3bc9a73f408f5ac15cb131180a9a13
+https://github.com/pyenv/pyenv	b132edb3cfb58a3adc40d4c2a06ad8f162f6088a	libexec/pyenv	MIT	d8f62aa4c00e627ad37b891ee4a70a4dee205b0cc1e10460eb2f32c1c4a22073
+https://github.com/pyenv/pyenv	b132edb3cfb58a3adc40d4c2a06ad8f162f6088a	libexec/pyenv-exec	MIT	f2caeccdc5ecb4e7e703508301ef03113180d321daf993de9ca4fbb77ff19019
+https://github.com/bats-core/bats-core	5b252c171df0478e620ee30035c4bd1c347fbfad	bin/bats	MIT	203284de35139d8e61ad7346ea487412d1db692503ddfb744f471ea3f24f73af
+https://github.com/bats-core/bats-core	5b252c171df0478e620ee30035c4bd1c347fbfad	libexec/bats-core/bats	MIT	21bae0c144ed87a2778cec692ab0c969c691cfc6e384c8d2feed8ed9a72b85e0
+https://github.com/junegunn/fzf	9438a918fbdefe05b1ead1fcfe598d906c3011f1	install	MIT	8b2f2f05dbee17f6618c25c49c7d74584d271b16b2e9bc00f95b22b43c62313e
+https://github.com/junegunn/fzf	9438a918fbdefe05b1ead1fcfe598d906c3011f1	bin/fzf-tmux	MIT	c4f40653bd1e22e744b3c8bdd77a113695e873c0387442e28df5dfb90b4327bc
+https://github.com/rbenv/ruby-build	edc6e78bda35f5ed7a7a414e37555b206a8863b1	bin/rbenv-install	MIT	35deafd29b8f03c16222dd5b3f29af86e9faa35cba5c84234684dd56c8bf43f9
+https://github.com/tfutils/tfenv	de6ce2e809c155cbc5e2cfeb3b1bef151244e045	lib/helpers.sh	MIT	c4b380fde3a426bbee2e2f2895746638216b4899d2481cbf9c376385532c903a
+https://github.com/tfutils/tfenv	de6ce2e809c155cbc5e2cfeb3b1bef151244e045	bin/tfenv	MIT	f0c7d2c2c2da0ee015579b48503a6fa13a13356c3cc8b43ce7f25df0f7a205df
+https://github.com/sdkman/sdkman-cli	d8d9332be7ef63227d6d14c5a8f963859819c08d	src/main/bash/sdkman-availability.sh	Apache-2.0	3ef0bc5ac2aa01c6fa5a8169185cd6404fcf8667697d302043928c42762f51d6
+https://github.com/kubernetes-sigs/kind	c1ced7f87986a25cbc2cf2170041bbb7c9ce84cc	hack/ci/cache-wrapper.sh	Apache-2.0	85a1c88f6a76b117c6f6f9c02309e56174a3dffeabe7e369cf6e84a5b0aca4ae
+https://github.com/etcd-io/etcd	2288f7472b9cc2380ca54c5f57b0aa3635e4bdb1	scripts/build-binary.sh	Apache-2.0	77a9cb9ce08e53f0b9f0630497ca64faa33261829fd25159419ad3dcbf0f9a65
+https://github.com/prometheus/prometheus	032e10b20723050d460ef9c273c4321e5af207b5	scripts/bump_changelog_version.sh	Apache-2.0	54cc00ac62e00230970d0a52f8bb11b1b36ac92141de65ad0fdd2ef719537312
+https://github.com/containerd/containerd	8f7d548cb917374025d081a24fb5043faea5965f	contrib/gce/configure.sh	Apache-2.0	92f386adac1c79e3a203aee88565b9428cf6231a1928d9d89b520f63a706f820
+https://github.com/moby/moby	a59bf47e8f118800c6bb0b71b5e7872f64f5da6b	contrib/dockerd-rootless.sh	Apache-2.0	200203633806081a401e60aefdf68a8fa73fc7dc80aa854c52a69d47710a3488
+https://github.com/helm/helm	c2ea120b154b7730cdd7c23a821f1842696ad76e	scripts/release-notes.sh	Apache-2.0	c998ff4f6b57efc87128a5646d7061f98c6c6d18d8b5e1585f3f000a542fa56c
+https://github.com/pyenv/pyenv-installer	bdd89156f0e591558ca901c5984387dd993157f9	bin/pyenv-installer	MIT	2bf587665219d2ed3e262fc2c3d9e6843b48f64435bc489d936f03e68b5f610d
+https://github.com/rust-lang/rustup	8a5817139a439da992c1e28a65fb3fd94352dae0	ci/actions-templates/gen-workflows.sh	Apache-2.0	f900be38e568afda93d671bb86a010f9c6c69a0179649047da07a37d8fb23b0f

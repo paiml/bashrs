@@ -30,6 +30,7 @@ equations:
     formula: purify(bash_script) -> posix_script where is_deterministic(posix_script) AND is_idempotent(posix_script)
     domain: 'bash_script: non-deterministic bash with $RANDOM, timestamps'
     codomain: 'posix_script: deterministic, idempotent POSIX sh'
+    lean_theorem: ProvableContracts.Purify.purify_deterministic_and_idempotent
     invariants:
     - Purified output passes shellcheck -s sh
     - All $RANDOM/timestamps removed
@@ -47,12 +48,24 @@ proof_obligations:
   formal: All $RANDOM/timestamps removed
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Purify.purify_deterministic
+  lean:
+    theorem: Purify.purify_deterministic
+    module: ProvableContracts.Theorems.Purify.Determinism
+    status: proved
+    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 - type: invariant
   id: PO-003
   property: Operations made idempotent with -p/-f flags
   formal: Operations made idempotent with -p/-f flags
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Purify.purify_idempotent
+  lean:
+    theorem: Purify.purify_idempotent
+    module: ProvableContracts.Theorems.Purify.Idempotence
+    status: proved
+    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 invariants:
 - 'Purified output is deterministic: same input produces identical output'
 - Non-deterministic constructs ($RANDOM, timestamps) are removed
