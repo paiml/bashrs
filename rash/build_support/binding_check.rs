@@ -25,45 +25,73 @@ pub(crate) enum Verdict {
 
 /// The keys directly under the top-level `equations:` mapping of a contract.
 ///
-/// It reads one layout: a block mapping with plain keys at one indent. Any
-/// other way of writing the mapping is an error, so an equation is never
-/// skipped without a report.
+/// It reads one layout: a block document whose top-level keys are plain, with
+/// `equations` a block mapping of plain keys at one indent. Any other top-level
+/// line and any other way of writing the mapping is an error, so an equation
+/// is never skipped without a report.
 pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut seen = false;
-    let mut in_block = false;
-    let mut indent = None;
-    let mut top_seen = false;
     if src.starts_with('\u{feff}') {
         return Err("line 1: the file starts with a byte order mark".to_string());
     }
+    let mut out = Vec::new();
+    let mut top = TopLevel::default();
+    let mut indent = None;
     for (n, line) in src.lines().enumerate() {
         let line_no = n + 1;
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
-            top_seen = true;
-            in_block = opens_equations(line, line_no, in_block, &mut seen)?;
-        } else if !top_seen {
+            top.read(strip_comment(line), line_no)?;
+        } else if !top.content {
             return Err(format!("line {line_no}: the document is indented"));
-        } else if in_block {
+        } else if top.in_block {
             out.extend(block_key(line, line_no, &mut indent)?);
         }
     }
     Ok(out)
 }
 
-/// A top-level line: whether it opens the block form of the `equations` mapping.
-fn opens_equations(line: &str, n: usize, in_block: bool, seen: &mut bool) -> Result<bool, String> {
-    let text = strip_comment(line);
-    if in_block && text.starts_with('-') {
-        return Err(format!("line {n}: `equations` is a list, not a mapping"));
+/// What the top-level lines read so far say about the document.
+#[derive(Default)]
+struct TopLevel {
+    /// A key or a list item was read.
+    content: bool,
+    /// The `equations` key was read.
+    equations: bool,
+    /// The last top-level line opened the `equations` block.
+    in_block: bool,
+}
+
+impl TopLevel {
+    fn read(&mut self, text: &str, n: usize) -> Result<(), String> {
+        if opening_marker(text, n, self.content)? {
+            return Ok(());
+        }
+        self.content = true;
+        self.in_block = opens_equations(text, n, self.in_block, &mut self.equations)?;
+        Ok(())
     }
-    unsupported_top_level(text, n)?;
-    let Some(value) = text.strip_prefix("equations:") else {
-        return Ok(false);
+}
+
+/// A top-level line: whether it opens the block form of the `equations` mapping.
+///
+/// Only three top-level lines are read: a list item, a plain key (`name:`),
+/// and a leading `---`, which the caller takes. Anything else (a directive, a
+/// tag, an anchor, a quoted or complex key, a flow document) is an error.
+fn opens_equations(text: &str, n: usize, in_block: bool, seen: &mut bool) -> Result<bool, String> {
+    if text == "-" || text.starts_with("- ") {
+        return match in_block {
+            true => Err(format!("line {n}: `equations` is a list, not a mapping")),
+            false => Ok(false),
+        };
+    }
+    let Some((key, value)) = plain_top_key(text) else {
+        return Err(format!("line {n}: `{text}` is not a plain top-level key"));
     };
+    if key != "equations" {
+        return Ok(false);
+    }
     if std::mem::replace(seen, true) {
         return Err(format!("line {n}: a second `equations` mapping"));
     }
@@ -76,19 +104,25 @@ fn opens_equations(line: &str, n: usize, in_block: bool, seen: &mut bool) -> Res
     }
 }
 
-/// Top-level YAML that could carry an `equations` mapping this reader does not
-/// follow: a flow document, a complex key, a merge key, or the key written any
-/// other way than `equations:`.
-fn unsupported_top_level(text: &str, n: usize) -> Result<(), String> {
-    if text.starts_with(['{', '[', '?']) || text.starts_with("<<") {
-        return Err(format!("line {n}: `{text}` is not a plain top-level key"));
+/// `name` and the rest of the line for a top-level `name:` or `name: value`,
+/// where the name is ASCII letters, digits, `_` and `-` and does not start
+/// with a digit or `-`.
+fn plain_top_key(text: &str) -> Option<(&str, &str)> {
+    let (key, value) = text.split_once(':')?;
+    let first = key.chars().next()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let name_ok = (first.is_ascii_alphabetic() || first == '_') && key.chars().all(plain);
+    let value_ok = value.is_empty() || value.starts_with(' ');
+    (name_ok && value_ok).then_some((key, value))
+}
+
+/// Whether a top-level line is a bare `---` that opens the document. One after
+/// any top-level content starts a second document, which is an error.
+fn opening_marker(text: &str, n: usize, top_seen: bool) -> Result<bool, String> {
+    match (text == "---", top_seen) {
+        (true, true) => Err(format!("line {n}: a second YAML document")),
+        (marker, _) => Ok(marker),
     }
-    let key = text.split(':').next().unwrap_or(text);
-    let bare = key.trim().trim_matches(['"', '\'']);
-    if bare == "equations" && key != "equations" {
-        return Err(format!("line {n}: write the key as `equations:`"));
-    }
-    Ok(())
 }
 
 /// An indented line inside the equations block: an equation key at the block

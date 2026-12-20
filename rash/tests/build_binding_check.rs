@@ -423,3 +423,45 @@ fn test_CE_003_binding_declares_fn_reads_unicode_and_raw_names_and_c_strings() {
     assert!(!declares_fn("let s = c\"fn real() {}\";\n", "real"));
     assert!(declares_fn("let c = 1; fn real() {}\n", "real"));
 }
+
+// Review round 3 on PR #1244 (lane 2 at 3e84160): a document marker, a
+// directive, an anchor or a tag hid the equations mapping from the reader.
+#[test]
+fn test_CE_003_binding_contract_equations_reads_only_plain_top_level_keys() {
+    let hidden = [
+        "&k equations:\n  z:\n    formula: q\n",
+        "!!str equations:\n  z:\n    formula: q\n",
+        "---\n  equations:\n    z:\n      formula: q\n",
+        "--- # c\n  equations:\n    z: 1\n",
+        "%YAML 1.2\n---\n  equations:\n    z:\n      formula: q\n",
+        "--- {equations: {z: {formula: q}}}\n",
+        "a: 1\n---\nequations:\n  z:\n    formula: q\n",
+        "a: 1\n...\nequations:\n  z:\n    formula: q\n",
+        "\"equations\":\n  z:\n    formula: q\n",
+        "*k :\n  z: 1\n",
+    ];
+    for src in hidden {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    // Plain keys, a leading marker and a list at column 0 still read.
+    let ok = "--- # c\nmeta_data-1:\n- equations: no\n- b\nequations: # c\n  z:\n    formula: q\nlast:\n- x\n";
+    assert_eq!(contract_equations(ok).unwrap(), ["z"]);
+}
+
+#[test]
+fn test_CE_003_binding_planted_contract_with_an_anchored_key_fails_the_check() {
+    for hidden in [
+        "&k equations:\n  z:\n    formula: q\n",
+        "---\n  equations:\n    z:\n      formula: q\n",
+    ] {
+        let dir = planted(Some(&format!("{HEAD}{A_OK}{B_OK}")));
+        std::fs::write(dir.path().join("contracts/d-v1.yaml"), hidden).unwrap();
+        let Verdict::Problems(found) = check_repo(dir.path()) else {
+            panic!("a contract that cannot be read must not pass: {hidden:?}");
+        };
+        assert!(
+            found.iter().any(|p| p.contains("contracts/d-v1.yaml")),
+            "{found:?}"
+        );
+    }
+}
