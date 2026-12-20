@@ -202,36 +202,52 @@ bindings:
   notes: the script is the implementation and fails when a README claim does not resolve
 - contract: selfplay-reward-v1.yaml
   equation: measured_win
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: measured_win
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: reward
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: reward
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: clamp01
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: clamp01
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: win_score
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: win_score
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: safety_gate
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: safety_gate
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: parity_gate
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: parity_gate
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: idempotency_gate
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: idempotency_gate
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-reward-v1.yaml
   equation: evaluate
-  status: pending
-  ticket: '#1269'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: evaluate_candidate
+  module_path: bashrs_oracle::selfplay_reward
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented

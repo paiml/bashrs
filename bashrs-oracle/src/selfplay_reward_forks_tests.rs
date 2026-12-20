@@ -1,0 +1,180 @@
+#![allow(
+    non_snake_case,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use super::*;
+use proptest::prelude::*;
+
+fn forks(script: &str) -> u64 {
+    static_forks(script).unwrap_or_else(|| panic!("`{script}` should parse"))
+}
+
+#[test]
+fn test_SPR_010_forks_contract_examples() {
+    let cases: [(&str, u64); 12] = [
+        ("true", 0),
+        ("ls >/dev/null", 1),
+        ("echo hi | wc -l", 2),
+        ("ls | sort | uniq", 3),
+        ("x=$(date)", 2),
+        ("(cd /tmp; ls)", 2),
+        ("sleep 1 &", 2),
+        ("for f in a b; do ls \"$f\"; done", 1),
+        ("$cmd x", 1),
+        ("echo a; echo b", 0),
+        ("ls | sort", 2),
+        ("echo ab", 0),
+    ];
+    for (script, want) in cases {
+        assert_eq!(forks(script), want, "{script}");
+    }
+}
+
+#[test]
+fn test_SPR_010_forks_builtin_list_is_closed_at_38_distinct_names() {
+    let mut names: Vec<&str> = BUILTINS.to_vec();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 38);
+    for name in BUILTINS {
+        assert_eq!(forks(name), 0, "{name}");
+    }
+    assert_eq!(forks("ls"), 1);
+}
+
+#[test]
+fn test_SPR_010_forks_nameless_commands_count_nothing() {
+    assert_eq!(forks("x=1"), 0);
+    assert_eq!(forks("x=1 y=2"), 0);
+    assert_eq!(forks(">out"), 0);
+    assert_eq!(forks("x=1 ls"), 1);
+    assert_eq!(forks(""), 0);
+    assert_eq!(forks("# only a comment\n\n"), 0);
+}
+
+#[test]
+fn test_SPR_010_forks_pipeline_stages() {
+    assert_eq!(forks("echo a | cat"), 2);
+    assert_eq!(forks("echo a | echo b"), 2);
+    assert_eq!(forks("{ echo a; } | cat"), 2);
+    assert_eq!(forks("(echo a) | cat"), 2);
+    assert_eq!(forks("x=1 | cat"), 1);
+    assert_eq!(forks("! ls | wc"), 2);
+    assert_eq!(forks("while true; do echo a; done | cat"), 2);
+}
+
+#[test]
+fn test_SPR_010_forks_substitutions_and_background() {
+    assert_eq!(forks("echo $(date)"), 2);
+    assert_eq!(forks("echo `date`"), 2);
+    assert_eq!(forks("echo \"$(date)\""), 2);
+    assert_eq!(forks("echo $(echo $(date))"), 3);
+    assert_eq!(forks("echo $((1 + 2))"), 0);
+    assert_eq!(forks("echo $(( $(date +%s) + 1 ))"), 2);
+    assert_eq!(forks("echo '$(date)'"), 0);
+    assert_eq!(forks("echo ${x:-$(date)}"), 2);
+    assert_eq!(forks("ls & ls &"), 4);
+    assert_eq!(forks("echo a &"), 1);
+}
+
+#[test]
+fn test_SPR_010_forks_compound_commands_and_lists() {
+    assert_eq!(forks("if ls; then echo a; else echo b; fi"), 1);
+    assert_eq!(forks("if true; then ls; elif ls; then ls; fi"), 3);
+    assert_eq!(forks("while ls; do sleep 1; done"), 2);
+    assert_eq!(forks("until true; do :; done"), 0);
+    assert_eq!(forks("case $x in a|b) ls;; *) ;; esac"), 1);
+    assert_eq!(forks("case $x in (a) ls ;; esac"), 1);
+    assert_eq!(forks("case $x in a) ls\nesac"), 1);
+    assert_eq!(forks("{ ls; ls; }"), 2);
+    assert_eq!(forks("ls && ls || ls"), 3);
+    assert_eq!(forks("f() { ls; }\nf"), 2);
+    assert_eq!(forks("f() (ls)"), 2);
+    assert_eq!(forks("for i; do ls; done"), 1);
+    assert_eq!(forks("for i in 1 2 3\ndo\n  ls\ndone"), 1);
+}
+
+#[test]
+fn test_SPR_010_forks_quoting_escapes_and_heredocs() {
+    assert_eq!(forks("echo \"a b\" 'c d' e\\ f"), 0);
+    assert_eq!(forks("echo a\\\nb"), 0);
+    assert_eq!(forks("ls \\\n  -l"), 1);
+    assert_eq!(forks("cat <<EOF\nhello $(date)\nEOF\n"), 3);
+    assert_eq!(forks("cat <<'EOF'\nhello $(date)\nEOF\n"), 1);
+    assert_eq!(forks("cat <<-EOF\n\t$(date)\n\tEOF\nls"), 4);
+    assert_eq!(forks("echo a 2>&1"), 0);
+    assert_eq!(forks("ls 2>/dev/null >&2"), 1);
+    assert_eq!(forks("echo a#b # trailing"), 0);
+    assert_eq!(forks("echo $# $? $$ $@ ${#x} ${x%%.*}"), 0);
+}
+
+#[test]
+fn test_SPR_010_forks_syntax_errors_have_no_count() {
+    let broken = [
+        "echo 'unterminated",
+        "echo \"unterminated",
+        "echo $(date",
+        "echo `date",
+        "(ls",
+        "ls)",
+        "fi",
+        "if true; then ls",
+        "if true; fi",
+        "while true; do ls",
+        "for 1x; do ls; done",
+        "case x in a) ls;;",
+        "ls &&",
+        "| ls",
+        "ls | | ls",
+        "ls >",
+        "echo a foo()",
+        "()",
+        "{ }",
+        "echo ${x",
+        "echo $((1 + 2",
+        ";;",
+        "do",
+    ];
+    for script in broken {
+        assert_eq!(static_forks(script), None, "{script}");
+    }
+}
+
+#[test]
+fn test_SPR_010_forks_depth_limit_gives_none() {
+    let deep = format!("{}ls{}", "(".repeat(150), ")".repeat(150));
+    assert_eq!(static_forks(&deep), None);
+    let fine = format!("{}ls{}", "(".repeat(20), ")".repeat(20));
+    assert_eq!(static_forks(&fine), Some(21));
+}
+
+#[test]
+fn test_SPR_010_forks_count_is_deterministic() {
+    for script in ["ls | sort | uniq", "x=$(date)", "echo a; echo b"] {
+        assert_eq!(static_forks(script), static_forks(script));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn test_SPR_010_forks_never_panics_and_is_deterministic(
+        script in proptest::string::string_regex("[a-z=$(){}|&;<>\"'`\\\\ \n#!0-9-]{0,60}").unwrap()
+    ) {
+        let first = static_forks(&script);
+        prop_assert_eq!(first, static_forks(&script));
+        if let Some(n) = first {
+            prop_assert!(n <= u64::try_from(script.len()).unwrap() + 1);
+        }
+    }
+
+    #[test]
+    fn test_SPR_010_forks_never_panics_on_arbitrary_text(script in ".{0,80}") {
+        let _ = static_forks(&script);
+    }
+}

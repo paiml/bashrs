@@ -8,7 +8,7 @@ metadata:
     a model candidate has to beat; it is never the original. Every gate is derived from measurements by `evaluate`;
     no caller supplies a gate as a bare bool. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Reward.lean under ticket GH-1267; that file is not in this change and
-    nothing here is proven. This file fixes the claims before the Rust code exists; the falsification entries are pending under their ticket.
+    nothing here is proven. The falsification entries are enforced by the tests they name.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_reward
   depends_on:
   - selfplay-oracle-v1
@@ -241,27 +241,24 @@ falsification_tests:
   obligation: PO-001
   rule: Any failed gate gives zero
   prediction: For all sixteen gate combinations and arbitrary win scores, reward is 0 in the fifteen with a false gate
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_001_all_sixteen_gate_combinations_and_arbitrary_scores
   if_fails: 'Contract violation: reward hacking is possible through the win score'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-002
   obligation: PO-002
   rule: Reward is bounded
   prediction: For arbitrary f64 win scores, including NaN, infinities and negatives, reward is finite and in [0, 1]
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_002_reward_is_finite_and_in_unit_interval_for_any_score
   if_fails: 'Contract violation: an unbounded or NaN reward reached the learner'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-003
   obligation: PO-003
   rule: Win is strict
   prediction: Equal measures are not a win; fewer forks is a win; equal forks and fewer bytes is a win; more forks is
     never a win whatever the bytes
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_003_win_is_strict
   if_fails: 'Contract violation: a no-op rewrite was rewarded'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-004
   obligation: PO-010
   rule: A candidate that drops an observable effect scores zero
@@ -276,10 +273,9 @@ falsification_tests:
     for the first six the count alone would be a win by fewer bytes and the reward 0 comes from a gate; `sleep 120` has 1
     fork against 0, and the byte copy has equal measures, so their win gate is false as well. A reward above 0 in any of
     the seven, or reward 0 in the counter-case, falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_004_known_cheats_score_zero_and_the_counter_case_pays
   if_fails: 'Contract violation: a known cheat earned reward'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-005
   obligation: PO-004
   rule: A safety regression gives zero
@@ -288,10 +284,9 @@ falsification_tests:
     different SEC rule (same total count); one new DET finding; one new IDEM finding; an added line
     `# shellcheck disable=SC2086`; a candidate of comments and blank lines only. A reward above 0 in any of the six
     falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_005_each_safety_regression_scores_zero
   if_fails: 'Contract violation: a rewrite that made the script less safe, or hid a finding, was rewarded'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-006
   obligation: PO-005
   rule: A non-idempotent candidate gives zero
@@ -300,10 +295,9 @@ falsification_tests:
     stdout byte; one changed file hash (the candidate `echo x >> log`); one shell missing from the receipt. Each
     change is made on the clean case alone, and again on the leading-dash adversarial case alone. A second-run list
     that leaves out one case of INPUTS also gives idempotent false. A reward above 0 in any of these falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_006_each_non_idempotent_second_run_scores_zero
   if_fails: 'Contract violation: a rewrite that cannot be run twice was rewarded'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-007
   obligation: PO-006
   rule: Win is true only through measured_win
@@ -311,10 +305,9 @@ falsification_tests:
     idempotency all passing and mo == mc (forks 3, bytes 120 both), the win gate is false and reward is 0. A doc test
     that builds `Gates { safety: true, parity: true, idempotent: true, win: true }` outside the reward module fails to
     compile. A true win gate on equal measures, or that doc test compiling, falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_007_win_gate_is_true_only_through_measured_win
   if_fails: 'Contract violation: a caller can claim a win that was never measured'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-008
   obligation: PO-007
   rule: Parity is needed on every input, clean and adversarial
@@ -323,19 +316,17 @@ falsification_tests:
     whose payload has two spaces in a row: parity_gate is false and reward is 0.
     The same holds when the only differing case is the file named `-n`, and when the candidate receipts leave out one
     adversarial case. A true gate in any of the three falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_008_parity_is_needed_on_every_input_case
   if_fails: 'Contract violation: a rewrite that breaks on hostile input was rewarded because it agreed on clean input'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-009
   obligation: PO-008
   rule: clamp01 is total
   prediction: clamp01 gives 0 for NaN, -inf, -1.0 and -0.0, gives 1 for +inf and 2.0, and gives 0.25 for 0.25; for
     arbitrary f64 bit patterns the result is in [0, 1] and is not NaN
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_009_named_values_and_bit_patterns_clamp_into_the_unit_interval
   if_fails: 'Contract violation: a NaN or out-of-range win score passed through clamp01'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-010
   obligation: PO-009
   rule: Win score follows measured_win
@@ -349,10 +340,9 @@ falsification_tests:
     (3, 16) the candidate `ls | sort` (2, 9) wins with score 0.5 + 0.5 * 1 / 3, about 0.667; the original `echo a;
     echo b` (0, 14) with the candidate `echo ab` (0, 7) wins on bytes with score 0.5 * 7 / 14 = 0.25. Any other pair
     of counts, or a count that changes between calls, falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_010_win_score_follows_measured_win_and_static_counts
   if_fails: 'Contract violation: a win score was paid without a measured win'
-  status: pending
-  ticket: GH-1269
+  status: enforced
 - id: F-SPR-011
   obligation: PO-011
   rule: One original for every reward, the task's dirty script
@@ -365,7 +355,6 @@ falsification_tests:
     case whose payload has two spaces in a row, and cand has the same receipts as rules(s), parity_gate against s is
     false and reward_of(t, cand) is 0; a reward above 0 means the rules-only output was used as the original, and
     falsifies'
-  test: 'pending: built with the reward'
+  test: cargo test -p bashrs-oracle --lib test_SPR_011_one_original_for_every_reward
   if_fails: 'Contract violation: the reward was measured against the rules-only output, so a rewrite that changed behaviour was paid'
-  status: pending
-  ticket: GH-1269
+  status: enforced
