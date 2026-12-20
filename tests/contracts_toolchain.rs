@@ -19,16 +19,22 @@ const FACADE: &str = "provable-contracts";
 const FAMILY: &str = "aprender-";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
-/// The aprender crates: `aprender` itself and every `aprender-*` crate. Cargo
-/// treats `-` and `_` in a crate name as the same, so both spellings count.
+/// One spelling of a crate name: crates.io treats `-` and `_` as the same
+/// character and ignores letter case, so `Aprender_Core` is `aprender-core`.
+fn canon(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// The aprender crates: `aprender` itself and every `aprender-*` crate, in
+/// any spelling.
 fn in_family(name: &str) -> bool {
-    let name = name.replace('_', "-");
+    let name = canon(name);
     name == "aprender" || name.starts_with(FAMILY)
 }
 
-/// The old facade crate, under either spelling.
+/// The old facade crate, in any spelling.
 fn is_facade(name: &str) -> bool {
-    name.replace('_', "-") == FACADE
+    canon(name) == FACADE
 }
 
 /// TOOLCHAIN-001: the single `version = X.Y.Z` line, or an error.
@@ -140,7 +146,7 @@ fn locked_versions(lock: &str, package: &str) -> Vec<String> {
     for block in lock.split("[[package]]") {
         let named = block
             .lines()
-            .any(|l| lock_value(l, "name") == Some(package));
+            .any(|l| lock_value(l, "name").map(canon) == Some(canon(package)));
         if !named {
             continue;
         }
@@ -557,4 +563,59 @@ fn test_CE_001_toolchain_make_refuses_a_pv_whose_version_command_fails() {
     std::fs::write(&pv, body).unwrap();
     std::fs::set_permissions(&pv, std::fs::Permissions::from_mode(0o755)).unwrap();
     make_toolchain_check(&pv).failure();
+}
+
+// Review round 4 on PR #1242 (lane 2 at 9fd61cb): one spelling of a crate
+// name. `-`/`_` and letter case do not make a different crate.
+
+#[test]
+fn test_CE_001_toolchain_planted_case_variant_names_are_reported() {
+    let v = "0.82.0";
+    for (name, req) in [
+        ("Aprender-Contracts", "^0.82"),
+        ("APRENDER_CORE", "^0.82"),
+        ("Aprender", "*"),
+        ("Provable-Contracts", "=0.82.0"),
+        ("PROVABLE_CONTRACTS", "=0.82.0"),
+    ] {
+        let m = planted(&format!(r#"{{"name":"{name}","req":"{req}",{REGISTRY}}}"#));
+        assert_eq!(metadata_problems(&m, v).len(), 1, "{name}");
+    }
+    let alias = planted(&format!(
+        r#"{{"name":"serde","req":"^1","rename":"Provable_Contracts",{REGISTRY}}}"#
+    ));
+    assert_eq!(metadata_problems(&alias, v).len(), 1);
+}
+
+#[test]
+fn test_CE_001_toolchain_lock_reads_one_spelling_of_a_name() {
+    let block = |name: &str, version: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n")
+    };
+    let good =
+        block("aprender-contracts", "0.82.0") + &block("aprender-contracts-macros", "0.82.0");
+    assert!(lock_problems(&good, "0.82.0").is_empty());
+    for facade in [
+        "provable_contracts",
+        "Provable-Contracts",
+        "PROVABLE_CONTRACTS",
+    ] {
+        let lock = good.clone() + &block(facade, "0.4.0");
+        assert_eq!(lock_problems(&lock, "0.82.0").len(), 1, "{facade}");
+    }
+    for second in [
+        "aprender_contracts",
+        "Aprender-Contracts",
+        "APRENDER_CONTRACTS",
+    ] {
+        let lock = good.clone() + &block(second, "0.75.3");
+        assert_eq!(lock_problems(&lock, "0.82.0").len(), 1, "{second}");
+        let same = good.clone() + &block(second, "0.82.0");
+        assert_eq!(lock_problems(&same, "0.82.0").len(), 1, "{second} twice");
+    }
+    let macros = good.clone() + &block("aprender_contracts_macros", "0.75.3");
+    assert_eq!(lock_problems(&macros, "0.82.0").len(), 1);
+    let only_underscore =
+        block("aprender_contracts", "0.82.0") + &block("Aprender-Contracts-Macros", "0.82.0");
+    assert!(lock_problems(&only_underscore, "0.82.0").is_empty());
 }
