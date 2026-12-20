@@ -309,6 +309,8 @@ type LibTests = BTreeMap<String, usize>;
 struct Target {
     sure: LibTests,
     wide: LibTests,
+    /// `include!` calls whose file is not a string literal, so not read.
+    unread: usize,
 }
 /// Package name -> its lib test functions.
 type Index = BTreeMap<String, Target>;
@@ -442,6 +444,8 @@ struct Marks {
     test: bool,
     ignored: bool,
     path: Option<String>,
+    /// Files a `cfg_attr` may name with `path`; only the `wide` reading fills it.
+    also: Vec<String>,
 }
 
 /// The marks of an item, or `None` when its attributes do not show that a default
@@ -469,14 +473,32 @@ fn wide_marks(attrs: &[Attribute]) -> Marks {
     let testy = |path: &syn::Path| last(path).is_some_and(|name| name.contains("test"));
     let mut marks = Marks::default();
     for attr in attrs {
-        let inner = attr.parse_args_with(MetaList::parse_terminated).ok();
-        let added = inner.iter().flatten().skip(1).any(|m| testy(m.path()));
-        marks.test |= testy(attr.path()) || (attr.path().is_ident("cfg_attr") && added);
+        let mut added = Vec::new();
+        cfg_attr_adds(&attr.meta, &mut added);
+        marks.test |= testy(attr.path()) || added.iter().any(|m| testy(m.path()));
         if attr.path().is_ident("path") {
             marks.path = path_value(attr);
         }
+        for meta in added {
+            if let (true, Meta::NameValue(pair)) = (meta.path().is_ident("path"), &meta) {
+                marks.also.extend(string_value(pair));
+            }
+        }
     }
     marks
+}
+
+/// Every attribute a `cfg_attr` may add, through any depth of nested `cfg_attr`.
+fn cfg_attr_adds(meta: &Meta, out: &mut Vec<Meta>) {
+    let Meta::List(list) = meta else { return };
+    if !list.path.is_ident("cfg_attr") {
+        return;
+    }
+    let inner = list.parse_args_with(MetaList::parse_terminated).ok();
+    for added in inner.into_iter().flatten().skip(1) {
+        cfg_attr_adds(&added, out);
+        out.push(added);
+    }
 }
 
 /// True when a `cfg` or `cfg_attr` attribute is known to leave the item compiled.
@@ -513,11 +535,14 @@ fn macro_tests(tokens: proc_macro2::TokenStream, wide: bool) -> Vec<String> {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let mut found = Vec::new();
     let mut attrs: Vec<String> = Vec::new();
+    // `wide` only: some attribute of the fn names a word holding `test`.
+    let mut testy = false;
     let mut at = 0;
     while at < trees.len() {
         if let (TokenTree::Punct(p), Some(TokenTree::Group(g))) = (&trees[at], trees.get(at + 1)) {
             if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket {
                 let first = g.stream().into_iter().next();
+                testy |= wide && mentions_test(g.stream());
                 attrs.push(first.map(|t| t.to_string()).unwrap_or_default());
                 at += 2;
                 continue;
@@ -530,11 +555,12 @@ fn macro_tests(tokens: proc_macro2::TokenStream, wide: bool) -> Vec<String> {
                 || !attrs
                     .iter()
                     .any(|a| DECIDING[..2].contains(&a.as_str()) || a == "ignore");
-            if *word == "fn" && plain && attrs.iter().any(|a| a == "test") {
+            if *word == "fn" && plain && (testy || attrs.iter().any(|a| a == "test")) {
                 found.push(name.to_string());
             }
         }
         attrs.clear();
+        testy = false;
         at += 1;
     }
     found
@@ -648,10 +674,28 @@ struct Walk<'a> {
     /// True for the `wide` reading of `Target`.
     wide: bool,
     tests: LibTests,
+    /// `include!` calls whose argument is not a string literal.
+    unread: usize,
     /// Names of `MACROS` the crate defines or imports for itself.
     shadowed: Vec<String>,
     /// Names of `MACROS` this walk does not read.
     distrusted: Vec<String>,
+}
+
+/// True when a word of `tokens`, at any depth, holds `test` (`tokio::test`,
+/// `cfg_attr(unix, test)`).
+fn mentions_test(tokens: proc_macro2::TokenStream) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        TokenTree::Ident(word) => word.to_string().contains("test"),
+        TokenTree::Group(group) => mentions_test(group.stream()),
+        _ => false,
+    })
+}
+
+/// True when rustc accepts a `#[test]` on this signature: no parameter, not
+/// `async`, no generic parameter.
+fn can_be_a_test(sig: &syn::Signature) -> bool {
+    sig.inputs.is_empty() && sig.asyncness.is_none() && sig.generics.params.is_empty()
 }
 
 impl Walk<'_> {
@@ -689,7 +733,7 @@ impl Walk<'_> {
             match item {
                 Item::Fn(f) => {
                     let runs = self.marks(&f.attrs).is_some_and(|m| m.test && !m.ignored);
-                    if runs {
+                    if runs && (self.wide || can_be_a_test(&f.sig)) {
                         self.count(at, &f.sig.ident.to_string());
                     }
                 }
@@ -713,6 +757,21 @@ impl Walk<'_> {
         let name = name.trim_start_matches("r#");
         let inside = at.dir.join(name);
         let module = at.path_of(name);
+        // A `path` a `cfg_attr` may give is one more file this module can be.
+        for rel in marks
+            .also
+            .iter()
+            .filter(|_| m.content.is_none() && !at.inline)
+        {
+            let file = at.sibling(rel);
+            let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+            self.file(Place {
+                file,
+                dir,
+                inline: false,
+                module: module.clone(),
+            });
+        }
         match (&m.content, marks.path) {
             (Some((_, items)), None) => {
                 let place = Place {
@@ -770,16 +829,18 @@ impl Walk<'_> {
         let name = self.macro_read(&m.mac.path);
         match name {
             Some("include") => {
-                if let Ok(rel) = syn::parse2::<syn::LitStr>(m.mac.tokens.clone()) {
-                    let file = at.sibling(&rel.value());
-                    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-                    self.file(Place {
-                        file,
-                        dir,
-                        inline: false,
-                        module: at.module.clone(),
-                    });
-                }
+                let Ok(rel) = syn::parse2::<syn::LitStr>(m.mac.tokens.clone()) else {
+                    self.unread += 1;
+                    return;
+                };
+                let file = at.sibling(&rel.value());
+                let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+                self.file(Place {
+                    file,
+                    dir,
+                    inline: false,
+                    module: at.module.clone(),
+                });
             }
             Some("proptest") => {
                 for test in macro_tests(m.mac.tokens.clone(), self.wide) {
@@ -819,6 +880,7 @@ fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Option<Vec<String>>) ->
         open: Vec::new(),
         wide: distrusted.is_none(),
         tests: LibTests::new(),
+        unread: 0,
         shadowed: Vec::new(),
         distrusted: distrusted.unwrap_or_default(),
     };
@@ -841,14 +903,15 @@ fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Option<Vec<String>>) ->
 /// defines or imports its own `proptest` or `include`, a call by that name may not
 /// be the real macro, so the crate is read again with that name left unread.
 fn lib_tests(root: &Path, read: Read<'_>) -> Target {
-    let wide = walk_lib(root, read, None).tests;
+    let all = walk_lib(root, read, None);
+    let (wide, unread) = (all.tests, all.unread);
     let first = walk_lib(root, read, Some(Vec::new()));
     if first.shadowed.is_empty() {
         let sure = first.tests;
-        return Target { sure, wide };
+        return Target { sure, wide, unread };
     }
     let sure = walk_lib(root, read, Some(first.shadowed)).tests;
-    Target { sure, wide }
+    Target { sure, wide, unread }
 }
 
 /// Both readings of a one-file package whose `src/lib.rs` is `text`.
@@ -887,6 +950,12 @@ fn binding_fault(test: &str, index: &Index) -> Option<String> {
     let Some(target) = index.get(package) else {
         return Some(format!("package {package:?} has no lib test target here"));
     };
+    if target.unread > 0 {
+        return Some(format!(
+            "package {package:?} has {} `include!` the gate cannot resolve to a file",
+            target.unread
+        ));
+    }
     // cargo matches the filter against the full path `module::test`, and selects
     // every test of that name some build compiles, so those are counted in `wide`.
     let total = |tests: &LibTests, keep: &dyn Fn(&str) -> bool| -> usize {
@@ -1802,4 +1871,92 @@ fn test_CE_006_a_feature_that_is_not_on_by_default_is_not_known_off() {
         &enabled
     ));
     assert!(!attribute_is_on("#[cfg(feature = \"off\")]", &enabled));
+}
+
+// Review round 6 on PR #1263 (lane 2 at 23f71c6): a `#[path]` given through
+// `cfg_attr`, an `include!` whose argument is not a string literal, a test
+// attribute inside `proptest!` that is not the bare word `test`, and a `#[test]`
+// fn rustc does not accept as a test.
+
+#[test]
+fn test_CE_006_wide_reading_follows_every_path_an_attribute_may_give() {
+    let fault = |lib: &str| {
+        let lib = format!("#[test]\nfn falsify_y() {{}}\n{lib}");
+        let read = move |path: &Path| match path.to_str() {
+            Some("/p/src/lib.rs") => Some(lib.clone()),
+            Some("/p/src/y.rs") => Some("#[test]\nfn falsify_y() {}\n".to_string()),
+            Some("/p/src/quiet.rs") => Some("fn helper() {}\n".to_string()),
+            _ => None,
+        };
+        let index = Index::from([("p".to_string(), lib_tests(Path::new("/p"), &read))]);
+        binding_fault("cargo test -p p --lib falsify_y", &index)
+    };
+    assert_eq!(fault(""), None);
+    assert_eq!(
+        fault("#[cfg_attr(unix, path = \"quiet.rs\")]\nmod m;\n"),
+        None
+    );
+    for twice in [
+        "#[cfg_attr(unix, path = \"y.rs\")]\nmod m;\n",
+        "#[cfg_attr(unix, cfg_attr(test, path = \"y.rs\"))]\nmod m;\n",
+        "#[cfg_attr(unix, path = \"quiet.rs\")]\n#[cfg_attr(windows, path = \"y.rs\")]\nmod m;\n",
+    ] {
+        let fault = fault(twice).expect("on unix cargo runs the test in y.rs as well");
+        assert!(fault.contains("selects 2 tests"), "{twice}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_gate_refuses_a_package_with_an_include_it_cannot_resolve() {
+    let alone = "#[test]\nfn falsify_x() {}\n";
+    assert_eq!(one_file_fault("falsify_x", alone), None);
+    let literal = format!("{alone}include!(\"absent.rs\");\n");
+    assert_eq!(one_file_fault("falsify_x", &literal), None);
+    for unread in [
+        "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/x.rs\"));\n",
+        "mod inner {\n    include!(concat!(\"x\", \".rs\"));\n}\n",
+        "#[cfg(unix)]\ninclude!(env!(\"GENERATED\"));\n",
+    ] {
+        let fault = one_file_fault("falsify_x", &format!("{alone}{unread}"));
+        let fault = fault.expect("the included file may hold a test the filter selects");
+        assert!(fault.contains("cannot resolve"), "{unread}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_wide_reading_takes_any_test_attribute_inside_proptest() {
+    let block =
+        |more: &str| format!("proptest! {{\n#[test]\nfn prop_a(x in 0..3u8) {{}}\n{more}}}\n");
+    assert_eq!(one_file_fault("prop_a", &block("")), None);
+    assert_eq!(
+        one_file_fault("prop_a", &block("fn prop_a_helper(x in 0..3u8) {}\n")),
+        None
+    );
+    for twin in [
+        "#[cfg_attr(unix, test)]\nfn prop_a_unix(x in 0..3u8) {}\n",
+        "#[tokio::test]\nfn prop_a_async(x in 0..3u8) {}\n",
+        "#[test]\n#[cfg(unix)]\nfn prop_a_gated(x in 0..3u8) {}\n",
+    ] {
+        let fault = one_file_fault("prop_a", &block(twin));
+        let fault = fault.expect("cargo's filter selects the second test as well");
+        assert!(fault.contains("selects 2 tests"), "{twin}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_gate_refuses_a_test_fn_rustc_does_not_accept() {
+    assert_eq!(
+        one_file_fault("falsify_x", "#[test]\nfn falsify_x() {}\n"),
+        None
+    );
+    let with_result = "#[test]\nfn falsify_x() -> Result<(), String> { Ok(()) }\n";
+    assert_eq!(one_file_fault("falsify_x", with_result), None);
+    for refused in [
+        "#[test]\nfn falsify_x(a: u8) {}\n",
+        "#[test]\nasync fn falsify_x() {}\n",
+        "#[test]\nfn falsify_x<T>() {}\n",
+    ] {
+        let fault = one_file_fault("falsify_x", refused).expect("rustc refuses this test fn");
+        assert!(fault.contains("no runnable test fn"), "{refused}: {fault}");
+    }
 }
