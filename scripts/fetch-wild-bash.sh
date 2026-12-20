@@ -1,0 +1,83 @@
+#!/bin/sh
+# Fetch the real-world shell scripts named in a wild-bash manifest (GH-1224).
+#
+# usage: scripts/fetch-wild-bash.sh <manifest.tsv> <out-dir>
+#
+# The manifest (bashrs-oracle/data/wild-bash-manifest.tsv) lists scripts BY
+# REFERENCE: no third-party text is committed. Tab-separated columns:
+#   repo URL, commit SHA (40 hex), path, SPDX licence, SHA-256 of the file.
+# Blank lines and lines starting with '#' are skipped.
+#
+# Each file is downloaded from raw.githubusercontent.com at the pinned commit
+# to <out-dir>/<owner>/<repo>/<path>, hashed, and moved into place only if the
+# hash matches. A mismatch, a failed download or a bad row stops with exit 1.
+# `bashrs corpus export-triage --wild-dir <out-dir>` reads the same layout.
+
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    echo "usage: $0 <manifest.tsv> <out-dir>" >&2
+    exit 2
+fi
+manifest=$1
+out=$2
+case $out in
+    *..*) echo "fetch-wild-bash: out-dir must not contain '..': $out" >&2; exit 2 ;;
+esac
+
+if [ ! -f "$manifest" ]; then
+    echo "fetch-wild-bash: no such manifest: $manifest" >&2
+    exit 2
+fi
+
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+fail() {
+    echo "fetch-wild-bash: $1" >&2
+    exit 1
+}
+
+tab=$(printf '\t')
+count=0
+while IFS="$tab" read -r url sha relpath licence want; do
+    case "$url" in
+        '' | '#'*) continue ;;
+    esac
+    case $relpath in
+        '' | /* | *..*) echo "fetch-wild-bash: unsafe path in manifest: $relpath" >&2; exit 1 ;;
+    esac
+    case "$sha" in
+        *[!0-9a-f]* | '') fail "bad commit in manifest for $relpath: $sha" ;;
+    esac
+    if [ "${#sha}" -ne 40 ]; then
+        fail "commit is not 40 hex characters for $relpath: $sha"
+    fi
+    case "$url" in
+        https://github.com/*/*) ;;
+        *) fail "not a github.com repo URL: $url" ;;
+    esac
+    repo=${url#https://github.com/}
+    case $repo in
+        *..*) echo "fetch-wild-bash: repo URL must not contain '..': $url" >&2; exit 1 ;;
+    esac
+    dest="$out/$repo/$relpath"
+    mkdir -p "$(dirname "$dest")"
+    raw="https://raw.githubusercontent.com/$repo/$sha/$relpath"
+    curl --fail --silent --show-error --location --max-time 60 \
+        --output "$dest.part" "$raw" || fail "download failed: $raw"
+    got=$(hash_file "$dest.part")
+    if [ "$got" != "$want" ]; then
+        rm -f "$dest.part"
+        fail "SHA-256 mismatch for $repo/$relpath (licence $licence): want $want, got $got"
+    fi
+    mv "$dest.part" "$dest"
+    count=$((count + 1))
+done <"$manifest"
+
+echo "fetch-wild-bash: $count files verified into $out" >&2

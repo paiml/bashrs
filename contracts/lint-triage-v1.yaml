@@ -114,11 +114,41 @@ falsification_tests:
   status: enforced
 - id: F-LT-010
   rule: Split hygiene
-  prediction: No script hash is shared between train, validation and test in the exported triage set
-  test: 'pending: built with the label pipeline'
+  prediction: No script hash is shared between train, validation and test in the exported triage set. The split is a pure
+    function of the script hash (first byte mod 10; 8 is val, 9 is test, else train), except that a hash with any wild row
+    is test for every source
+  test: lint_triage_contract_tests.rs test_LT_010_no_hash_in_two_splits (proptest over scripts and all five sources); CLI
+    rash/tests/cli_export_triage_1224.rs test_LABEL_002_split_is_function_of_hash_and_unique_per_script
   if_fails: 'Contract violation: leakage between splits'
-  status: pending
-  ticket: GH-1224
+  status: enforced
+- id: F-LT-015
+  rule: Deterministic export
+  prediction: The export file depends only on the set of rows; the same inputs give a byte-identical file; rows are sorted
+    by (script_hash, start_line, start_col, code, source)
+  test: lint_triage_contract_tests.rs test_LT_015_export_ignores_input_order; CLI test_LABEL_003_two_runs_are_byte_identical_and_sorted
+  if_fails: 'Contract violation: the label file is not reproducible'
+  status: enforced
+- id: F-LT-016
+  rule: Label provenance
+  prediction: Every label comes from one named rule (clean_corpus, mutation_class_match, shellcheck_agrees, shellcheck_silent,
+    fixed_false_positive, regression_true_positive) and the rule fixes the value
+  test: lint_triage_contract_tests.rs test_LT_016_label_rules_are_a_closed_set
+  if_fails: 'Contract violation: a label has no rule behind it'
+  status: enforced
+- id: F-LT-017
+  rule: Wild by reference
+  prediction: The wild manifest holds at least 20 entries, each a repo URL, a 40-hex commit, a path, an allow-listed SPDX
+    licence (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause) and a SHA-256; no third-party script text is committed
+  test: lint_triage_contract_tests.rs test_LT_017_wild_manifest_is_pinned_references_only; CLI test_LABEL_008_*, test_LABEL_009_*
+  if_fails: 'Contract violation: third-party text or an unlicensed script entered the repo'
+  status: enforced
+- id: F-LT-018
+  rule: Fix history is traceable
+  prediction: The fix-history seed has at least 20 rows over at least 10 distinct issue numbers, both labels occur, and a
+    row the linter contradicts today is dropped
+  test: lint_triage_contract_tests.rs test_LT_018_fix_history_seed_is_traceable; CLI test_LABEL_007_*
+  if_fails: 'Contract violation: a label was invented or went stale'
+  status: enforced
 - id: F-LT-011
   rule: Baseline beaten
   prediction: Best tree model MCC on test is at least keyword baseline MCC plus 0.10

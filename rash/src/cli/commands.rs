@@ -216,6 +216,9 @@ mod corpus_ssb_commands_cov_tests;
 pub(super) mod corpus_tier_commands;
 #[path = "corpus_time_commands.rs"]
 pub(super) mod corpus_time_commands;
+#[cfg(feature = "oracle")]
+#[path = "corpus_triage_commands.rs"]
+pub(super) mod corpus_triage_commands;
 #[path = "corpus_viz_commands.rs"]
 pub(super) mod corpus_viz_commands;
 #[path = "corpus_weight_commands.rs"]
