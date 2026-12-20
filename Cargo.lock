@@ -623,8 +623,10 @@ dependencies = [
  "assert_cmd",
  "bashrs",
  "criterion",
+ "proc-macro2",
  "serde-saphyr",
  "serde_json",
+ "syn 3.0.9",
  "tempfile",
 ]
 

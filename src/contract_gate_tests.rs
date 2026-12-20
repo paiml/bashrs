@@ -286,8 +286,11 @@ fn test_CE_005_gate_ci_workflow_has_the_same_jobs() {
 // cases below edit strings and build an in-memory index, so they read no temporary
 // directory, no working directory and nothing outside the repository.
 
+use proc_macro2::{Delimiter, TokenTree};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Expr, Item, Lit, Meta, Token};
 
 /// Cargo package name and its directory; the packages whose `--lib` target `ci / test` runs.
 const PACKAGES: [(&str, &str); 3] = [
@@ -301,76 +304,31 @@ type LibTests = BTreeMap<String, usize>;
 /// Package name -> its lib test functions.
 type Index = BTreeMap<String, LibTests>;
 
-/// Name of the function declared on `line`, if it declares one.
-fn fn_name(line: &str) -> Option<String> {
-    let mut rest = line;
-    for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe "] {
-        rest = rest.strip_prefix(prefix).unwrap_or(rest);
-    }
-    let name: String = rest
-        .strip_prefix("fn ")?
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    (!name.is_empty()).then_some(name)
-}
+// The sources are read with `syn`, the parser rustc's own macros use, so comments,
+// string literals, attributes and inline modules are what the compiler sees and
+// not what a line of text looks like (review round 3 on PR #1263).
 
-/// The lines of `text` with comment and blank lines dropped and an attribute that
-/// runs over several lines joined into one. Indentation is kept.
-fn logical_lines(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut open: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-        let joined = match open.take() {
-            Some(head) => format!("{head} {line}"),
-            None => raw.trim_end().to_string(),
-        };
-        let opened = joined.matches(['[', '(']).count();
-        let closed = joined.matches([']', ')']).count();
-        if joined.trim_start().starts_with('#') && opened > closed {
-            open = Some(joined);
-        } else {
-            out.push(joined);
+/// `line` without a trailing `#` comment (a `#` inside quotes is kept).
+fn uncommented(line: &str) -> &str {
+    let mut quoted = false;
+    for (at, ch) in line.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..at],
+            _ => {}
         }
     }
-    out.extend(open);
-    out
-}
-
-/// Names of the functions in `text` that carry `#[test]` and are not `#[ignore]`d.
-/// Line based, like `pv`'s own scan; comment lines are skipped.
-fn runnable_tests(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut attrs: Vec<String> = Vec::new();
-    for line in logical_lines(text) {
-        let line = line.trim_start();
-        if line.starts_with("#[") {
-            attrs.push(line.to_string());
-            continue;
-        }
-        let runs = attrs.iter().any(|a| a.starts_with("#[test]"))
-            && !attrs.iter().any(|a| a.contains("ignore"));
-        if let (true, Some(name)) = (runs, fn_name(line)) {
-            out.push(name);
-        }
-        attrs.clear();
-    }
-    out
+    line
 }
 
 /// The lines of the `[features]` table of a manifest, comments dropped.
 fn feature_lines(manifest: &str) -> Vec<&str> {
     manifest
         .lines()
-        .map(str::trim)
+        .map(|line| uncommented(line).trim())
         .skip_while(|line| *line != "[features]")
         .skip(1)
         .take_while(|line| !line.starts_with('['))
-        .filter(|line| !line.starts_with('#'))
         .collect()
 }
 
@@ -408,154 +366,172 @@ fn enabled_features(manifest: &str) -> Vec<String> {
     enabled
 }
 
-/// `list` split at its top-level commas.
-fn top_level(list: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let (mut depth, mut start, mut quoted) = (0usize, 0usize, false);
-    for (at, c) in list.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.saturating_sub(1),
-            ',' if !quoted && depth == 0 => {
-                parts.push(&list[start..at]);
-                start = at + 1;
-            }
-            _ => {}
-        }
+/// A comma-separated list of attribute arguments.
+type MetaList = Punctuated<Meta, Token![,]>;
+
+/// `any` (`decider` true) or `all` (`decider` false) over values of which some are
+/// not known: one deciding value settles it, otherwise an unknown leaves it unknown.
+fn decided(values: &[Option<bool>], decider: bool) -> Option<bool> {
+    if values.contains(&Some(decider)) {
+        Some(decider)
+    } else if values.contains(&None) {
+        None
+    } else {
+        Some(!decider)
     }
-    parts.push(&list[start..]);
-    parts
-        .into_iter()
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect()
 }
 
-/// `all(...)` (`stop` false) or `any(...)` (`stop` true) over its members: `stop`
-/// when a member has that value, unknown when one is unknown, else the opposite.
-fn cfg_fold(list: &str, enabled: &[String], stop: bool) -> Option<bool> {
-    let values: Vec<Option<bool>> = top_level(list)
-        .into_iter()
-        .map(|member| cfg_value(member, enabled))
-        .collect();
-    if values.contains(&Some(stop)) {
-        return Some(stop);
+/// `name = "text"` read as (is the name `name`, text).
+fn string_value(pair: &syn::MetaNameValue) -> Option<String> {
+    match &pair.value {
+        Expr::Lit(lit) => match &lit.lit {
+            Lit::Str(text) => Some(text.value()),
+            _ => None,
+        },
+        _ => None,
     }
-    (!values.contains(&None)).then_some(!stop)
 }
 
 /// The value of a `cfg` predicate in a default host `cargo test --lib`, or `None`
-/// when this reader does not know it. Known: `test`, `feature = "..."`, the wasm
-/// target, and `all`, `any`, `not` over those.
-fn cfg_value(pred: &str, enabled: &[String]) -> Option<bool> {
-    let pred = pred.trim();
-    let inner = |op: &str| pred.strip_prefix(op)?.strip_prefix('(')?.strip_suffix(')');
-    if let Some(list) = inner("all") {
-        return cfg_fold(list, enabled, false);
-    }
-    if let Some(list) = inner("any") {
-        return cfg_fold(list, enabled, true);
-    }
-    if let Some(one) = inner("not") {
-        return cfg_value(one, enabled).map(|value| !value);
-    }
+/// when this reader does not know it. Known: `test` is on, `target_arch = "wasm32"`
+/// is off, `feature = "x"` is on exactly when a default build enables `x`, and
+/// `all`, `any` and `not` over those. Nothing else is known (`kani`, `unix`,
+/// `debug_assertions`, `target_os`, ...).
+fn cfg_value(pred: &Meta, enabled: &[String]) -> Option<bool> {
     match pred {
-        "test" => Some(true),
-        "target_arch = \"wasm32\"" => Some(false),
-        _ => {
-            let name = pred.strip_prefix("feature = \"")?.strip_suffix('"')?;
-            Some(enabled.iter().any(|e| e == name))
-        }
+        Meta::Path(path) => path.is_ident("test").then_some(true),
+        Meta::NameValue(pair) => cfg_pair(pair, enabled),
+        Meta::List(list) => cfg_list(list, enabled),
     }
 }
 
-/// Whether an attribute lets its item into a default host test build. An attribute
-/// with no `cfg` does. A `#[cfg(...)]` does only when its predicate is known to be
-/// true; a `cfg_attr` that sets a `path` is not read. What is not read is "off".
-fn attribute_is_on(attr: &str, enabled: &[String]) -> bool {
-    if !attr.contains("cfg") {
-        return true;
+/// `feature = "x"` and `target_arch = "wasm32"`; any other pair is not known.
+fn cfg_pair(pair: &syn::MetaNameValue, enabled: &[String]) -> Option<bool> {
+    let text = string_value(pair)?;
+    if pair.path.is_ident("feature") {
+        return Some(enabled.contains(&text));
     }
-    let body = attr.trim().trim_start_matches(['#', '!']);
-    let Some(body) = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')) else {
+    (pair.path.is_ident("target_arch") && text == "wasm32").then_some(false)
+}
+
+/// `all(..)`, `any(..)` and `not(x)`; any other list is not known.
+fn cfg_list(list: &syn::MetaList, enabled: &[String]) -> Option<bool> {
+    let parts = list.parse_args_with(MetaList::parse_terminated).ok()?;
+    let values: Vec<Option<bool>> = parts.iter().map(|p| cfg_value(p, enabled)).collect();
+    if list.path.is_ident("all") {
+        return decided(&values, false);
+    }
+    if list.path.is_ident("any") {
+        return decided(&values, true);
+    }
+    match values.as_slice() {
+        [one] if list.path.is_ident("not") => one.map(|v| !v),
+        _ => None,
+    }
+}
+
+/// Attribute names that decide whether an item is compiled, where it is read from,
+/// or whether it runs as a test.
+const DECIDING: [&str; 5] = ["cfg", "cfg_attr", "path", "test", "ignore"];
+
+/// True when a `cfg_attr` leaves the item as it is: its predicate is known to be
+/// off, or known to be on with no deciding attribute inside.
+fn cfg_attr_is_inert(attr: &Attribute, enabled: &[String]) -> bool {
+    let Ok(parts) = attr.parse_args_with(MetaList::parse_terminated) else {
         return false;
     };
-    match body.strip_prefix("cfg(").and_then(|p| p.strip_suffix(')')) {
-        Some(pred) => cfg_value(pred, enabled) == Some(true),
-        None => body.starts_with("cfg_attr") && !body.contains("path"),
+    let mut parts = parts.iter();
+    match parts.next().map(|pred| cfg_value(pred, enabled)) {
+        Some(Some(false)) => true,
+        Some(Some(true)) => parts.all(|m| !DECIDING.iter().any(|d| m.path().is_ident(d))),
+        _ => false,
     }
 }
 
-/// Opening minus closing braces on `line`.
-fn brace_depth(line: &str) -> i64 {
-    line.matches('{').count() as i64 - line.matches('}').count() as i64
-}
-
-/// Whether `line` is an outer attribute.
-fn is_attr(line: &str) -> bool {
-    line.trim_start().starts_with("#[")
-}
-
-/// What `live_lines` has kept so far, whether the attributes waiting for their item
-/// are off, and how deep it is inside a block it is dropping.
+/// What the attributes on an item that IS compiled say about it.
 #[derive(Default)]
-struct Live {
-    out: Vec<String>,
-    attrs_off: bool,
-    skipped: i64,
+struct Marks {
+    test: bool,
+    ignored: bool,
+    path: Option<String>,
 }
 
-impl Live {
-    /// Take the first line of an item: keep it, or drop it with its attributes and
-    /// start dropping the block it opens.
-    fn item(&mut self, line: String) {
-        if !self.attrs_off {
-            self.out.push(line);
-            return;
+/// The marks of an item, or `None` when its attributes do not show that a default
+/// host `cargo test --lib` compiles it.
+fn marks(attrs: &[Attribute], enabled: &[String]) -> Option<Marks> {
+    let mut marks = Marks::default();
+    for attr in attrs {
+        let name = attr.path();
+        if name.is_ident("cfg") || name.is_ident("cfg_attr") {
+            compiled(attr, enabled).then_some(())?;
+        } else if name.is_ident("path") {
+            marks.path = Some(path_value(attr)?);
         }
-        while self.out.last().is_some_and(|kept| is_attr(kept)) {
-            self.out.pop();
-        }
-        self.skipped = brace_depth(&line).max(0);
-        self.attrs_off = false;
+        marks.test |= name.is_ident("test");
+        marks.ignored |= name.is_ident("ignore");
+    }
+    Some(marks)
+}
+
+/// True when a `cfg` or `cfg_attr` attribute is known to leave the item compiled.
+fn compiled(attr: &Attribute, enabled: &[String]) -> bool {
+    if attr.path().is_ident("cfg_attr") {
+        return cfg_attr_is_inert(attr, enabled);
+    }
+    let pred: Option<Meta> = attr.parse_args().ok();
+    pred.and_then(|pred| cfg_value(&pred, enabled)) == Some(true)
+}
+
+/// The file `#[path = "file"]` names.
+fn path_value(attr: &Attribute) -> Option<String> {
+    match &attr.meta {
+        Meta::NameValue(pair) => string_value(pair),
+        _ => None,
     }
 }
 
-/// The logical lines of `text` that a default host test build compiles, or `None`
-/// when an inner attribute gates the whole file off. An item whose attributes are
-/// off is dropped with its attributes and, when it opens a `{ }` block, the block.
-fn live_lines(text: &str, enabled: &[String]) -> Option<Vec<String>> {
-    let mut live = Live::default();
-    for line in logical_lines(text) {
-        if live.skipped > 0 {
-            live.skipped = (live.skipped + brace_depth(&line)).max(0);
-        } else if line.trim_start().starts_with("#![") {
-            if !attribute_is_on(&line, enabled) {
-                return None;
+/// True when an item carrying only the attribute text `attr` is compiled.
+fn attribute_is_on(attr: &str, enabled: &[String]) -> bool {
+    let Ok(file) = syn::parse_file(&format!("{attr}\nfn f() {{}}\n")) else {
+        return false;
+    };
+    match file.items.first() {
+        Some(Item::Fn(f)) => marks(&f.attrs, enabled).is_some(),
+        _ => false,
+    }
+}
+
+/// The `#[test] fn name` definitions inside the tokens of a `proptest!` block. One
+/// carrying `ignore`, `cfg` or `cfg_attr` is left out.
+fn macro_tests(tokens: proc_macro2::TokenStream) -> Vec<String> {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut found = Vec::new();
+    let mut attrs: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < trees.len() {
+        if let (TokenTree::Punct(p), Some(TokenTree::Group(g))) = (&trees[at], trees.get(at + 1)) {
+            if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket {
+                let first = g.stream().into_iter().next();
+                attrs.push(first.map(|t| t.to_string()).unwrap_or_default());
+                at += 2;
+                continue;
             }
-        } else if is_attr(&line) {
-            live.attrs_off |= !attribute_is_on(&line, enabled);
-            live.out.push(line);
-        } else {
-            live.item(line);
         }
+        if let (TokenTree::Ident(word), Some(TokenTree::Ident(name))) =
+            (&trees[at], trees.get(at + 1))
+        {
+            let plain = !attrs
+                .iter()
+                .any(|a| DECIDING[..2].contains(&a.as_str()) || a == "ignore");
+            if *word == "fn" && plain && attrs.iter().any(|a| a == "test") {
+                found.push(name.to_string());
+            }
+        }
+        attrs.clear();
+        at += 1;
     }
-    Some(live.out)
+    found
 }
-
-/// The module `line` declares in another file (`mod name;`), if it declares one.
-fn mod_declared(line: &str) -> Option<&str> {
-    let mut rest = line;
-    for prefix in ["pub(crate) ", "pub(super) ", "pub "] {
-        rest = rest.strip_prefix(prefix).unwrap_or(rest);
-    }
-    let name = rest.strip_prefix("mod ")?.strip_suffix(';')?.trim();
-    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
-}
-
-/// A source file of the lib target and the directory its `mod name;` lines look in.
-type Unit = (PathBuf, PathBuf);
 
 /// How the walk reads a file: its text, or `None` when there is no such file.
 type Read<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -580,102 +556,169 @@ fn normal(path: &Path) -> PathBuf {
     out
 }
 
-/// The directory the child modules of the module in `file` live in.
-fn mod_dir(file: &Path) -> PathBuf {
-    let parent = file.parent().unwrap_or(Path::new(""));
-    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    if ["lib", "main", "mod"].contains(&stem.as_ref()) {
-        parent.to_path_buf()
-    } else {
-        parent.join(stem.as_ref())
+/// Where the items being read sit.
+#[derive(Clone)]
+struct Place {
+    /// The file that holds them.
+    file: PathBuf,
+    /// The directory a `mod name;` among them is read from.
+    dir: PathBuf,
+    /// True inside an inline `mod name { }` block.
+    inline: bool,
+}
+
+impl Place {
+    fn sibling(&self, rel: &str) -> PathBuf {
+        normal(&self.file.parent().unwrap_or(Path::new("")).join(rel))
     }
 }
 
-/// The file a top-level `mod name;` of `unit` names, given the attributes on it. A
-/// file named by `#[path]` owns its directory, as `mod.rs` does.
-fn mod_unit(unit: &Unit, name: &str, attrs: &[String], read: Read<'_>) -> Option<Unit> {
-    let (file, dir) = unit;
-    let given = attrs
-        .iter()
-        .filter_map(|a| a.strip_prefix("#[path = \""))
-        .find_map(|rest| rest.split('"').next());
-    if let Some(rel) = given {
-        let target = normal(&file.parent()?.join(rel));
-        let owns = target.parent()?.to_path_buf();
-        return Some((target, owns));
+/// The walk over one `--lib` test target.
+struct Walk<'a> {
+    read: Read<'a>,
+    enabled: Vec<String>,
+    seen: Vec<PathBuf>,
+    tests: LibTests,
+}
+
+impl Walk<'_> {
+    fn count(&mut self, name: String) {
+        *self.tests.entry(name).or_insert(0) += 1;
     }
-    [
-        dir.join(format!("{name}.rs")),
-        dir.join(name).join("mod.rs"),
-    ]
-    .into_iter()
-    .find(|candidate| read(candidate).is_some())
-    .map(|found| (found.clone(), mod_dir(&found)))
-}
 
-/// The file `line` splices in with `include!("...")`, if it does.
-fn included(file: &Path, line: &str) -> Option<PathBuf> {
-    let rel = line.strip_prefix("include!(\"")?.split('"').next()?;
-    Some(normal(&file.parent()?.join(rel)))
-}
-
-/// The files the `mod name;` and `include!` lines among the live `lines` of `unit`
-/// bring in. An included file keeps the module directory of its includer. A
-/// `mod name;` that is indented sits inside an inline `mod { }` block, whose
-/// directory this reader does not work out, so it is not followed.
-fn units_of(unit: &Unit, lines: &[String], read: Read<'_>) -> Vec<Unit> {
-    let mut found = Vec::new();
-    let mut attrs: Vec<String> = Vec::new();
-    for line in lines {
-        let code = line.trim_start();
-        if code.starts_with("#[") {
-            attrs.push(code.to_string());
-            continue;
+    /// Read the file of `at` once. A file that is missing, does not parse, or is
+    /// switched off by an inner attribute adds nothing.
+    fn file(&mut self, at: Place) {
+        if self.seen.contains(&at.file) {
+            return;
         }
-        if let (true, Some(name)) = (code.len() == line.len(), mod_declared(code)) {
-            found.extend(mod_unit(unit, name, &attrs, read));
+        self.seen.push(at.file.clone());
+        let parsed = (self.read)(&at.file).and_then(|text| syn::parse_file(&text).ok());
+        if let Some(parsed) = parsed {
+            if marks(&parsed.attrs, &self.enabled).is_some() {
+                self.items(&parsed.items, &at);
+            }
         }
-        found.extend(included(&unit.0, code).map(|file| (file, unit.1.clone())));
-        attrs.clear();
     }
-    found
+
+    fn items(&mut self, items: &[Item], at: &Place) {
+        for item in items {
+            match item {
+                Item::Fn(f) => {
+                    let runs = marks(&f.attrs, &self.enabled).is_some_and(|m| m.test && !m.ignored);
+                    if runs {
+                        self.count(f.sig.ident.to_string());
+                    }
+                }
+                Item::Mod(m) => self.module(m, at),
+                Item::Macro(m) => self.invocation(m, at),
+                _ => {}
+            }
+        }
+    }
+
+    /// An inline module is read in place, with its own directory. A `mod name;` is
+    /// read from the file rustc reads: the one `#[path]` names (which then owns its
+    /// directory, as `mod.rs` does), else `name.rs` or `name/mod.rs`. `#[path]` on
+    /// or inside an inline module is not worked out, so that module is not read.
+    fn module(&mut self, m: &syn::ItemMod, at: &Place) {
+        let Some(marks) = marks(&m.attrs, &self.enabled) else {
+            return;
+        };
+        let name = m.ident.to_string();
+        let name = name.trim_start_matches("r#");
+        let inside = at.dir.join(name);
+        match (&m.content, marks.path) {
+            (Some((_, items)), None) => {
+                let place = Place {
+                    dir: inside,
+                    inline: true,
+                    ..at.clone()
+                };
+                self.items(items, &place);
+            }
+            (None, Some(rel)) if !at.inline => {
+                let file = at.sibling(&rel);
+                let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+                self.file(Place {
+                    file,
+                    dir,
+                    inline: false,
+                });
+            }
+            (None, None) => {
+                let found = [at.dir.join(format!("{name}.rs")), inside.join("mod.rs")]
+                    .into_iter()
+                    .find(|candidate| (self.read)(candidate).is_some());
+                if let Some(file) = found {
+                    self.file(Place {
+                        file,
+                        dir: inside,
+                        inline: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `include!("file")` splices that file's items in here, and a `mod name;` among
+    /// them is read from the included file's own directory (measured with rustc
+    /// 1.100.1). `proptest! { }` holds tests. No other macro is read, so a test only a macro writes is not found.
+    fn invocation(&mut self, m: &syn::ItemMacro, at: &Place) {
+        if marks(&m.attrs, &self.enabled).is_none() {
+            return;
+        }
+        let name = m.mac.path.segments.last().map(|s| s.ident.to_string());
+        match name.as_deref() {
+            Some("include") => {
+                if let Ok(rel) = syn::parse2::<syn::LitStr>(m.mac.tokens.clone()) {
+                    let file = at.sibling(&rel.value());
+                    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+                    self.file(Place {
+                        file,
+                        dir,
+                        inline: false,
+                    });
+                }
+            }
+            Some("proptest") => {
+                for test in macro_tests(m.mac.tokens.clone()) {
+                    self.count(test);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
-/// The live source of every file in the `--lib` test target of the package at
-/// `root`: `src/lib.rs` and every file a chain of `mod name;` or `include!` lines
-/// reaches from it in a default host build. A file nothing reaches, or code behind
-/// a `cfg` not known to be on, is not part of the target, so a test there cannot
-/// be bound.
-fn lib_sources(root: &Path, read: Read<'_>) -> Vec<String> {
+/// The runnable tests of the `--lib` test target of the package at `root`: those in
+/// `src/lib.rs` and in every file a chain of `mod` and `include!` items reaches
+/// from it in a default host build. A file nothing reaches, or an item behind a
+/// `cfg` not known to be on, is not part of the target, so a test there cannot be
+/// bound.
+fn lib_tests(root: &Path, read: Read<'_>) -> LibTests {
     let manifest = read(&root.join("Cargo.toml")).unwrap_or_default();
-    let enabled = enabled_features(&manifest);
-    let lib = normal(&root.join("src/lib.rs"));
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut sources = Vec::new();
-    let mut queue: Vec<Unit> = vec![(lib.clone(), mod_dir(&lib))];
-    while let Some(unit) = queue.pop() {
-        if seen.contains(&unit.0) {
-            continue;
-        }
-        seen.push(unit.0.clone());
-        let live = read(&unit.0).and_then(|text| live_lines(&text, &enabled));
-        if let Some(lines) = live {
-            queue.extend(units_of(&unit, &lines, read));
-            sources.push(lines.join("\n"));
-        }
-    }
-    sources
+    let file = normal(&root.join("src/lib.rs"));
+    let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+    let mut walk = Walk {
+        read,
+        enabled: enabled_features(&manifest),
+        seen: Vec::new(),
+        tests: LibTests::new(),
+    };
+    walk.file(Place {
+        file,
+        dir,
+        inline: false,
+    });
+    walk.tests
 }
 
-/// Count the runnable tests of every source text.
-fn lib_tests<'a>(sources: impl IntoIterator<Item = &'a str>) -> LibTests {
-    let mut tests = LibTests::new();
-    for text in sources {
-        for name in runnable_tests(text) {
-            *tests.entry(name).or_insert(0) += 1;
-        }
-    }
-    tests
+/// The runnable tests of a one-file package whose `src/lib.rs` is `text`.
+fn text_tests(text: &str) -> LibTests {
+    let read = |path: &Path| (path == Path::new("/one/src/lib.rs")).then(|| text.to_string());
+    lib_tests(Path::new("/one"), &read)
 }
 
 /// The index of the committed tree.
@@ -687,11 +730,7 @@ fn repo_index() -> Index {
             manifest.contains(&format!("name = \"{package}\"")),
             "{dir}/Cargo.toml is not package {package}"
         );
-        let sources = lib_sources(&repo().join(dir), &disk);
-        index.insert(
-            package.to_string(),
-            lib_tests(sources.iter().map(String::as_str)),
-        );
+        index.insert(package.to_string(), lib_tests(&repo().join(dir), &disk));
     }
     index
 }
@@ -979,7 +1018,7 @@ fn test_CE_006_gate_refuses_another_package_and_another_target() {
 #[test]
 fn test_CE_006_gate_refuses_ignored_ambiguous_and_commented_out_tests() {
     let one = "cargo test -p bashrs --lib alpha";
-    let source = |tests: &[&str]| lib_tests(tests.iter().copied());
+    let source = |tests: &[&str]| text_tests(&tests.concat());
     let index = |tests: LibTests| Index::from([("bashrs".to_string(), tests)]);
     assert_eq!(
         binding_fault(one, &index(source(&["#[test]\nfn alpha() {}\n"]))),
@@ -999,7 +1038,10 @@ fn test_CE_006_gate_refuses_ignored_ambiguous_and_commented_out_tests() {
             "{what}"
         );
     }
-    let twice = source(&["#[test]\nfn alpha() {}\n", "#[test]\nfn alpha() {}\n"]);
+    let twice = source(&[
+        "#[test]\nfn alpha() {}\n",
+        "mod m {\n#[test]\nfn alpha() {}\n}\n",
+    ]);
     assert!(binding_fault(one, &index(twice)).is_some_and(|f| f.contains("selects 2")));
     let longer = source(&["#[test]\nfn alpha() {}\n#[test]\nfn alpha_beta() {}\n"]);
     assert!(binding_fault(one, &index(longer)).is_some_and(|f| f.contains("selects 2")));
@@ -1223,6 +1265,45 @@ fn planted_package() -> Index {
         "}",
         "#[test]",
         "fn falsify_fn_on() {}",
+        // Review round 3: text that only looks like a test.
+        "/*",
+        "#[test]",
+        "fn falsify_in_block_comment() {}",
+        "*/",
+        "const TEXT: &str = r#\"",
+        "#[test]",
+        "fn falsify_in_string() {}",
+        "\"#;",
+        "#[test] fn falsify_same_line() {}",
+        "fn falsify_plain_after() {}",
+        "mod flat {",
+        "mod flatkid;",
+        "}",
+        "mod pathbox {",
+        "    #[path = \"boxed_file.rs\"]",
+        "    mod boxed;",
+        "}",
+        "#[cfg(feature = \"off\")] mod oneline {",
+        "    fn helper() {}",
+        "    #[test]",
+        "    fn falsify_in_oneline_off() {}",
+        "}",
+        "#[cfg(test)]",
+        "#[path=\"../extra/tight.rs\"]",
+        "mod tight;",
+        "#[cfg_attr(test, cfg(feature = \"off\"))]",
+        "#[test]",
+        "fn falsify_cfg_attr_off() {}",
+        "#[test]",
+        "#[ignore]",
+        "fn falsify_ignored() {}",
+        "proptest! {",
+        "    #[test]",
+        "    fn prop_planted(x in 0..3u8) {}",
+        "    #[test]",
+        "    #[ignore]",
+        "    fn prop_planted_ignored(x in 0..3u8) {}",
+        "}",
     ]
     .join("\n");
     let files: BTreeMap<PathBuf, String> = [
@@ -1239,7 +1320,9 @@ fn planted_package() -> Index {
             "src/a_more.rs",
             format!("mod spliced;\n{}", test("falsify_in_include")),
         ),
-        ("src/a/spliced.rs", test("falsify_in_spliced")),
+        ("src/spliced.rs", test("falsify_in_spliced")),
+        // rustc reads a `mod` of an included file from that file's directory.
+        ("src/a/spliced.rs", test("falsify_in_spliced_wrong_dir")),
         ("src/a/deep.rs", test("falsify_in_deep")),
         ("src/on.rs", test("falsify_in_on")),
         ("src/gated.rs", test("falsify_in_gated")),
@@ -1260,16 +1343,25 @@ fn planted_package() -> Index {
         ("extra/kid.rs", test("falsify_in_kid")),
         // rustc never reads this one: a `#[path]` file owns its own directory.
         ("extra/pulled/kid.rs", test("falsify_in_kid_wrong_dir")),
+        ("src/inline_on/nested.rs", test("falsify_in_nested")),
+        ("src/flat/flatkid.rs", test("falsify_in_flatkid")),
+        // rustc reads `mod flatkid;` of the inline `flat` from `src/flat/`.
+        ("src/flatkid.rs", test("falsify_in_flatkid_wrong_dir")),
+        // `#[path]` inside an inline module is not worked out: neither is read.
+        ("src/boxed_file.rs", test("falsify_in_boxed_beside")),
+        ("src/pathbox/boxed_file.rs", test("falsify_in_boxed_inside")),
+        ("extra/tight.rs", test("falsify_in_tight")),
+        // `#[path=...]` without spaces still names `extra/tight.rs`.
+        ("src/tight.rs", test("falsify_in_tight_wrong_file")),
     ]
     .into_iter()
     .map(|(rel, text)| (Path::new("/planted").join(rel), text))
     .collect();
     let read = |path: &Path| files.get(path).cloned();
-    let sources = lib_sources(Path::new("/planted"), &read);
     let mut index = Index::new();
     index.insert(
         "planted".to_string(),
-        lib_tests(sources.iter().map(String::as_str)),
+        lib_tests(Path::new("/planted"), &read),
     );
     index
 }
@@ -1292,6 +1384,9 @@ fn test_CE_006_gate_refuses_a_test_in_a_file_no_mod_reaches() {
         "falsify_in_deep",
         "falsify_in_include",
         "falsify_in_spliced",
+        "falsify_in_nested",
+        "falsify_in_flatkid",
+        "falsify_in_tight",
         "falsify_in_on",
         "falsify_in_pulled",
         "falsify_in_kid",
@@ -1302,6 +1397,11 @@ fn test_CE_006_gate_refuses_a_test_in_a_file_no_mod_reaches() {
         "falsify_in_orphan",
         "falsify_in_nested_wrong_dir",
         "falsify_in_kid_wrong_dir",
+        "falsify_in_flatkid_wrong_dir",
+        "falsify_in_tight_wrong_file",
+        "falsify_in_spliced_wrong_dir",
+        "falsify_in_boxed_beside",
+        "falsify_in_boxed_inside",
     ] {
         let fault = planted_fault(unreached).expect("the file is not in the lib target");
         assert!(
@@ -1313,7 +1413,13 @@ fn test_CE_006_gate_refuses_a_test_in_a_file_no_mod_reaches() {
 
 #[test]
 fn test_CE_006_gate_refuses_a_test_a_default_build_leaves_out() {
-    for compiled in ["falsify_in_on", "falsify_in_inline_on", "falsify_fn_on"] {
+    for compiled in [
+        "falsify_in_on",
+        "falsify_in_inline_on",
+        "falsify_fn_on",
+        "falsify_same_line",
+        "prop_planted",
+    ] {
         assert_eq!(planted_fault(compiled), None, "{compiled}");
     }
     for left_out in [
@@ -1324,6 +1430,13 @@ fn test_CE_006_gate_refuses_a_test_a_default_build_leaves_out() {
         "falsify_in_negated",
         "falsify_in_inline_off",
         "falsify_fn_off",
+        "falsify_in_block_comment",
+        "falsify_in_string",
+        "falsify_plain_after",
+        "falsify_in_oneline_off",
+        "falsify_cfg_attr_off",
+        "falsify_ignored",
+        "prop_planted_ignored",
     ] {
         let fault = planted_fault(left_out).expect("a default build does not compile this test");
         assert!(fault.contains("no runnable test fn"), "{left_out}: {fault}");
@@ -1343,6 +1456,9 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
         "#[cfg(not(feature = \"off\"))]",
         "#[cfg(all(test, any(feature = \"on\", kani)))]",
         "#[cfg_attr(test, allow(unused))]",
+        "#[cfg_attr(feature = \"off\", cfg(kani))]",
+        // A comment is not part of the attribute.
+        "#[cfg(feature = \"on\")] // trailing text",
     ] {
         assert!(on(attr), "{attr}");
     }
@@ -1360,8 +1476,12 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
         "#[cfg(not(any(feature = \"on\")))]",
         "#[cfg(all(any(feature = \"on\", feature = \"off\"), feature = \"off\"))]",
         "#[cfg(any(all(feature = \"on\", feature = \"off\"), kani))]",
-        "#[cfg(feature = \"on\")] // trailing text",
         "#[cfg_attr(test, path = \"other.rs\")]",
+        "#[cfg_attr(test, cfg(feature = \"off\"))]",
+        "#[cfg_attr(test, cfg(feature = \"on\"))]",
+        "#[cfg_attr(kani, allow(unused))]",
+        "#[cfg(feature = \"on\", )]",
+        "#[cfg(feature = \"on\"",
     ] {
         assert!(!on(attr), "{attr}");
     }
