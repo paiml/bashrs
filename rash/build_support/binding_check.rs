@@ -41,7 +41,11 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
     let mut block = Block::default();
     for (n, line) in src.lines().enumerate() {
         let line_no = n + 1;
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.trim_start().starts_with('#') {
+            hash_line(line, line_no, &top, &mut block)?;
             continue;
         }
         if !line.starts_with([' ', '\t']) {
@@ -328,6 +332,31 @@ fn opening_marker(text: &str, n: usize, top_seen: bool) -> Result<bool, String> 
     }
 }
 
+/// A line whose first character after its indent is `#`. It is a comment unless
+/// it sits deeper than the equation keys, where it may be the text of a value:
+/// there it is held to the same depth rules as any other deeper line.
+fn hash_line(line: &str, n: usize, top: &TopLevel, block: &mut Block) -> Result<(), String> {
+    let depth = line.len() - line.trim_start_matches(' ').len();
+    match block.indent {
+        Some(want) if top.in_block && depth > want => deeper(depth, n, block),
+        _ => Ok(()),
+    }
+}
+
+/// A line deeper than the equation keys: refused after a key with a value on
+/// its line, and when it sits left of the first line under its key.
+fn deeper(depth: usize, n: usize, block: &mut Block) -> Result<(), String> {
+    if block.inline {
+        return Err(format!(
+            "line {n}: a deeper line after an equation with a value"
+        ));
+    }
+    match depth < *block.child.get_or_insert(depth) {
+        true => Err(format!("line {n}: mixed indent under an equation")),
+        false => Ok(()),
+    }
+}
+
 /// An indented line inside the equations block: an equation key at the block
 /// indent, nothing for a deeper line.
 fn block_key(line: &str, n: usize, block: &mut Block) -> Result<Option<String>, String> {
@@ -337,15 +366,7 @@ fn block_key(line: &str, n: usize, block: &mut Block) -> Result<Option<String>, 
     }
     let want = *block.indent.get_or_insert(depth);
     if depth > want {
-        return match block.inline {
-            true => Err(format!(
-                "line {n}: a deeper line after an equation with a value"
-            )),
-            false if depth < *block.child.get_or_insert(depth) => {
-                Err(format!("line {n}: mixed indent under an equation"))
-            }
-            false => Ok(None),
-        };
+        return deeper(depth, n, block).map(|()| None);
     }
     block.child = None;
     let text = strip_comment(&line[depth..]);

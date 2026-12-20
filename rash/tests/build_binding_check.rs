@@ -604,3 +604,24 @@ fn test_CE_003_binding_contract_equations_refuses_lines_under_an_empty_flow_or_a
         assert_eq!(contract_equations(src).unwrap(), want, "{src:?}");
     }
 }
+
+// Review round 7 on PR #1244 (lane 2 at 1f01236).
+#[test]
+fn test_CE_003_binding_contract_equations_checks_the_depth_of_lines_that_start_with_a_hash() {
+    let refused = [
+        "equations:\n  z: 'a\n    # b'\n  w: 1\n",
+        "equations:\n  z: 1\n    # note\n  w: 1\n",
+        "equations:\n  z: |\n    # text\n   b: 1\n  w: 1\n",
+        "equations:\n  z: |\n    text\n   # b\n  w: 1\n",
+    ];
+    for src in refused {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    let read = [
+        "# top\nequations:\n  # first\n  z: 1\n  # between\n  w: |\n    # text\n    more\n# end\n",
+        "equations:\n    # deeper than the keys, before the first one\n  z:\n    a: 1\n    # under z\n  w: 1\n",
+    ];
+    for src in read {
+        assert_eq!(contract_equations(src).unwrap(), ["z", "w"], "{src:?}");
+    }
+}
