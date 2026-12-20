@@ -165,12 +165,23 @@ fn test_CE_005_gate_bindings_fail_for_functions_that_are_not_there() {
     // Same two rules as above. The copy sits two levels inside a directory of
     // our own, so `<three parents>/bashrs` is a path we know is absent, and the
     // empty `src/` beside the copy makes the nearest ancestor a tree with no
-    // function in it. Nothing outside the temp directory is consulted (#1253).
+    // function in it. pv also reads `src/` under the working directory, which
+    // here is this checkout, so one binding is renamed to a function that no
+    // tree has: the failure cannot depend on what this checkout holds (#1253).
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("outer").join("tree");
     std::fs::create_dir_all(root.join("src")).unwrap();
     let dir = copy_contracts(&root);
     let binding = dir.join("binding.yaml");
+    let text = std::fs::read_to_string(&binding).unwrap();
+    let absent = ["ce5", "planted", "absent", "function"].join("_");
+    let planted = text.replacen(
+        "  function: extract\n",
+        &format!("  function: {absent}\n"),
+        1,
+    );
+    assert_ne!(planted, text, "the binding to rename is gone");
+    std::fs::write(&binding, planted).unwrap();
     assert_ne!(
         pv(&[p("proof-status"), p("--binding"), &binding, &dir]),
         0,

@@ -110,22 +110,48 @@ fn hand_over(path: &Path) {
     }
 }
 
-/// `sh <script>` as a user that mode bits apply to: `PLAIN_USER` when the test
-/// runs as root, the current user otherwise.
-fn script_as_plain_user() -> Command {
-    let as_user = || {
-        let mut sh = std::process::Command::new("sh");
-        if is_root() {
-            use std::os::unix::process::CommandExt;
-            sh.uid(PLAIN_USER).gid(PLAIN_USER);
+/// What the script is run from when a test plants an unwritable file.
+/// As root it is a copy of the script and a temp directory, both owned by
+/// `PLAIN_USER`: a CI checkout is closed to other users (#1253), and so may
+/// be the inherited temp directory.
+struct Stage {
+    dir: Option<tempfile::TempDir>,
+}
+
+impl Stage {
+    fn new() -> Self {
+        if !is_root() {
+            return Self { dir: None };
         }
-        sh.arg(repo().join(SCRIPT));
+        let dir = tempfile::tempdir().unwrap();
+        fs::copy(repo().join(SCRIPT), dir.path().join("contracts-bump.sh")).unwrap();
+        fs::create_dir(dir.path().join("tmp")).unwrap();
+        let open = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(dir.path(), open).unwrap();
+        hand_over(dir.path());
+        let stage = Self { dir: Some(dir) };
+        // That user must be able to run the script at all: a script it cannot
+        // read also "fails", and would pass a case without testing anything.
+        refused(stage.script().assert());
+        stage
+    }
+
+    /// The script, run as `PLAIN_USER` when the tests run as root.
+    fn script(&self) -> Command {
+        let mut sh = std::process::Command::new("sh");
+        match &self.dir {
+            Some(dir) => {
+                use std::os::unix::process::CommandExt;
+                sh.uid(PLAIN_USER).gid(PLAIN_USER);
+                sh.arg(dir.path().join("contracts-bump.sh"));
+                sh.env("TMPDIR", dir.path().join("tmp"));
+            }
+            None => {
+                sh.arg(repo().join(SCRIPT));
+            }
+        }
         Command::from_std(sh)
-    };
-    // That user must be able to run the script at all: a script it cannot read
-    // also "fails", and would pass every case below without testing anything.
-    refused(as_user().assert());
-    as_user()
+    }
 }
 
 #[test]
@@ -503,12 +529,18 @@ fn test_CE_002_bump_glob_root_with_a_file_error_midway_restores_only_that_tree()
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
     fs::set_permissions(&locked, mode).unwrap();
     hand_over(parent.path());
-    script_as_plain_user()
+    let stage = Stage::new();
+    let run = stage
+        .script()
         .args(["--to", "0.83.0", "--root"])
         .arg(parent.path().join("h[x]"))
         .env("CARGO", "true")
         .assert()
         .failure();
+    // The planted refusal and no other failure (review round 4 on #1253).
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    let planted = err.contains("could not restore") && err.contains("h[x]/rash/Cargo.toml");
+    assert!(planted, "{err}");
     let read = |p: &str| fs::read_to_string(parent.path().join(p)).unwrap();
     assert_eq!(read("hx/Cargo.toml"), format!("{ROOT_MANIFEST}# sibling\n"));
     assert_eq!(read("hx/rash/Cargo.toml"), MEMBER_MANIFEST);
@@ -636,7 +668,9 @@ fn test_CE_002_bump_read_only_lock_with_a_failing_cargo_still_restores_the_manif
     fs::set_permissions(root.join("Cargo.lock"), mode).unwrap();
     let before = snapshot(root);
     hand_over(root);
-    let run = script_as_plain_user()
+    let stage = Stage::new();
+    let run = stage
+        .script()
         .args(["--root", root.to_str().unwrap(), "--to", "0.83.0"])
         .env("CARGO", root.join("bin/cargo"))
         .assert()
@@ -830,13 +864,21 @@ fn test_CE_002_bump_failed_backup_leaves_no_temporary_directory() {
     let tmp = tempfile::tempdir().unwrap();
     hand_over(root);
     hand_over(tmp.path());
-    let run = script_as_plain_user()
+    let stage = Stage::new();
+    let run = stage
+        .script()
         .args(["--root", root.to_str().unwrap(), "--to", "0.83.0"])
         .env("CARGO", root.join("bin/cargo"))
         .env("TMPDIR", tmp.path())
         .assert()
         .failure();
     assert!(!last_line(&run).starts_with("status="));
+    // The planted cause, not any failure: the lockfile could not be read.
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(
+        err.contains("Cargo.lock") && err.contains("ermission denied"),
+        "{err}"
+    );
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     assert_eq!(fs::read(root.join("rash/Cargo.toml")).unwrap(), rash_before);
     assert_eq!(
@@ -859,7 +901,9 @@ fn test_CE_002_bump_read_only_manifest_without_a_pin_does_not_fail_the_unavailab
     read_only(&root.join("plain/Cargo.toml"), 0o444);
     let before = snapshot(root);
     hand_over(root);
-    let run = script_as_plain_user()
+    let stage = Stage::new();
+    let run = stage
+        .script()
         .args(["--root", root.to_str().unwrap(), "--to", "0.83.0"])
         .env("CARGO", root.join("bin/cargo"))
         .assert()
