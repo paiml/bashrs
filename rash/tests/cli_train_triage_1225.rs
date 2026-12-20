@@ -332,3 +332,69 @@ fn test_TRAIN_008_no_tree_model_writes_the_report_and_fails() {
         "no model file is written"
     );
 }
+
+fn train_with(run: &Run, out: &std::path::Path, report: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = bashrs_cmd();
+    cmd.args(["corpus", "train-triage", "--input"])
+        .arg(run.path("rows.jsonl"))
+        .arg("--out")
+        .arg(out)
+        .arg("--report")
+        .arg(report);
+    cmd
+}
+
+#[test]
+fn test_TRAIN_001_paths_naming_one_file_are_refused_before_any_write() {
+    let run = Run::new();
+    let rows = std::fs::read(run.path("rows.jsonl")).unwrap();
+    let input = run.path("rows.jsonl");
+    // The same file under another spelling counts as the same file.
+    let alias = run.dir.path().join(".").join("rows.jsonl");
+    let (model, report) = (run.path("model-a.bin"), run.path("report-a.json"));
+    let cases: [(&std::path::Path, &std::path::Path); 4] = [
+        (&input, &report),
+        (&alias, &report),
+        (&model, &input),
+        (&model, &model),
+    ];
+    for (out, rep) in cases {
+        train_with(&run, out, rep)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("name the same file"));
+        assert_eq!(std::fs::read(&input).unwrap(), rows, "input is untouched");
+        assert_no_outputs(&run);
+    }
+    // --perf is an output too.
+    train_with(&run, &model, &report)
+        .arg("--perf")
+        .arg(&report)
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("name the same file"));
+    assert_no_outputs(&run);
+}
+
+#[test]
+fn test_TRAIN_008_a_stale_model_that_cannot_be_removed_does_not_hide_the_reason() {
+    let run = Run::new();
+    let one_class: String = rows_text(900)
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            row["label"] = serde_json::json!(0);
+            format!("{row}\n")
+        })
+        .collect();
+    std::fs::write(run.path("rows.jsonl"), one_class).unwrap();
+    // A directory at --out cannot be removed as a file.
+    std::fs::create_dir(run.path("model-a.bin")).unwrap();
+    run.command("a")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("no tree model could be trained"))
+        .stderr(predicates::str::contains("cannot remove"))
+        .stderr(predicates::str::contains("KILL-1"));
+    assert_eq!(json(&run.report("a"))["kill_1"]["triggered"], true);
+}

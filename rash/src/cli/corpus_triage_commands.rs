@@ -308,6 +308,46 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
 }
 
+/// `path` with its directory resolved, so two spellings of one file compare equal. A file
+/// that does not exist yet is resolved through its directory.
+fn resolved(path: &Path) -> std::path::PathBuf {
+    if let Ok(full) = path.canonicalize() {
+        return full;
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    match (dir.canonicalize(), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Refuse a run in which two of the input and output paths name one file: an output would
+/// overwrite the input or another output. Hard links to one file are not detected.
+fn distinct_paths(args: &TrainTriageArgs) -> Result<()> {
+    let mut named = vec![
+        ("--input", &args.input),
+        ("--out", &args.out),
+        ("--report", &args.report),
+    ];
+    if let Some(perf) = &args.perf {
+        named.push(("--perf", perf));
+    }
+    for (i, (flag_a, path_a)) in named.iter().enumerate() {
+        for (flag_b, path_b) in &named[i + 1..] {
+            if resolved(path_a) == resolved(path_b) {
+                return Err(invalid(format!(
+                    "{flag_a} and {flag_b} name the same file ({})",
+                    path_a.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn remove_stale_model(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -326,6 +366,7 @@ fn render_speed(speeds: &[bashrs_oracle::triage_train::Speed]) -> String {
 
 /// `bashrs corpus train-triage`.
 pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
+    distinct_paths(&args)?;
     let text = std::fs::read_to_string(&args.input)
         .map_err(|e| invalid(format!("cannot read {}: {e}", args.input.display())))?;
     use bashrs_oracle::triage_train::{render_summary, run, Outcome, NO_TREE_MODEL};
@@ -338,10 +379,14 @@ pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
             write_file(&args.report, json.as_bytes())?;
             // A model file left by an earlier run would sit beside a report that says no
             // model exists, so it is removed.
-            remove_stale_model(&args.out)?;
+            // A failed removal is added to the reason; it does not replace it.
+            let stale = match remove_stale_model(&args.out) {
+                Ok(()) => String::new(),
+                Err(e) => format!("; the old model file is still there: {e}"),
+            };
             eprint!("{}", render_summary(&report));
             return Err(invalid(format!(
-                "{NO_TREE_MODEL} ({})",
+                "{NO_TREE_MODEL} ({}){stale}",
                 args.report.display()
             )));
         }

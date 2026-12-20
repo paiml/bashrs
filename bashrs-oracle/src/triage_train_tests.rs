@@ -966,14 +966,26 @@ fn test_TRAIN_010_two_runs_give_identical_model_bytes_and_report() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let t = pool.install(|| train(&text, 42).unwrap());
+        // Training and scoring both run inside the pool, so a score that depended on the
+        // thread count would differ from the default-pool score below.
+        let (t, pooled) = pool.install(|| {
+            let t = train(&text, 42).unwrap();
+            let scores: Vec<_> = t
+                .scorers
+                .iter()
+                .map(|(_, s)| s.scores(&t.test).unwrap())
+                .collect();
+            assert_eq!(rayon::current_num_threads(), threads);
+            (t, scores)
+        });
         assert_eq!(t.model_bytes, a.model_bytes, "{threads} thread(s)");
         assert_eq!(t.report, a.report, "{threads} thread(s)");
-        for ((nt, st), (na, sa)) in t.scorers.iter().zip(&a.scorers) {
+        assert_eq!(pooled.len(), a.scorers.len());
+        for (((nt, _), st), (na, sa)) in t.scorers.iter().zip(&pooled).zip(&a.scorers) {
             assert_eq!(nt, na, "{threads} thread(s)");
             assert_eq!(
-                st.scores(&t.test).unwrap(),
-                sa.scores(&a.test).unwrap(),
+                st,
+                &sa.scores(&a.test).unwrap(),
                 "{nt} at {threads} thread(s)"
             );
         }
