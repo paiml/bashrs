@@ -156,6 +156,11 @@ BEGIN {
     if (uesc) { bad = "line " NR " uses a \\u escape; write the character itself"; exit }
     if (index(code, "aprender") == 0) { if (mode == "rewrite") print; next }
     if (code ~ /^[ \t]*\[/ || code ~ /^[ \t]*([^=]*\.)?[ \t]*["\047]?package["\047]?[ \t]*=/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
+    other = code
+    while (match(other, /["\047]?package["\047]?[ \t]*=[ \t]*["\047][^"\047]*["\047]/)) {
+        if (index(substr(other, RSTART, RLENGTH), "aprender") == 0) { bad = "line " NR " gives an aprender name to another package"; exit }
+        other = substr(other, RSTART + RLENGTH)
+    }
     pins = count(code, old)
     any = code
     if (gsub(exact_re, "", any) != pins) { bad = "line " NR " pins an aprender crate in a form other than " old; exit }
@@ -196,9 +201,11 @@ restore() {
     i=0
     for m in $manifests; do
         i=$((i + 1))
+        # Only a manifest this run rewrote is written back.
+        [ -f "$backup/edited.$i" ] || continue
         cat "$backup/manifest.$i" >"$m" || failed="$failed $m"
     done
-    cat "$backup/TOOLCHAIN" >"$toolchain" || failed="$failed $toolchain"
+    [ ! -f "$backup/edited.toolchain" ] || cat "$backup/TOOLCHAIN" >"$toolchain" || failed="$failed $toolchain"
     if [ -f "$backup/Cargo.lock" ]; then
         cat "$backup/Cargo.lock" >"$root/Cargo.lock" || failed="$failed $root/Cargo.lock"
     else
@@ -213,13 +220,17 @@ cleanup() {
     rc=$?
     # The restore reads the manifest list: keep pathname expansion off for it.
     set -f
-    [ "$done_ok" = yes ] || restore || [ "$rc" -ne 0 ] || rc=1
+    # Nothing is written back from a backup that is not complete.
+    [ "$backed" = no ] || [ "$done_ok" = yes ] || restore || [ "$rc" -ne 0 ] || rc=1
     set +f
-    rm -f "$backup"/TOOLCHAIN "$backup"/Cargo.lock "$backup"/manifest.*
+    rm -f "$backup"/TOOLCHAIN "$backup"/Cargo.lock "$backup"/manifest.* "$backup"/edited.*
     rmdir "$backup"
     exit "$rc"
 }
 done_ok=no
+backed=no
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 cat "$toolchain" >"$backup/TOOLCHAIN"
 [ ! -f "$root/Cargo.lock" ] || cat "$root/Cargo.lock" >"$backup/Cargo.lock"
 i=0
@@ -227,17 +238,18 @@ for m in $manifests; do
     i=$((i + 1))
     cat "$m" >"$backup/manifest.$i"
 done
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+backed=yes
 
+: >"$backup/edited.toolchain"
 sed -E "s/^(version *= *)$cur_re\$/\1$to/" "$backup/TOOLCHAIN" >"$toolchain"
 i=0
 for m in $manifests; do
     i=$((i + 1))
     # A manifest with no pin is not rewritten at all.
     n=$(awk -v mode=check -v cur="$cur" -v to="$to" "$pins_awk" "$backup/manifest.$i")
-    [ "$n" -eq 0 ] ||
-        awk -v mode=rewrite -v cur="$cur" -v to="$to" "$pins_awk" "$backup/manifest.$i" >"$m"
+    [ "$n" -ne 0 ] || continue
+    : >"$backup/edited.$i"
+    awk -v mode=rewrite -v cur="$cur" -v to="$to" "$pins_awk" "$backup/manifest.$i" >"$m"
 done
 IFS=$old_ifs
 

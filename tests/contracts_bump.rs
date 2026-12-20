@@ -767,3 +767,67 @@ fn test_CE_002_bump_manifest_directory_with_a_line_break_is_refused() {
         MEMBER_MANIFEST
     );
 }
+
+// Review round 5 on PR #1245 (lane 2 at 5faea44).
+fn read_only(path: &Path, bits: u32) {
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
+    fs::set_permissions(path, mode).unwrap();
+}
+
+#[test]
+fn test_CE_002_bump_failed_backup_leaves_no_temporary_directory() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    let rash_before = fs::read(root.join("rash/Cargo.toml")).unwrap();
+    read_only(&root.join("Cargo.lock"), 0o000);
+    let tmp = tempfile::tempdir().unwrap();
+    let run = Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--root", root.to_str().unwrap(), "--to", "0.83.0"])
+        .env("CARGO", root.join("bin/cargo"))
+        .env("TMPDIR", tmp.path())
+        .assert()
+        .failure();
+    assert!(!last_line(&run).starts_with("status="));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    assert_eq!(fs::read(root.join("rash/Cargo.toml")).unwrap(), rash_before);
+    assert_eq!(
+        fs::read_to_string(root.join("contracts/TOOLCHAIN")).unwrap(),
+        TOOLCHAIN
+    );
+    assert_eq!(cargo_calls(root), "");
+}
+
+#[test]
+fn test_CE_002_bump_read_only_manifest_without_a_pin_does_not_fail_the_unavailable_path() {
+    let dir = plant(TOOLCHAIN, 1);
+    let root = dir.path();
+    fs::create_dir(root.join("plain")).unwrap();
+    fs::write(
+        root.join("plain/Cargo.toml"),
+        "[dependencies]\nserde = \"1\"",
+    )
+    .unwrap();
+    read_only(&root.join("plain/Cargo.toml"), 0o444);
+    let before = snapshot(root);
+    let run = bump(root, "0.83.0").success();
+    assert_eq!(last_line(&run), "status=unavailable to=0.83.0");
+    assert_eq!(snapshot(root), before);
+}
+
+#[test]
+fn test_CE_002_bump_aprender_key_for_another_package_is_refused() {
+    let odd = [
+        "aprender-x = { package = \"other-crate\", version = \"=0.82.0\" }\n",
+        "aprender-x = { version = \"=0.82.0\", package = 'other' }\n",
+        "aprender-x = { \"package\" = \"other\", version = \"=0.82.0\" }\n",
+    ];
+    for text in odd {
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        append(&root.join("rash/Cargo.toml"), text);
+        let before = snapshot(root);
+        refused(bump(root, "0.83.0"));
+        assert_eq!(snapshot(root), before, "{text:?}");
+    }
+}
