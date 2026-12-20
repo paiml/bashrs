@@ -201,7 +201,8 @@ fn falsify_STDLIB_021_unlowerable_method_is_refused_by_name() {
 /// (stdlib_roundtrip_tests.rs) says so. Measured by making the lowering refuse
 /// it: 57 of 16909 `--lib` tests and 40 of 18814 corpus entries stopped
 /// transpiling (the corpus ones call `String::from`, `std::process::exit` and
-/// the like, which are not commands either).
+/// the like, which are not commands either; emitting those is not by design, it
+/// is the open defect bashrs#1294, and this test does not pin it as correct).
 ///
 /// Pins both positions: a statement is a bare command, a `let` is `$(cmd args)`.
 #[test]
