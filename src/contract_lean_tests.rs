@@ -304,9 +304,12 @@ fn test_CE_009_lean_sources_hold_no_escape_token() {
         theorem_modules,
         [
             "ProvableContracts.Theorems.Purify.Determinism",
-            "ProvableContracts.Theorems.Purify.Idempotence"
+            "ProvableContracts.Theorems.Purify.Idempotence",
+            "ProvableContracts.Theorems.SelfPlay.LearnedRewrite",
+            "ProvableContracts.Theorems.SelfPlay.Promotion",
+            "ProvableContracts.Theorems.SelfPlay.Reward",
         ],
-        "the scan must see the two theorem modules, or it checks nothing"
+        "the scan must see the five theorem modules, or it checks nothing"
     );
     for kind in [
         "sorry",

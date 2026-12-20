@@ -79,4 +79,51 @@ mod tests {
         let result = check(script);
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    #[test]
+    fn test_sc1111_span_start_column_after_ascii_prefix() {
+        // "echo " is 5 bytes, so the quote starts at byte 5 and column 6.
+        let result = check("echo \u{2018}hi");
+        assert_eq!(result.diagnostics.len(), 1);
+        let span = result.diagnostics[0].span;
+        assert_eq!(span.start_line, 1);
+        assert_eq!(span.start_col, 6);
+    }
+
+    #[test]
+    fn test_sc1111_span_end_column_spans_three_bytes() {
+        // U+2018 is 3 bytes in UTF-8, so the span ends 3 columns after it starts.
+        let result = check("echo \u{2018}hi");
+        let span = result.diagnostics[0].span;
+        assert_eq!(span.end_line, 1);
+        assert_eq!(span.end_col, 9);
+    }
+
+    #[test]
+    fn test_sc1111_span_second_line_right_quote() {
+        // "bc " is 3 bytes: U+2019 starts at column 4 and ends at column 7.
+        let result = check("ls\nbc \u{2019}");
+        assert_eq!(result.diagnostics.len(), 1);
+        let span = result.diagnostics[0].span;
+        assert_eq!(span.start_line, 2);
+        assert_eq!(span.start_col, 4);
+        assert_eq!(span.end_line, 2);
+        assert_eq!(span.end_col, 7);
+    }
+
+    #[test]
+    fn test_sc1111_span_boundary_quote_at_column_one() {
+        // No prefix: the quote is at byte 0, column 1, and ends at column 4.
+        let span = check("\u{2018}").diagnostics[0].span;
+        assert_eq!(span.start_col, 1);
+        assert_eq!(span.end_col, 4);
+    }
+
+    #[test]
+    fn test_sc1111_span_boundary_one_byte_prefix_is_column_two() {
+        // One ASCII byte before the quote: column 2, ending at column 5.
+        let span = check("x\u{2019}").diagnostics[0].span;
+        assert_eq!(span.start_col, 2);
+        assert_eq!(span.end_col, 5);
+    }
 }
