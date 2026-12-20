@@ -467,4 +467,24 @@ mod tests {
         assert_eq!(ShellDialect::Bash5_2.display_name(), "Bash 5.2");
         assert_eq!(ShellDialect::Zsh5_9.display_name(), "Z shell 5.9");
     }
+
+    #[test]
+    fn test_profile_builtins_branches_and_local_boundary() {
+        let profile = ShellDialect::profile_builtins;
+        assert_eq!(profile("mapfile -t a"), Some(BuiltinProfile::BashReadarray));
+        assert_eq!(
+            profile("zparseopts -D"),
+            Some(BuiltinProfile::ZshZparseopts)
+        );
+        assert_eq!(profile("typeset -i n"), Some(BuiltinProfile::KshTypeset));
+        assert_eq!(profile("local x=1"), Some(BuiltinProfile::DashLocal));
+        assert_eq!(
+            profile("readarray; typeset"),
+            Some(BuiltinProfile::BashReadarray)
+        );
+        // "local " needs its trailing space: the bare word and a longer word both miss.
+        assert_eq!(profile("local"), None);
+        assert_eq!(profile("locals"), None);
+        assert_eq!(profile("echo hi"), None);
+    }
 }
