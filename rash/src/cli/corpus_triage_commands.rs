@@ -5,7 +5,7 @@
 //! `bashrs_oracle::triage_labels` and `triage_sources`. This module gathers the
 //! scripts, runs the linter and `shellcheck`, and writes the file.
 
-use crate::cli::args_corpus_analysis_pipeline::ExportTriageArgs;
+use crate::cli::args_corpus_analysis_pipeline::{ExportTriageArgs, TrainTriageArgs};
 use crate::linter::{lint_shell, Severity};
 use crate::models::{Error, Result};
 use bashrs_oracle::triage::FileKind;
@@ -297,5 +297,41 @@ pub(crate) fn corpus_export_triage(args: ExportTriageArgs) -> Result<()> {
         "scripts where shellcheck did not run cleanly: {}",
         collected.shellcheck_unrun
     );
+    Ok(())
+}
+
+/// Time budget of the predictions-per-second measurement of one scorer.
+const SPEED_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes)
+        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+}
+
+fn render_speed(speeds: &[bashrs_oracle::triage_train::Speed]) -> String {
+    let mut text = String::from("predictions per second on the test rows (machine-dependent):\n");
+    for s in speeds {
+        text.push_str(&format!("  {}: {:.0}\n", s.name, s.predictions_per_second));
+    }
+    text
+}
+
+/// `bashrs corpus train-triage`.
+pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
+    let text = std::fs::read_to_string(&args.input)
+        .map_err(|e| invalid(format!("cannot read {}: {e}", args.input.display())))?;
+    let trained = bashrs_oracle::triage_train::train(&text, args.seed).map_err(|e| invalid(e.0))?;
+    let report = trained.report_json().map_err(|e| invalid(e.0))?;
+    write_file(&args.report, report.as_bytes())?;
+    write_file(&args.out, &trained.model_bytes)?;
+    let speed = render_speed(&trained.measure_speed(SPEED_BUDGET));
+    eprint!(
+        "{}",
+        bashrs_oracle::triage_train::render_summary(&trained.report)
+    );
+    eprint!("{speed}");
+    if let Some(path) = &args.perf {
+        write_file(path, speed.as_bytes())?;
+    }
     Ok(())
 }
