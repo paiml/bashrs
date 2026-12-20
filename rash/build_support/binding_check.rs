@@ -33,12 +33,12 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
     if src.starts_with('\u{feff}') {
         return Err("line 1: the file starts with a byte order mark".to_string());
     }
-    if let Some(found) = unreadable_text(src) {
+    if let Some(found) = unreadable_text(src).or_else(|| open_value(src)) {
         return Err(found);
     }
     let mut out = Vec::new();
     let mut top = TopLevel::default();
-    let mut indent = None;
+    let mut block = Block::default();
     for (n, line) in src.lines().enumerate() {
         let line_no = n + 1;
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
@@ -49,7 +49,7 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
         } else if !top.content {
             return Err(format!("line {line_no}: the document is indented"));
         } else if top.in_block {
-            out.extend(block_key(line, line_no, &mut indent)?);
+            out.extend(block_key(line, line_no, &mut block)?);
         }
     }
     match repeated(&out) {
@@ -61,11 +61,14 @@ pub(crate) fn contract_equations(src: &str) -> Result<Vec<String>, String> {
 /// The first thing in the text that YAML reads as a line break or refuses and
 /// this reader would not: a carriage return without a line feed, another
 /// control character, a Unicode line or paragraph separator, or a tab on an
-/// otherwise blank line.
+/// otherwise blank line, or a space that is not an ASCII space.
 fn unreadable_text(src: &str) -> Option<String> {
+    if src.ends_with('\r') {
+        return Some("the file ends with a carriage return".to_string());
+    }
     for (n, line) in src.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let odd = |c: char| (c.is_control() && c != '\t') || c == '\u{2028}' || c == '\u{2029}';
+        let odd = |c: char| (c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\t');
         if let Some(c) = line.chars().find(|&c| odd(c)) {
             return Some(format!("line {}: character U+{:04X}", n + 1, c as u32));
         }
@@ -80,6 +83,153 @@ fn unreadable_text(src: &str) -> Option<String> {
 fn repeated(keys: &[String]) -> Option<&String> {
     let mut seen = std::collections::BTreeSet::new();
     keys.iter().find(|key| !seen.insert(*key))
+}
+
+/// A value that the lines after its key belong to.
+#[derive(Clone, Copy)]
+enum Open {
+    /// A block scalar (`|`, `>`): its text is not read.
+    Scalar(usize),
+    /// A quoted value whose quote has not closed yet.
+    Quote(usize, char),
+    /// A flow collection with this many brackets still open.
+    Flow(usize, usize),
+}
+
+/// The first line that this reader and YAML would read differently because of
+/// a value that runs over several lines. A quoted or flow value may do so
+/// only on lines indented deeper than its key, which the equation reader
+/// never takes for a key. Text inside a block scalar is not read.
+fn open_value(src: &str) -> Option<String> {
+    let mut open: Option<Open> = None;
+    for (n, line) in src.lines().enumerate() {
+        let text = line.trim_start_matches(' ');
+        if text.is_empty() {
+            continue;
+        }
+        match next_open(open, text, line.len() - text.len()) {
+            Ok(next) => open = next,
+            Err(why) => return Some(format!("line {}: {why}", n + 1)),
+        }
+    }
+    match open {
+        Some(Open::Quote(..) | Open::Flow(..)) => Some("a value never closes".to_string()),
+        _ => None,
+    }
+}
+
+/// What is open after a line at indent `depth`, given what was open before it.
+fn next_open(open: Option<Open>, text: &str, depth: usize) -> Result<Option<Open>, &'static str> {
+    let left = "a value that runs over lines continues at or left of its key";
+    match open {
+        Some(Open::Scalar(column)) if depth > column => return Ok(open),
+        Some(Open::Quote(column, _) | Open::Flow(column, _)) if depth <= column => {
+            return Err(left);
+        }
+        Some(Open::Quote(_, quote)) => {
+            return Ok(open.filter(|_| quote_close(text, quote).is_none()));
+        }
+        Some(Open::Flow(column, level)) => {
+            let level = flow_level(text, level)?;
+            return Ok((level > 0).then_some(Open::Flow(column, level)));
+        }
+        _ => {}
+    }
+    if text.starts_with('#') {
+        return Ok(None);
+    }
+    let (column, value) = node_value(text, depth);
+    Ok(match value.chars().next() {
+        Some('|' | '>') => Some(Open::Scalar(column)),
+        Some(quote @ ('"' | '\'')) if quoted_end(value).is_none() => {
+            Some(Open::Quote(column, quote))
+        }
+        Some('[' | '{') => {
+            let level = flow_level(value, 0)?;
+            (level > 0).then_some(Open::Flow(column, level))
+        }
+        _ => None,
+    })
+}
+
+/// The value a line holds and the column of its key (of its dash for a list
+/// item with no key): the text after the list dashes, the key and any anchor
+/// or tag. A line with no key is its own value.
+fn node_value(text: &str, depth: usize) -> (usize, &str) {
+    let mut rest = text;
+    let mut dash = None;
+    while let Some(item) = rest.strip_prefix("- ") {
+        dash = Some(depth + (text.len() - rest.len()));
+        rest = item.trim_start_matches(' ');
+    }
+    let key_column = depth + (text.len() - rest.len());
+    let after_key = match quoted_end(rest) {
+        Some(end) => rest[end..].trim_start_matches(' ').strip_prefix(':'),
+        None if rest.starts_with(['"', '\'']) => None,
+        None => rest.find(": ").map(|at| &rest[at + 1..]),
+    };
+    // A list item that is itself the value belongs to its dash.
+    let column = dash.filter(|_| after_key.is_none()).unwrap_or(key_column);
+    let mut value = after_key.unwrap_or(rest).trim_start_matches(' ');
+    while value.starts_with(['&', '!']) {
+        let end = value.find(' ').unwrap_or(value.len());
+        value = value[end..].trim_start_matches(' ');
+    }
+    (column, value)
+}
+
+/// Where the quoted scalar that starts `text` ends, if `text` starts with a
+/// quote and that quote closes on the line.
+fn quoted_end(text: &str) -> Option<usize> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    quote_close(&text[1..], quote).map(|end| end + 1)
+}
+
+/// Where a quoted scalar that is already open ends in `text`: the offset just
+/// after its closing quote.
+fn quote_close(text: &str, quote: char) -> Option<usize> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let doubled = quote == '\'' && c == quote && chars.peek().is_some_and(|&(_, d)| d == quote);
+        if (quote == '"' && c == '\\') || doubled {
+            chars.next();
+        } else if c == quote {
+            return Some(at + 1);
+        }
+    }
+    None
+}
+
+/// How many brackets of a flow value are open after `text`, starting from
+/// `level`. A quote inside it must close on the line.
+fn flow_level(text: &str, mut level: usize) -> Result<usize, &'static str> {
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let c = rest.chars().next().unwrap_or(' ');
+        if matches!(c, '"' | '\'') {
+            at +=
+                quoted_end(rest).ok_or("a quote inside a flow value does not close on its line")?;
+            continue;
+        }
+        match c {
+            '[' | '{' => level += 1,
+            ']' | '}' => level = level.saturating_sub(1),
+            '#' if at == 0 || text[..at].ends_with(' ') => break,
+            _ => {}
+        }
+        at += c.len_utf8();
+    }
+    Ok(level)
+}
+
+/// The equations block as read so far.
+#[derive(Default)]
+struct Block {
+    /// The indent of its keys, once one was read.
+    indent: Option<usize>,
+    /// The last key has a value on its own line, so no deeper line may follow.
+    inline: bool,
 }
 
 /// What the top-level lines read so far say about the document.
@@ -157,22 +307,28 @@ fn opening_marker(text: &str, n: usize, top_seen: bool) -> Result<bool, String> 
 
 /// An indented line inside the equations block: an equation key at the block
 /// indent, nothing for a deeper line.
-fn block_key(line: &str, n: usize, indent: &mut Option<usize>) -> Result<Option<String>, String> {
+fn block_key(line: &str, n: usize, block: &mut Block) -> Result<Option<String>, String> {
     let depth = line.len() - line.trim_start_matches(' ').len();
     if line[depth..].starts_with('\t') {
         return Err(format!("line {n}: tab indentation under `equations`"));
     }
-    let want = *indent.get_or_insert(depth);
+    let want = *block.indent.get_or_insert(depth);
     if depth > want {
-        return Ok(None);
+        return match block.inline {
+            true => Err(format!(
+                "line {n}: a deeper line after an equation with a value"
+            )),
+            false => Ok(None),
+        };
     }
     let text = strip_comment(&line[depth..]);
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     let key = text
         .split_once(':')
-        .map(|(key, rest)| (key, rest.is_empty() || rest.starts_with(' ')));
+        .filter(|(_, rest)| rest.is_empty() || rest.starts_with(' '));
     match key {
-        Some((key, true)) if depth == want && !key.is_empty() && key.chars().all(plain) => {
+        Some((key, rest)) if depth == want && !key.is_empty() && key.chars().all(plain) => {
+            block.inline = !matches!(rest.trim().chars().next(), None | Some('|' | '>'));
             Ok(Some(key.to_string()))
         }
         _ => Err(format!(

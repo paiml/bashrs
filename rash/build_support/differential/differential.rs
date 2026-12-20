@@ -198,6 +198,14 @@ fn hidden_equation(src: &str) -> Option<String> {
 }
 
 const TOP_LINES: &[&str] = &[
+    "b: x'",
+    "b: x\"",
+    "b: 1]",
+    "b: 1}",
+    "a: 'x ''",
+    "equations: '",
+    "equations: [",
+    "equations:\u{a0}",
     "equations:",
     "equations: ",
     "equations: {}",
@@ -251,6 +259,27 @@ const TOP_LINES: &[&str] = &[
 ];
 
 const BLOCK_LINES: &[&str] = &[
+    "  z: 'a",
+    "  z: \"a",
+    "  w: b'",
+    "  w: b\"",
+    "  z: [a,",
+    "  z: {a: 1,",
+    "  w: 1]",
+    "  w: 1}",
+    "    f: 'a",
+    "    f: \"a",
+    "      b: x'",
+    "      b: x\"",
+    "    - g: 'a",
+    "    - 'a",
+    "    b: x'",
+    "  '",
+    "  # it's",
+    "  z: 1 # it's",
+    "  z: a'b",
+    "  z: |",
+    "      it's [",
     "  z: 1",
     "  w:",
     "  y: 2 # c",
@@ -344,6 +373,61 @@ fn contract_equations_never_hides_an_equation_serde_reads() {
     }
     // The generator must reach the interesting region, or the loop proves nothing.
     assert!(both_read > 1_000, "{both_read} documents read by both");
+}
+
+/// Lines that open, continue or close a quoted or flow value, at each depth.
+const OPEN_LINES: &[&str] = &[
+    "equations:",
+    "a: 1",
+    "a: 'x",
+    "a: \"x",
+    "a: [1,",
+    "b: x'",
+    "b: x\"",
+    "b: 1]",
+    "  z: 1",
+    "  w:",
+    "  z: 'a",
+    "  z: \"a",
+    "  z: [a,",
+    "  w: b'",
+    "  w: b\"",
+    "  w: 1]",
+    "  z: |",
+    "    f: 'a",
+    "    b: x'",
+    "      b: x'",
+    "    - 'a",
+];
+
+// Every document of up to five of those lines, not a sample: a value left open
+// across lines is too rare for the random generator above to reach.
+#[test]
+fn contract_equations_never_hides_an_equation_behind_an_open_value() {
+    let (mut both_read, mut total) = (0, 0u64);
+    for lines in 1..=5u32 {
+        for case in 0..OPEN_LINES.len().pow(lines) {
+            let mut doc = String::new();
+            let mut rest = case;
+            for _ in 0..lines {
+                doc.push_str(OPEN_LINES[rest % OPEN_LINES.len()]);
+                doc.push('\n');
+                rest /= OPEN_LINES.len();
+            }
+            if let Some(key) = hidden_equation(&doc) {
+                panic!("equation {key:?} is hidden in {doc:?}");
+            }
+            total += 1;
+            both_read += usize::from(
+                binding_check::contract_equations(&doc).is_ok_and(|keys| !keys.is_empty())
+                    && serde_equations(&doc).is_some(),
+            );
+        }
+    }
+    assert!(
+        total > 4_000_000 && both_read > 1_000,
+        "{both_read} of {total} read by both"
+    );
 }
 
 #[test]

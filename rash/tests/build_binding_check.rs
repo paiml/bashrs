@@ -501,3 +501,77 @@ fn test_CE_003_binding_planted_contract_with_a_carriage_return_fails_the_check()
         "{found:?}"
     );
 }
+
+// Review round 5 on PR #1244 (lane 2 at c7475a1): a value left open at the end
+// of a line (a quote, a flow collection) makes YAML read the next lines as part
+// of it, so a line this reader took for a key was not one.
+#[test]
+fn test_CE_003_binding_contract_equations_refuses_values_left_open_across_lines() {
+    let open = [
+        "equations:\n  z: 'a\nb: x'\n  w: 1\n",
+        "equations:\n  z: \"a\nb: x\"\n  w: 1\n",
+        "equations:\n  z:\n    formula: 'a\nb: x'\n  w: 1\n",
+        "equations:\n  z:\n    - f: \"a\nb: x\"\n  w: 1\n",
+        "a: 'x\nequations:\n  z: 1\n",
+        "equations:\n  z: [a,\n  w: 1]\n",
+        "equations:\n  z: {a: 1,\n  w: 1}\n",
+        "equations:\n  z: \"a\n  w: b\"\n",
+        "equations:\n  z: &a 'x\nb: y'\n  w: 1\n",
+        "equations:\n  z: 1\n    w: 2\n",
+        "equations:\n  z: 1\r",
+        "a: 1\r",
+        "equations:\u{a0}\n  z: 1\n",
+        "equations: \u{a0}\n  z: 1\n",
+        "equations:\n  z: 1\n\u{a0}\n  w: 2\n",
+    ];
+    for src in open {
+        assert!(contract_equations(src).is_err(), "{src:?}");
+    }
+    // Quotes and brackets that close, on their line or on deeper lines, and any
+    // text in a block scalar, still read.
+    let ok = "m:\n  d: 'one # x\n    b: two'\n  l: [1,\n    2]\na: 'x: y'\nb: [1, \"]\", 'it''s']\nequations:\n  z:\n    formula: \"a \\\" b\"\n    note: |\n      it's \"open [here\n    list:\n      - text: >-\n          don't {stop\n        id: 'k'\n  w: >\n    'x\n";
+    assert_eq!(contract_equations(ok).unwrap(), ["z", "w"]);
+}
+
+/// The equations a YAML parser reads from a contract.
+fn parsed_equations(src: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Contract {
+        #[serde(default)]
+        equations: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+    }
+    let doc: Contract = serde_saphyr::from_str(src).unwrap();
+    doc.equations.into_keys().collect()
+}
+
+// The build reader is not a YAML parser. This test is what holds it to one:
+// it runs in the required test job on every committed contract.
+#[test]
+fn test_CE_003_binding_committed_contracts_read_the_same_as_a_yaml_parser() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../contracts");
+    let (mut files, mut equations) = (0, 0);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if !name.ends_with(".yaml") || name == "binding.yaml" {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        let mut ours = contract_equations(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        ours.sort();
+        assert_eq!(ours, parsed_equations(&src), "{name}");
+        files += 1;
+        equations += ours.len();
+    }
+    assert!(
+        files >= 19 && equations >= 37,
+        "{files} files, {equations} equations"
+    );
+}
+
+#[test]
+fn test_CE_003_binding_yaml_parser_comparison_reads_real_keys() {
+    let src = "a: 1\nequations:\n  z:\n    formula: 'a\n      b: x'\n  w: 1\n";
+    assert_eq!(parsed_equations(src), ["w", "z"]);
+    assert_eq!(contract_equations(src).unwrap(), ["z", "w"]);
+}
