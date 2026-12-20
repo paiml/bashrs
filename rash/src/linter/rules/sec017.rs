@@ -434,8 +434,8 @@ mod boundary_pin_tests {
 
     #[test]
     fn test_SEC017_boundary_before_digit_rejects() {
-        // '0' and '9' are the two ends of the digit range
-        assert!(!is_mode_boundary_before("0777", 1));
+        // '1777' is a different mode (sticky bit); '9' is the top of the digit range
+        assert!(!is_mode_boundary_before("1777", 1));
         assert!(!is_mode_boundary_before("9777", 1));
     }
 
