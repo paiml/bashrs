@@ -15,8 +15,11 @@
 //! 3. [`Runner`] is sealed: [`ProductionRunner`] is the only implementation outside the
 //!    unit tests, and the only code in the `selfplay` modules that starts a process. It
 //!    refuses every request whose arguments are not [`confined`], and it starts only the
-//!    container runtime (`podman` or `docker`) with those arguments, plus the runtime's
-//!    own `rm -f <name>` to remove a container that passed its timeout.
+//!    container runtime with those arguments, plus the runtime's own `rm -f <name>` to remove
+//!    a container that passed its timeout. The runtime is the file `<dir>/podman` or
+//!    `<dir>/docker` for a `<dir>` of `SYSTEM_DIRS`, spelled exactly so; any other path, a
+//!    program of another name or a `podman` in a directory of the caller's choosing is refused
+//!    before anything is created or started.
 //!
 //! The script is the container's stdin. It is never an argument and never given to a host
 //! shell.
@@ -29,7 +32,17 @@
 //! and then `exec`s the shell with the arguments it was given (`-s`), `--posix` for bash and
 //! `ash` for busybox included. The runner reads that file after the run and leaves it out
 //! of the filesystem listing. A run whose version file is missing reports an empty version,
-//! which the oracle refuses.
+//! which the oracle refuses. The script runs after the wrapper wrote that file and can replace
+//! it, so the runner reads it only if it is still a regular file (not a symlink, FIFO or device)
+//! and reads at most 256 bytes of it; anything else is an empty version.
+//!
+//! # Time
+//!
+//! The process runs at most `timeout`; after a timeout the runner kills it and removes the
+//! container (at most 3 s), the output readers get 1 s in all, and the scan of the work directory
+//! reads at most [`MAX_SCAN_BYTES`] and stops one second before `timeout + GRACE_SECS`. What the
+//! scan did not hash or list is marked ([`Observation::truncated`]). The removal of the work
+//! directory itself, after the observation is built, is not timed.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -58,15 +71,48 @@ pub const TEMPLATE_LEN: usize = 17;
 
 /// Seconds the runner gives `rm -f <name>` after a timeout.
 const CLEANUP_SECS: u64 = 3;
-/// Seconds the runner waits for the output readers after the process ended.
+/// Seconds the runner waits, in all, for the two output readers after the process ended.
 const DRAIN_SECS: u64 = 1;
+/// Seconds before `timeout + GRACE_SECS` at which the scan of the work directory must have
+/// stopped, leaving that margin for removing the work directory.
+const SCAN_MARGIN_SECS: u64 = 1;
 const POLL: Duration = Duration::from_millis(10);
 /// Most entries of the work directory the runner lists.
 const MAX_FS_ENTRIES: usize = 1024;
 /// Largest file the runner hashes.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Most bytes the runner reads, in all, to hash the files of one work directory.
+pub const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 16;
 const MAX_VERSION_BYTES: usize = 256;
+/// `O_NONBLOCK` of Linux on the architectures this crate is built for (it differs on mips and
+/// sparc, where the flag is left off and the identity check of [`open_regular`] stands alone).
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(not(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "powerpc64"
+    )
+)))]
+const O_NONBLOCK: i32 = 0;
 
 /// Whether an input case is ordinary or built to break unquoted shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -265,9 +311,12 @@ pub struct Observation {
     pub exit_code: Option<i32>,
     /// The run was still going at the timeout and was stopped.
     pub timed_out: bool,
-    /// An output stream was cut at [`MAX_OUTPUT_BYTES`].
+    /// What was captured is not all of what the run produced: an output stream was cut at
+    /// [`MAX_OUTPUT_BYTES`], an output pipe was still open after the run ended, or the scan of the
+    /// work directory stopped at its byte budget ([`MAX_SCAN_BYTES`]) or its deadline.
     pub truncated: bool,
-    /// Sorted entries left in the work directory.
+    /// Sorted entries left in the work directory. A file the scan did not hash (over 16 MiB, past
+    /// the byte budget or past the deadline) is listed with an all-zero `sha256`.
     pub fs_entries: Vec<FsEntry>,
 }
 
@@ -337,11 +386,15 @@ fn work_base(work: &str) -> Option<&str> {
         .then_some(base)
 }
 
+fn has_dotdot(work: &str) -> bool {
+    work.split('/').any(|part| part == "..")
+}
+
 /// Build the container command line for `spec`: the fixed template with five values filled in.
 ///
 /// # Errors
-/// The first field of `spec` outside its shape; a timeout outside 1..=60 is
-/// [`SandboxError::InvalidTimeout`].
+/// The first field of `spec` outside its shape (a work directory with a `..` component is
+/// outside it, as for the runner); a timeout outside 1..=60 is [`SandboxError::InvalidTimeout`].
 #[contract("selfplay-sandbox-v1", equation = "command_is_confined")]
 pub fn command(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
     if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&spec.timeout_secs) {
@@ -360,6 +413,7 @@ pub fn command(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
         return Err(SandboxError::InvalidPidsLimit(spec.pids_limit));
     }
     let base = work_base(&spec.work_dir)
+        .filter(|_| !has_dotdot(&spec.work_dir))
         .ok_or_else(|| SandboxError::InvalidWorkDir(spec.work_dir.clone()))?;
     Ok(vec![
         "run".to_string(),
@@ -486,21 +540,34 @@ impl sealed::Sealed for ProductionRunner {}
 
 impl Runner for ProductionRunner {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
-        let plan = Plan::check(request)?;
-        let work = WorkDir::create(&plan.work, &request.input)?;
-        let finished = launch(request, &plan)?;
-        let shell_version = work.version();
-        let fs_entries = work.entries()?;
-        Ok(Observation {
-            shell_version,
-            stdout: finished.stdout,
-            stderr: finished.stderr,
-            exit_code: finished.exit_code,
-            timed_out: finished.timed_out,
-            truncated: finished.truncated,
-            fs_entries,
-        })
+        execute_with(request, &SYSTEM_DIRS)
     }
+}
+
+/// The production runner with the directories its runtime may be in. [`ProductionRunner`] passes
+/// [`SYSTEM_DIRS`]; only the unit tests pass another list, to run a stub runtime.
+///
+/// The whole call, the run, the reads of its output and the scan of the work directory, is
+/// bounded by `timeout + GRACE_SECS` except for the removal of the work directory.
+fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation, SandboxError> {
+    let started = Instant::now();
+    let plan = Plan::check(request, runtime_dirs)?;
+    let work = WorkDir::create(&plan.work, &request.input)?;
+    let finished = launch(request, &plan)?;
+    let shell_version = work.version();
+    let scan_by = started
+        + Duration::from_secs(request.timeout_secs + GRACE_SECS)
+            .saturating_sub(Duration::from_secs(SCAN_MARGIN_SECS));
+    let scanned = work.entries(scan_by, MAX_SCAN_BYTES)?;
+    Ok(Observation {
+        shell_version,
+        stdout: finished.stdout,
+        stderr: finished.stderr,
+        exit_code: finished.exit_code,
+        timed_out: finished.timed_out,
+        truncated: finished.truncated || scanned.cut,
+        fs_entries: scanned.entries,
+    })
 }
 
 /// A request that passed the runner's checks.
@@ -509,24 +576,30 @@ struct Plan {
     name: String,
 }
 
+/// The runtime is `<dir>/<binary>` for a `dir` of `runtime_dirs`, spelled exactly so (no `..`,
+/// no doubled or trailing `/`).
+fn runtime_path_ok(path: &str, runtime: Runtime, runtime_dirs: &[&str]) -> bool {
+    runtime_dirs.iter().any(|dir| {
+        path.strip_prefix(dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+            == Some(runtime.binary())
+    })
+}
+
 impl Plan {
-    fn check(request: &Request) -> Result<Self, SandboxError> {
+    fn check(request: &Request, runtime_dirs: &[&str]) -> Result<Self, SandboxError> {
         if !confined(&request.args) {
             return Err(SandboxError::Refused(request.args.join(" ")));
         }
         if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&request.timeout_secs) {
             return Err(SandboxError::InvalidTimeout(request.timeout_secs));
         }
-        let program = Path::new(&request.runtime_path);
-        let named = program
-            .file_name()
-            .is_some_and(|n| n == request.runtime.binary());
-        if !program.is_absolute() || !named {
+        if !runtime_path_ok(&request.runtime_path, request.runtime, runtime_dirs) {
             return Err(SandboxError::Refused(request.runtime_path.clone()));
         }
         let work = request.args[11]
             .strip_suffix(":/work")
-            .filter(|w| !w.split('/').any(|part| part == ".."))
+            .filter(|w| !has_dotdot(w))
             .ok_or_else(|| SandboxError::InvalidWorkDir(request.args[11].clone()))?;
         let name = request.args[2]
             .strip_prefix("--name=")
@@ -581,10 +654,22 @@ impl WorkDir {
         input.files.iter().try_for_each(|name| write(name))
     }
 
+    /// The first line of the version file, from at most [`MAX_VERSION_BYTES`] bytes. The script
+    /// can replace that file, so only a regular file is read ([`open_regular`]); a symlink, a
+    /// FIFO, a device or a missing file gives an empty version.
     fn version(&self) -> String {
-        let text = std::fs::read(self.path.join(VERSION_FILE)).unwrap_or_default();
-        let text = &text[..text.len().min(MAX_VERSION_BYTES)];
-        String::from_utf8_lossy(text)
+        let Some((file, _)) = open_regular(&self.path.join(VERSION_FILE)) else {
+            return String::new();
+        };
+        let mut text = Vec::new();
+        if file
+            .take(MAX_VERSION_BYTES as u64)
+            .read_to_end(&mut text)
+            .is_err()
+        {
+            return String::new();
+        }
+        String::from_utf8_lossy(&text)
             .lines()
             .next()
             .unwrap_or("")
@@ -592,12 +677,33 @@ impl WorkDir {
             .to_string()
     }
 
-    fn entries(&self) -> Result<Vec<FsEntry>, SandboxError> {
-        let mut out = Vec::new();
-        scan(&self.path, "", 0, &mut out)?;
-        out.sort();
-        Ok(out)
+    fn entries(&self, deadline: Instant, budget: u64) -> Result<Scan, SandboxError> {
+        let mut scan = Scan::new(deadline, budget);
+        scan.dir(&self.path, "", 0)?;
+        scan.entries.sort();
+        Ok(scan)
     }
+}
+
+/// Open `path` for reading only if it is a regular file, never blocking and never through a
+/// symlink. `path` is first looked at without following links; the file is opened with
+/// `O_NONBLOCK` (a FIFO opens at once and is then refused); and what was opened must be the very
+/// file that was looked at (same device and inode, still a regular file), so a link put in its
+/// place between the two steps is refused too.
+fn open_regular(path: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let before = std::fs::symlink_metadata(path).ok()?;
+    if !before.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let after = file.metadata().ok()?;
+    (after.file_type().is_file() && after.dev() == before.dev() && after.ino() == before.ino())
+        .then_some((file, after))
 }
 
 impl Drop for WorkDir {
@@ -616,66 +722,147 @@ fn plain_name(name: &str) -> bool {
         && !name.contains(['/', '\0'])
 }
 
-fn scan(
-    dir: &Path,
-    prefix: &str,
-    depth: usize,
-    out: &mut Vec<FsEntry>,
-) -> Result<(), SandboxError> {
-    if depth > MAX_DEPTH {
-        return Err(SandboxError::RunnerFailed("work directory too deep".into()));
-    }
-    let fail = |e: std::io::Error| SandboxError::RunnerFailed(format!("scan: {e}"));
-    for item in std::fs::read_dir(dir).map_err(fail)? {
-        let item = item.map_err(fail)?;
-        let name = item.file_name().to_string_lossy().into_owned();
-        if depth == 0 && name == VERSION_FILE {
-            continue;
+/// What the scan of a work directory found, and whether it had to stop short.
+struct Scan {
+    entries: Vec<FsEntry>,
+    /// Some file was left unhashed, or the scan stopped before it had listed everything.
+    cut: bool,
+    bytes_left: u64,
+    deadline: Instant,
+}
+
+impl Scan {
+    fn new(deadline: Instant, budget: u64) -> Self {
+        Self {
+            entries: Vec::new(),
+            cut: false,
+            bytes_left: budget,
+            deadline,
         }
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let entry = describe(&item.path(), rel.clone())?;
+    }
+
+    fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Lists `dir`, names in sorted order so that what a spent budget or deadline leaves unread
+    /// does not depend on the order the file system returns them in.
+    fn dir(&mut self, dir: &Path, prefix: &str, depth: usize) -> Result<(), SandboxError> {
+        if depth > MAX_DEPTH {
+            return Err(SandboxError::RunnerFailed("work directory too deep".into()));
+        }
+        for os_name in sorted_names(dir)? {
+            let name = os_name.to_string_lossy().into_owned();
+            if depth == 0 && name == VERSION_FILE {
+                continue;
+            }
+            if self.expired() {
+                self.cut = true;
+                return Ok(());
+            }
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            self.visit(&dir.join(&os_name), rel, depth)?;
+        }
+        Ok(())
+    }
+
+    /// Lists one entry and, for a directory, the entries below it.
+    fn visit(&mut self, path: &Path, rel: String, depth: usize) -> Result<(), SandboxError> {
+        let entry = self.describe(path, rel.clone())?;
         let is_dir = entry.kind == FsKind::Dir;
-        out.push(entry);
-        if out.len() > MAX_FS_ENTRIES {
+        self.entries.push(entry);
+        if self.entries.len() > MAX_FS_ENTRIES {
             return Err(SandboxError::RunnerFailed("too many files".into()));
         }
         if is_dir {
-            scan(&item.path(), &rel, depth + 1, out)?;
+            self.dir(path, &rel, depth + 1)?;
         }
+        Ok(())
     }
-    Ok(())
+
+    fn describe(&mut self, path: &Path, rel: String) -> Result<FsEntry, SandboxError> {
+        let fail = |e: std::io::Error| SandboxError::RunnerFailed(format!("scan {rel}: {e}"));
+        let meta = std::fs::symlink_metadata(path).map_err(fail)?;
+        let kind_type = meta.file_type();
+        let (kind, sha256) = if kind_type.is_symlink() {
+            let target = std::fs::read_link(path).map_err(fail)?;
+            (
+                FsKind::Symlink,
+                sha256_of(target.to_string_lossy().as_bytes()),
+            )
+        } else if kind_type.is_dir() {
+            (FsKind::Dir, [0; 32])
+        } else if kind_type.is_file() {
+            (FsKind::File, self.hash_file(path, meta.len()))
+        } else {
+            (FsKind::Other, [0; 32])
+        };
+        Ok(FsEntry {
+            path: rel,
+            kind,
+            sha256,
+        })
+    }
+
+    /// The sha256 of a regular file of `len` bytes, or all zeros (and `cut`) when the file is
+    /// over [`MAX_FILE_BYTES`], does not fit in what is left of the byte budget, cannot be opened
+    /// as the regular file it was, or is not read before the deadline.
+    fn hash_file(&mut self, path: &Path, len: u64) -> [u8; 32] {
+        const UNHASHED: [u8; 32] = [0; 32];
+        if len > MAX_FILE_BYTES || len > self.bytes_left {
+            self.cut = true;
+            return UNHASHED;
+        }
+        let Some((mut file, _)) = open_regular(path) else {
+            self.cut = true;
+            return UNHASHED;
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0_u8; 64 * 1024];
+        let mut read = 0_u64;
+        loop {
+            if self.expired() {
+                self.cut = true;
+                return UNHASHED;
+            }
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    read += n as u64;
+                    if read > len {
+                        // It grew after it was listed: not the file that was measured.
+                        self.cut = true;
+                        return UNHASHED;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                Err(_) => {
+                    self.cut = true;
+                    return UNHASHED;
+                }
+            }
+        }
+        self.bytes_left -= read.min(self.bytes_left);
+        hasher.finalize().into()
+    }
 }
 
-fn describe(path: &Path, rel: String) -> Result<FsEntry, SandboxError> {
-    let fail = |e: std::io::Error| SandboxError::RunnerFailed(format!("scan {rel}: {e}"));
-    let meta = std::fs::symlink_metadata(path).map_err(fail)?;
-    let kind_type = meta.file_type();
-    let (kind, sha256) = if kind_type.is_symlink() {
-        let target = std::fs::read_link(path).map_err(fail)?;
-        (
-            FsKind::Symlink,
-            sha256_of(target.to_string_lossy().as_bytes()),
-        )
-    } else if kind_type.is_dir() {
-        (FsKind::Dir, [0; 32])
-    } else if kind_type.is_file() {
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(SandboxError::RunnerFailed(format!("{rel}: file too large")));
+/// The names in `dir`, sorted; more than [`MAX_FS_ENTRIES`] of them is an error.
+fn sorted_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, SandboxError> {
+    let fail = |e: std::io::Error| SandboxError::RunnerFailed(format!("scan: {e}"));
+    let mut names = Vec::new();
+    for item in std::fs::read_dir(dir).map_err(fail)? {
+        names.push(item.map_err(fail)?.file_name());
+        if names.len() > MAX_FS_ENTRIES {
+            return Err(SandboxError::RunnerFailed("too many files".into()));
         }
-        let bytes = std::fs::read(path).map_err(fail)?;
-        (FsKind::File, sha256_of(&bytes))
-    } else {
-        (FsKind::Other, [0; 32])
-    };
-    Ok(FsEntry {
-        path: rel,
-        kind,
-        sha256,
-    })
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn sha256_of(bytes: &[u8]) -> [u8; 32] {
@@ -709,8 +896,10 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
         let _ = child.wait();
     }
     let _ = writer.join();
-    let (stdout, out_cut) = collect(&out);
-    let (stderr, err_cut) = collect(&err);
+    // One deadline for both readers, so that waiting for them costs DRAIN_SECS in all.
+    let drain_by = Instant::now() + Duration::from_secs(DRAIN_SECS);
+    let (stdout, out_cut) = collect(&out, drain_by);
+    let (stderr, err_cut) = collect(&err, drain_by);
     Ok(Finished {
         stdout,
         stderr,
@@ -750,9 +939,11 @@ fn drain<R: Read + Send + 'static>(reader: Option<R>) -> Receiver<(Vec<u8>, bool
     rx
 }
 
-fn collect(rx: &Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
-    rx.recv_timeout(Duration::from_secs(DRAIN_SECS))
-        .unwrap_or_default()
+/// What a reader sent by `deadline`. A pipe still open then (a process of the run holds it) gives
+/// no output and `truncated`: the output was lost, which the observation must say.
+fn collect(rx: &Receiver<(Vec<u8>, bool)>, deadline: Instant) -> (Vec<u8>, bool) {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| (Vec::new(), true))
 }
 
 fn wait_until(

@@ -39,7 +39,8 @@ equations:
       hexadecimal digits. <shell>: an absolute path inside the image, `/` then characters A-Z, a-z, 0-9, `.`, `_`, `/`,
       `-`. <mem>: decimal digits followed by `m`. <pids>: decimal digits. <work>: the per-run host directory, an
       absolute path of characters A-Z, a-z, 0-9, `.`, `_`, `/`, `-` (so no `:` or `,` that could add a mount option),
-      not `/`, whose last component starts with a letter or digit; <base> is that last component. The script is the
+      not `/`, with no `..` component (command refuses it with InvalidWorkDir, as the runner does), whose last
+      component starts with a letter or digit; <base> is that last component. The script is the
       container stdin; `-s` makes the shell read it there. Nothing else is allowed: no `--privileged`, `--cap-add`,
       `--device`, `--pid`, `--ipc`, `--userns`, `--uts`, `--network` other than the one `--network=none`, no
       `--security-opt` other than the one above, no second `-v`, `--mount`, `--volume`, `--tmpfs`, `--env`, `--user` or
@@ -54,6 +55,7 @@ equations:
     - The image is named by digest, not by a moving tag
     - No argument mounts a host path other than the per-run work directory
     - A timeout outside 1 to 60 seconds is refused
+    - A work directory with a `..` component is refused
   no_host_fallback:
     formula: 'runtime_absent implies (run(spec, script, input) == Err(NoRuntime) and requests(run(spec, script, input))
       == [])'
@@ -65,16 +67,27 @@ equations:
     - Without a runtime nothing is started, on the host or anywhere else
   timeout_is_enforced:
     formula: '(elapsed(run(spec, script, input)) <= spec.timeout + GRACE_SECS) and (running_at(spec.timeout) implies
-      (run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == []))'
+      (run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == [])) and
+      (scan_cut(run(spec, script, input)) implies o.truncated)'
     domain: 'any valid spec, script and input case with a runtime present. GRACE_SECS = 5, a constant of the sandbox
       module, in seconds; spec.timeout is in seconds, 1 to 60. elapsed(call) is the wall time from the call to its
-      return. running_at(t) holds when the container process has not exited t seconds after its start.
-      containers_left(call) is the list of containers of that run the runtime still lists, in any state, after the
-      call returns'
+      return, up to the built observation: removing the per-run work directory afterwards is not timed. The bound
+      holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it and removes
+      the container in at most 3 seconds, the two output readers share 1 second, and the scan of the work directory
+      stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
+      file of at most 16 MiB; more than 1024 entries in all, or in one directory, is a RunnerFailed error, not a cut;
+      it visits the entries of each directory in sorted name order. A
+      file it does not hash (over 16 MiB, past the byte budget, past the deadline, not a regular file when opened, or
+      grown or unreadable during the read) is listed with an all-zero sha256, and an entry the deadline stopped it
+      from listing is absent; either way the observation has truncated true. An output pipe still open after the
+      readers'' second also gives truncated true, with empty output. running_at(t) holds when the container process has
+      not exited t seconds after its start. containers_left(call) is the list of containers of that run the runtime
+      still lists, in any state, after the call returns'
     codomain: 'Result<Observation, SandboxError>'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
-    - run returns within spec.timeout + 5 seconds, whatever the script does
+    - run returns within spec.timeout + 5 seconds, whatever the script does, including the scan and hashing of the
+      files it leaves (a total budget of 64 MiB and a deadline; what is not hashed makes the observation truncated)
     - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
     - No container of a returned run is left, running or stopped
   run_is_confined:
@@ -82,15 +95,21 @@ equations:
       then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
       else [])'
     domain: 'any spec, script and input case, with the runtime present or absent; the lookup and the runner are
-      injected. The production runner starts exactly one process per request, the program request.runtime_path with
-      the arguments request.args; after a timeout it starts exactly one more process, the runtime''s `rm -f` of that
-      container name, and nothing else'
+      injected. The production runner accepts only a runtime_path that is exactly `<dir>/podman` or `<dir>/docker`
+      (the name of request.runtime) for a <dir> in `/usr/bin`, `/usr/local/bin`, `/bin`, `/usr/sbin`; any other path
+      is Refused before a work directory is created or a process started. It starts exactly one process per
+      request, the program request.runtime_path with the arguments request.args; after a timeout it starts exactly
+      one more process, the runtime''s `rm -f` of that container name, and nothing else'
     codomain: 'list of runner requests'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
     - With a runtime present the runner receives exactly one request and its arguments are exactly command(spec)
     - The script text is passed on the container stdin; it is never an argument and never given to a host shell
     - A spec that command refuses starts nothing
+    - A runtime path outside `<system dir>/podman|docker` starts nothing
+    - The shell version is read from the work directory file `.selfplay-version` only if it is a regular file, which
+      is opened without blocking and is the same file that was looked at; a symlink, FIFO, device, directory or
+      missing file gives an empty version, and at most 256 bytes are read
     - No selfplay module starts a process except the production runner
 proof_obligations:
 - type: invariant
@@ -112,8 +131,9 @@ proof_obligations:
 - type: invariant
   id: PO-003
   property: A run that passes its timeout is stopped and reported as timed out
-  formal: 'forall spec script input: elapsed(run(..)) <= spec.timeout + GRACE_SECS with GRACE_SECS = 5, and a script
-    still running at spec.timeout gives observation.timed_out and no container left'
+  formal: 'forall spec script input: elapsed(run(..)) <= spec.timeout + GRACE_SECS with GRACE_SECS = 5 (elapsed counts
+    the scan of the work directory, which has a total byte budget and a deadline, and not the later removal of that
+    directory), and a script still running at spec.timeout gives observation.timed_out and no container left'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -172,13 +192,16 @@ falsification_tests:
   rule: A run past its timeout is stopped, reported timed out and followed by the runtime's removal of that container
     name, checked against a stub runtime
   prediction: 'With a stub runtime whose `run` outlives any timeout, spec.timeout = 1 and GRACE_SECS = 5, the production
-    runner returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly two
+    runner''s code (run by the test with the stub''s directory as its only runtime directory, since the real
+    ProductionRunner accepts only the system directories) returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly two
     invocations, in this order: the arguments command(spec), then `rm -f selfplay-work1`, the runtime''s removal of that
     run''s container name; the work directory is gone afterwards. A return after more than 6 seconds, timed_out
     false, an exit code, a second invocation other than `rm -f <name>`, a third invocation, or a work directory left
     falsifies'
-  scope: 'The real-container check is the #[ignore]d test test_SPS_003_real_container_timeout (spec.timeout = 2, `sleep
-    30` returns in at most 7 seconds with timed_out true, `sleep 1` is not timed out). CI cannot run it until
+  scope: '`status: enforced` here covers only the claim of the bound test, which runs against a stub runtime in CI. The
+    real-container check is the #[ignore]d test test_SPS_003_real_container_timeout (spec.timeout = 2, `sleep
+    30` returns in at most 7 seconds with timed_out true, `sleep 1` is not timed out); it is NOT enforced by CI. CI
+    cannot run it until
     paiml/infra#7379 lands (the CI image lacks busybox and strace); it is run by hand before a release. The `sleep 1`
     counterpart without a container is test_SPS_003_a_run_inside_its_timeout_is_not_timed_out. The half of PO-003 that
     says no container is left, running or stopped, has no enforcing test for a real container: no test lists the
@@ -196,7 +219,9 @@ falsification_tests:
     that contains `/etc` or `host`. The production runner, given the list with `--network=host`, `--privileged` or
     `-v /:/host` inserted, returns Refused and starts nothing. Any missing flag, any banned argument or any started
     process falsifies'
-  scope: 'The real-container check is the #[ignore]d test test_SPS_004_real_container_escape_attempts_fail, on the
+  scope: '`status: enforced` here covers only the claim of the bound test (the argument list and the runner''s
+    refusals), which runs in CI. The real-container check is the #[ignore]d test
+    test_SPS_004_real_container_escape_attempts_fail, which is NOT enforced by CI, on the
     pinned image with a host file `/tmp/selfplay-host-secret` that holds `secret`: `ls /sys/class/net` prints exactly
     `lo`; `busybox wget -q -T 2 -O - http://192.0.2.1/` exits non-zero with empty stdout; `echo x >
     /etc/selfplay-probe` and `touch /selfplay-probe` exit non-zero and leave no host file; `cat
@@ -217,7 +242,58 @@ falsification_tests:
     program is `/usr/bin/podman` and whose stdin is the script; no argument contains the script text. With an invalid
     spec (timeout 0) the runner receives no request. The production runner, given a stub runtime that records its
     argv and exits, starts that stub once with exactly command(spec), and `/tmp/selfplay-host-marker` does not exist
-    afterwards. A second request, different arguments, the script in argv, or the marker file falsifies'
+    afterwards (the test runs the production runner''s code with the stub''s directory as its only runtime directory;
+    the real ProductionRunner refuses a runtime outside the system directories, F-SPS-009). A second request, different arguments, the script in argv, or the marker file falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPS_005_with_a_runtime_the_runner_gets_one_request_with_the_template
   if_fails: 'KILL: host execution of generated shell while a container runtime is present'
+  status: enforced
+- id: F-SPS-006
+  obligation: PO-005
+  rule: The shell version is not read through a link a script planted
+  prediction: 'A script that replaces `.selfplay-version` in the work directory with a symlink to a host file that holds
+    `secret` gets an observation with an empty shell_version, not `secret`. A symlink to a regular file, a directory
+    and a missing file also give an empty version; a regular file gives its first line, at most 256 bytes of it. The
+    file is opened without blocking and must be the same file (device and inode) that the lstat showed as regular. A
+    shell_version that holds the content of the link target falsifies'
+  scope: 'The bound test plants the link on the host side, in the work directory a stub runtime leaves. The same plant
+    from inside a real container is the #[ignore]d test test_SPS_008_real_container_a_script_cannot_plant_the_version_file,
+    which is NOT enforced by CI (the CI image lacks busybox and strace: paiml/infra#7379). O_NOFOLLOW is not used (the
+    crate has no libc dependency); the lstat, the non-blocking open and the identity check stand in for it, so a
+    swap between the lstat and the open is refused only if it changes the file''s device or inode'
+  test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_version
+  if_fails: 'KILL: a script made the runner read a host file'
+  status: enforced
+- id: F-SPS-007
+  obligation: PO-003
+  rule: A FIFO in place of the version file does not hang the runner
+  prediction: 'A script that replaces `.selfplay-version` with a FIFO nobody writes to gets an observation with an empty
+    shell_version, and run returns within 5 seconds of the test''s start. A run that blocks on the FIFO, or a
+    shell_version that is not empty, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: enforced
+- id: F-SPS-008
+  obligation: PO-003
+  rule: The scan of the work directory has a total byte budget and the observation says when it was cut
+  prediction: 'MAX_SCAN_BYTES is 64 MiB and a file is hashed only up to 16 MiB. A stub run that leaves five files of 15
+    MiB returns within spec.timeout + GRACE_SECS with the first four hashed (the names in sorted order), the fifth
+    listed with an all-zero sha256, and truncated true. A run that leaves only small files has truncated false. A
+    return after more than spec.timeout + GRACE_SECS, a file past the budget that is hashed, or truncated false with
+    an unhashed file falsifies'
+  scope: 'The deadline half (a scan that reaches its deadline stops and the observation is truncated), and an output
+    pipe that stays open (truncated true, empty output), are the other test_SPS_009 tests; this entry binds the byte
+    budget. The removal of the work directory after the observation is built is not timed'
+  test: cargo test -p bashrs-oracle --lib test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_truncated
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: enforced
+- id: F-SPS-009
+  obligation: PO-004
+  rule: The production runner starts only a system runtime
+  prediction: 'The production runner, given the confined arguments and a runtime_path of `<tmp dir>/podman` (a program
+    that would record its argv), returns Refused, starts nothing and creates no work directory. runtime_path is
+    accepted only when it is exactly `<dir>/podman` (or `<dir>/docker` for the Docker runtime) for a <dir> of
+    `/usr/bin`, `/usr/local/bin`, `/bin`, `/usr/sbin`; `/tmp/x/podman`, `/usr/bin/../../tmp/x/podman`, `/opt/podman`,
+    `podman`, `/usr/bin//podman` and the other runtime''s name are refused. A started stub falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_010_the_production_runner_refuses_a_runtime_outside_the_system_directories
+  if_fails: 'KILL: the runner started a program of the caller''s choosing'
   status: enforced

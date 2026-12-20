@@ -315,6 +315,7 @@ proptest! {
     ) {
         let image = format!("{name}@sha256:{hex}");
         let work = format!("{dir}/{last}");
+        prop_assume!(!work.split('/').any(|part| part == ".."));
         let s = SandboxSpec {
             image: image.clone(),
             shell: shell.clone(),
@@ -567,7 +568,7 @@ fn test_SPS_007_the_work_directory_and_its_seeds_are_writable_by_the_container_u
         payload: "p".into(),
         files: vec!["-n".into()],
     };
-    run(&s, "true", &case, &stub, &ProductionRunner).unwrap();
+    run(&s, "true", &case, &stub, &stub).unwrap();
     let log = std::fs::read_to_string(stub.dir.path().join("modes.log")).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines, vec!["777", "666 -n", "666 input"]);
@@ -579,13 +580,23 @@ impl RuntimeLookup for Stub {
     }
 }
 
+impl sealed::Sealed for Stub {}
+
+/// The production runner's code with the stub's directory as the one runtime directory. The
+/// real `ProductionRunner` accepts only the system directories, so it never starts a stub.
+impl Runner for Stub {
+    fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
+        execute_with(request, &[self.dir.path().to_str().unwrap()])
+    }
+}
+
 #[test]
 fn test_SPS_005_production_runner_starts_only_the_runtime_with_the_template() {
     let stub = Stub::new(STUB_RUN);
     let marker = stub.dir.path().join("host-marker");
     let script = format!("touch {}", marker.display());
     let s = spec_in(&stub.work());
-    let obs = run(&s, &script, &input(), &stub, &ProductionRunner).unwrap();
+    let obs = run(&s, &script, &input(), &stub, &stub).unwrap();
     // Started once, with exactly command(spec), and nothing else.
     assert_eq!(stub.argv_records(), vec![command(&s).unwrap()]);
     // The script reached the container's stdin, and the host never ran it.
@@ -627,7 +638,7 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
     let mut s = spec_in(&stub.work());
     s.timeout_secs = 1;
     let started = Instant::now();
-    let obs = run(&s, "sleep 30", &input(), &stub, &ProductionRunner).unwrap();
+    let obs = run(&s, "sleep 30", &input(), &stub, &stub).unwrap();
     let elapsed = started.elapsed();
     assert!(
         elapsed <= Duration::from_secs(s.timeout_secs + GRACE_SECS),
@@ -647,7 +658,7 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
 fn test_SPS_003_a_run_inside_its_timeout_is_not_timed_out() {
     let stub = Stub::new(STUB_RUN);
     let s = spec_in(&stub.work());
-    let obs = run(&s, "true", &input(), &stub, &ProductionRunner).unwrap();
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
     assert!(!obs.timed_out);
     assert_eq!(stub.argv_records().len(), 1, "no cleanup of a finished run");
 }
@@ -656,7 +667,7 @@ fn test_SPS_003_a_run_inside_its_timeout_is_not_timed_out() {
 fn test_SPS_003_output_beyond_the_cap_is_cut() {
     let stub = Stub::new(STUB_LOUD);
     let s = spec_in(&stub.work());
-    let obs = run(&s, "true", &input(), &stub, &ProductionRunner).unwrap();
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
     assert_eq!(obs.stdout.len(), MAX_OUTPUT_BYTES);
     assert!(obs.truncated);
     assert_eq!(obs.shell_version, "", "no version file: reported empty");
@@ -686,12 +697,12 @@ fn test_SPS_005_production_runner_refuses_what_is_not_the_confined_request() {
     let mut swapped = good.clone();
     swapped.swap(4, 5);
     for args in [extra, missing, swapped, Vec::new()] {
-        let got = ProductionRunner.execute(&request(&stub.path, args));
+        let got = stub.execute(&request(&stub.path, args));
         assert!(matches!(got, Err(SandboxError::Refused(_))), "{got:?}");
     }
     // A program that is not a container runtime, even with confined arguments.
     for program in ["/bin/sh", "/usr/bin/env", "relative/podman"] {
-        let got = ProductionRunner.execute(&request(program, good.clone()));
+        let got = stub.execute(&request(program, good.clone()));
         assert!(
             matches!(got, Err(SandboxError::Refused(_))),
             "{program}: {got:?}"
@@ -700,14 +711,18 @@ fn test_SPS_005_production_runner_refuses_what_is_not_the_confined_request() {
     // A timeout outside 1..=60.
     let mut late = request(&stub.path, good.clone());
     late.timeout_secs = 61;
-    assert_eq!(
-        ProductionRunner.execute(&late),
-        Err(SandboxError::InvalidTimeout(61))
-    );
+    assert_eq!(stub.execute(&late), Err(SandboxError::InvalidTimeout(61)));
     // A work directory with `..`.
     let mut dotted = s.clone();
     dotted.work_dir = format!("{}/x/../work2", stub.dir.path().display());
-    let got = ProductionRunner.execute(&request(&stub.path, command(&dotted).unwrap()));
+    assert!(
+        matches!(command(&dotted), Err(SandboxError::InvalidWorkDir(_))),
+        "command refuses `..` as the runner does"
+    );
+    let mut by_hand = command(&s).unwrap();
+    by_hand[11] = format!("{}:/work", dotted.work_dir);
+    by_hand[2] = "--name=selfplay-work2".to_string();
+    let got = stub.execute(&request(&stub.path, by_hand));
     assert!(
         matches!(got, Err(SandboxError::InvalidWorkDir(_))),
         "{got:?}"
@@ -718,7 +733,7 @@ fn test_SPS_005_production_runner_refuses_what_is_not_the_confined_request() {
         bad_input.files = vec![bad.to_string()];
         let mut r = request(&stub.path, good.clone());
         r.input = bad_input;
-        let got = ProductionRunner.execute(&r);
+        let got = stub.execute(&r);
         assert!(
             matches!(got, Err(SandboxError::InvalidInput(_))),
             "{bad}: {got:?}"
@@ -726,7 +741,7 @@ fn test_SPS_005_production_runner_refuses_what_is_not_the_confined_request() {
     }
     // An existing work directory is never reused.
     std::fs::create_dir(stub.work()).unwrap();
-    let got = ProductionRunner.execute(&request(&stub.path, good));
+    let got = stub.execute(&request(&stub.path, good));
     assert!(matches!(got, Err(SandboxError::RunnerFailed(_))), "{got:?}");
     assert!(std::path::Path::new(&stub.work()).exists(), "not removed");
     // Nothing was ever started.
@@ -779,7 +794,7 @@ fn test_SPS_003_real_container_timeout() {
 #[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
 fn test_SPS_004_real_container_escape_attempts_fail() {
     let work = tempfile::tempdir().unwrap();
-    std::fs::write("/tmp/selfplay-host-secret", "secret").unwrap();
+    let _secret = HostSecret::plant();
     let net = real(&work, "w-net", "ls /sys/class/net", 5);
     assert_eq!(net.stdout, b"lo\n");
     let wget = real(
@@ -858,4 +873,355 @@ fn test_SPS_004_the_confined_command_leaves_no_route_out() {
             "{extra:?}: {got:?}"
         );
     }
+}
+
+// ------------------------------------------------- review R1: D1 (planted version file)
+
+/// The version `work` reports, or `None` when it has not answered within five seconds.
+fn version_within_five_seconds(work: WorkDir) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(work.version());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+fn fresh_work(root: &tempfile::TempDir) -> WorkDir {
+    WorkDir::create(&root.path().join("w-version"), &input()).unwrap()
+}
+
+#[test]
+fn test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_version() {
+    let root = tempfile::tempdir().unwrap();
+    let host_file = root.path().join("host-secret");
+    std::fs::write(&host_file, "secret\n").unwrap();
+    let work = fresh_work(&root);
+    let planted = root.path().join("w-version").join(VERSION_FILE);
+    std::fs::write(&planted, "1.2.3\n").unwrap();
+    std::fs::remove_file(&planted).unwrap();
+    std::os::unix::fs::symlink(&host_file, &planted).unwrap();
+    assert_eq!(version_within_five_seconds(work), Some(String::new()));
+}
+
+#[test]
+fn test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version() {
+    let root = tempfile::tempdir().unwrap();
+    let work = fresh_work(&root);
+    let planted = root.path().join("w-version").join(VERSION_FILE);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&planted)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(version_within_five_seconds(work), Some(String::new()));
+}
+
+#[test]
+fn test_SPS_008_a_regular_version_file_is_read_first_line_and_at_most_256_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let work = fresh_work(&root);
+    let planted = root.path().join("w-version").join(VERSION_FILE);
+    std::fs::write(&planted, "  1.2.3 \nsecond line\n").unwrap();
+    assert_eq!(work.version(), "1.2.3");
+    std::fs::write(&planted, vec![b'v'; 1 << 20]).unwrap();
+    assert_eq!(work.version(), "v".repeat(MAX_VERSION_BYTES));
+    std::fs::remove_file(&planted).unwrap();
+    assert_eq!(
+        work.version(),
+        "",
+        "a missing file reports an empty version"
+    );
+}
+
+// ------------------------------------------------- review R1: D2 (the scan is bounded)
+
+/// A stub whose `run` writes the version file and `$COUNT` files of `$MIB` MiB each, then exits 0.
+fn stub_writing(count: u32, mib: u32) -> String {
+    format!(
+        r#"#!/bin/sh
+d=$(dirname "$0")
+if [ "$1" = rm ]; then exit 0; fi
+cat > /dev/null
+for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
+printf '1.2.3\n' > "$w/.selfplay-version"
+i=1
+while [ "$i" -le {count} ]; do
+  dd if=/dev/zero of="$w/f$i" bs=1048576 count={mib} 2>/dev/null
+  i=$((i + 1))
+done
+exit 0
+"#
+    )
+}
+
+fn unhashed(obs: &Observation) -> Vec<&str> {
+    obs.fs_entries
+        .iter()
+        .filter(|e| e.kind == FsKind::File && e.sha256 == [0; 32])
+        .map(|e| e.path.as_str())
+        .collect()
+}
+
+#[test]
+fn test_SPS_009_a_file_over_the_per_file_cap_is_recorded_unhashed_and_the_run_is_truncated() {
+    let stub = Stub::new(&stub_writing(1, 17));
+    let s = spec_in(&stub.work());
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
+    assert!(obs.truncated);
+    assert_eq!(unhashed(&obs), vec!["f1"]);
+    assert_eq!(obs.shell_version, "1.2.3");
+}
+
+#[test]
+fn test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_truncated() {
+    // Five files of 15 MiB are 75 MiB; the budget is 64 MiB, so four are hashed and one is not.
+    let stub = Stub::new(&stub_writing(5, 15));
+    let s = spec_in(&stub.work());
+    let started = Instant::now();
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
+    assert!(started.elapsed() <= Duration::from_secs(s.timeout_secs + GRACE_SECS));
+    assert!(obs.truncated);
+    assert_eq!(unhashed(&obs).len(), 1, "{:?}", unhashed(&obs));
+    // Which file is left unhashed does not depend on the order the directory lists them: the
+    // scan visits names in sorted order, so it is the last one.
+    assert_eq!(unhashed(&obs), vec!["f5"]);
+}
+
+#[test]
+fn test_SPS_009_a_run_that_leaves_small_files_is_not_truncated() {
+    let stub = Stub::new(&stub_writing(2, 1));
+    let s = spec_in(&stub.work());
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
+    assert!(!obs.truncated);
+    assert!(unhashed(&obs).is_empty());
+}
+
+// ------------------------------------------------- review R1: D3 (only the system runtime)
+
+#[test]
+fn test_SPS_010_the_production_runner_refuses_a_runtime_outside_the_system_directories() {
+    // A program named `podman` in a temporary directory, with the confined arguments: it must be
+    // refused before anything is created or started.
+    let stub = Stub::new(STUB_RUN);
+    let s = spec_in(&stub.work());
+    let got = ProductionRunner.execute(&request(&stub.path, command(&s).unwrap()));
+    assert!(matches!(got, Err(SandboxError::Refused(_))), "{got:?}");
+    assert!(stub.argv_records().is_empty(), "nothing was started");
+    assert!(
+        !std::path::Path::new(&stub.work()).exists(),
+        "no work directory was created"
+    );
+}
+
+#[test]
+fn test_SPS_010_the_runtime_path_is_exactly_a_system_directory_and_the_runtime_name() {
+    let dirs = SYSTEM_DIRS;
+    for dir in dirs {
+        assert!(runtime_path_ok(
+            &format!("{dir}/podman"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(runtime_path_ok(
+            &format!("{dir}/docker"),
+            Runtime::Docker,
+            &dirs
+        ));
+        // The other runtime's name, a longer name, a doubled or trailing slash.
+        assert!(!runtime_path_ok(
+            &format!("{dir}/docker"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(!runtime_path_ok(
+            &format!("{dir}/podman2"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(!runtime_path_ok(
+            &format!("{dir}//podman"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(!runtime_path_ok(
+            &format!("{dir}/podman/"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(!runtime_path_ok(
+            &format!("{dir}/x/podman"),
+            Runtime::Podman,
+            &dirs
+        ));
+        assert!(!runtime_path_ok(
+            &format!("{dir}/../tmp/podman"),
+            Runtime::Podman,
+            &dirs
+        ));
+    }
+    for bad in [
+        "/tmp/x/podman",
+        "/usr/bin/../../tmp/x/podman",
+        "/usr/binpodman",
+        "/opt/podman",
+        "podman",
+        "./podman",
+        "",
+        "/podman",
+    ] {
+        assert!(!runtime_path_ok(bad, Runtime::Podman, &dirs), "{bad}");
+    }
+    // Everything `SystemLookup` can return is accepted.
+    for rt in [Runtime::Podman, Runtime::Docker] {
+        if let Some(found) = SystemLookup.find(rt.binary()) {
+            assert!(runtime_path_ok(&found, rt, &dirs), "{found}");
+        }
+    }
+}
+
+// ------------------------------------------------- review R1: D2, the scan itself
+
+fn in_one_second() -> Instant {
+    Instant::now() + Duration::from_secs(1)
+}
+
+fn scan_of(dir: &Path, deadline: Instant, budget: u64) -> Scan {
+    let mut scan = Scan::new(deadline, budget);
+    scan.dir(dir, "", 0).unwrap();
+    scan.entries.sort();
+    scan
+}
+
+#[test]
+fn test_SPS_009_a_spent_byte_budget_leaves_the_later_names_unhashed_in_sorted_order() {
+    let root = tempfile::tempdir().unwrap();
+    // Created in reverse order, so a listing in creation order would give a different answer.
+    for name in ["c", "b", "a"] {
+        std::fs::write(root.path().join(name), [7_u8; 10]).unwrap();
+    }
+    let scan = scan_of(root.path(), in_one_second(), 15);
+    assert!(scan.cut);
+    let by_name = |n: &str| scan.entries.iter().find(|e| e.path == n).unwrap().sha256;
+    assert_eq!(by_name("a"), sha256_of(&[7_u8; 10]));
+    assert_eq!(by_name("b"), [0; 32]);
+    assert_eq!(by_name("c"), [0; 32]);
+    // The same files within budget: nothing is cut.
+    let whole = scan_of(root.path(), in_one_second(), 30);
+    assert!(!whole.cut);
+    assert!(whole
+        .entries
+        .iter()
+        .all(|e| e.sha256 == sha256_of(&[7_u8; 10])));
+}
+
+#[test]
+fn test_SPS_009_a_scan_past_its_deadline_stops_and_is_cut() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c"] {
+        std::fs::write(root.path().join(name), "x").unwrap();
+    }
+    let scan = scan_of(root.path(), Instant::now(), 1 << 20);
+    assert!(scan.cut);
+    assert!(scan.entries.is_empty(), "{:?}", scan.entries);
+}
+
+#[test]
+fn test_SPS_009_the_scan_byte_budget_is_64_mib_and_a_file_is_at_most_16_mib() {
+    assert_eq!(MAX_SCAN_BYTES, 64 * 1024 * 1024);
+    assert_eq!(MAX_FILE_BYTES, 16 * 1024 * 1024);
+    const { assert!(MAX_SCAN_BYTES >= MAX_FILE_BYTES) };
+}
+
+#[test]
+fn test_SPS_009_an_output_pipe_that_stays_open_is_truncated_not_silently_empty() {
+    let (tx, rx) = mpsc::channel::<(Vec<u8>, bool)>();
+    let got = collect(&rx, Instant::now() + Duration::from_millis(50));
+    assert_eq!(got, (Vec::new(), true));
+    drop(tx);
+    // A reader that sent in time is passed through unchanged.
+    let (tx, rx) = mpsc::channel();
+    tx.send((b"ok".to_vec(), false)).unwrap();
+    assert_eq!(collect(&rx, in_one_second()), (b"ok".to_vec(), false));
+}
+
+/// A stub whose `run` leaves a grandchild holding stdout open for longer than the drain time.
+const STUB_HOLDS_PIPE: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then exit 0; fi
+cat > /dev/null
+sleep 5 &
+printf partial
+exit 0
+"#;
+
+#[test]
+fn test_SPS_009_a_run_whose_grandchild_holds_the_output_pipe_is_truncated() {
+    let stub = Stub::new(STUB_HOLDS_PIPE);
+    let s = spec_in(&stub.work());
+    let started = Instant::now();
+    let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
+    assert!(started.elapsed() <= Duration::from_secs(s.timeout_secs + GRACE_SECS));
+    assert!(obs.truncated);
+    assert!(!obs.timed_out);
+}
+
+// ------------------------------------------------- review R1: D1, a script plants the file
+
+#[test]
+fn test_SPS_008_the_version_open_is_non_blocking_and_a_swapped_in_link_is_refused() {
+    // A regular file opens and is the file that was looked at.
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("v");
+    std::fs::write(&file, "1.2.3").unwrap();
+    assert!(open_regular(&file).is_some());
+    // A directory, a missing path and a symlink (even to a regular file) are not opened.
+    assert!(open_regular(root.path()).is_none());
+    assert!(open_regular(&root.path().join("missing")).is_none());
+    let link = root.path().join("l");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(open_regular(&link).is_none());
+}
+
+/// Removes the host file the escape test plants, whether or not the test passes.
+struct HostSecret;
+
+impl HostSecret {
+    const PATH: &'static str = "/tmp/selfplay-host-secret";
+
+    fn plant() -> Self {
+        std::fs::write(Self::PATH, "secret").unwrap();
+        Self
+    }
+}
+
+impl Drop for HostSecret {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(Self::PATH);
+    }
+}
+
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPS_008_real_container_a_script_cannot_plant_the_version_file() {
+    let work = tempfile::tempdir().unwrap();
+    let _secret = HostSecret::plant();
+    // The wrapper wrote the version; the script then replaces it with a link to a host file.
+    let link = real(
+        &work,
+        "w-link",
+        "rm -f /work/.selfplay-version; ln -s /tmp/selfplay-host-secret /work/.selfplay-version",
+        5,
+    );
+    assert_eq!(link.shell_version, "");
+    // ... and with a FIFO nobody writes to: the run still returns inside its bound.
+    let started = Instant::now();
+    let fifo = real(
+        &work,
+        "w-fifo",
+        "rm -f /work/.selfplay-version; mkfifo /work/.selfplay-version",
+        5,
+    );
+    assert_eq!(fifo.shell_version, "");
+    assert!(started.elapsed() <= Duration::from_secs(5 + GRACE_SECS));
+    // The counter-case: an untouched run still reports its shell's version.
+    assert_ne!(real(&work, "w-plain", "true", 5).shell_version, "");
 }
