@@ -250,4 +250,32 @@ mod tests {
         // col + 1 = 1 (would try to access char at 1, which is 'v')
         // Test ensures boundary condition is handled correctly
     }
+
+    #[test]
+    fn test_is_standalone_eval_separator_before() {
+        // Column 0 has no byte before it, so the leading check passes.
+        assert!(is_standalone_eval("eval", 0));
+        // ';' and '(' before eval are separators; 'x' is not.
+        assert!(is_standalone_eval("a;eval", 2));
+        assert!(is_standalone_eval("(eval", 1));
+        assert!(!is_standalone_eval("xeval", 1));
+    }
+
+    #[test]
+    fn test_is_standalone_eval_after_length_boundary() {
+        // "eval" ends exactly at the line end (index 4 == len), so the trailing check passes.
+        assert!(is_standalone_eval("eval", 0));
+        // One byte after eval, at index 4 < len 5: 'x' is not a separator or quote.
+        assert!(!is_standalone_eval("evalx", 0));
+        // A double quote after eval is accepted.
+        assert!(is_standalone_eval("eval\"", 0));
+    }
+
+    #[test]
+    fn test_is_standalone_eval_offset_uses_eval_width() {
+        // "eval" at column 3 of "ls eval x": the byte at index 7 is ' '.
+        assert!(is_standalone_eval("ls eval x", 3));
+        // Same column in "ls evalx": the byte at index 7 is 'x'.
+        assert!(!is_standalone_eval("ls evalx", 3));
+    }
 }
