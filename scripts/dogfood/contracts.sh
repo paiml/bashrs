@@ -23,7 +23,7 @@ if ! command -v pv >/dev/null 2>&1; then
 fi
 
 # The floor below which the corpus would have been emptied out from under
-# this gate. 15 top-level contracts today (some symlinks into
+# this gate. 20 top-level contract files today (some symlinks into
 # ../provable-contracts, some regular files — both are contracts, only their
 # storage differs).
 MIN_CONTRACTS=10
