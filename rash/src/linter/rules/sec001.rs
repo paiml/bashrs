@@ -55,8 +55,6 @@ fn is_safe_eval_indirection(line: &str, col: usize) -> bool {
 #[contract("linter-security-rules-v1", equation = "security_detection")]
 pub fn check(source: &str) -> LintResult {
     if source.is_empty() { return LintResult::new(); }
-    // Contract: safety-classifier-v1.yaml precondition (pv codegen)
-    contract_pre_classify_injection!(source);
     let mut result = LintResult::new();
 
     for (line_num, line) in source.lines().enumerate() {

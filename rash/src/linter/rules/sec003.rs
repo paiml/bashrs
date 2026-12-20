@@ -63,8 +63,6 @@ fn check_find_exec_injection(line: &str, line_num: usize) -> Option<Diagnostic> 
 /// Check for {} embedded in shell command strings (dangerous injection vector)
 pub fn check(source: &str) -> LintResult {
     if source.is_empty() { return LintResult::new(); }
-    // Contract: safety-classifier-v1.yaml precondition (pv codegen)
-    contract_pre_classify_injection!(source);
     let mut result = LintResult::new();
     for (line_num, line) in source.lines().enumerate() {
         if let Some(diag) = check_find_exec_injection(line, line_num) {
@@ -74,40 +72,41 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
+/// `{}` starts at `i`.
+fn braces_at(chars: &[char], i: usize) -> bool {
+    i + 1 < chars.len() && chars[i] == '{' && chars[i + 1] == '}'
+}
+
+/// A `"` at `i` that no backslash precedes.
+fn is_unescaped_double_quote(chars: &[char], i: usize) -> bool {
+    chars[i] == '"' && (i == 0 || chars[i - 1] != '\\')
+}
+
+/// A `'` at `i`.
+fn is_single_quote(chars: &[char], i: usize) -> bool {
+    chars[i] == '\''
+}
+
+/// `{}` appears while inside the quotes that `toggles` opens and closes.
+fn braces_inside(chars: &[char], toggles: fn(&[char], usize) -> bool) -> bool {
+    let mut inside = false;
+    let mut found = false;
+    for i in 0..chars.len() {
+        if toggles(chars, i) {
+            inside = !inside;
+        }
+        if inside && braces_at(chars, i) {
+            found = true;
+        }
+    }
+    found
+}
+
 /// Check if {} appears inside a quoted string in the line
 fn is_braces_in_shell_string(line: &str) -> bool {
     // Simple heuristic: check for patterns like '...{}...' or "...{}..."
-    let single_quote_pattern = |s: &str| {
-        let mut in_single = false;
-        let mut found_braces_in_quote = false;
-        let chars: Vec<char> = s.chars().collect();
-        for i in 0..chars.len() {
-            if chars[i] == '\'' {
-                in_single = !in_single;
-            }
-            if in_single && i + 1 < chars.len() && chars[i] == '{' && chars[i + 1] == '}' {
-                found_braces_in_quote = true;
-            }
-        }
-        found_braces_in_quote
-    };
-
-    let double_quote_pattern = |s: &str| {
-        let mut in_double = false;
-        let mut found_braces_in_quote = false;
-        let chars: Vec<char> = s.chars().collect();
-        for i in 0..chars.len() {
-            if chars[i] == '"' && (i == 0 || chars[i - 1] != '\\') {
-                in_double = !in_double;
-            }
-            if in_double && i + 1 < chars.len() && chars[i] == '{' && chars[i + 1] == '}' {
-                found_braces_in_quote = true;
-            }
-        }
-        found_braces_in_quote
-    };
-
-    single_quote_pattern(line) || double_quote_pattern(line)
+    let chars: Vec<char> = line.chars().collect();
+    braces_inside(&chars, is_single_quote) || braces_inside(&chars, is_unescaped_double_quote)
 }
 
 /// Find the column position of {} inside quotes
@@ -120,11 +119,10 @@ fn find_braces_in_quotes(line: &str) -> Option<usize> {
         if chars[i] == '\'' && !in_double {
             in_single = !in_single;
         }
-        if chars[i] == '"' && !in_single && (i == 0 || chars[i - 1] != '\\') {
+        if !in_single && is_unescaped_double_quote(&chars, i) {
             in_double = !in_double;
         }
-        if (in_single || in_double) && i + 1 < chars.len() && chars[i] == '{' && chars[i + 1] == '}'
-        {
+        if (in_single || in_double) && braces_at(&chars, i) {
             return Some(i);
         }
     }

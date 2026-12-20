@@ -52,6 +52,10 @@ struct OldBinding {
     file: Option<String>,
     #[serde(default)]
     ticket: Option<String>,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    ensures: Vec<String>,
 }
 
 fn old_reader(src: &str) -> Option<Vec<Binding>> {
@@ -66,6 +70,8 @@ fn old_reader(src: &str) -> Option<Vec<Binding>> {
                 function: b.function,
                 file: b.file,
                 ticket: b.ticket,
+                requires: b.requires,
+                ensures: b.ensures,
             })
             .collect(),
     )
@@ -111,6 +117,10 @@ fn accepted_shapes_read_the_same() {
             "version: '1'\ntarget_crate: x\ncritical_path:\n- a\n- b\npolicy:\n  k: v\nbindings:\n  - contract: c\n    notes: >-\n      long: text\n      - more\n    signature: 'fn f(a: u32, cache:\n      &mut C)'\n    equation: e\n    status: implemented\n",
         ),
         ("empty flow list", "version: '1'\nbindings: []\n"),
+        (
+            "condition lists (CE-4b), deeper than the key and at its column",
+            "version: '1'\nbindings:\n- contract: c\n  equation: e\n  status: implemented\n  requires:\n    - x > 0\n    - '!v.is_empty()'  # c\n  ensures:\n  - 'ret.starts_with(\"a: b\")'\n  - \"ret.len() > 1\"\n  function: f\n- contract: c\n  equation: g\n  status: pending\n",
+        ),
         (
             "a plain value that starts with # is a comment",
             "version: 1.0.0\nbindings:\n- contract: c.yaml\n  equation: e\n  status: pending\n  ticket: #1225\n- contract: c.yaml\n  equation: f\n  status: pending\n  ticket: '#1225'\n",

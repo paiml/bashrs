@@ -692,6 +692,7 @@ pub(crate) fn check_repo(root: &Path) -> Verdict {
     };
     let mut found = problems(root, &bindings, &equations);
     found.extend(key_problems(&bindings));
+    found.extend(condition_problems(&bindings));
     if !found.is_empty() {
         return Verdict::Problems(found);
     }
@@ -702,10 +703,7 @@ pub(crate) fn check_repo(root: &Path) -> Verdict {
     Verdict::Bound {
         implemented,
         pending: bindings.len() - implemented,
-        env: bindings
-            .iter()
-            .map(|b| (env_var_name(b), b.status.clone()))
-            .collect(),
+        env: bindings.iter().flat_map(env_pairs).collect(),
         watched: bindings
             .iter()
             .filter_map(|b| b.file.as_deref())
@@ -793,6 +791,46 @@ fn attribute_end(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// COND-002: the entry's status under its variable, then its conditions under the
+/// names `#[contract]` reads: `<KEY>_PRE_COUNT`, `<KEY>_PRE_<i>`, and `POST` likewise.
+fn env_pairs(b: &Binding) -> Vec<(String, String)> {
+    let key = env_var_name(b);
+    let mut out = vec![(key.clone(), b.status.clone())];
+    for (kind, list) in [("PRE", &b.requires), ("POST", &b.ensures)] {
+        if list.is_empty() {
+            continue;
+        }
+        out.push((format!("{key}_{kind}_COUNT"), list.len().to_string()));
+        for (i, expr) in list.iter().enumerate() {
+            out.push((format!("{key}_{kind}_{i}"), expr.clone()));
+        }
+    }
+    out
+}
+
+/// COND-003: conditions on an entry `#[contract]` would never read them for. Only
+/// `rash/build.rs` hands the registry to the macro, so only a bound function in a
+/// `.rs` file under `rash/src/` has its conditions checked.
+fn condition_problems(bindings: &[Binding]) -> Vec<String> {
+    bindings
+        .iter()
+        .filter(|b| !(b.requires.is_empty() && b.ensures.is_empty()))
+        .filter(|b| {
+            let in_rash = b
+                .file
+                .as_deref()
+                .is_some_and(|f| f.starts_with("rash/src/") && f.ends_with(".rs"));
+            !(b.status == "implemented" && b.function.is_some() && in_rash)
+        })
+        .map(|b| {
+            format!(
+                "{}#{}: conditions on an entry that is not an implemented function in a `.rs` file under rash/src/ are never checked",
+                b.contract, b.equation
+            )
+        })
+        .collect()
 }
 
 /// MACRO-003: every entry's variable is a plain name, no two entries share one
