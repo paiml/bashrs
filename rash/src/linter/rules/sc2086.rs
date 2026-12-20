@@ -729,4 +729,54 @@ mod continuation_lexer_tests_1259 {
             vec![]
         );
     }
+
+    #[test]
+    fn test_1259_redirection_with_amp_or_pipe_does_not_end_the_command() {
+        // `&>f`, `>|f` and `<<< x` are redirections: the `&` and `|` in them end no command,
+        // so `$b` on the next line is still an argument of `echo` / `cat`.
+        for before in [
+            "echo &>out.txt",
+            "echo &>>out.txt",
+            "echo &> out.txt",
+            "echo >|out.txt",
+            "echo a >&2",
+            "cat <<< x",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        // Must stay unjudged: with no command before them the next word is the command name,
+        // and a real `&`, `|` or `|&` ends the command.
+        for before in [
+            "&>out.txt",
+            "&> out.txt",
+            ">|out.txt",
+            "echo a &",
+            "echo a |",
+            "echo a |&",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+    }
+
+    #[test]
+    fn test_1259_time_p_is_reserved_only_in_command_position() {
+        // `time` after a command name is that command's argument, so `-p` and `$b` are too.
+        for before in ["foo time -p", "nice time -p", "echo a; foo time -p"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        // Must stay unjudged: `time -p` where `time` is the reserved word.
+        for before in [
+            "time -p",
+            "x=1 time -p",
+            "echo a; time -p",
+            "! time -p",
+            "true && time -p",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+    }
 }

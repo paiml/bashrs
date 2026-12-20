@@ -647,12 +647,14 @@ fn is_redirection_word(w: &str) -> bool {
 /// `-p` that follows `time`: the word after any of these is still the command name.
 fn without_prefix_assignments(text: &str) -> &str {
     let mut rest = text.trim_end();
-    if let Some(timed) = rest.strip_suffix(" -p").map(str::trim_end) {
-        if last_word(timed) == "time" {
-            return timed;
-        }
+    if let Some(timed) = through_reserved_time(rest) {
+        return timed;
     }
     loop {
+        if let Some(shorter) = without_last_redirection(rest) {
+            rest = shorter;
+            continue;
+        }
         let word = last_word(rest);
         let before = rest[..rest.len() - word.len()].trim_end();
         let operator = last_word(before);
@@ -665,6 +667,48 @@ fn without_prefix_assignments(text: &str) -> &str {
             return rest;
         }
     }
+}
+
+/// `text` up to and including `time` if it ends in `time -p` and that `time` is the reserved
+/// word, which it is only in command position: in `nice time -p` it is an argument of `nice`.
+fn through_reserved_time(text: &str) -> Option<&str> {
+    let timed = text.strip_suffix(" -p")?.trim_end();
+    let head = timed.strip_suffix("time")?;
+    if last_word(timed) != "time" {
+        return None;
+    }
+    let command = without_prefix_assignments(head);
+    let reserved = command.is_empty()
+        || command.ends_with(COMMAND_BREAKS)
+        || COMMAND_STARTERS.contains(&last_word(command));
+    reserved.then_some(timed)
+}
+
+/// `text` without the redirection it ends with, if its last blank-separated word is one
+/// (`>f`, `2>&1`, `&>f`, `>|f`, `<<<x`) or is the target of one (`> f`, `&> f`). The `&` and
+/// `|` in these belong to the operator and do not end the command.
+fn without_last_redirection(text: &str) -> Option<&str> {
+    let (before, word) = split_last_blank_word(text);
+    if redirection_target(word).is_some_and(|t| !t.is_empty()) {
+        return Some(before);
+    }
+    let (earlier, operator) = split_last_blank_word(before);
+    (!word.is_empty() && redirection_target(operator) == Some("")).then_some(earlier)
+}
+
+/// `text` split before its last blank-separated word; the first part has no trailing blanks.
+fn split_last_blank_word(text: &str) -> (&str, &str) {
+    let at = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    (text[..at].trim_end(), &text[at..])
+}
+
+/// What follows the operator if `w` starts with a redirection operator: optional fd digits or
+/// `&`, one or more of `<` `>`, then an optional `|`. `None` if `w` is not a redirection.
+fn redirection_target(w: &str) -> Option<&str> {
+    let op = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    let op = op.strip_prefix('&').unwrap_or(op);
+    let target = op.trim_start_matches(['<', '>']);
+    (target.len() < op.len()).then(|| target.strip_prefix('|').unwrap_or(target))
 }
 
 /// True for a redirection operator that stands alone: `>`, `>>`, `<`, `2>`.
