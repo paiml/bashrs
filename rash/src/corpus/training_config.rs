@@ -256,6 +256,27 @@ pub fn format_json(config: &TrainingConfig) -> String {
     serde_json::to_string_pretty(config).unwrap_or_else(|_| format!("{config:#?}"))
 }
 
+/// Kani proof harnesses for the class-weight guard.
+///
+/// Contract: contracts/training-config-v1.yaml
+/// They call the production `compute_sqrt_inverse_weight` and nothing else; the
+/// inputs are symbolic `usize` values, so no allocation is reachable.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::compute_sqrt_inverse_weight;
+
+    /// KANI-TRAINING_CONFIG-001
+    /// An empty class or an empty corpus gets the neutral weight 1.0.
+    #[kani::proof]
+    fn verify_weight_guard() {
+        let class_count: usize = kani::any();
+        let total: usize = kani::any();
+        kani::assume(class_count <= 1024 && total <= 1024);
+        kani::assume(class_count == 0 || total == 0);
+        assert_eq!(compute_sqrt_inverse_weight(class_count, total), 1.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
