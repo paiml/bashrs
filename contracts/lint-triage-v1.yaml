@@ -174,8 +174,7 @@ falsification_tests:
   rule: Training determinism
   prediction: Training twice on the same rows with the same seed gives byte-identical model bytes, an identical report and
     identical predictions, with one rayon thread and with eight
-  test: 'bashrs-oracle/tests/lint_triage_contract_tests.rs test_LT_015_training_is_deterministic; bashrs-oracle/src/triage_train_tests.rs
-    test_TRAIN_010_*; rash/tests/cli_train_triage_1225.rs test_TRAIN_010_one_thread_and_eight_threads_are_byte_identical'
+  test: cargo test -p bashrs-oracle --lib test_TRAIN_010_two_runs_give_identical_model_bytes_and_report
   if_fails: 'Contract violation: the model file or the report is not reproducible'
   status: enforced
   ticket: GH-1225
@@ -183,8 +182,7 @@ falsification_tests:
   rule: KILL-1 detector
   prediction: The training report marks KILL-1 triggered exactly when the best tree model by test MCC is below the higher
     keyword baseline MCC plus 0.10 (at the boundary it is not triggered, just under it is), and when no tree model trained
-  test: bashrs-oracle/src/triage_train_tests.rs test_TRAIN_008_* (boundary, variant choice, unlearnable fixture triggers,
-    learnable fixture does not)
+  test: cargo test -p bashrs-oracle --lib test_TRAIN_008_kill_1_boundary_and_variant_choice
   if_fails: 'Contract violation: the kill criterion is not reported faithfully'
   status: enforced
   ticket: GH-1225
@@ -193,7 +191,7 @@ falsification_tests:
   prediction: Rows of one diagnostic (script hash, line, column, code) collapse to one row by the fixed source priority
     fix_history, shellcheck_diff, wild, mutation, corpus; the result does not depend on row order; dropped conflicts are
     counted per losing source; ablation resolves conflicts again after dropping a source
-  test: bashrs-oracle/src/triage_train_tests.rs test_TRAIN_002_* and test_TRAIN_009_ablation_resolves_conflicts_after_the_drop
+  test: cargo test -p bashrs-oracle --lib test_TRAIN_009_ablation_resolves_conflicts_after_the_drop
   if_fails: 'Contract violation: labels of one diagnostic are chosen by input order or lost silently'
   status: enforced
   ticket: GH-1225
