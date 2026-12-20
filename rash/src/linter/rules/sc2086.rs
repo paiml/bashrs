@@ -528,8 +528,8 @@ mod continuation_lexer_tests_1259 {
 
     #[test]
     fn test_1259_hash_after_a_word_is_not_a_comment_when_the_chain_began_in_a_string() {
-        // Line 4 ends a string, so the chain is not judged and its text is not kept. Line 5
-        // starts with `#` glued to `x`: a word, whose `"` opens a string holding lines 6 and 7.
+        // Line 5 ends a string, so the chain is not judged and its text is not kept. Line 6
+        // starts with `#` glued to `x`: a word, whose `"` opens a string holding lines 7 and 8.
         let src = format!("{HEAD}echo \"a\nb\" x\\\n#\"y \\\n$c \\\n  $d\n");
         assert_eq!(sc2086_at(&src), vec![]);
     }
@@ -542,6 +542,27 @@ mod continuation_lexer_tests_1259 {
         );
         assert_eq!(
             sc2086_at(&format!("{HEAD}cmd -a \"$a\" \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_reserved_word_glued_to_a_separator_is_still_command_position() {
+        // `;then`, `;do`, `&&then`-style gluing and `coproc`: the first word of the next line
+        // is a command name. shellcheck 0.8.0 is silent on each.
+        for opener in [
+            "if true;then \\\n  $b x\nfi\n",
+            "while true;do \\\n  $b x\n  break\ndone\n",
+            "if false;then :;else \\\n  $b x\nfi\n",
+            "true&&if true;then \\\n  $b x\nfi\n",
+            "coproc \\\n  $b x\n",
+            "true|while read -r l;do\t\\\n  $b x\ndone\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{opener}")), vec![], "{opener}");
+        }
+        // Beside them: a word after the glued keyword makes the next line an argument.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true;then echo \\\n  $b x\nfi\n")),
             vec![(5, 3)]
         );
     }

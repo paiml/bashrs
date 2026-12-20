@@ -458,24 +458,31 @@ pub fn find_unquoted_vars(
 mod tests;
 
 /// Words after which the next word is a command name, not an argument.
-const COMMAND_STARTERS: [&str; 9] = [
-    "then", "do", "else", "elif", "if", "while", "until", "time", "in",
+const COMMAND_STARTERS: [&str; 10] = [
+    "then", "do", "else", "elif", "if", "while", "until", "time", "in", "coproc",
 ];
+
+/// Bytes that end a command or open a group, so the word after one is a command name.
+const COMMAND_BREAKS: [char; 7] = [';', '&', '|', '(', ')', '{', '!'];
 
 /// The word after `joined` (the logical line so far) can be judged as an argument.
 ///
 /// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
-/// word) and where a command substitution is open or was used, because quoting inside `$( )`
-/// and backticks is not tracked here. False means no finding is added.
+/// word, glued to one of those bytes or not: `;then` is `; then`) and where a command
+/// substitution is open or was used, because quoting inside `$( )` and backticks is not
+/// tracked here. False means no finding is added.
 fn is_argument_position(joined: &str) -> bool {
     let before = joined.trim_end();
     if before.is_empty() || before.contains("$(") || before.contains('`') {
         return false;
     }
-    if before.ends_with([';', '&', '|', '(', ')', '{', '!']) {
+    if before.ends_with(COMMAND_BREAKS) {
         return false;
     }
-    let last = before.rsplit([' ', '\t']).next().unwrap_or(before);
+    let last = before
+        .rsplit(|c: char| c.is_whitespace() || COMMAND_BREAKS.contains(&c))
+        .next()
+        .unwrap_or(before);
     !COMMAND_STARTERS.contains(&last)
 }
 
