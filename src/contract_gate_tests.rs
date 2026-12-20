@@ -308,44 +308,21 @@ type Index = BTreeMap<String, LibTests>;
 // string literals, attributes and inline modules are what the compiler sees and
 // not what a line of text looks like (review round 3 on PR #1263).
 
-/// `line` without a trailing `#` comment (a `#` inside quotes is kept).
-fn uncommented(line: &str) -> &str {
-    let mut quoted = false;
-    for (at, ch) in line.char_indices() {
-        match ch {
-            '"' => quoted = !quoted,
-            '#' if !quoted => return &line[..at],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// The lines of the `[features]` table of a manifest, comments dropped.
-fn feature_lines(manifest: &str) -> Vec<&str> {
-    manifest
-        .lines()
-        .map(|line| uncommented(line).trim())
-        .skip_while(|line| *line != "[features]")
-        .skip(1)
-        .take_while(|line| !line.starts_with('['))
-        .collect()
-}
-
-/// Feature name -> the names its list holds. A list may run over several lines.
+/// Feature name -> the names its list holds, read with a TOML parser, so quoted
+/// keys, comments and lists over several lines are what cargo sees (review round
+/// 4 on PR #1263). A manifest that is not TOML fails the gate.
 fn feature_table(manifest: &str) -> BTreeMap<String, Vec<String>> {
-    let mut table: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut key = String::new();
-    for line in feature_lines(manifest) {
-        let (name, values) = match line.split_once('=') {
-            Some((name, rest)) if !name.contains('"') => (name.trim(), rest),
-            _ => (key.as_str(), line),
-        };
-        let quoted = values.split('"').skip(1).step_by(2).map(str::to_string);
-        table.entry(name.to_string()).or_default().extend(quoted);
-        key = name.to_string();
-    }
-    table
+    let doc: toml::Table = manifest.parse().expect("a package manifest is TOML");
+    let listed = |value: &toml::Value| -> Vec<String> {
+        let items = value.as_array().map(Vec::as_slice).unwrap_or_default();
+        let names = items.iter().filter_map(toml::Value::as_str);
+        names.map(str::to_string).collect()
+    };
+    let features = doc.get("features").and_then(toml::Value::as_table);
+    let pairs = features.into_iter().flatten();
+    pairs
+        .map(|(name, value)| (name.clone(), listed(value)))
+        .collect()
 }
 
 /// The features a default build of the package with manifest text `manifest` turns
@@ -565,11 +542,70 @@ struct Place {
     dir: PathBuf,
     /// True inside an inline `mod name { }` block.
     inline: bool,
+    /// The module path of the items, `a::b`, empty at the crate root.
+    module: String,
 }
 
 impl Place {
     fn sibling(&self, rel: &str) -> PathBuf {
         normal(&self.file.parent().unwrap_or(Path::new("")).join(rel))
+    }
+
+    /// The path cargo prints for `name` here, and matches its filter against.
+    fn path_of(&self, name: &str) -> String {
+        match self.module.as_str() {
+            "" => name.to_string(),
+            module => format!("{module}::{name}"),
+        }
+    }
+}
+
+/// The two macros the walk reads, and the crates whose macro of that name is the
+/// real one. A bare name is the real one unless the crate shadows it.
+const MACROS: [(&str, &[&str]); 2] = [("include", &["std", "core"]), ("proptest", &["proptest"])];
+
+/// Which of `MACROS` the path of a macro call names for certain: the bare name, or
+/// `owner::name`. Any other path may be another macro, so it is not read.
+fn known_macro(path: &syn::Path) -> Option<&'static str> {
+    let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    MACROS.into_iter().find_map(|(name, owners)| {
+        let known = match segments.as_slice() {
+            [only] => only == name,
+            [owner, last] => last == name && owners.contains(&owner.as_str()),
+            _ => false,
+        };
+        known.then_some(name)
+    })
+}
+
+/// The names of `MACROS` a `use` brings in from somewhere that does not own them:
+/// `use x as proptest`, or `use other::proptest`. `first` is the first path segment.
+fn use_shadows(tree: &syn::UseTree, first: Option<String>, found: &mut Vec<String>) {
+    let owned = |name: &str| {
+        let owners = MACROS.iter().find(|(n, _)| *n == name).map(|(_, o)| *o);
+        owners.is_some_and(|o| first.as_deref().is_some_and(|f| o.contains(&f)))
+    };
+    let listed = |name: &str| MACROS.iter().any(|(n, _)| *n == name);
+    match tree {
+        syn::UseTree::Path(p) => {
+            let first = first.clone().or_else(|| Some(p.ident.to_string()));
+            use_shadows(&p.tree, first, found);
+        }
+        syn::UseTree::Group(g) => {
+            for inner in &g.items {
+                use_shadows(inner, first.clone(), found);
+            }
+        }
+        syn::UseTree::Rename(r) if listed(&r.rename.to_string()) => {
+            found.push(r.rename.to_string());
+        }
+        syn::UseTree::Name(n) if first.is_some() => {
+            let name = n.ident.to_string();
+            if listed(&name) && !owned(&name) {
+                found.push(name);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -579,11 +615,15 @@ struct Walk<'a> {
     enabled: Vec<String>,
     seen: Vec<PathBuf>,
     tests: LibTests,
+    /// Names of `MACROS` the crate defines or imports for itself.
+    shadowed: Vec<String>,
+    /// Names of `MACROS` this walk does not read.
+    distrusted: Vec<String>,
 }
 
 impl Walk<'_> {
-    fn count(&mut self, name: String) {
-        *self.tests.entry(name).or_insert(0) += 1;
+    fn count(&mut self, at: &Place, name: &str) {
+        *self.tests.entry(at.path_of(name)).or_insert(0) += 1;
     }
 
     /// Read the file of `at` once. A file that is missing, does not parse, or is
@@ -607,11 +647,12 @@ impl Walk<'_> {
                 Item::Fn(f) => {
                     let runs = marks(&f.attrs, &self.enabled).is_some_and(|m| m.test && !m.ignored);
                     if runs {
-                        self.count(f.sig.ident.to_string());
+                        self.count(at, &f.sig.ident.to_string());
                     }
                 }
                 Item::Mod(m) => self.module(m, at),
                 Item::Macro(m) => self.invocation(m, at),
+                Item::Use(u) => use_shadows(&u.tree, None, &mut self.shadowed),
                 _ => {}
             }
         }
@@ -628,11 +669,13 @@ impl Walk<'_> {
         let name = m.ident.to_string();
         let name = name.trim_start_matches("r#");
         let inside = at.dir.join(name);
+        let module = at.path_of(name);
         match (&m.content, marks.path) {
             (Some((_, items)), None) => {
                 let place = Place {
                     dir: inside,
                     inline: true,
+                    module,
                     ..at.clone()
                 };
                 self.items(items, &place);
@@ -644,6 +687,7 @@ impl Walk<'_> {
                     file,
                     dir,
                     inline: false,
+                    module,
                 });
             }
             (None, None) => {
@@ -655,6 +699,7 @@ impl Walk<'_> {
                         file,
                         dir: inside,
                         inline: false,
+                        module,
                     });
                 }
             }
@@ -664,13 +709,23 @@ impl Walk<'_> {
 
     /// `include!("file")` splices that file's items in here, and a `mod name;` among
     /// them is read from the included file's own directory (measured with rustc
-    /// 1.100.1). `proptest! { }` holds tests. No other macro is read, so a test only a macro writes is not found.
+    /// 1.100.1). `proptest! { }` holds tests. No other macro is read, so a test only
+    /// a macro writes is not found. A `macro_rules!` that defines one of the two
+    /// names is noted, wherever it is and whether or not it is compiled; the crate
+    /// is then read again without that name (see `lib_tests`).
     fn invocation(&mut self, m: &syn::ItemMacro, at: &Place) {
+        if let Some(defined) = &m.ident {
+            let defined = defined.to_string();
+            if MACROS.iter().any(|(name, _)| *name == defined) {
+                self.shadowed.push(defined);
+            }
+            return;
+        }
         if marks(&m.attrs, &self.enabled).is_none() {
             return;
         }
-        let name = m.mac.path.segments.last().map(|s| s.ident.to_string());
-        match name.as_deref() {
+        let name = known_macro(&m.mac.path).filter(|n| !self.distrusted.iter().any(|d| d == n));
+        match name {
             Some("include") => {
                 if let Ok(rel) = syn::parse2::<syn::LitStr>(m.mac.tokens.clone()) {
                     let file = at.sibling(&rel.value());
@@ -679,12 +734,13 @@ impl Walk<'_> {
                         file,
                         dir,
                         inline: false,
+                        module: at.module.clone(),
                     });
                 }
             }
             Some("proptest") => {
                 for test in macro_tests(m.mac.tokens.clone()) {
-                    self.count(test);
+                    self.count(at, &test);
                 }
             }
             _ => {}
@@ -692,12 +748,8 @@ impl Walk<'_> {
     }
 }
 
-/// The runnable tests of the `--lib` test target of the package at `root`: those in
-/// `src/lib.rs` and in every file a chain of `mod` and `include!` items reaches
-/// from it in a default host build. A file nothing reaches, or an item behind a
-/// `cfg` not known to be on, is not part of the target, so a test there cannot be
-/// bound.
-fn lib_tests(root: &Path, read: Read<'_>) -> LibTests {
+/// One walk of the lib target that does not read the macros named in `distrusted`.
+fn walk_lib<'a>(root: &Path, read: Read<'a>, distrusted: Vec<String>) -> Walk<'a> {
     let manifest = read(&root.join("Cargo.toml")).unwrap_or_default();
     let file = normal(&root.join("src/lib.rs"));
     let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -706,13 +758,33 @@ fn lib_tests(root: &Path, read: Read<'_>) -> LibTests {
         enabled: enabled_features(&manifest),
         seen: Vec::new(),
         tests: LibTests::new(),
+        shadowed: Vec::new(),
+        distrusted,
     };
     walk.file(Place {
         file,
         dir,
         inline: false,
+        module: String::new(),
     });
-    walk.tests
+    walk
+}
+
+/// The runnable tests of the `--lib` test target of the package at `root`: those in
+/// `src/lib.rs` and in every file a chain of `mod` and `include!` items reaches
+/// from it in a default host build. A file nothing reaches, or an item behind a
+/// `cfg` not known to be on, is not part of the target, so a test there cannot be
+/// bound.
+///
+/// The keys are full paths, `module::test`, as cargo prints them. If the crate
+/// defines or imports its own `proptest` or `include`, a call by that name may not
+/// be the real macro, so the crate is read again with that name left unread.
+fn lib_tests(root: &Path, read: Read<'_>) -> LibTests {
+    let first = walk_lib(root, read, Vec::new());
+    if first.shadowed.is_empty() {
+        return first.tests;
+    }
+    walk_lib(root, read, first.shadowed).tests
 }
 
 /// The runnable tests of a one-file package whose `src/lib.rs` is `text`.
@@ -751,19 +823,21 @@ fn binding_fault(test: &str, index: &Index) -> Option<String> {
     let Some(tests) = index.get(package) else {
         return Some(format!("package {package:?} has no lib test target here"));
     };
-    let selected: usize = tests
-        .iter()
-        .filter(|(name, _)| name.contains(filter))
-        .map(|(_, defined)| *defined)
-        .sum();
-    match (tests.get(filter), selected) {
-        (None, 0) => Some(format!(
+    // cargo matches the filter against the full path `module::test`.
+    let total = |keep: &dyn Fn(&str) -> bool| -> usize {
+        let kept = tests.iter().filter(|(path, _)| keep(path));
+        kept.map(|(_, defined)| *defined).sum()
+    };
+    let named = total(&|path| path.rsplit("::").next() == Some(filter));
+    let selected = total(&|path| path.contains(filter));
+    match (named, selected) {
+        (0, 0) => Some(format!(
             "no runnable test fn named {filter:?} in the {package} lib target"
         )),
-        (None, _) => Some(format!(
+        (0, _) => Some(format!(
             "{filter:?} is a fragment of a test name, not a test fn"
         )),
-        (Some(&1), 1) => None,
+        (1, 1) => None,
         _ => Some(format!("{filter:?} selects {selected} tests, not one")),
     }
 }
@@ -1485,4 +1559,106 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
     ] {
         assert!(!on(attr), "{attr}");
     }
+}
+
+// Review round 4 on PR #1263 (lane 2 at c45b41a): a macro that only shares the name
+// of `proptest!` or `include!`, a quoted key in `[features]`, and a module whose
+// name holds the filter.
+
+/// Why `filter` cannot be bound in a one-file package whose `src/lib.rs` is `text`.
+fn one_file_fault(filter: &str, text: &str) -> Option<String> {
+    let index = Index::from([("bashrs".to_string(), text_tests(text))]);
+    binding_fault(&format!("cargo test -p bashrs --lib {filter}"), &index)
+}
+
+#[test]
+fn test_CE_006_gate_refuses_a_macro_that_only_shares_the_name() {
+    let block = "proptest! {\n#[test]\nfn prop_real(x in 0..3u8) {}\n}\n";
+    for real in [
+        block.to_string(),
+        format!("use proptest::proptest;\n{block}"),
+        format!("use proptest::prelude::*;\n{block}"),
+        block.replace("proptest! {", "proptest::proptest! {"),
+        block.replace("proptest! {", "::proptest::proptest! {"),
+    ] {
+        assert_eq!(one_file_fault("prop_real", &real), None, "{real}");
+    }
+    for other in [
+        format!("macro_rules! proptest {{ ($($t:tt)*) => {{}} }}\n{block}"),
+        format!("{block}mod later {{\nmacro_rules! proptest {{ ($($t:tt)*) => {{}} }}\n}}\n"),
+        format!("use crate::noop as proptest;\n{block}"),
+        format!("use crate::fake::proptest;\n{block}"),
+        format!("use crate::fake::{{other, proptest}};\n{block}"),
+        block.replace("proptest! {", "fake::proptest! {"),
+        block.replace("proptest! {", "proptest::other::proptest! {"),
+    ] {
+        let fault = one_file_fault("prop_real", &other).expect("not the proptest macro");
+        assert!(fault.contains("no runnable test fn"), "{other}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_gate_refuses_an_include_that_is_not_the_builtin() {
+    let tests = |lib: &str| {
+        let lib = lib.to_string();
+        let read = move |path: &Path| match path.to_str() {
+            Some("/p/src/lib.rs") => Some(lib.clone()),
+            Some("/p/src/x.rs") => Some("#[test]\nfn falsify_in_x() {}\n".to_string()),
+            _ => None,
+        };
+        let index = Index::from([("p".to_string(), lib_tests(Path::new("/p"), &read))]);
+        binding_fault("cargo test -p p --lib falsify_in_x", &index)
+    };
+    for real in [
+        "include!(\"x.rs\");\n",
+        "std::include!(\"x.rs\");\n",
+        "core::include!(\"x.rs\");\n",
+    ] {
+        assert_eq!(tests(real), None, "{real}");
+    }
+    for other in [
+        "macro_rules! include { ($($t:tt)*) => {} }\ninclude!(\"x.rs\");\n",
+        "use crate::noop as include;\ninclude!(\"x.rs\");\n",
+        "use crate::fake::include;\ninclude!(\"x.rs\");\n",
+        "fake::include!(\"x.rs\");\n",
+    ] {
+        let fault = tests(other).expect("not the builtin include");
+        assert!(fault.contains("no runnable test fn"), "{other}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_feature_table_is_read_as_toml() {
+    let has = |manifest: &str, name: &str| enabled_features(manifest).contains(&name.to_string());
+    // A quoted key is its own feature: `off` belongs to `extra`, which nothing reaches.
+    let apart = "[features]\ndefault = [\"base\"]\nbase = []\n\"extra\" = [\"off\"]\n";
+    assert!(has(apart, "base"));
+    assert!(!has(apart, "off"));
+    assert!(!has(apart, "extra"));
+    // Controls: quoted keys, a list over several lines, comments, a literal string.
+    let reached = "[features]\n\"default\" = ['extra'] # why\n\"extra\" = [\n  \"on\", # why\n]\n";
+    assert!(has(reached, "extra"));
+    assert!(has(reached, "on"));
+    // A `#` or `=` inside a string is text, and a later table ends the features.
+    let tricky =
+        "[features]\ndefault = [\"a#b\"]\n\"a#b\" = [\"x=y\"]\n[dependencies]\noff = \"1\"\n";
+    assert!(has(tricky, "x=y"));
+    assert!(!has(tricky, "off"));
+    assert_eq!(enabled_features(""), vec!["default".to_string()]);
+}
+
+#[test]
+fn test_CE_006_gate_counts_what_the_cargo_filter_selects_by_full_path() {
+    // cargo's filter is a substring of the full path `module::test`.
+    let module_hit = "#[test]\nfn alpha() {}\nmod alpha_helpers {\n#[test]\nfn other() {}\n}\n";
+    let fault = one_file_fault("alpha", module_hit).expect("the filter also selects other");
+    assert!(fault.contains("selects 2"), "{fault}");
+    let module_only = "mod alpha {\n#[test]\nfn other() {}\n}\n";
+    let fault = one_file_fault("alpha", module_only).expect("no test fn has this name");
+    assert!(fault.contains("fragment of a test name"), "{fault}");
+    // Controls: a module that does not hold the filter, and the test inside a module.
+    let apart = "#[test]\nfn alpha() {}\nmod helpers {\n#[test]\nfn other() {}\n}\n";
+    assert_eq!(one_file_fault("alpha", apart), None);
+    let nested = "mod outer {\nmod inner {\n#[test]\nfn alpha() {}\n}\n}\n";
+    assert_eq!(one_file_fault("alpha", nested), None);
 }

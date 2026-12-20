@@ -44,6 +44,8 @@ tempfile.workspace = true
 # src/contract_gate_tests.rs reads the lib sources as rustc does (CE-6, #1237).
 syn.workspace = true
 proc-macro2.workspace = true
+# The feature table of each package manifest is read as TOML (same version as rash).
+toml = "1.1"
 
 [[test]]
 name = "contract_traits"
