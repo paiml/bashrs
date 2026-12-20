@@ -149,3 +149,10 @@ training/shellsafetybench/
 .pmat/deps-cache.json
 *.pmat_backup*
 .cargo/config.toml
+
+# CE-9 (#1240): the Lean tree and the discharge summary `pv proof-status` reads are tracked; the
+# build output and the untracked full discharge log are not.
+!discharge-summary.json
+!lean/lake-manifest.json
+lean/.lake/
+lean/discharge.json
