@@ -620,13 +620,71 @@ fn implemented_problem(root: &Path, b: &Binding) -> Option<String> {
         return Some(format!("`{file}` resolves outside the repository"));
     }
     match b.function.as_deref() {
-        Some(function) => function_problem(&full, file, b, function),
+        Some(function) => {
+            function_problem(&full, file, b, function).or_else(|| module_path_problem(file, b))
+        }
         None => {
             let rust_source =
                 file.ends_with(".rs") && rel.components().any(|c| c.as_os_str() == "src");
-            rust_source.then(|| format!("`{file}` is Rust source; name the `function`"))
+            if rust_source {
+                return Some(format!("`{file}` is Rust source; name the `function`"));
+            }
+            notes_problem(b)
         }
     }
+}
+
+/// The modules a Rust file's place in the tree fixes, without the crate name:
+/// the path after `src/` (the file name alone when there is no `src/`), minus
+/// `.rs` and the `mod`, `lib` and `main` file names (#1254).
+pub(crate) fn module_tail(file: &str) -> Vec<String> {
+    let parts: Vec<&str> = file.split('/').collect();
+    let from = match parts.iter().position(|p| *p == "src") {
+        Some(src) => src + 1,
+        None => parts.len().saturating_sub(1),
+    };
+    let mut tail: Vec<String> = parts[from..].iter().map(|p| (*p).to_string()).collect();
+    // Only the file name loses `.rs`, and only it can be `mod`, `lib` or `main`:
+    // a directory with one of those names is a module like any other.
+    if let Some(last) = tail.pop() {
+        let stem = last.strip_suffix(".rs").unwrap_or(&last);
+        if !matches!(stem, "mod" | "lib" | "main") {
+            tail.push(stem.to_string());
+        }
+    }
+    tail
+}
+
+/// `pv validate` refuses an implemented function with no `module_path`
+/// (BINDING-005). It must be `<crate>` then the modules of `file`, so the two
+/// keys cannot name different modules. The crate part is checked for shape only.
+fn module_path_problem(file: &str, b: &Binding) -> Option<String> {
+    let want = module_tail(file).join("::");
+    let Some(path) = b.module_path.as_deref() else {
+        return Some(format!(
+            "an implemented function needs `module_path: <crate>::{want}`"
+        ));
+    };
+    let krate = path.split("::").next().unwrap_or(path);
+    let whole = if want.is_empty() {
+        krate.to_string()
+    } else {
+        format!("{krate}::{want}")
+    };
+    let named = !krate.is_empty()
+        && krate
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    (!named || path != whole)
+        .then(|| format!("`module_path: {path}` is not `<crate>::{want}`, the modules of `{file}`"))
+}
+
+/// An implemented entry with no function says in `notes` what discharges it.
+fn notes_problem(b: &Binding) -> Option<String> {
+    let blank = b.notes.as_deref().is_none_or(|n| n.trim().is_empty());
+    blank.then(|| {
+        "an implemented entry without a `function` needs `notes` saying what discharges it".into()
+    })
 }
 
 /// Whether `full`, with every symbolic link followed, is still under `root`.
