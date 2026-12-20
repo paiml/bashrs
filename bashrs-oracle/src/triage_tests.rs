@@ -612,3 +612,40 @@ fn param(s: &LineState) -> usize {
 fn open(s: &LineState) -> usize {
     s.count(Kind::Paren) + s.count(Kind::Brace)
 }
+
+// Review round 2 on PR #1230 (lane 2 at 558c384): each was RED before the fix.
+
+#[test]
+fn test_LT_FEAT_032_ansi_c_quoting_keeps_escaped_quote() {
+    // `$'don\'t'` is one string; `$x` after it is unquoted.
+    let line = "echo $'don\\'t' $x";
+    assert_eq!(feats("SC2086", 1, 16, line)[idx::IN_SINGLE_QUOTES], 0.0);
+    assert_eq!(feats("SC2086", 1, 11, line)[idx::IN_SINGLE_QUOTES], 1.0);
+    // In a plain single-quoted string a backslash is text and the quote closes.
+    let line = "echo 'a\\' $x";
+    assert_eq!(feats("SC2086", 1, 11, line)[idx::IN_SINGLE_QUOTES], 0.0);
+    // Inside double quotes `$'` is a dollar and a literal quote.
+    let line = "echo \"$'\" $x";
+    assert_eq!(feats("SC2086", 1, 11, line)[idx::IN_SINGLE_QUOTES], 0.0);
+    assert_eq!(feats("SC2086", 1, 11, line)[idx::IN_DOUBLE_QUOTES], 0.0);
+}
+
+#[test]
+fn test_LT_FEAT_033_parameter_pattern_is_not_a_glob() {
+    assert_eq!(feats("SC2086", 1, 1, "base=${f%.*}")[idx::HAS_GLOB], 0.0);
+    assert_eq!(
+        feats("SC2086", 1, 1, "x=${f##*/} y=${g?err}")[idx::HAS_GLOB],
+        0.0
+    );
+    assert_eq!(feats("SC2086", 1, 1, "ls ${d}/*.txt")[idx::HAS_GLOB], 1.0);
+}
+
+#[test]
+fn test_LT_FEAT_034_logical_or_is_not_a_pipe() {
+    assert_eq!(
+        feats("SC2086", 1, 1, "[ -f x ] || exit 1")[idx::HAS_PIPE],
+        0.0
+    );
+    assert_eq!(feats("SC2086", 1, 1, "a || b | c")[idx::HAS_PIPE], 1.0);
+    assert_eq!(feats("SC2086", 1, 1, "a |& b")[idx::HAS_PIPE], 1.0);
+}

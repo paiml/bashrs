@@ -19,6 +19,8 @@
 //!   always read as arithmetic, so `((a); b)` is misread;
 //! - quotes inside `${ ... }` toggle the surrounding quote state;
 //! - only the first heredoc opened on a line is followed;
+//! - inside `$( ... )` any unquoted `)` closes the substitution, so a one-line
+//!   `$(case $a in x) ... ;; esac)` is seen as closed at the pattern;
 //! - a `#` right after the `)` of a subshell is not read as a comment;
 //! - a variable counts as "literal" from its last `name=value` line above the
 //!   diagnostic (after `export`, `readonly`, `local`, `declare`); `read`, `for`,
@@ -277,6 +279,8 @@ struct Frame {
 #[derive(Debug, Clone, Default)]
 struct LineState {
     single: bool,
+    /// The open single-quoted string is `$'...'`, where a backslash escapes.
+    ansi: bool,
     double: bool,
     comment: bool,
     stack: Vec<Frame>,
@@ -335,8 +339,7 @@ impl LineState {
             return 1;
         }
         if self.single {
-            self.single = s.c != '\'';
-            return 1;
+            return self.step_single(s.c);
         }
         match s.c {
             '\\' => 2,
@@ -364,6 +367,18 @@ impl LineState {
         }
     }
 
+    /// Inside single quotes: only the closing quote matters, plus `\x` in `$'...'`.
+    fn step_single(&mut self, c: char) -> usize {
+        if self.ansi && c == '\\' {
+            return 2;
+        }
+        if c == '\'' {
+            self.single = false;
+            self.ansi = false;
+        }
+        1
+    }
+
     fn dollar(&mut self, next: Option<char>, next2: Option<char>) -> usize {
         match (next, next2) {
             (Some('('), Some('(')) => {
@@ -372,6 +387,11 @@ impl LineState {
             }
             (Some('('), _) => {
                 self.push(Kind::Subst);
+                2
+            }
+            (Some('\''), _) if !self.double => {
+                self.single = true;
+                self.ansi = true;
                 2
             }
             (Some('{'), _) => {
@@ -489,17 +509,20 @@ struct LineFacts {
 }
 
 impl LineFacts {
-    fn note(&mut self, c: char, prev: Option<char>, st: &LineState) {
+    fn note(&mut self, s: Seen, st: &LineState) {
         if !st.is_live() {
             return;
         }
-        self.has_variable |= c == '$';
+        self.has_variable |= s.c == '$';
         if !st.is_code() {
             return;
         }
-        self.has_pipe |= c == '|';
-        self.has_redirect |= c == '<' || c == '>';
-        self.has_glob |= (c == '*' || c == '?') && prev != Some('$');
+        // `||` is a logical operator, not a pipe.
+        self.has_pipe |= s.c == '|' && s.prev != Some('|') && s.next != Some('|');
+        self.has_redirect |= s.c == '<' || s.c == '>';
+        // `${f%.*}` and `${x?msg}` hold pattern operators, not globs.
+        let in_param = st.top() == Some(Kind::Param);
+        self.has_glob |= (s.c == '*' || s.c == '?') && s.prev != Some('$') && !in_param;
     }
 }
 
@@ -511,7 +534,7 @@ fn scan_line(line: &str, col0: usize) -> LineFacts {
         if s.i >= col0 && at.is_none() {
             at = Some(st.clone());
         }
-        facts.note(s.c, s.prev, st);
+        facts.note(s, st);
     });
     facts.at = at.unwrap_or(end);
     facts
