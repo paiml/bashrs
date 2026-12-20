@@ -118,6 +118,12 @@ pub enum ProtocolError {
     /// The held-out run did not have [`HELDOUT_COUNT`] rewards.
     #[error("held-out run has {0} rewards, expected {HELDOUT_COUNT}")]
     HeldoutSize(usize),
+    /// A held-out score above [`HELDOUT_COUNT`].
+    #[error("held-out score {0} is above {HELDOUT_COUNT}")]
+    HeldoutScore(u32),
+    /// The held-out id set given to an audit is not [`HELDOUT_COUNT`] ids.
+    #[error("held-out id set has {0} ids, expected {HELDOUT_COUNT}")]
+    HeldoutSet(usize),
 }
 
 // ------------------------------------------------------------------ hashes
@@ -489,13 +495,38 @@ pub const fn step_seed(run_seed: u64, n: u32) -> u64 {
 
 // ----------------------------------------------------------------- promotion
 
-/// A model as promotion sees it: its hash and its held-out score.
+/// A model as promotion sees it: its hash and its held-out score. The fields
+/// are private; [`Candidate::new`] is the only way to build one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Candidate {
+    model_hash: Hash32,
+    heldout: u32,
+}
+
+impl Candidate {
+    /// A candidate with `heldout` rewarded held-out tasks; a score above
+    /// [`HELDOUT_COUNT`] is an error, so it cannot be built or promoted.
+    pub fn new(model_hash: Hash32, heldout: u32) -> Result<Self, ProtocolError> {
+        if usize::try_from(heldout).map_or(true, |score| score > HELDOUT_COUNT) {
+            return Err(ProtocolError::HeldoutScore(heldout));
+        }
+        Ok(Self {
+            model_hash,
+            heldout,
+        })
+    }
+
     /// Hash of the model.
-    pub model_hash: Hash32,
+    #[must_use]
+    pub const fn model_hash(&self) -> Hash32 {
+        self.model_hash
+    }
+
     /// Held-out tasks with a reward above 0, from 0 to [`HELDOUT_COUNT`].
-    pub heldout: u32,
+    #[must_use]
+    pub const fn heldout(&self) -> u32 {
+        self.heldout
+    }
 }
 
 /// Strictly higher held-out score; equal scores do not promote.
@@ -517,14 +548,26 @@ pub fn next_teacher(student: Candidate, teacher: Candidate) -> Candidate {
     }
 }
 
-/// `heldout(m)`: how many of the [`HELDOUT_COUNT`] rewards are above 0. A
-/// count of tasks, not a sum of rewards; a proposal that failed a gate has
-/// reward 0 and adds nothing. NaN is not above 0.
+/// Whether a reward counts: a finite value in `(0, 1]`. A reward is defined
+/// as a value in `[0, 1]`, so NaN, infinities and values above 1 are not
+/// rewarded.
+fn is_rewarded(reward: f64) -> bool {
+    reward.is_finite() && reward > 0.0 && reward <= 1.0
+}
+
+/// `heldout(m)`: how many of the [`HELDOUT_COUNT`] rewards are rewarded (see
+/// [`is_rewarded`]). A count of tasks, not a sum of rewards; a proposal that
+/// failed a gate has reward 0 and adds nothing. NaN, infinities and values
+/// outside `(0, 1]` add nothing. The reward is not range-checked at decode;
+/// this is where an out-of-range reward is kept out of the score.
 pub fn heldout_score(rewards: &[f64]) -> Result<u32, ProtocolError> {
     if rewards.len() != HELDOUT_COUNT {
         return Err(ProtocolError::HeldoutSize(rewards.len()));
     }
-    let count = rewards.iter().filter(|reward| **reward > 0.0).count();
+    let count = rewards
+        .iter()
+        .filter(|reward| is_rewarded(**reward))
+        .count();
     u32::try_from(count).map_err(|_| ProtocolError::HeldoutSize(rewards.len()))
 }
 
@@ -578,12 +621,18 @@ pub fn replay(run: &RecordedRun) -> Result<Vec<[u8; 32]>, ProtocolError> {
 }
 
 /// [`replay`] plus the rules of a training run: rounds numbered 1, 2, ..;
-/// every seed derived from `run_seed`; no held-out task id. Returns the final hash.
+/// every seed derived from `run_seed`; no held-out task id. The held-out set
+/// is the caller's: the audit refuses a set that is not [`HELDOUT_COUNT`]
+/// ids, and checks the rounds against the set it is given, nothing more.
+/// Returns the final hash.
 pub fn audit(
     run: &RecordedRun,
     run_seed: u64,
     heldout: &BTreeSet<String>,
 ) -> Result<[u8; 32], ProtocolError> {
+    if heldout.len() != HELDOUT_COUNT {
+        return Err(ProtocolError::HeldoutSet(heldout.len()));
+    }
     for (index, round) in run.rounds.iter().enumerate() {
         let expected = round_number(index)?;
         if round.task.round != expected {

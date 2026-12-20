@@ -635,10 +635,7 @@ fn test_SPP_004_step_seed_embeds_the_round_number() {
 // ============================================================= F-SPT-005 promotion
 
 fn cand(tag: u8, heldout: u32) -> Candidate {
-    Candidate {
-        model_hash: Hash32([tag; 32]),
-        heldout,
-    }
+    Candidate::new(Hash32([tag; 32]), heldout).unwrap()
 }
 
 #[test]
@@ -647,7 +644,7 @@ fn test_SPP_005_promotion_needs_a_strictly_higher_score() {
     assert!(!promote(&cand(1, 6), &cand(2, 7)));
     assert!(promote(&cand(1, 8), &cand(2, 7)));
     runner()
-        .run(&(any::<u32>(), any::<u32>()), |(s, t)| {
+        .run(&(0_u32..=200, 0_u32..=200), |(s, t)| {
             prop_assert_eq!(promote(&cand(1, s), &cand(2, t)), s > t);
             Ok(())
         })
@@ -660,7 +657,7 @@ fn test_SPP_005_promotion_needs_a_strictly_higher_score() {
                 let mut teacher = cand(0, first);
                 for (g, score) in students.into_iter().enumerate() {
                     let next = next_teacher(cand(u8::try_from(g + 1).unwrap(), score), teacher);
-                    prop_assert!(next.heldout >= teacher.heldout);
+                    prop_assert!(next.heldout() >= teacher.heldout());
                     teacher = next;
                 }
                 Ok(())
@@ -669,11 +666,69 @@ fn test_SPP_005_promotion_needs_a_strictly_higher_score() {
         .unwrap();
 }
 
+#[test]
+fn test_SPP_005_a_held_out_score_above_the_count_cannot_be_built_or_promoted() {
+    let model = Hash32([9; 32]);
+    assert!(Candidate::new(model, 0).is_ok());
+    let top = Candidate::new(model, 200).unwrap();
+    assert_eq!((top.heldout(), top.model_hash()), (200, model));
+    for bad in [201_u32, 1000, u32::MAX] {
+        assert_eq!(
+            Candidate::new(model, bad),
+            Err(ProtocolError::HeldoutScore(bad)),
+            "score {bad}"
+        );
+    }
+    // no score above 200 builds, so none can beat a teacher at 200
+    runner()
+        .run(&(201_u32..=u32::MAX), |score| {
+            prop_assert!(Candidate::new(model, score).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert!(!promote(&top, &top));
+}
+
 // ============================================================= F-SPT-006 leakage
+
+/// `ids` plus enough `pad-N` ids to make exactly [`HELDOUT_COUNT`].
+fn heldout_set(ids: &[&str]) -> BTreeSet<String> {
+    let mut set: BTreeSet<String> = ids.iter().map(|id| (*id).to_string()).collect();
+    let mut n = 0;
+    while set.len() < HELDOUT_COUNT {
+        set.insert(format!("pad-{n}"));
+        n += 1;
+    }
+    set
+}
+
+#[test]
+fn test_SPP_006_an_audit_refuses_a_held_out_set_of_the_wrong_size() {
+    let run = run_of(vec![RoundRecord {
+        task: task(1, "t1", "bashrs-generated", "x"),
+        proposal: proposal(1, "t1", "y"),
+        reward_bits: 0,
+    }]);
+    assert!(audit(&run, 42, &heldout_set(&["h1"])).is_ok());
+    for size in [0_usize, 1, 199, 201] {
+        let set: BTreeSet<String> = (0..size).map(|n| format!("x{n}")).collect();
+        assert_eq!(
+            audit(&run, 42, &set),
+            Err(ProtocolError::HeldoutSet(size)),
+            "size {size}"
+        );
+    }
+    // an empty record is refused too: the set is checked before the rounds
+    let empty = run_of(Vec::new());
+    assert_eq!(
+        audit(&empty, 42, &BTreeSet::new()),
+        Err(ProtocolError::HeldoutSet(0))
+    );
+}
 
 #[test]
 fn test_SPP_006_held_out_ids_never_enter_training() {
-    let heldout: BTreeSet<String> = ["h1".to_string(), "h2".to_string()].into();
+    let heldout = heldout_set(&["h1", "h2"]);
     assert_eq!(
         check_training_task("h1", &heldout),
         Err(ProtocolError::HeldoutLeak("h1".into()))
@@ -715,7 +770,8 @@ fn test_SPP_006_held_out_ids_never_enter_training() {
         audit(&run, 42, &heldout),
         Err(ProtocolError::HeldoutLeak(_))
     ));
-    assert!(audit(&run, 42, &BTreeSet::new()).is_ok());
+    // the same run audits when the set given does not hold its id
+    assert!(audit(&run, 42, &heldout_set(&["h2"])).is_ok());
 }
 
 // ========================================================== F-SPT-007 both sides
@@ -740,7 +796,7 @@ fn test_SPP_007_two_sides_over_a_socket_pair_agree_on_the_final_hash() {
         spec("t2", "licensed:MIT", "ls $x"),
         spec("t3", "other", "rm -rf $d/"),
     ];
-    let heldout: BTreeSet<String> = ["h1".to_string()].into();
+    let heldout = heldout_set(&["h1"]);
     let mine = hello("1.0.0", H_AB);
     let (teacher_end, student_end) = UnixStream::pair().unwrap();
     let plan = TeacherPlan {
@@ -1167,7 +1223,7 @@ fn test_SPP_012_the_teacher_changes_only_on_promotion() {
                 let student = cand(u8::try_from(g + 1).unwrap(), score);
                 let next = next_teacher(student, teacher);
                 prop_assert_eq!(
-                    next.model_hash != teacher.model_hash,
+                    next.model_hash() != teacher.model_hash(),
                     promote(&student, &teacher)
                 );
                 teacher = next;
@@ -1185,6 +1241,33 @@ fn test_SPP_012_the_teacher_changes_only_on_promotion() {
     assert_eq!(heldout_score(&vec![0.0; HELDOUT_COUNT]), Ok(0));
     assert_eq!(heldout_score(&vec![f64::NAN; HELDOUT_COUNT]), Ok(0));
     assert_eq!(heldout_score(&[1.0; 3]), Err(ProtocolError::HeldoutSize(3)));
+}
+
+#[test]
+fn test_SPP_012_only_finite_rewards_in_zero_exclusive_to_one_count() {
+    let with = |value: f64| {
+        let mut rewards = vec![0.0; HELDOUT_COUNT];
+        rewards[0] = value;
+        heldout_score(&rewards)
+    };
+    for counted in [1.0, 0.75, f64::MIN_POSITIVE, 5e-324] {
+        assert_eq!(with(counted), Ok(1), "reward {counted}");
+    }
+    for not_counted in [
+        0.0,
+        -0.0,
+        -0.5,
+        -1.0,
+        1.5,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        assert_eq!(with(not_counted), Ok(0), "reward {not_counted}");
+    }
+    // 200 rewards of +inf cannot reach the top score
+    assert_eq!(heldout_score(&vec![f64::INFINITY; HELDOUT_COUNT]), Ok(0));
 }
 
 // ============================================== F-SPT-007 two real OS processes
@@ -1380,7 +1463,7 @@ fn test_SPP_007_two_real_processes_agree_on_the_final_hash() {
     assert_eq!(teacher_hex, student_hex, "the two processes disagree");
     // and both equal the replay of the recorded run
     assert_eq!(final_of(&student.run), student.final_hash());
-    let heldout: BTreeSet<String> = ["h1".to_string()].into();
+    let heldout = heldout_set(&["h1"]);
     assert_eq!(audit(&student.run, 42, &heldout), Ok(student.final_hash()));
     assert_eq!(student.run.rounds[1].reward_bits, 0.75_f64.to_bits());
 }
