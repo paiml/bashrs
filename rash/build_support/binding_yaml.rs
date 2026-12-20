@@ -214,7 +214,9 @@ impl Doc {
             Some(r) if r.is_empty() || r.starts_with(' ') => r,
             _ => return Err(format!("line {n}: `{key}` takes `- <expression>` items")),
         };
-        let expr = scalar(n, rest)?.ok_or(format!("line {n}: empty item in `{key}`"))?;
+        let expr = scalar(n, rest)?
+            .filter(|e| !e.trim().is_empty())
+            .ok_or(format!("line {n}: empty item in `{key}`"))?;
         let item = self
             .item
             .as_mut()
@@ -354,13 +356,17 @@ fn scalar(n: usize, value: &str) -> Result<Option<String>, String> {
         return double_quoted(n, rest).map(Some);
     }
     let first = v.chars().next().unwrap_or(' ');
-    if "|>{[&*!%@`?".contains(first) || v == "-" || v.starts_with("- ") {
+    if "|>{}[],&*!%@`?".contains(first) || v == "-" || v.starts_with("- ") {
         return Err(format!("line {n}: unsupported scalar `{v}`"));
     }
     let plain = match v.find(" #") {
         Some(i) => v[..i].trim_end(),
         None => v,
     };
+    // A null stays a null when a comment follows it.
+    if matches!(plain, "~" | "null" | "Null" | "NULL") {
+        return Ok(None);
+    }
     if plain.contains(": ") || plain.ends_with(':') {
         return Err(format!("line {n}: unsupported scalar `{v}`"));
     }

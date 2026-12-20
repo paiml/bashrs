@@ -93,6 +93,27 @@ fn test_CE_004_cond_refused_shapes_are_read_errors() {
             "  ensures:\n  ticket: '#1'\n",
         ),
         ("null item", "  requires:\n    - ~\n"),
+        // Review round 3 on PR #1250: a comment after a null does not make it
+        // a string, an empty string is no condition, and a plain scalar may
+        // not start with a flow indicator.
+        ("null item with a comment", "  requires:\n    - null # c\n"),
+        ("tilde item with a comment", "  requires:\n    - ~ # c\n"),
+        (
+            "upper-case null with a comment",
+            "  requires:\n    - NULL # c\n",
+        ),
+        ("empty single-quoted item", "  requires:\n    - ''\n"),
+        ("empty double-quoted item", "  requires:\n    - \"\"\n"),
+        ("blank quoted item", "  requires:\n    - '  '\n"),
+        (
+            "item starting with a closing bracket",
+            "  requires:\n    - ]\n",
+        ),
+        (
+            "item starting with a closing brace",
+            "  requires:\n    - }x\n",
+        ),
+        ("item starting with a comma", "  requires:\n    - , x\n"),
         ("bare dash", "  requires:\n    -\n"),
         ("line that is not an item", "  requires:\n    x > 0\n"),
         (
@@ -261,4 +282,15 @@ fn test_CE_004_cond_crlf_line_ends_are_read() {
     let tail = "  requires:\r\n    - x > 0\r\n    - y > 0\r\n";
     let got = read(tail).unwrap();
     assert_eq!(got[0].requires, ["x > 0", "y > 0"]);
+}
+
+/// Review round 3 on PR #1250: a null with a trailing comment is a null for
+/// the optional keys too, as a YAML parser reads it.
+#[test]
+fn test_CE_004_cond_null_with_comment_is_null_for_optional_keys() {
+    let src = format!(
+        "{HEAD}- contract: c-v1.yaml\n  equation: b\n  status: pending\n  function: null # none yet\n  ticket: '#1'\n"
+    );
+    let got = parse_bindings(&src).unwrap();
+    assert_eq!(got[0].function, None);
 }
