@@ -566,4 +566,31 @@ mod continuation_lexer_tests_1259 {
             vec![(5, 3)]
         );
     }
+
+    #[test]
+    fn test_1259_open_double_bracket_or_arithmetic_is_not_judged() {
+        // Inside `[[ ]]` and `(( ))` there is no word splitting. shellcheck 0.8.0 is silent on
+        // each of these; the closing `]]` or `))` is on a later line, so only the joined text
+        // before the word can tell.
+        for open in [
+            "[[ -n x \\\n  $b \\\n  ]]\n",
+            "(( 1 + \\\n  $b \\\n  ))\n",
+            "if [[ -n x && \\\n  $b == y ]]; then :; fi\n",
+            "true && (( 1 + \\\n  $b ))\n",
+            "[[ a ]] && [[ -n x \\\n  $b ]]\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{open}")), vec![], "{open}");
+        }
+        // Beside them: once the bracket is closed the next word is an argument again, and a
+        // single `[` splits words as any command does.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}[[ -n x ]] && echo \\\n  $b x\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}(( 1 )) && echo \\\n  $b x\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(sc2086_at(&format!("{HEAD}[ -n \\\n  $b ]\n")), vec![(5, 3)]);
+    }
 }

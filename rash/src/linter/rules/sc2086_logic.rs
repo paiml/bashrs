@@ -465,6 +465,13 @@ const COMMAND_STARTERS: [&str; 10] = [
 /// Bytes that end a command or open a group, so the word after one is a command name.
 const COMMAND_BREAKS: [char; 7] = [';', '&', '|', '(', ')', '{', '!'];
 
+/// The last `open` in `text` has no `close` after it: a `[[ ]]` or `(( ))` is still open, and
+/// inside one there is no word splitting.
+fn is_open(text: &str, open: &str, close: &str) -> bool {
+    text.rfind(open)
+        .is_some_and(|at| !text[at + open.len()..].contains(close))
+}
+
 /// The word after `joined` (the logical line so far) can be judged as an argument.
 ///
 /// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
@@ -476,7 +483,10 @@ fn is_argument_position(joined: &str) -> bool {
     if before.is_empty() || before.contains("$(") || before.contains('`') {
         return false;
     }
-    if before.ends_with(COMMAND_BREAKS) {
+    if before.ends_with(COMMAND_BREAKS)
+        || is_open(before, "[[", "]]")
+        || is_open(before, "((", "))")
+    {
         return false;
     }
     let last = before
