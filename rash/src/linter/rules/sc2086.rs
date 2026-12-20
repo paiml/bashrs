@@ -779,4 +779,29 @@ mod continuation_lexer_tests_1259 {
             assert_eq!(sc2086_at(&script), vec![], "{before}");
         }
     }
+
+    #[test]
+    fn test_1259_time_after_command_or_exec_is_a_command_name() {
+        // shellcheck 0.8.0 reports `$b` after both; after `builtin time -p` it does not.
+        for before in ["command time -p", "exec time -p"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        let script = format!("{HEAD}builtin time -p \\\n  $b\n");
+        assert_eq!(sc2086_at(&script), vec![], "builtin");
+    }
+
+    #[test]
+    fn test_1259_multibyte_blank_does_not_panic_and_is_judged() {
+        // U+00A0 and U+3000 are whitespace to Rust and more than one byte long.
+        for before in [
+            "echo\u{a0}a",
+            "echo a\u{3000}>f",
+            "\u{3000}echo a",
+            "echo \u{2003}",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before:?}");
+        }
+    }
 }

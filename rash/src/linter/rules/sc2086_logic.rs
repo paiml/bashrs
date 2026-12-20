@@ -479,6 +479,10 @@ const COMMAND_STARTERS: [&str; 13] = [
     "command", "builtin",
 ];
 
+/// Command starters after which `time` is an ordinary command name (shellcheck judges the word
+/// after `command time -p` and `exec time -p`; it does not after `builtin time -p`).
+const TIME_IS_A_COMMAND_AFTER: [&str; 2] = ["command", "exec"];
+
 /// Bytes that end a command or open a group, so the word after one is a command name.
 const COMMAND_BREAKS: [char; 7] = [';', '&', '|', '(', ')', '{', '!'];
 
@@ -622,11 +626,7 @@ fn is_argument_position(joined: &str) -> bool {
     if command.is_empty() || command.ends_with(COMMAND_BREAKS) {
         return false;
     }
-    let last = command
-        .rsplit(|c: char| c.is_whitespace() || COMMAND_BREAKS.contains(&c))
-        .next()
-        .unwrap_or(command);
-    !COMMAND_STARTERS.contains(&last)
+    !COMMAND_STARTERS.contains(&last_word(command))
 }
 
 /// The last word of `text`, split on blanks and command breaks.
@@ -678,9 +678,11 @@ fn through_reserved_time(text: &str) -> Option<&str> {
         return None;
     }
     let command = without_prefix_assignments(head);
+    // After `command` and `exec` the word `time` is looked up as a command, not reserved.
+    let starter = last_word(command);
     let reserved = command.is_empty()
         || command.ends_with(COMMAND_BREAKS)
-        || COMMAND_STARTERS.contains(&last_word(command));
+        || (COMMAND_STARTERS.contains(&starter) && !TIME_IS_A_COMMAND_AFTER.contains(&starter));
     reserved.then_some(timed)
 }
 
@@ -698,7 +700,12 @@ fn without_last_redirection(text: &str) -> Option<&str> {
 
 /// `text` split before its last blank-separated word; the first part has no trailing blanks.
 fn split_last_blank_word(text: &str) -> (&str, &str) {
-    let at = text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    // The blank may be more than one byte (U+00A0, U+3000): step over all of it.
+    let at = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
     (text[..at].trim_end(), &text[at..])
 }
 
