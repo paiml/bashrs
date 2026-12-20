@@ -168,4 +168,40 @@ export PATH="/usr/local/bin:$PATH""#;
         assert_eq!(issues[0].line, 3);
         assert_eq!(issues[0].estimated_cost_ms, 150);
     }
+
+    #[test]
+    fn test_detect_performance_issues_flags_nodenv_and_trims_command() {
+        // ARRANGE: two inputs that differ in line number and leading whitespace,
+        // so a hardcoded line or an untrimmed command fails one of them.
+        let indented = "  eval \"$(nodenv init -)\"";
+        let tabbed = "export EDITOR=vim\n\teval \"$(nodenv init -)\"";
+
+        // ACT
+        let first = detect_performance_issues(indented);
+        let second = detect_performance_issues(tabbed);
+
+        // ASSERT
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].line, 1);
+        assert_eq!(first[0].command, "eval \"$(nodenv init -)\"");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].line, 2);
+        assert_eq!(second[0].command, "eval \"$(nodenv init -)\"");
+    }
+
+    #[test]
+    fn test_detect_performance_issues_nodenv_near_misses() {
+        // ARRANGE: one character short of the manager name, and the manager
+        // name without an eval.
+        let one_short = "eval \"$(noden init -)\"";
+        let no_eval = "nodenv init -";
+
+        // ACT
+        let short_issues = detect_performance_issues(one_short);
+        let no_eval_issues = detect_performance_issues(no_eval);
+
+        // ASSERT
+        assert!(short_issues.is_empty());
+        assert!(no_eval_issues.is_empty());
+    }
 }
