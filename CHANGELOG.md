@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Contracts toolchain pinned to one exact version (#1232): `contracts/TOOLCHAIN` names it (0.82.0); `aprender-contracts`, `aprender-contracts-macros`, `aprender-core`, `aprender-train` and `aprender-update` are pinned `=0.82.0` (were 0.4 facade / 0.75 / 0.76, three copies in the lockfile); `make contracts` and the make gates refuse a `pv` of another version.
+
 - **The unknown double-quote backslash-escape check is now `BRS0038`, not `SC1117`** (Closes #1013). ShellCheck retired `SC1117` in 0.6.0 and is silent on inputs such as `echo "a\tb"` and `x="\d"`. What the rule detects is unchanged. `SC1117` stays a deprecated alias in `# bashrs disable` and `# shellcheck disable` pragmas, `--ignore`, `-e` and `.bashrsignore`. Anything that matches on the code in lint output must use `BRS0038`.
 
 ## [7.6.0] - 2026-12-07

@@ -1,0 +1,19 @@
+{
+  "ticket": "1232",
+  "contract": "CE-1 contracts toolchain pin",
+  "claim": "The file contracts/TOOLCHAIN names one version V. Every aprender-family dependency in every workspace manifest is pinned exactly to V, Cargo.lock holds exactly one version of aprender-contracts and of aprender-contracts-macros and it is V, the old provable-contracts facade is absent, and `make contracts` refuses a pv whose version is not V.",
+  "inputs": {
+    "toolchain": "contracts/TOOLCHAIN, one `version = X.Y.Z` line",
+    "manifests": ["Cargo.toml", "rash/Cargo.toml", "bashrs-oracle/Cargo.toml", "bashrs-wasm/Cargo.toml"],
+    "lock": "Cargo.lock"
+  },
+  "obligations": [
+    "TOOLCHAIN-001: TOOLCHAIN parses to exactly one semantic version",
+    "TOOLCHAIN-002: every dependency whose crate name starts with `aprender-` is written `=V`",
+    "TOOLCHAIN-003: Cargo.lock has one aprender-contracts and one aprender-contracts-macros package, both at V",
+    "TOOLCHAIN-004: no manifest and no lock entry names `provable-contracts`",
+    "TOOLCHAIN-005: `make contracts` exits non-zero when `pv --version` is not V"
+  ],
+  "falsification": "tests/contracts_toolchain.rs runs the same checker over planted inputs (a caret pin, a second locked version, the facade, a two-version TOOLCHAIN) and each must be reported; TOOLCHAIN-005 is exercised by running the Makefile version check with a fake pv",
+  "out_of_scope": "the scheduled bump job (#1233); running pv in CI (#1236)"
+}

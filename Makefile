@@ -310,7 +310,8 @@ pr-gate: ## Pareto PR gate — 97.7 percent of the tests in a fraction of the pr
 	else \
 		cargo test -p bashrs --lib; \
 	fi
-	@pv lint contracts
+	@$(MAKE) --no-print-directory contracts-toolchain
+	@$(PV) lint contracts
 	@echo "✅ PR gate green. Run 'make release-gate' before cutting a tag."
 
 coverage-gate: ## Line coverage of the library must be at least 95 percent (repository standard)
@@ -323,7 +324,8 @@ release-gate: ## Full pre-release gate — every test target, the corpus and the
 	@cargo clippy --workspace --all-targets --all-features -- -D warnings
 	@cargo test --workspace
 	@$(MAKE) latency-gate
-	@pv lint contracts
+	@$(MAKE) --no-print-directory contracts-toolchain
+	@$(PV) lint contracts
 	@$(MAKE) coverage-gate
 	@$(MAKE) dogfood-selflint
 	@$(MAKE) corpus-score
@@ -461,12 +463,19 @@ test-contracts: ## Run all provable contract falsification tests
 		--test corpus_registry_contract_tests
 	@echo "✅ All provable contracts passed falsification!"
 
+PV ?= pv
+
+.PHONY: contracts-toolchain
+contracts-toolchain: ## Refuse a pv whose version is not the one in contracts/TOOLCHAIN
+	@command -v $(PV) >/dev/null 2>&1 || { echo "ERROR: $(PV) not installed (cargo install aprender-contracts-cli)" >&2; exit 1; }
+	@$(PV) --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: $(PV) must be the provable-contracts verifier (not pipe viewer)" >&2; exit 1; }
+	@want=$$(sed -n 's/^version *= *//p' contracts/TOOLCHAIN); have=$$($(PV) --version 2>&1 | awk 'NR==1{print $$2}'); \
+	[ -n "$$want" ] && [ "$$have" = "$$want" ] || { echo "ERROR: $(PV) is version '$$have', contracts/TOOLCHAIN wants '$$want' (cargo install aprender-contracts-cli@$$want --locked)" >&2; exit 1; }
+
 .PHONY: contracts
-contracts: ## Validate provable contracts via pv lint and pv obligations
-	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli)" >&2; exit 1; }
-	@pv --version 2>&1 | grep -q 'provable-contracts' || { echo "ERROR: pv must be provable-contracts-cli (not pipe viewer)" >&2; exit 1; }
-	pv lint contracts
-	pv obligations --gate .
+contracts: contracts-toolchain ## Validate provable contracts via pv lint and pv obligations
+	$(PV) lint contracts
+	$(PV) obligations --gate .
 
 validate-contracts: test-contracts contracts ## Validate contracts: run tests + pv gates + count coverage
 	@echo "📋 Contract inventory:"
