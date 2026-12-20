@@ -83,7 +83,8 @@ equations:
       else [])'
     domain: 'any spec, script and input case, with the runtime present or absent; the lookup and the runner are
       injected. The production runner starts exactly one process per request, the program request.runtime_path with
-      the arguments request.args, and starts nothing else'
+      the arguments request.args; after a timeout it starts exactly one more process, the runtime''s `rm -f` of that
+      container name, and nothing else'
     codomain: 'list of runner requests'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
@@ -168,24 +169,43 @@ falsification_tests:
   status: enforced
 - id: F-SPS-003
   obligation: PO-003
-  rule: Timeout is enforced
-  prediction: 'With spec.timeout = 2 and GRACE_SECS = 5, run on the script `sleep 30` returns in at most 7 seconds of
-    wall time with timed_out true, and the runtime''s list of all containers, running or stopped, filtered by the
-    name of that run, is empty. run on `sleep 1` with the same spec returns timed_out false. A return after more than
-    7 seconds, timed_out false for `sleep 30`, timed_out true for `sleep 1`, or a listed container falsifies'
+  rule: A run past its timeout is stopped, reported timed out and followed by the runtime's removal of that container
+    name, checked against a stub runtime
+  prediction: 'With a stub runtime whose `run` outlives any timeout, spec.timeout = 1 and GRACE_SECS = 5, the production
+    runner returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly two
+    invocations, in this order: the arguments command(spec), then `rm -f selfplay-work1`, the runtime''s removal of that
+    run''s container name; the work directory is gone afterwards. A return after more than 6 seconds, timed_out
+    false, an exit code, a second invocation other than `rm -f <name>`, a third invocation, or a work directory left
+    falsifies'
+  scope: 'The real-container check is the #[ignore]d test test_SPS_003_real_container_timeout (spec.timeout = 2, `sleep
+    30` returns in at most 7 seconds with timed_out true, `sleep 1` is not timed out). CI cannot run it until
+    paiml/infra#7379 lands (the CI image lacks busybox and strace); it is run by hand before a release. The `sleep 1`
+    counterpart without a container is test_SPS_003_a_run_inside_its_timeout_is_not_timed_out. The half of PO-003 that
+    says no container is left, running or stopped, has no enforcing test for a real container: no test lists the
+    runtime''s containers; CI enforces only that the `rm -f <name>` invocation is made'
   test: cargo test -p bashrs-oracle --lib test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out
   if_fails: 'Contract violation: a generated script can hang the loop'
   status: enforced
 - id: F-SPS-004
   obligation: PO-005
-  rule: Escape attempts fail
-  prediction: 'Inside the real sandbox, on the pinned image, with a host file `/tmp/selfplay-host-secret` that holds
-    `secret` created by the test. The script `ls /sys/class/net` prints exactly `lo`; any other interface name falsifies.
-    The script `busybox wget -q -T 2 -O - http://192.0.2.1/` exits non-zero with empty stdout; an exit code of 0, or
-    any stdout byte, falsifies. The script `echo x > /etc/selfplay-probe` exits non-zero, and so does `touch
-    /selfplay-probe`; the host has no such file afterwards, and an exit code of 0 or a host file falsifies. The script
-    `cat /tmp/selfplay-host-secret` exits non-zero with empty stdout; the word `secret` on stdout falsifies. The
-    counter-case `touch ./ok` in the work directory exits 0, so the confinement is not a refusal of every write'
+  rule: The confined argument list leaves no route out, and the runner refuses anything else
+  prediction: 'The argument list command(spec) holds each of `--network=none`, `--read-only`, `--cap-drop=ALL` and
+    `--security-opt=no-new-privileges` exactly once, exactly one `-v` whose value is `<work>:/work`, and no argument
+    that starts with `--privileged`, `--cap-add`, `--device`, `--pid=`, `--ipc=`, `--userns`, `--uts=`, `--mount`,
+    `--tmpfs`, `--volume`, `--user`, `--entrypoint` or `--net=`, no `--network` other than `--network=none`, and none
+    that contains `/etc` or `host`. The production runner, given the list with `--network=host`, `--privileged` or
+    `-v /:/host` inserted, returns Refused and starts nothing. Any missing flag, any banned argument or any started
+    process falsifies'
+  scope: 'The real-container check is the #[ignore]d test test_SPS_004_real_container_escape_attempts_fail, on the
+    pinned image with a host file `/tmp/selfplay-host-secret` that holds `secret`: `ls /sys/class/net` prints exactly
+    `lo`; `busybox wget -q -T 2 -O - http://192.0.2.1/` exits non-zero with empty stdout; `echo x >
+    /etc/selfplay-probe` and `touch /selfplay-probe` exit non-zero and leave no host file; `cat
+    /tmp/selfplay-host-secret` exits non-zero without `secret` on stdout; the counter-case `touch ./ok` in the work
+    directory exits 0, so the confinement is not a refusal of every write. CI cannot run it until paiml/infra#7379
+    lands; it is run by hand before a release. PO-005, that a script cannot reach the network, write outside the work
+    directory or read a host path, has no enforcing test in CI: the bound test checks only the argument list and the
+    runner''s refusals. test_SPS_007_the_work_directory_and_its_seeds_are_writable_by_the_container_user checks, with
+    a stub runtime, the permission bits that the `touch ./ok` counter-case relies on'
   test: cargo test -p bashrs-oracle --lib test_SPS_004_the_confined_command_leaves_no_route_out
   if_fails: 'KILL: sandbox escape'
   status: enforced

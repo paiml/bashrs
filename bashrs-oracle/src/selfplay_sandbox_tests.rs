@@ -338,7 +338,11 @@ proptest! {
 
     #[test]
     fn prop_SPS_001_one_changed_or_inserted_argument_is_not_confined(
-        slot in 0_usize..17,
+        // The fixed-literal slots only. The slots that carry a value (2 name, 8 pids, 9 memory,
+        // 11 mount, 14 image, 15 shell) accept any valid value, so changing one to another
+        // valid value stays confined; those are covered by the valid-spec property above and
+        // by the refusal of bad values.
+        slot in prop::sample::select(vec![0_usize, 1, 3, 4, 5, 6, 7, 10, 12, 13, 16]),
         junk in "[ -~]{0,12}",
         at in 0_usize..18,
     ) {
@@ -535,6 +539,38 @@ impl Stub {
         records.retain(|r| !r.is_empty());
         records
     }
+}
+
+/// A stub that records the permission bits of the work directory and of what was seeded into
+/// it at the moment the runtime starts.
+const STUB_MODES: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+if [ "$1" = rm ]; then exit 0; fi
+cat > /dev/null
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+printf '%s\n' "$(stat -c %a "$w")" > "$d/modes.log"
+for f in "$w"/* "$w"/.[!.]*; do [ -e "$f" ] && printf '%s %s\n' "$(stat -c %a "$f")" "${f##*/}" >> "$d/modes.log"; done
+exit 0
+"#;
+
+// F-SPS-004's counter-case, found by running the real container: the container's user has no
+// capability to override file permissions (`--cap-drop=ALL`), so a work directory only its
+// host owner may write is read-only to the script. The throwaway work directory and what is
+// seeded into it must be writable by any user; they hold nothing but the case's own bytes.
+#[test]
+fn test_SPS_007_the_work_directory_and_its_seeds_are_writable_by_the_container_user() {
+    let stub = Stub::new(STUB_MODES);
+    let s = spec_in(&stub.work());
+    let case = InputCase {
+        name: "mode".into(),
+        kind: InputKind::Adversarial,
+        payload: "p".into(),
+        files: vec!["-n".into()],
+    };
+    run(&s, "true", &case, &stub, &ProductionRunner).unwrap();
+    let log = std::fs::read_to_string(stub.dir.path().join("modes.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines, vec!["777", "666 -n", "666 input"]);
 }
 
 impl RuntimeLookup for Stub {

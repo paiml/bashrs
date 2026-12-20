@@ -543,6 +543,12 @@ struct WorkDir {
     path: PathBuf,
 }
 
+fn set_mode(path: &Path, mode: u32) -> Result<(), SandboxError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| SandboxError::RunnerFailed(format!("mode of {}: {e}", path.display())))
+}
+
 impl WorkDir {
     fn create(path: &Path, input: &InputCase) -> Result<Self, SandboxError> {
         for name in &input.files {
@@ -555,14 +561,21 @@ impl WorkDir {
         let dir = Self {
             path: path.to_path_buf(),
         };
+        // The container user has no capability to override file permissions (--cap-drop=ALL), so
+        // a directory only its host owner may write would be read-only to the script. The work
+        // directory is throwaway and holds only the case's own bytes; its mode is set outright,
+        // not left to the umask.
+        set_mode(path, 0o777)?;
         dir.seed(input)?;
         Ok(dir)
     }
 
     fn seed(&self, input: &InputCase) -> Result<(), SandboxError> {
         let write = |name: &str| {
-            std::fs::write(self.path.join(name), input.payload.as_bytes())
-                .map_err(|e| SandboxError::RunnerFailed(format!("seed {name}: {e}")))
+            let file = self.path.join(name);
+            std::fs::write(&file, input.payload.as_bytes())
+                .map_err(|e| SandboxError::RunnerFailed(format!("seed {name}: {e}")))?;
+            set_mode(&file, 0o666)
         };
         write(INPUT_FILE)?;
         input.files.iter().try_for_each(|name| write(name))

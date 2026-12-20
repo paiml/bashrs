@@ -164,12 +164,17 @@ falsification_tests:
   status: enforced
 - id: F-SPO-003
   obligation: PO-001
-  rule: Real shells disagree where they should
-  prediction: 'From the real oracle in the container, on the clean input case, the script `echo ${BASH_VERSION:-none}`
-    gets parity false: dash prints `none`, busybox ash prints `none`, and bash --posix prints its version string (for
-    example `5.2.21(1)-release`), which is not `none`; all three exit 0. The script `printf ''a\n''` gets parity
-    true: each of the three shells prints `a` and a newline and exits 0. Parity true for the first script, parity
-    false for the second, or `none` from bash --posix, falsifies'
+  rule: The verdict tells a bashism from POSIX sh, over recorded observations
+  prediction: 'With a recording runner that answers `none` and a newline for dash and for busybox ash, and `5.2.21` and
+    a newline for bash --posix, run_oracle on the script `echo ${BASH_VERSION:-none}` and the clean input case gives
+    a receipt whose parity is false. With a recording runner that answers `a` and a newline for all three shells,
+    run_oracle on the script `printf ''a\n''` gives a receipt whose parity is true. Parity true for the first
+    receipt, or parity false for the second, falsifies'
+  scope: 'The real-shell check is the #[ignore]d test test_SPO_003_real_container_tells_a_bashism_from_posix: in the
+    container, dash and busybox ash print `none` for the first script, bash --posix prints something else, and parity
+    is true for the second script. CI cannot run it until paiml/infra#7379 lands (the CI image lacks busybox and
+    strace); it is run by hand before a release. Until then no CI test shows that the real shells disagree, nor that
+    all three exit 0; the bound test shows only how the verdict treats the observations it is given'
   test: cargo test -p bashrs-oracle --lib test_SPO_003_recorded_bashism_run_is_not_parity_and_a_posix_run_is
   if_fails: 'Contract violation: the oracle cannot tell a bashism from POSIX sh'
   status: enforced

@@ -208,6 +208,7 @@ fn case(name: &str, kind: InputKind, payload: &str, files: &[&str]) -> InputCase
 
 /// The fixed input set: one clean case and one adversarial case per class of hostile input.
 /// Takes no argument and returns the same cases in the same order on every call.
+#[must_use]
 #[contract("selfplay-oracle-v1", equation = "input_set")]
 pub fn input_cases() -> Vec<InputCase> {
     use InputKind::{Adversarial, Clean};
@@ -250,6 +251,7 @@ fn behaviour(obs: &ShellObservation) -> (&[u8], Option<i32>, Vec<&FsEntry>) {
 
 /// All three parity shells ran, none timed out, and their stdout, exit code and filesystem state
 /// are equal. stderr and the shell versions are not compared; `zsh` is never read.
+#[must_use]
 #[contract("selfplay-oracle-v1", equation = "parity")]
 pub fn parity(receipt: &OracleReceipt) -> bool {
     let (Some(dash), Some(bash), Some(ash)) = (
@@ -264,6 +266,7 @@ pub fn parity(receipt: &OracleReceipt) -> bool {
 
 /// The receipts are exactly the fixed input set, in order, and every one has parity. Parity on
 /// the clean cases alone is not suite parity.
+#[must_use]
 #[contract("selfplay-oracle-v1", equation = "suite_parity")]
 pub fn suite_parity(receipts: &[OracleReceipt]) -> bool {
     let inputs = input_cases();
@@ -323,6 +326,7 @@ pub fn canonical(receipt: &OracleReceipt) -> Vec<u8> {
 }
 
 /// `sha256(canonical(r))`. Independent of the order of the observations and of their files.
+#[must_use]
 #[contract("selfplay-oracle-v1", equation = "receipt_hash")]
 pub fn receipt_hash(receipt: &OracleReceipt) -> [u8; 32] {
     Sha256::digest(canonical(receipt)).into()
