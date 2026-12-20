@@ -265,3 +265,45 @@ fn test_CE_005_gate_ci_workflow_has_the_same_jobs() {
         ]
     );
 }
+
+// ------------------------------------------------------------------ #1254
+// `pv validate` is what dogfood gate G runs on each file under `contracts/`.
+// It was red on main for the binding registry while every CI check was green.
+
+/// `text` without the lines that start with `prefix`.
+fn without_lines(text: &str, prefix: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(prefix))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[test]
+fn test_BIND_001_every_committed_contract_file_validates() {
+    let mut files = contract_files(&contracts());
+    files.push(contracts().join("binding.yaml"));
+    assert!(files.len() >= 20, "{} files", files.len());
+    let red: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| pv(&[p("validate"), file.as_path()]) != 0)
+        .collect();
+    assert_eq!(red, Vec::<&PathBuf>::new());
+}
+
+#[test]
+fn test_BIND_001_registry_without_a_module_path_or_notes_does_not_validate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = copy_contracts(tmp.path()).join("binding.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        pv(&[p("validate"), &file]),
+        0,
+        "the unchanged copy must pass, or the planted failure proves nothing"
+    );
+    for key in ["  module_path: ", "  notes: "] {
+        let cut = without_lines(&text, key);
+        assert_ne!(cut, text, "the registry must have `{key}` lines to lose");
+        std::fs::write(&file, cut).unwrap();
+        assert_ne!(pv(&[p("validate"), &file]), 0, "without `{key}`");
+    }
+}

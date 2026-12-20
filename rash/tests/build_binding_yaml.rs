@@ -62,7 +62,7 @@ fn reads_function_and_quoted_values() {
 
 #[test]
 fn skips_unused_keys_with_nested_lines() {
-    let src = "version: 1\ntarget_crate: x\ncritical_path:\n- a\n- b\npolicy:\n  k: v\nbindings:\n  - contract: c\n    notes: >-\n      long: text\n      - more\n    signature: 'fn f(a: u32, cache:\n      &mut C)'\n    equation: e\n    status: implemented\n";
+    let src = "version: 1\ntarget_crate: x\ncritical_path:\n- a\n- b\npolicy:\n  k: v\nbindings:\n  - contract: c\n    comment: >-\n      long: text\n      - more\n    signature: 'fn f(a: u32, cache:\n      &mut C)'\n    equation: e\n    status: implemented\n";
     let b = parse_bindings(src).expect("parses");
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].contract, "c");
@@ -102,5 +102,27 @@ fn refuses_what_it_does_not_fully_read() {
     ];
     for (name, src) in cases {
         assert!(parse_bindings(&src).is_err(), "{name} was accepted:\n{src}");
+    }
+}
+
+/// #1254: `module_path` and `notes` are read, so a value the reader cannot
+/// hold whole is refused instead of skipped.
+#[test]
+fn reads_module_path_and_notes_and_refuses_a_block_scalar() {
+    let head = "version: 1\nbindings:\n- contract: c\n  equation: e\n  status: implemented\n";
+    let src = format!("{head}  module_path: a::b\n  notes: 'x # y'\n");
+    let b = parse_bindings(&src).expect("parses");
+    assert_eq!(b[0].module_path.as_deref(), Some("a::b"));
+    assert_eq!(b[0].notes.as_deref(), Some("x # y"));
+    let none = parse_bindings(head).expect("parses");
+    assert_eq!(
+        (none[0].module_path.clone(), none[0].notes.clone()),
+        (None, None)
+    );
+    for key in ["module_path", "notes"] {
+        let block = format!("{head}  {key}: >-\n    long text\n");
+        assert!(parse_bindings(&block).is_err(), "{key}");
+        let twice = format!("{head}  {key}: a\n  {key}: b\n");
+        assert!(parse_bindings(&twice).is_err(), "{key} twice");
     }
 }
