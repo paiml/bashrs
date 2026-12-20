@@ -71,4 +71,54 @@ mod tests {
         assert_eq!(result.diagnostics.len(), 1);
         assert!(result.diagnostics[0].message.contains("right"));
     }
+
+    #[test]
+    fn test_sc1110_span_tracks_line_and_byte_column_of_each_quote() {
+        // ARRANGE: left quote at byte 5 of line 1 (3 bytes wide); right quote at byte 3 of line 2
+        let script = "echo \u{201c}x\nab \u{201d}";
+        // ACT
+        let result = check(script);
+        // ASSERT: 1-based columns, end column = start column + UTF-8 width of the quote
+        assert_eq!(result.diagnostics.len(), 2);
+        let first = &result.diagnostics[0].span;
+        assert_eq!(
+            (
+                first.start_line,
+                first.start_col,
+                first.end_line,
+                first.end_col
+            ),
+            (1, 6, 1, 9)
+        );
+        let second = &result.diagnostics[1].span;
+        assert_eq!(
+            (
+                second.start_line,
+                second.start_col,
+                second.end_line,
+                second.end_col
+            ),
+            (2, 4, 2, 7)
+        );
+    }
+
+    #[test]
+    fn test_sc1110_quote_at_line_start_is_column_one() {
+        // ARRANGE: right quote as the first byte of a later line, so byte offset 0
+        let script = "echo ok\n\u{201d}\u{201d}";
+        // ACT
+        let result = check(script);
+        // ASSERT: both quotes start at column 1, on line 2; the second sits one 3-byte quote later
+        assert_eq!(result.diagnostics.len(), 2);
+        let first = &result.diagnostics[0].span;
+        assert_eq!(
+            (first.start_line, first.start_col, first.end_col),
+            (2, 1, 4)
+        );
+        let second = &result.diagnostics[1].span;
+        assert_eq!(
+            (second.start_line, second.start_col, second.end_col),
+            (2, 4, 7)
+        );
+    }
 }
