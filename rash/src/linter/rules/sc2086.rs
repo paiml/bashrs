@@ -793,7 +793,8 @@ mod continuation_lexer_tests_1259 {
 
     #[test]
     fn test_1259_multibyte_blank_does_not_panic_and_is_judged() {
-        // U+00A0 and U+3000 are whitespace to Rust and more than one byte long.
+        // U+00A0, U+2003 and U+3000 are more than one byte long; to the shell they
+        // are word characters, so the continuation word here is still an argument.
         for before in [
             "echo\u{a0}a",
             "echo a\u{3000}>f",
@@ -803,5 +804,19 @@ mod continuation_lexer_tests_1259 {
             let script = format!("{HEAD}{before} \\\n  $b\n");
             assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before:?}");
         }
+    }
+
+    #[test]
+    fn test_1259_only_space_and_tab_separate_words() {
+        // bash and dash split words on space and tab only: U+00A0 and U+3000 are
+        // word characters, so `x=1<U+00A0>echo` is one assignment word and the
+        // continuation word is the command name.
+        for before in ["true && x=1\u{a0}echo", "true && x=1\u{3000}echo"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before:?}");
+        }
+        // A tab does separate words.
+        let script = format!("{HEAD}echo\ta \\\n  $b\n");
+        assert_eq!(sc2086_at(&script), vec![(5, 3)]);
     }
 }

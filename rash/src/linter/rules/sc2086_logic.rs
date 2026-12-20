@@ -610,8 +610,18 @@ impl Nest {
 /// word, glued to one of those bytes or not: `;then` is `; then`) and where a command
 /// substitution is open or was used, because quoting inside `$( )` and backticks is not
 /// tracked here. False means no finding is added.
+/// The characters that separate words: bash and dash split on space and tab
+/// (newline ends the command). U+00A0, U+3000 and the like are word characters.
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
+
+fn trim_blank_end(text: &str) -> &str {
+    text.trim_end_matches(is_blank)
+}
+
 fn is_argument_position(joined: &str) -> bool {
-    let before = joined.trim_end();
+    let before = trim_blank_end(joined);
     if before.is_empty() || before.contains("$(") || before.contains('`') {
         return false;
     }
@@ -631,7 +641,7 @@ fn is_argument_position(joined: &str) -> bool {
 
 /// The last word of `text`, split on blanks and command breaks.
 fn last_word(text: &str) -> &str {
-    text.rsplit(|c: char| c.is_whitespace() || COMMAND_BREAKS.contains(&c))
+    text.rsplit(|c: char| is_blank(c) || COMMAND_BREAKS.contains(&c))
         .next()
         .unwrap_or(text)
 }
@@ -646,7 +656,7 @@ fn is_redirection_word(w: &str) -> bool {
 /// `text` without the `NAME=value` words and `>file` redirections it ends with, and without a
 /// `-p` that follows `time`: the word after any of these is still the command name.
 fn without_prefix_assignments(text: &str) -> &str {
-    let mut rest = text.trim_end();
+    let mut rest = trim_blank_end(text);
     if let Some(timed) = through_reserved_time(rest) {
         return timed;
     }
@@ -656,11 +666,11 @@ fn without_prefix_assignments(text: &str) -> &str {
             continue;
         }
         let word = last_word(rest);
-        let before = rest[..rest.len() - word.len()].trim_end();
+        let before = trim_blank_end(&rest[..rest.len() - word.len()]);
         let operator = last_word(before);
         if is_redirection_operator(operator) && !word.is_empty() {
             // `> file`: the operator and its target are two words.
-            rest = before[..before.len() - operator.len()].trim_end();
+            rest = trim_blank_end(&before[..before.len() - operator.len()]);
         } else if is_prefix_assign_word(word) || is_redirection_word(word) {
             rest = before;
         } else {
@@ -672,7 +682,7 @@ fn without_prefix_assignments(text: &str) -> &str {
 /// `text` up to and including `time` if it ends in `time -p` and that `time` is the reserved
 /// word, which it is only in command position: in `nice time -p` it is an argument of `nice`.
 fn through_reserved_time(text: &str) -> Option<&str> {
-    let timed = text.strip_suffix(" -p")?.trim_end();
+    let timed = trim_blank_end(text.strip_suffix(" -p")?);
     let head = timed.strip_suffix("time")?;
     if last_word(timed) != "time" {
         return None;
@@ -700,13 +710,13 @@ fn without_last_redirection(text: &str) -> Option<&str> {
 
 /// `text` split before its last blank-separated word; the first part has no trailing blanks.
 fn split_last_blank_word(text: &str) -> (&str, &str) {
-    // The blank may be more than one byte (U+00A0, U+3000): step over all of it.
+    // Blanks are one byte each (see `is_blank`), so `at` is always a character boundary.
     let at = text
         .char_indices()
         .rev()
-        .find(|(_, c)| c.is_whitespace())
+        .find(|(_, c)| is_blank(*c))
         .map_or(0, |(i, c)| i + c.len_utf8());
-    (text[..at].trim_end(), &text[at..])
+    (trim_blank_end(&text[..at]), &text[at..])
 }
 
 /// What follows the operator if `w` starts with a redirection operator: optional fd digits or
@@ -785,7 +795,7 @@ impl LogicalLines {
         pattern: &Regex,
         cstyle_vars: &HashSet<String>,
     ) -> Option<UnquotedVar> {
-        if !line.trim_start().starts_with('$') {
+        if !line.trim_start_matches(is_blank).starts_with('$') {
             return None;
         }
         let offset = self.joined.len();
