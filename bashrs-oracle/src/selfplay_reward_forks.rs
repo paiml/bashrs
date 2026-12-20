@@ -6,7 +6,9 @@
 //!
 //! `forks(s)` is the sum of five terms:
 //! 1. one for each simple command whose name is not in [`BUILTINS`] (an expansion as the name
-//!    counts one; a call to a function of the script counts one; a command with no name counts none);
+//!    counts one; a call to a function of the script counts one; a command with no name counts none;
+//!    `command` counts by what it runs: none for `command`, `command -v x`, `command -V x` and
+//!    `command BUILTIN`, one for `command EXTERNAL`, as measured with dash);
 //! 2. one for each command substitution, `$( )` or backquotes, besides the commands inside it;
 //! 3. one for each subshell `( )`, besides the commands inside it;
 //! 4. in a pipeline of two or more stages, one for each stage that is a simple command named in
@@ -88,6 +90,8 @@ struct Parser {
     forks: u64,
     depth: usize,
     pending: Vec<Heredoc>,
+    /// Set when the body of a here-document does not parse; it makes the whole text unparsed.
+    failed: bool,
 }
 
 fn is_delimiter(c: char) -> bool {
@@ -113,6 +117,42 @@ fn closer_word(word: &str) -> Option<&'static str> {
     CLOSERS.iter().copied().find(|c| *c == word)
 }
 
+/// Whether `command OPERANDS` starts no process. Dash (measured with strace): `command -v x` and
+/// `command -V x` look a name up and start nothing; `command` with no operand starts nothing;
+/// `command NAME` runs the builtin `NAME` inside the shell, skips functions, and forks for an
+/// external name; `command command NAME` is `command NAME`. Options are the words made of `p`, `v`
+/// and `V` after a `-`, up to `--`. An operand or option that is an expansion has an unknown value
+/// and counts as an external name.
+fn runs_in_shell(operands: &[Word]) -> bool {
+    let mut rest = operands;
+    while let Some((first, tail)) = rest.split_first() {
+        let Some(text) = first.literal.as_deref() else {
+            return false;
+        };
+        if text == "--" {
+            return tail.first().is_none_or(|w| names_a_builtin(w, tail));
+        }
+        let options = text.strip_prefix('-').filter(|o| !o.is_empty());
+        let Some(options) = options else {
+            return names_a_builtin(first, rest);
+        };
+        if options.contains(['v', 'V']) {
+            return true;
+        }
+        rest = tail;
+    }
+    true
+}
+
+/// `word` is the operand that `command` would run, `rest` the operands from it on.
+fn names_a_builtin(word: &Word, rest: &[Word]) -> bool {
+    match word.literal.as_deref() {
+        Some("command") => runs_in_shell(rest.get(1..).unwrap_or_default()),
+        Some(l) => BUILTINS.contains(&l),
+        None => false,
+    }
+}
+
 impl Parser {
     fn new(src: Vec<char>, depth: usize) -> Self {
         Self {
@@ -121,6 +161,7 @@ impl Parser {
             forks: 0,
             depth,
             pending: Vec::new(),
+            failed: false,
         }
     }
 
@@ -237,6 +278,9 @@ impl Parser {
         self.enter()?;
         let result = self.list_body(allow_empty);
         self.leave();
+        if self.failed {
+            return Err(Unparsed);
+        }
         result
     }
 
@@ -473,6 +517,7 @@ impl Parser {
 
     fn simple(&mut self) -> Res<Stage> {
         let mut name: Option<Word> = None;
+        let mut operands: Vec<Word> = Vec::new();
         let mut items = 0_usize;
         loop {
             self.skip_blanks();
@@ -489,22 +534,25 @@ impl Parser {
             items += 1;
             if name.is_none() && !word.assignment {
                 name = Some(word);
+            } else if name.is_some() {
+                operands.push(word);
             }
         }
         if items == 0 {
             return Err(Unparsed);
         }
-        Ok(self.classify(name))
+        Ok(self.classify(name, &operands))
     }
 
-    fn classify(&mut self, name: Option<Word>) -> Stage {
+    fn classify(&mut self, name: Option<Word>, operands: &[Word]) -> Stage {
         let Some(name) = name else {
             return Stage::Nameless;
         };
-        let builtin = name
-            .literal
-            .as_deref()
-            .is_some_and(|l| BUILTINS.contains(&l));
+        let builtin = match name.literal.as_deref() {
+            Some("command") => runs_in_shell(operands),
+            Some(l) => BUILTINS.contains(&l),
+            None => false,
+        };
         if builtin {
             Stage::Builtin
         } else {
@@ -529,7 +577,10 @@ impl Parser {
             return Err(Unparsed);
         }
         self.skip_separators();
-        match self.command()? {
+        self.enter()?;
+        let body = self.command();
+        self.leave();
+        match body? {
             Stage::Compound | Stage::Subshell => Ok(Stage::Function),
             _ => Err(Unparsed),
         }
@@ -622,13 +673,15 @@ impl Parser {
     }
 
     /// Substitutions inside an unquoted here-document body count like those inside double quotes;
-    /// a body that does not read cleanly adds nothing.
+    /// a body that does not read cleanly (dash: a syntax error) leaves the text without a count.
     fn scan_heredoc_body(&mut self, body: &str) {
         let mut sub = Parser::new(body.chars().collect(), self.depth);
         let mut text = String::new();
         let mut dynamic = false;
-        if sub.double_quoted(None, &mut text, &mut dynamic).is_ok() {
+        if sub.double_quoted(None, &mut text, &mut dynamic).is_ok() && !sub.failed {
             self.forks += sub.forks;
+        } else {
+            self.failed = true;
         }
     }
 
@@ -760,7 +813,10 @@ impl Parser {
             Some('{') => {
                 self.pos += 1;
                 *dynamic = true;
-                self.parameter_body()
+                self.enter()?;
+                let body = self.parameter_body();
+                self.leave();
+                body
             }
             Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                 *dynamic = true;

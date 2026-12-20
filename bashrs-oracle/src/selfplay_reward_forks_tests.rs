@@ -44,6 +44,8 @@ fn test_SPR_010_forks_builtin_list_is_closed_at_38_distinct_names() {
         assert_eq!(forks(name), 0, "{name}");
     }
     assert_eq!(forks("ls"), 1);
+    // `command` is in the list, but it counts by what it runs (see the `command` test below).
+    assert_eq!(forks("command ls"), 1);
 }
 
 #[test]
@@ -127,6 +129,7 @@ fn test_SPR_010_forks_syntax_errors_have_no_count() {
         "while true; do ls",
         "for 1x; do ls; done",
         "case x in a) ls;;",
+        "cat <<EOF\n$(date\nEOF\n",
         "ls &&",
         "| ls",
         "ls | | ls",
@@ -176,5 +179,78 @@ proptest! {
     #[test]
     fn test_SPR_010_forks_never_panics_on_arbitrary_text(script in ".{0,80}") {
         let _ = static_forks(&script);
+    }
+}
+
+// D3: `command` runs what it is given; dash measured with strace (clone count) on this host.
+#[test]
+fn test_SPR_010_forks_command_counts_by_what_it_runs() {
+    // `command <external>` starts a process; a builtin operand and the -v/-V lookups start none.
+    for (script, want) in [
+        ("command ls", 1),
+        ("command -p ls", 1),
+        ("command -- ls", 1),
+        ("command command ls", 1),
+        ("command $x", 1),
+        ("command ls | cat", 2),
+        ("command echo hi", 0),
+        ("command -p echo hi", 0),
+        ("command command echo hi", 0),
+        ("command exec echo hi", 0),
+        ("command exit 0", 0),
+        ("command", 0),
+        ("command -v ls", 0),
+        ("command -V ls", 0),
+        ("command -pv ls", 0),
+        ("command -vp ls", 0),
+        ("command -p -v ls", 0),
+        ("command -v -- ls", 0),
+        ("command -v ls | cat", 2),
+    ] {
+        assert_eq!(forks(script), want, "{script}");
+    }
+}
+
+// D4: the function-definition chain recurses through `command`; it must stop at the depth limit.
+#[test]
+fn test_SPR_010_forks_function_definition_chain_is_depth_bounded() {
+    let chain = "a() ".repeat(1_000_000);
+    assert_eq!(static_forks(&chain), None);
+    let shorter = "a() ".repeat(150);
+    assert_eq!(static_forks(&shorter), None);
+}
+
+// The same overflow class through `${ ... ${ ... }}`.
+#[test]
+fn test_SPR_010_forks_nested_parameter_expansions_are_depth_bounded() {
+    let nested = format!("echo {}", "${x:-".repeat(1_000_000));
+    assert_eq!(static_forks(&nested), None);
+    let fine = format!("echo {}x{}", "${x:-".repeat(10), "}".repeat(10));
+    assert_eq!(static_forks(&fine), Some(0));
+}
+
+// D5: dash 0.5 (this host), `dash -n`: these bodies are syntax errors, these are not.
+#[test]
+fn test_SPR_010_forks_heredoc_body_errors_have_no_count() {
+    for script in [
+        "cat <<EOF\n$(date\nEOF\n",
+        "cat <<EOF\n`date\nEOF\n",
+        "cat <<EOF\n${x\nEOF\n",
+        "cat <<EOF\n$((1+\nEOF\n",
+        "cat <<EOF\n$(date",
+        "cat <<EOF\n$(date\n",
+        "echo $(cat <<EOF\n$(date\nEOF\n)",
+        "echo `cat <<EOF\n$(date\nEOF\n`",
+    ] {
+        assert_eq!(static_forks(script), None, "{script}");
+    }
+    for (script, want) in [
+        ("cat <<EOF\n\"unterminated\nEOF\n", 1),
+        ("cat <<EOF\n'unterminated\nEOF\n", 1),
+        ("cat <<'EOF'\n$(date\nEOF\n", 1),
+        ("cat <<EOF\n$(date)\nEOF\n", 3),
+        ("cat <<EOF", 1),
+    ] {
+        assert_eq!(static_forks(script), Some(want), "{script}");
     }
 }
