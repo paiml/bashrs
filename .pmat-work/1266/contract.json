@@ -1,0 +1,20 @@
+{
+  "ticket": "#1266",
+  "claim": "Seven pv contracts for self-play (oracle, sandbox, reward, policy, codegen, protocol, bundle) are in contracts/ before any self-play code exists. Each of their 18 equations has a pending binding with the ticket that builds it; each of their 30 falsification entries is status: pending with a ticket and is on the closed PENDING list of the contract gate.",
+  "contract": "contracts/selfplay-{oracle,sandbox,reward,policy,codegen,protocol,bundle}-v1.yaml",
+  "inputs": [
+    "Plan C answers (self-play)",
+    "neon worker contract notes on TASK 01"
+  ],
+  "obligations": [
+    "pv validate: each of the seven contracts is valid (pv 0.82.0)",
+    "pv lint contracts: PASS",
+    "cargo test -p bashrs-specs --lib: the binding gate and the falsification gate accept the seven contracts",
+    "rash/build.rs: builds with 18 pending bindings"
+  ],
+  "limits": [
+    "No self-play code is in this change; nothing here is proven or tested about self-play.",
+    "A pending entry is a promise with a ticket, not evidence. Each must leave the PENDING list with a real test in the PR that builds its piece (#1268, #1269, #1271 to #1276).",
+    "The 7.8.0 release checklist (#1252) must not be cut while any selfplay entry is pending."
+  ]
+}

@@ -1,0 +1,104 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: Hash-sealed self-play bundle. Verified (dirty shell, purified POSIX, multi-shell receipt) rows and model
+    checkpoints are written with a manifest of sha256 hashes. The bundle holds only bashrs-generated scripts and
+    references (repository, commit, path, licence, hash) to permissively licensed ones; no third-party script text. This
+    file fixes the claims before the bundle code exists; every falsification entry is pending under its ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_bundle
+  depends_on:
+  - selfplay-oracle-v1
+  - selfplay-protocol-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1276: hash-sealed dataset and checkpoint bundle'
+kernel_structure:
+  phases:
+  - name: admit
+    description: Admit a row only if its reward is above 0 and its origin is generated or by-reference permissive
+    invariant: A row with third-party text, an unknown licence or reward 0 is refused
+  - name: write
+    description: Write rows and checkpoints in a fixed order with fixed serialization
+    invariant: Same rows give the same bytes
+  - name: seal
+    description: Write the manifest (one sha256 per file) and the seal (sha256 of the manifest)
+    invariant: verify(bundle) is true exactly when every file matches its manifest line and the manifest matches the seal
+equations:
+  admit:
+    formula: 'admit(row) == (row.reward > 0 and row.origin in {Generated, Reference(licence in {MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause})} and (row.origin is Reference implies row.text is None))'
+    domain: 'row: BundleRow'
+    codomain: bool
+    function: bashrs_oracle::selfplay_bundle::admit
+    invariants:
+    - A reference row carries no script text
+    - A licence outside the closed list is refused, including an empty one
+  verify:
+    formula: 'verify(b) == (forall f in b.manifest: sha256(read(f.path)) == f.hash) and sha256(b.manifest) == b.seal and files(b) == paths(b.manifest)'
+    domain: 'b: bundle directory'
+    codomain: bool
+    function: bashrs_oracle::selfplay_bundle::verify
+    invariants:
+    - A changed, missing or extra file makes verify false
+  build:
+    formula: 'build(rows, checkpoints) == build(rows, checkpoints), byte for byte'
+    domain: 'the same rows and checkpoints in any input order'
+    codomain: bundle bytes
+    function: bashrs_oracle::selfplay_bundle::build
+    invariants:
+    - No timestamp, host name or user name is written
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Only verified rows of permitted origin enter the bundle
+  formal: 'forall row in bundle: reward > 0 and origin permitted and (Reference implies no text)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: Bundle verification fails on any changed, missing or extra file
+  formal: 'verify(b) iff every manifest hash matches, the seal matches and the file set equals the manifest'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Building a bundle is deterministic
+  formal: 'same rows and checkpoints give the same seal'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- The bundle contains no third-party script text
+- The upload step refuses a bundle that does not verify
+kani_harnesses:
+- id: KANI-SELFPLAY_BUNDLE-001
+  obligation: Only verified rows of permitted origin enter the bundle
+  property: Only verified rows of permitted origin enter the bundle
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPB-001
+  obligation: PO-001
+  rule: Admission
+  prediction: A row with reward 0, a reference row that carries text, and rows with a GPL, unknown or empty licence are
+    each refused; a generated row with reward above 0 and an MIT reference row without text are admitted
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: unverified or unlicensed content could be published'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-002
+  obligation: PO-002
+  rule: Seal detects tampering
+  prediction: After flipping one byte of any file, deleting a file, adding a file or editing a manifest line, verify is
+    false; on the untouched bundle it is true
+  test: 'pending: built with the bundle'
+  if_fails: 'Contract violation: a published bundle cannot be checked'
+  status: pending
+  ticket: GH-1276
+- id: F-SPB-003
+  obligation: PO-003
+  rule: Deterministic build
+  prediction: Building twice, and building from the rows in shuffled order, gives the same seal
+  test: 'pending: built with the bundle'
+  if_fails: 'KILL: dataset differs between two runs with the same seed'
+  status: pending
+  ticket: GH-1276

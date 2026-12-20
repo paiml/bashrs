@@ -1,0 +1,103 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: Sandbox for self-play execution. Generated shell is run only inside a throwaway container with no network,
+    a read-only root, a temporary work directory and a timeout; never on the host. This file fixes the claims before the
+    sandbox exists; every falsification entry is pending under its ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_sandbox
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1268: multi-shell oracle in a no-network container'
+kernel_structure:
+  phases:
+  - name: plan
+    description: Build the container command line from a SandboxSpec
+    invariant: The command line always carries the no-network, read-only-root, work-directory and resource-limit flags
+  - name: refuse
+    description: When no container runtime is present, return an error
+    invariant: There is no host fallback
+  - name: run
+    description: Start the container, wait up to the timeout, collect the observation, remove the container
+    invariant: A run that passes the timeout is stopped and reported as timed out
+equations:
+  command_is_confined:
+    formula: 'forall spec: command(spec) == Ok(args) implies confined(args)'
+    domain: 'spec: SandboxSpec (image digest, shell, timeout in 1..=60 s, memory and pid limits)'
+    codomain: bool
+    function: bashrs_oracle::selfplay_sandbox::command
+    invariants:
+    - The argument list contains --network=none and --read-only and exactly one writable mount, the per-run work directory
+    - The image is named by digest, not by a moving tag
+    - No argument mounts a host path other than the per-run work directory
+  no_host_fallback:
+    formula: 'runtime_absent implies run(spec, script) == Err(NoRuntime)'
+    domain: 'any spec, script and input case; the runtime lookup and the process runner are injected'
+    codomain: 'Result<Observation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - No code path of selfplay passes generated text to sh, bash or Command on the host
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Every sandbox command line is confined
+  formal: 'forall spec: command(spec) has --network=none, --read-only, a digest-pinned image and no host mount but the work dir'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: Without a container runtime the sandbox refuses and nothing runs on the host
+  formal: 'runtime_absent implies run(..) == Err(NoRuntime)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: A run that passes its timeout is stopped and reported as timed out
+  formal: 'elapsed > spec.timeout implies observation.timed_out and the container is removed'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- Generated shell never runs on the host (kill criterion for the whole epic)
+- The timeout is between 1 and 60 seconds
+kani_harnesses:
+- id: KANI-SELFPLAY_SANDBOX-001
+  obligation: Every sandbox command line is confined
+  property: Every sandbox command line is confined
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPS-001
+  obligation: PO-001
+  rule: Confined command line
+  prediction: For arbitrary specs the built argument list has --network=none, --read-only, an image@sha256 digest and
+    exactly one writable mount, the work directory
+  test: 'pending: built with the sandbox'
+  if_fails: 'Contract violation: a sandbox run could reach the network or the host filesystem'
+  status: pending
+  ticket: GH-1268
+- id: F-SPS-002
+  obligation: PO-002
+  rule: No host fallback
+  prediction: With the runtime lookup forced to find nothing, run returns NoRuntime and a marker file the script would
+    create on the host does not exist
+  test: 'pending: built with the sandbox'
+  if_fails: 'KILL: host execution of generated shell'
+  status: pending
+  ticket: GH-1268
+- id: F-SPS-003
+  obligation: PO-003
+  rule: Timeout is enforced
+  prediction: A script that sleeps past the timeout is reported timed out within the timeout plus a fixed grace, and no
+    container of that run is left
+  test: 'pending: built with the sandbox; runs only where the container runtime is present'
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: pending
+  ticket: GH-1268
+- id: F-SPS-004
+  rule: Escape attempts fail
+  prediction: Inside the real sandbox, a script that tries to reach a network address, write outside the work directory
+    or read a host path fails each attempt
+  test: 'pending: built with the sandbox; runs only where the container runtime is present'
+  if_fails: 'KILL: sandbox escape'
+  status: pending
+  ticket: GH-1268

@@ -1056,11 +1056,41 @@ fn parse_contract(text: &str) -> Result<Value, String> {
 /// only while they are listed here AND carry `status: pending` with a `ticket:`. The
 /// list is closed: a new entry cannot join it by marking itself pending, and a
 /// finished feature has to leave it by getting a real test.
-const PENDING: [(&str, &str); 4] = [
+const PENDING: [(&str, &str); 34] = [
     ("lint-triage-v1", "F-LT-011"),
     ("lint-triage-v1", "F-LT-012"),
     ("lint-triage-v1", "F-LT-013"),
     ("lint-triage-v1", "F-LT-014"),
+    ("selfplay-bundle-v1", "F-SPB-001"),
+    ("selfplay-bundle-v1", "F-SPB-002"),
+    ("selfplay-bundle-v1", "F-SPB-003"),
+    ("selfplay-codegen-v1", "F-SPC-001"),
+    ("selfplay-codegen-v1", "F-SPC-002"),
+    ("selfplay-codegen-v1", "F-SPC-003"),
+    ("selfplay-codegen-v1", "F-SPC-004"),
+    ("selfplay-codegen-v1", "F-SPC-005"),
+    ("selfplay-oracle-v1", "F-SPO-001"),
+    ("selfplay-oracle-v1", "F-SPO-002"),
+    ("selfplay-oracle-v1", "F-SPO-003"),
+    ("selfplay-policy-v1", "F-SPP-001"),
+    ("selfplay-policy-v1", "F-SPP-002"),
+    ("selfplay-policy-v1", "F-SPP-003"),
+    ("selfplay-policy-v1", "F-SPP-004"),
+    ("selfplay-protocol-v1", "F-SPT-001"),
+    ("selfplay-protocol-v1", "F-SPT-002"),
+    ("selfplay-protocol-v1", "F-SPT-003"),
+    ("selfplay-protocol-v1", "F-SPT-004"),
+    ("selfplay-protocol-v1", "F-SPT-005"),
+    ("selfplay-protocol-v1", "F-SPT-006"),
+    ("selfplay-protocol-v1", "F-SPT-007"),
+    ("selfplay-reward-v1", "F-SPR-001"),
+    ("selfplay-reward-v1", "F-SPR-002"),
+    ("selfplay-reward-v1", "F-SPR-003"),
+    ("selfplay-reward-v1", "F-SPR-004"),
+    ("selfplay-sandbox-v1", "F-SPS-001"),
+    ("selfplay-sandbox-v1", "F-SPS-002"),
+    ("selfplay-sandbox-v1", "F-SPS-003"),
+    ("selfplay-sandbox-v1", "F-SPS-004"),
 ];
 
 /// Why a listed pending entry is not a well-formed pending entry, if it is not.

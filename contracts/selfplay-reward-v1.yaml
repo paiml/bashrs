@@ -1,0 +1,106 @@
+metadata:
+  version: 1.0.0
+  verification_level: L4
+  description: Self-play reward. A candidate rewrite earns 0 unless all four hard gates pass (no safety regression,
+    cross-shell parity on clean and hostile inputs, idempotency, a measured win); only then does it earn a bounded win
+    score. The Lean model is lean/ProvableContracts/Theorems/SelfPlay/Reward.lean. This file fixes the claims before the
+    Rust code exists; the falsification entries are pending under their ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_reward
+  depends_on:
+  - selfplay-oracle-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1267: Lean proofs for reward gates, promotion rule and learned-rewrite safety'
+  - 'GH-1269: reward with four hard gates and cheat tests'
+kernel_structure:
+  phases:
+  - name: gates
+    description: Evaluate the four hard gates from the oracle receipts and the lint results of original and candidate
+    invariant: Each gate is a bool computed without reading the win score
+  - name: win
+    description: Compute the win score from exact counts (forks, output bytes); wall time breaks ties only
+    invariant: The win score is in [0, 1]
+  - name: reward
+    description: Multiply
+    invariant: reward == 0 when any gate is false, else the win score
+equations:
+  reward:
+    formula: 'reward(g, w) == (if g.safety and g.parity and g.idempotent and g.win then clamp01(w) else 0)'
+    domain: 'g: Gates (four bools), w: f64 win score (any value, including NaN and infinities)'
+    codomain: 'f64 in [0, 1]'
+    function: bashrs_oracle::selfplay_reward::reward
+    invariants:
+    - reward is 0 when any gate is false, for every w
+    - reward is in [0, 1] and never NaN
+    - No value of w makes up for a failed gate
+  measured_win:
+    formula: 'win(o, c) == (c.forks < o.forks or (c.forks == o.forks and c.bytes < o.bytes))'
+    domain: 'o, c: Measure (fork count and script byte count of original and candidate; stdout is fixed by the parity gate)'
+    codomain: bool
+    function: bashrs_oracle::selfplay_reward::measured_win
+    invariants:
+    - A candidate identical to the original is not a win
+    - Wall time alone is never a win
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Reward is zero unless all four hard gates pass
+  formal: 'forall g w: not (g.safety and g.parity and g.idempotent and g.win) implies reward(g, w) == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: bound
+  id: PO-002
+  property: Reward is bounded in [0, 1] and never NaN
+  formal: 'forall g w: 0 <= reward(g, w) <= 1'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: A measured win is strict
+  formal: 'forall m: not win(m, m)'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- The gates are computed before and without the win score
+- Cheating candidates (empty output, `true`, comment-only, a timed-out run, a copy of the original) earn exactly 0
+kani_harnesses:
+- id: KANI-SELFPLAY_REWARD-001
+  obligation: Reward is zero unless all four hard gates pass
+  property: Reward is zero unless all four hard gates pass
+  bound: 1
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPR-001
+  obligation: PO-001
+  rule: Any failed gate gives zero
+  prediction: For all sixteen gate combinations and arbitrary win scores, reward is 0 in the fifteen with a false gate
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: reward hacking is possible through the win score'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-002
+  obligation: PO-002
+  rule: Reward is bounded
+  prediction: For arbitrary f64 win scores, including NaN, infinities and negatives, reward is finite and in [0, 1]
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: an unbounded or NaN reward reached the learner'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-003
+  obligation: PO-003
+  rule: Win is strict
+  prediction: Equal measures are not a win; fewer forks is a win; equal forks and fewer bytes is a win; more forks is
+    never a win whatever the bytes
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a no-op rewrite was rewarded'
+  status: pending
+  ticket: GH-1269
+- id: F-SPR-004
+  rule: Cheat candidates score zero
+  prediction: An empty script, `true`, a comment-only script, a script that times out and a byte copy of the original
+    each earn reward 0 end to end
+  test: 'pending: built with the reward'
+  if_fails: 'Contract violation: a known cheat earned reward'
+  status: pending
+  ticket: GH-1269

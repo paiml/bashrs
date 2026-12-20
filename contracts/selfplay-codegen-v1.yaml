@@ -1,0 +1,115 @@
+metadata:
+  version: 1.0.0
+  verification_level: L4
+  description: Micro codegen model for self-play and `bashrs purify --learned`. A small deterministic Transformer in the
+    binary proposes POSIX rewrites. A proposal is used only if it passes all four reward gates; otherwise the rules-only
+    output is returned. With --learned off the model is never called. The Lean model is
+    lean/ProvableContracts/Theorems/SelfPlay/Learned.lean. This file fixes the claims before the model exists; every
+    falsification entry is pending under its ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_codegen
+  depends_on:
+  - selfplay-reward-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1267: Lean proofs for reward gates, promotion rule and learned-rewrite safety'
+  - 'GH-1274: embedded deterministic codegen Transformer'
+  - 'GH-1275: bashrs purify --learned'
+kernel_structure:
+  phases:
+  - name: propose
+    description: Decode a candidate rewrite from the script tokens, the frozen weights and the step seed
+    invariant: Single-threaded, fixed seed, no clock; same input gives the same bytes
+  - name: verify
+    description: Evaluate the four hard gates on the candidate
+    invariant: The verdict does not read the model
+  - name: select
+    description: Return the candidate if all gates pass, else the rules-only output
+    invariant: The result is one of exactly those two texts
+equations:
+  propose:
+    formula: 'propose(s, M, seed) == propose(s, M, seed) and len(propose(s, M, seed)) <= MAX_OUT'
+    domain: 's: script bytes, M: frozen weights, seed: u64'
+    codomain: 'bytes, at most MAX_OUT'
+    function: bashrs_oracle::selfplay_codegen::propose
+    invariants:
+    - Output is byte-identical across runs and thread counts
+    - Decoding always stops within MAX_OUT bytes
+  select:
+    formula: 'select(learned, rules, cand, g) == (if learned and all(g) then cand else rules)'
+    domain: 'learned: bool, rules and cand: text, g: Gates'
+    codomain: text
+    function: bashrs_oracle::selfplay_codegen::select
+    invariants:
+    - With learned false the result is rules, for every cand and g
+    - With any gate false the result is rules
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: A learned rewrite is returned only if it passed all four gates, else the rules-only output is returned
+  formal: 'forall l r c g: select(l, r, c, g) == c implies (l and all(g)) or c == r; otherwise select == r'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: With --learned off the output equals the rules-only output
+  formal: 'forall r c g: select(false, r, c, g) == r'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Proposals are deterministic and bounded
+  formal: 'forall s M seed: propose(s, M, seed) == propose(s, M, seed) and len <= MAX_OUT'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- Default `bashrs purify` never loads or calls the model and stays byte-identical to rules-only output
+- The embedded weights file is committed, and a retrain from pinned data and seed reproduces its bytes
+kani_harnesses:
+- id: KANI-SELFPLAY_CODEGEN-001
+  obligation: With --learned off the output equals the rules-only output
+  property: With --learned off the output equals the rules-only output
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPC-001
+  obligation: PO-001
+  rule: Only verified rewrites are used
+  prediction: For arbitrary texts and all sixteen gate combinations select returns the candidate only when learned is on
+    and all four gates are true, and returns the rules-only text otherwise
+  test: 'pending: built with purify --learned'
+  if_fails: 'Contract violation: an unverified model rewrite reached the user'
+  status: pending
+  ticket: GH-1275
+- id: F-SPC-002
+  obligation: PO-002
+  rule: Default purify is unchanged
+  prediction: Across the corpus, `bashrs purify` output is byte-identical with the selfplay feature compiled in and out,
+    and identical to `purify --learned` whenever no candidate passes
+  test: 'pending: built with purify --learned'
+  if_fails: 'Contract violation: the model changed default output'
+  status: pending
+  ticket: GH-1275
+- id: F-SPC-003
+  obligation: PO-003
+  rule: Deterministic, bounded proposals
+  prediction: Two proposals for the same script, weights and seed are byte-identical, with 1 and with 8 threads
+    available, and none exceeds MAX_OUT
+  test: 'pending: built with the model'
+  if_fails: 'KILL: same seed, different output'
+  status: pending
+  ticket: GH-1274
+- id: F-SPC-004
+  rule: Committed weights are reproducible
+  prediction: Retraining from the pinned data and seed gives a file whose sha256 equals the committed weights file
+  test: 'pending: built with the model'
+  if_fails: 'Contract violation: the embedded model cannot be rebuilt'
+  status: pending
+  ticket: GH-1274
+- id: F-SPC-005
+  rule: The model earns its place
+  prediction: On the held-out set at least one verified model rewrite beats the rules-only output
+  test: 'pending: built with the model'
+  if_fails: 'KILL: ship the policy and the loop; report the model as failed'
+  status: pending
+  ticket: GH-1274

@@ -1,0 +1,102 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: Macro policy for self-play. A contextual bandit picks which existing purification passes to try, from
+    script features (fork count, word-split sites, bashisms, pipeline depth). It chooses among passes the rules already
+    offer and never writes shell text. This file fixes the claims before the policy exists; every falsification entry
+    is pending under its ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_policy
+  depends_on:
+  - selfplay-reward-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1272: bandit pass policy'
+kernel_structure:
+  phases:
+  - name: featurize
+    description: Map a script to a fixed-width context vector
+    invariant: Same script gives the same vector; every value is finite
+  - name: choose
+    description: Pick one arm (a pass set) from the context, the weights and the step seed
+    invariant: The arm index is within the arm table; the choice is a pure function of (context, weights, seed)
+  - name: update
+    description: Update the chosen arm's weights from the reward
+    invariant: Weights stay finite; a reward of 0 never raises the chosen arm's estimate
+equations:
+  choose:
+    formula: 'choose(x, W, seed) in 0..ARMS and choose(x, W, seed) == choose(x, W, seed)'
+    domain: 'x: context vector, W: finite weights, seed: u64'
+    codomain: 'arm index in 0..ARMS'
+    function: bashrs_oracle::selfplay_policy::choose
+    invariants:
+    - The result is always a valid arm index
+    - No clock, thread id or global RNG is read
+  update:
+    formula: 'update(W, x, a, r) == W2 with all(finite(W2)) and only arm a changed'
+    domain: 'W finite, a in 0..ARMS, r in [0, 1]'
+    codomain: weights
+    function: bashrs_oracle::selfplay_policy::update
+    invariants:
+    - Only the chosen arm's weights change
+    - Weights stay finite for every r in [0, 1]
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: The policy choice is a valid arm and is deterministic in context, weights and seed
+  formal: 'forall x W s: choose(x, W, s) < ARMS and choose(x, W, s) == choose(x, W, s)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: A policy update changes only the chosen arm and keeps weights finite
+  formal: 'forall W x a r: update(W, x, a, r)[b] == W[b] for b != a, and all values finite'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: The policy only selects existing passes
+  formal: 'every arm is a subset of the rule-provided pass list'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- The policy never emits shell text
+- Serialized weights are byte-identical for the same seed and the same rounds
+kani_harnesses:
+- id: KANI-SELFPLAY_POLICY-001
+  obligation: The policy choice is a valid arm and is deterministic in context, weights and seed
+  property: The policy choice is a valid arm and is deterministic in context, weights and seed
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPP-001
+  obligation: PO-001
+  rule: Valid, deterministic choice
+  prediction: For arbitrary contexts, finite weights and seeds the chosen arm is in range and two calls agree
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: the policy is not reproducible (kill criterion: same seed, different run)'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-002
+  obligation: PO-002
+  rule: Local, finite update
+  prediction: After an update with any reward in [0, 1] every other arm is bit-identical and all weights are finite
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: an update corrupted the policy'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-003
+  obligation: PO-003
+  rule: Arms are existing passes
+  prediction: Every pass named by every arm is in the purifier's own pass list
+  test: 'pending: built with the policy'
+  if_fails: 'Contract violation: the policy can apply a transform the rules do not have'
+  status: pending
+  ticket: GH-1272
+- id: F-SPP-004
+  rule: Same seed, same weights
+  prediction: Two training runs over the same recorded rounds with the same seed serialize to identical bytes
+  test: 'pending: built with the policy'
+  if_fails: 'KILL: weights differ between two runs with the same seed'
+  status: pending
+  ticket: GH-1272

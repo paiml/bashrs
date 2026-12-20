@@ -1,0 +1,170 @@
+metadata:
+  version: 1.0.0
+  verification_level: L4
+  description: Teacher/student wire protocol and promotion rule for self-play. Two bashrs processes exchange
+    line-delimited JSON on stdio. Every message has a fixed set of fields, every step has its own seed, and every round is
+    sealed by a sha256 over (task, proposal, oracle receipt) chained to the previous round. A student refuses a teacher
+    whose contract version or model hash differs. A student replaces the teacher only on strict held-out improvement. The
+    Lean model is lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean. Every falsification entry is pending under its
+    ticket.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_protocol
+  depends_on:
+  - selfplay-oracle-v1
+  - selfplay-reward-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1267: Lean proofs for reward gates, promotion rule and learned-rewrite safety'
+  - 'GH-1271: teacher/student protocol and two-binary loop'
+  - 'GH-1273: held-out split, leakage test and promotion rule'
+kernel_structure:
+  phases:
+  - name: hello
+    description: Each side sends protocol version, contract version and model hash
+    invariant: Any mismatch ends the session before a task is sent
+  - name: round
+    description: Teacher sends a task with its step seed; student answers with a proposal and the oracle receipt hash
+    invariant: The round hash covers the previous round hash, the task, the proposal and the receipt hash
+  - name: promote
+    description: Compare student and teacher on the held-out tasks
+    invariant: Promotion needs a strictly higher held-out score; held-out tasks were never sent as training tasks
+equations:
+  decode:
+    formula: 'decode(encode(m)) == Ok(m) and decode(line with an unknown or missing field) == Err'
+    domain: 'm: Message (Hello, Task, Proposal, Verdict, Bye)'
+    codomain: 'Result<Message, ProtocolError>'
+    function: bashrs_oracle::selfplay_protocol::decode
+    invariants:
+    - Unknown fields, missing fields and unknown message kinds are errors, not defaults
+    - encode writes fields in one fixed order
+  handshake:
+    formula: 'accept(a, b) == (a.protocol == b.protocol and a.contract == b.contract and a.model_hash == b.model_hash)'
+    domain: 'a, b: Hello'
+    codomain: bool
+    function: bashrs_oracle::selfplay_protocol::accept
+    invariants:
+    - A mismatch in any one of the three fields is refused
+  chain:
+    formula: 'h[n] == sha256(h[n-1] || task[n] || proposal[n] || receipt[n]), h[0] == sha256(hello pair)'
+    domain: 'rounds n >= 1'
+    codomain: '[u8; 32]'
+    function: bashrs_oracle::selfplay_protocol::chain
+    invariants:
+    - Changing, dropping or reordering any round changes every later hash
+  step_seed:
+    formula: 'step_seed(run_seed, n) is a pure function, and n != m implies step_seed(s, n) != step_seed(s, m) for n, m < 2^32'
+    domain: 'run_seed: u64, n: round number'
+    codomain: u64
+    function: bashrs_oracle::selfplay_protocol::step_seed
+    invariants:
+    - No two rounds of one run share a seed
+  promote:
+    formula: 'promote(student, teacher) == (student.heldout > teacher.heldout)'
+    domain: 'held-out scores as exact integer counts of verified wins'
+    codomain: bool
+    function: bashrs_oracle::selfplay_protocol::promote
+    invariants:
+    - Equal scores do not promote
+    - The teacher's held-out score never falls across generations
+    - A held-out task id never appears in a training round
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Messages round-trip and malformed lines are refused
+  formal: 'forall m: decode(encode(m)) == Ok(m); a line with an unknown, missing or extra field is Err'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: A version or model-hash mismatch is refused
+  formal: 'forall a b: accept(a, b) iff the three fields are equal'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: The receipt chain detects any change to a recorded run
+  formal: 'changing one byte of any task, proposal or receipt, or dropping or swapping a round, changes the final hash'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: Promotion happens only on strict held-out improvement
+  formal: 'forall s t: promote(s, t) iff s.heldout > t.heldout, so heldout(teacher) is non-decreasing over generations'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: Held-out tasks never enter training
+  formal: 'forall rounds: task.id not in heldout_ids'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- A replayed recorded run reproduces every round hash
+- The two processes share no state except the stdio stream
+kani_harnesses:
+- id: KANI-SELFPLAY_PROTOCOL-001
+  obligation: Promotion happens only on strict held-out improvement
+  property: Promotion happens only on strict held-out improvement
+  bound: 1
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPT-001
+  obligation: PO-001
+  rule: Round-trip and strict decoding
+  prediction: Arbitrary messages survive encode then decode unchanged; a line with an added field, a removed field or an
+    unknown kind is an error
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: the two binaries can silently disagree about a message'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-002
+  obligation: PO-002
+  rule: Mismatch is refused
+  prediction: A student given a teacher hello that differs in protocol version, in contract version or in model hash
+    ends the session with a mismatch error and sends no proposal
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: a student trained against the wrong teacher'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-003
+  obligation: PO-003
+  rule: Chain detects tampering
+  prediction: In a recorded run, flipping one byte of any round, deleting a round or swapping two rounds changes the
+    final hash; replaying the untouched record reproduces it
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: a run record can be edited without notice'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-004
+  rule: Step seeds are distinct
+  prediction: For arbitrary run seeds, the seeds of rounds 0..4096 are pairwise distinct and equal on a second call
+  test: 'pending: built with the protocol'
+  if_fails: 'Contract violation: two rounds drew the same randomness'
+  status: pending
+  ticket: GH-1271
+- id: F-SPT-005
+  obligation: PO-004
+  rule: Strict promotion
+  prediction: Equal or lower held-out scores never promote; over arbitrary score sequences the teacher's held-out score
+    never decreases
+  test: 'pending: built with the promotion rule'
+  if_fails: 'Contract violation: a worse student replaced the teacher'
+  status: pending
+  ticket: GH-1273
+- id: F-SPT-006
+  obligation: PO-005
+  rule: No held-out leakage
+  prediction: A teacher asked to send a held-out task id as a training task is refused, and a recorded run contains no
+    held-out id in any training round
+  test: 'pending: built with the held-out split'
+  if_fails: 'Contract violation: the promotion score is contaminated'
+  status: pending
+  ticket: GH-1273
+- id: F-SPT-007
+  rule: Two real processes complete a run
+  prediction: '`bashrs self-play` starting `bashrs self-play --serve-teacher` completes a fixed three-round run and both
+    sides report the same final hash'
+  test: 'pending: built with the two-binary loop'
+  if_fails: 'Contract violation: the loop does not work across a process boundary'
+  status: pending
+  ticket: GH-1271
