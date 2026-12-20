@@ -96,7 +96,7 @@ falsification_tests:
   if_fails: 'Contract violation: No dead rules'
 kani_harnesses:
 - id: KANI-LINTER_COVERAGE-001
-  obligation: Every active rule fires on at least one corpus entry
+  obligation: 'Slice only: SEC003 brace-scan predicates are total and respect escapes (the rule-coverage obligation is NOT proven)'
   property: 'NARROW SLICE ONLY, NOT EVIDENCE FOR THE SUBJECT. forall 4-character lines and indices: the SEC003 brace scan needs both braces in range, and an escaped double quote is never an unescaped one. The contract subject (every registered rule fires on some corpus entry) is an existential over the rule set and is NOT proven by Kani; falsify_LCOV_* tests carry it. This entry exists only because pv validate requires a kani_harnesses entry on a kernel contract.'
   bound: 4
   strategy: bounded_int
