@@ -1,6 +1,6 @@
 metadata:
   version: 1.0.0
-  verification_level: L4
+  verification_level: L2
   description: Teacher/student wire protocol and promotion rule for self-play. Two bashrs processes exchange
     line-delimited JSON on stdio. Every message has a fixed set of fields, every step has its own seed, and every round is
     sealed by a sha256 over (task with its origin, proposal, oracle receipt) chained to the previous round. A student refuses a teacher

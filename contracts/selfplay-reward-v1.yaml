@@ -1,6 +1,6 @@
 metadata:
   version: 1.0.0
-  verification_level: L4
+  verification_level: L2
   description: Self-play reward. A candidate rewrite earns 0 unless all four hard gates pass (no safety regression,
     cross-shell parity and agreement with the original on every clean and adversarial input case, idempotency, a
     measured win); only then does it earn a bounded win score. The original of every reward is the dirty script of
@@ -24,7 +24,8 @@ kernel_structure:
       oracle receipts of both over the fixed input set, the two idempotency receipt lists and the two measures
     invariant: Each gate is a bool computed from measurements, without reading the win score
   - name: win
-    description: Compute the win score from exact counts (forks, script bytes); wall time is not read
+    description: Compute the win score from the static counts of the script text (forks and bytes, defined in
+      measured_win); nothing is run to count them and wall time is not read
     invariant: The win score is in [0, 1] and is above 0 exactly when measured_win holds
   - name: reward
     description: Select, do not multiply; return clamp01 of the win score if all four gates are true, else 0
@@ -49,7 +50,30 @@ equations:
     - No value of w makes up for a failed gate
   measured_win:
     formula: 'win(o, c) == (c.forks < o.forks or (c.forks == o.forks and c.bytes < o.bytes))'
-    domain: 'o, c: Measure (fork count and script byte count of original and candidate; stdout is fixed by the parity gate)'
+    domain: 'o, c: Measure (forks and bytes of original and candidate; stdout is fixed by the parity gate). Both counts
+      are STATIC counts of the script text: deterministic, computed without running anything, and the same on every
+      machine. bytes(s) is the length in bytes of the script text s. forks(s) is a count over the commands of s parsed
+      with the dash grammar, the sum of these five terms. (1) One for each simple command whose command name is not
+      in the closed list BUILTINS, which holds exactly these 38 names: `:`, `.`, `[`, `test`, `echo`, `printf`, `true`,
+      `false`, `cd`, `pwd`, `read`, `export`, `readonly`, `unset`, `set`, `shift`, `exit`, `return`, `break`,
+      `continue`, `eval`, `exec`, `trap`, `wait`, `kill`, `command`, `type`, `local`, `alias`, `unalias`, `getopts`,
+      `umask`, `times`, `ulimit`, `hash`, `jobs`, `fg`, `bg`. A command name that is a variable expansion or any other
+      expansion, such as `$cmd`, counts one, and so does a call to a function of the script. A simple command with no
+      command name, such as an assignment `x=1` or a bare redirection, counts none. (2) One for each command
+      substitution, `$( )` or backquotes, in addition to the commands inside it. (3) One for each subshell `( )`, in
+      addition to the commands inside it. (4) In a pipeline of two or more stages, one for each stage that is a
+      simple command whose name is in BUILTINS and one for each stage that is a compound command other than a subshell
+      (brace group, loop, if, case); a stage that is not a builtin counts under (1) and a subshell stage under (3), so
+      every stage counts exactly once. (5) One for each list ended by `&`, in addition to the commands inside it. The
+      keywords of if, while, until, for, case and function definitions count none themselves, and their commands count
+      by these rules. Stated limit: this is a static count of the script text, not a measured process count. A loop
+      body counts once however many times it runs, a function body counts once where it is written and each call one
+      more, a branch that never runs counts, and `exec` and `eval` count none and the commands they start are not
+      seen. measure(original, candidate) computes forks and bytes by this definition and reads no clock. A script that
+      does not parse has no count; measure gives no Evaluation for it and its reward is 0. Examples (script: forks,
+      bytes): `true`: 0, 4; `ls >/dev/null`: 1, 13; `echo hi | wc -l`: 2, 15; `ls | sort | uniq`: 3, 16; `x=$(date)`:
+      2, 9; `(cd /tmp; ls)`: 2, 13; `sleep 1 &`: 2, 9; `for f in a b; do ls "$f"; done`: 1, 30; `$cmd x`: 1, 6; `echo a;
+      echo b`: 0, 14'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::measured_win
     invariants:
@@ -58,7 +82,8 @@ equations:
   win_score:
     formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
       c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
-    domain: 'o, c: Measure with u64 counts'
+    domain: 'o, c: Measure with u64 counts; forks and bytes are the static counts defined in measured_win, computed by
+      measure, not process counts from a run'
     codomain: 'f64 in [0, 1]'
     function: bashrs_oracle::selfplay_reward::win_score
     invariants:
@@ -113,7 +138,7 @@ equations:
     domain: 'e: Evaluation, the measurements of one candidate (scripts and lint findings o and c, receipt lists O and C,
       idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field. measure(original, candidate)
       builds the Evaluation of a candidate against an original, the linters, the sandbox and the oracle producing the
-      measurements, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
+      measurements, and computing forks and bytes of each script by the static definition in measured_win, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
       candidate. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
       script s), whoever the candidate comes from. The rules-only output rules(s) is a candidate, measured against
       that same original; it is the baseline that a model candidate must beat, never the original. Notation used by
@@ -245,8 +270,12 @@ falsification_tests:
     (stdout differs). Original `exit 3` with candidate `true` (exit code differs). Original `echo hi` with the empty
     candidate, with the candidate `# done`, with the candidate `sleep 120` under a 2-second timeout, and with the
     byte copy `echo hi`. The counter-case must pay: original `ls >/dev/null` with candidate `true` has equal
-    behaviour on every case and one fork fewer, and earns reward above 0. A reward above 0 in any of the seven, or
-    reward 0 in the counter-case, falsifies'
+    behaviour on every case and one fork fewer (forks 1 against 0 and bytes 13 against 4, by the static count of
+    measured_win: `ls` is not a builtin and `true` is), so the win score is 1.0, and earns reward above 0. By the same
+    count `echo hi`, `printf ''a\n'' > out.txt` and `exit 3` have 0 forks, as do `true`, the empty candidate and `# done`, so
+    for the first six the count alone would be a win by fewer bytes and the reward 0 comes from a gate; `sleep 120` has 1
+    fork against 0, and the byte copy has equal measures, so their win gate is false as well. A reward above 0 in any of
+    the seven, or reward 0 in the counter-case, falsifies'
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a known cheat earned reward'
   status: pending
@@ -310,9 +339,16 @@ falsification_tests:
 - id: F-SPR-010
   obligation: PO-009
   rule: Win score follows measured_win
-  prediction: For arbitrary measures win_score is in [0, 1] and is above 0 exactly when measured_win is true; forks 4
+  prediction: 'For arbitrary measures win_score is in [0, 1] and is above 0 exactly when measured_win is true; forks 4
     to 2 scores 0.75, forks equal and bytes 100 to 50 scores 0.25, equal measures score 0, more forks with fewer bytes
-    scores 0
+    scores 0. These are given as Measure values; they are not derived from script text. Counted from text by the static
+    definition of measured_win, measure of `true` is (forks 0, bytes 4), of `ls >/dev/null` (1, 13), of `echo hi | wc
+    -l` (2, 15), of `ls | sort | uniq` (3, 16), of `x=$(date)` (2, 9), of `(cd /tmp; ls)` (2, 13), of `sleep 1 &`
+    (2, 9), of `for f in a b; do ls "$f"; done` (1, 30), of `$cmd x` (1, 6) and of `echo a; echo b` (0, 14), and measure
+    gives the same pair on a second call and without running the script. Against the original `ls | sort | uniq`
+    (3, 16) the candidate `ls | sort` (2, 9) wins with score 0.5 + 0.5 * 1 / 3, about 0.667; the original `echo a;
+    echo b` (0, 14) with the candidate `echo ab` (0, 7) wins on bytes with score 0.5 * 7 / 14 = 0.25. Any other pair
+    of counts, or a count that changes between calls, falsifies'
   test: 'pending: built with the reward'
   if_fails: 'Contract violation: a win score was paid without a measured win'
   status: pending
@@ -320,7 +356,8 @@ falsification_tests:
 - id: F-SPR-011
   obligation: PO-011
   rule: One original for every reward, the task's dirty script
-  prediction: 'The task script s has measure (forks 4, bytes 100). Its rules-only output rules(s) has measure (forks 3,
+  prediction: 'The measures below are stubbed values of the static counts of measured_win, chosen for the arithmetic; they
+    are not derived from text. The task script s has measure (forks 4, bytes 100). Its rules-only output rules(s) has measure (forks 3,
     bytes 90) and a model candidate cand has measure (forks 2, bytes 80); with receipts stubbed so that all four gates
     pass for both, reward_of(t, rules(s)) is 0.625 and reward_of(t, cand) is 0.75, both measured against s. An
     implementation that takes rules(s) as the original gives 0 for rules(s) (equal measures are not a win) and about

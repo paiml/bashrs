@@ -1,6 +1,6 @@
 metadata:
   version: 1.0.0
-  verification_level: L4
+  verification_level: L2
   description: Micro codegen model for self-play and `bashrs purify --learned`. A small deterministic Transformer in the
     binary proposes POSIX rewrites. A proposal is used only if it passes all four reward gates; otherwise the rules-only
     output is returned. With --learned off the model is never called. A Lean model is planned as

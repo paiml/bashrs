@@ -14,7 +14,8 @@ kernel_structure:
   phases:
   - name: plan
     description: Build the container command line from a SandboxSpec
-    invariant: The command line always carries the no-network, read-only-root, work-directory and resource-limit flags
+    invariant: The command line is always exactly the fixed template of command_is_confined, with the no-network,
+      read-only-root, work-directory and resource-limit flags and nothing else
   - name: refuse
     description: When no container runtime is present, or the spec is not valid, return an error
     invariant: There is no host fallback
@@ -25,15 +26,31 @@ kernel_structure:
       arguments; a run that passes the timeout is stopped and reported as timed out
 equations:
   command_is_confined:
-    formula: '(forall spec: command(spec) == Ok(args) implies confined(args)) and (spec.timeout not in 1..=60 implies
-      command(spec) == Err(InvalidTimeout))'
-    domain: 'spec: SandboxSpec (image digest, shell, timeout in seconds, memory and pid limits). confined(args) holds
-      when args has --network=none, --read-only, exactly one image@sha256 digest and exactly one mount, the per-run
-      work directory'
+    formula: '(forall spec: command(spec) == Ok(args) implies (confined(args) and args == TEMPLATE(spec))) and
+      (spec.timeout not in 1..=60 implies command(spec) == Err(InvalidTimeout))'
+    domain: 'spec: SandboxSpec (image digest, shell, timeout in seconds, memory and pid limits, per-run work directory).
+      confined is a CLOSED form: confined(args) == (exists image, shell, mem, pids, work: args == TEMPLATE(image,
+      shell, mem, pids, work)), so any argument outside the template, any duplicate, missing or reordered argument,
+      and any value outside its stated shape makes it false. TEMPLATE is exactly these 17 arguments in this order:
+      [`run`, `--rm`, `--name=selfplay-<base>`, `-i`, `--network=none`, `--read-only`, `--cap-drop=ALL`,
+      `--security-opt=no-new-privileges`, `--pids-limit=<pids>`, `--memory=<mem>`, `-v`, `<work>:/work`, `-w`, `/work`,
+      `<image>@sha256:<64 hex>`, `<shell>`, `-s`]. Only five values vary, each of a fixed shape. <image>: a name of
+      characters a-z, 0-9, `.`, `_`, `/`, `-` that starts with a letter or digit, then `@sha256:` and 64 lowercase
+      hexadecimal digits. <shell>: an absolute path inside the image, `/` then characters A-Z, a-z, 0-9, `.`, `_`, `/`,
+      `-`. <mem>: decimal digits followed by `m`. <pids>: decimal digits. <work>: the per-run host directory, an
+      absolute path of characters A-Z, a-z, 0-9, `.`, `_`, `/`, `-` (so no `:` or `,` that could add a mount option),
+      not `/`, whose last component starts with a letter or digit; <base> is that last component. The script is the
+      container stdin; `-s` makes the shell read it there. Nothing else is allowed: no `--privileged`, `--cap-add`,
+      `--device`, `--pid`, `--ipc`, `--userns`, `--uts`, `--network` other than the one `--network=none`, no
+      `--security-opt` other than the one above, no second `-v`, `--mount`, `--volume`, `--tmpfs`, `--env`, `--user` or
+      `--entrypoint`. The timeout is not an argument; the runner enforces it'
     codomain: bool
     function: bashrs_oracle::selfplay_sandbox::command
     invariants:
-    - The argument list contains --network=none and --read-only and exactly one writable mount, the per-run work directory
+    - The argument list is exactly TEMPLATE with the five spec values filled in, in the order above; nothing else is
+      accepted by confined, so a host-reaching flag cannot be present
+    - The argument list contains --network=none, --read-only, --cap-drop=ALL, --security-opt=no-new-privileges and
+      exactly one writable mount, the per-run work directory at /work
     - The image is named by digest, not by a moving tag
     - No argument mounts a host path other than the per-run work directory
     - A timeout outside 1 to 60 seconds is refused
@@ -78,7 +95,11 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: Every sandbox command line is confined
-  formal: 'forall spec: command(spec) has --network=none, --read-only, a digest-pinned image and no host mount but the work dir'
+  formal: 'forall spec: command(spec) == Ok(args) implies confined(args) and args == TEMPLATE(spec), where confined is the
+    closed form of command_is_confined: exactly the 17 arguments run, --rm, --name=selfplay-<base>, -i, --network=none,
+    --read-only, --cap-drop=ALL, --security-opt=no-new-privileges, --pids-limit=<pids>, --memory=<mem>, -v, <work>:/work,
+    -w, /work, <image>@sha256:<64 hex>, <shell>, -s in that order, so the line has a digest-pinned image, no host mount
+    but the work dir, and no host-reaching flag'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -120,8 +141,20 @@ falsification_tests:
 - id: F-SPS-001
   obligation: PO-001
   rule: Confined command line
-  prediction: For arbitrary specs the built argument list has --network=none, --read-only, an image@sha256 digest and
-    exactly one writable mount, the work directory; a spec with timeout 0 or 61 is refused with InvalidTimeout
+  prediction: 'For arbitrary valid specs the built argument list equals TEMPLATE(spec) exactly: the 17 arguments run,
+    --rm, --name=selfplay-<base>, -i, --network=none, --read-only, --cap-drop=ALL, --security-opt=no-new-privileges,
+    --pids-limit=<pids>, --memory=<mem>, -v, <work>:/work, -w, /work, <image>@sha256:<64 hex>, <shell>, -s, in that
+    order, with only the five spec values filled in; and confined holds on it. Take the list built for one fixed spec
+    (digest of 64 `a`, shell /bin/dash, memory 256m, pids 64, work /tmp/selfplay-w1). confined is false on each of
+    these, made by adding the argument after the `run` argument, one at a time: `--privileged`, `--cap-add=SYS_ADMIN`,
+    `--cap-add=ALL`, `--device=/dev/kvm`, `--pid=host`, `--ipc=host`, `--userns=host`, `--uts=host`,
+    `--security-opt=seccomp=unconfined`, `--security-opt=label=disable`, a second `--network=host` (so the list holds
+    `--network=none` and `--network=host`), a second mount (`-v` and `/:/host`, and `--mount=type=bind,src=/,dst=/h`),
+    `--tmpfs=/tmp`, `--user=0`, `--entrypoint=/bin/sh`, and `-e` with `X=1`. confined is also false when an argument is
+    removed (each of the 17 in turn), when two adjacent arguments are swapped, when the image is `img:latest` without a
+    digest or has a 63-digit digest, and when the work directory is `/` or contains `:`. A spec with timeout 0 or 61
+    is refused with InvalidTimeout. An Ok list that differs from TEMPLATE(spec), or a true confined on any of the
+    modified lists, falsifies'
   test: 'pending: built with the sandbox'
   if_fails: 'Contract violation: a sandbox run could reach the network or the host filesystem'
   status: pending

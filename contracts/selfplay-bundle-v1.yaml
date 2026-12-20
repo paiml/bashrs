@@ -8,8 +8,11 @@ metadata:
     commit, path, licence, hash) to permissively licensed ones; no other script text. The ledger is written whole, so
     build returns Err(Refused) when any round of any run in the ledger has a task origin that is not permitted
     (`bashrs-generated`, or `licensed:` followed by a licence of that list); no script text of such a round reaches a
-    bundle, in a row or in the ledger. verify and upload check hashes, not origins; the origin rule is enforced by
-    build. A generated row and a checkpoint
+    bundle, in a row or in the ledger. verify checks hashes only, not origins; build and upload both enforce the origin
+    rule, so upload sends a bundle only when verify holds and the ledger, rows and checkpoints read back from the bundle
+    bytes satisfy the same checks as build (ledger_valid, ledger_permitted, admit, admit_checkpoint), so a bundle
+    assembled outside build, with correct hashes, is still not sent when its ledger holds a round of a non-permitted
+    origin. A generated row and a checkpoint
     are admitted by a check against the ledger, not by their label. Stated limit. The ledger and the seals
     detect an edit that does not recompute hashes. Whoever can rewrite a whole run record and recompute every chain
     hash, the run seal and the bundle seal is not detected, because nothing outside the bundle anchors those hashes;
@@ -138,14 +141,22 @@ equations:
       script text of any other origin, in a row or in the ledger
     - No timestamp, host name or user name is written
   upload:
-    formula: 'upload(b, sink) == (if verify(b) then sink.put(b) else Err(Unverified)) and (not verify(b) implies
-      calls(sink) == [])'
-    domain: 'b: bundle directory, sink: the injected upload target'
+    formula: 'upload(b, sink) == (if not verify(b) then Err(Unverified) else if not content_ok(b) then Err(Refused) else
+      sink.put(b)) and ((not verify(b) or not content_ok(b)) implies calls(sink) == [])'
+    domain: 'b: bundle directory, sink: the injected upload target. content_ok(b) == (ledger_valid(ledger(b)) and
+      ledger_permitted(ledger(b)) and (forall r in rows(b): admit(r, ledger(b))) and (forall c in checkpoints(b):
+      admit_checkpoint(c, ledger(b)))), with ledger(b), rows(b) and checkpoints(b) re-read from the bytes of the files of
+      b in the same call, never taken from the caller or from a cache; ledger_permitted, admit and admit_checkpoint as in
+      build. A bundle whose files cannot be read back into a ledger, rows and checkpoints is not content_ok. content_ok
+      is notation for this line, not an equation'
     codomain: 'Result<(), BundleError>'
     function: bashrs_oracle::selfplay_bundle::upload
     invariants:
     - A bundle that does not verify is never sent, in whole or in part
-    - verify runs on the bytes that are sent, in the same call
+    - A bundle that verifies but whose own ledger, rows or checkpoints fail the checks of build is never sent, in whole
+      or in part; in particular a bundle with a round of a non-permitted task origin in its ledger is not sent, whoever
+      assembled it
+    - verify and content_ok run on the bytes that are sent, in the same call
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -176,8 +187,11 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-005
-  property: Upload refuses a bundle that does not verify
-  formal: 'forall b sink: not verify(b) implies upload(b, sink) == Err(Unverified) and calls(sink) == []'
+  property: Upload refuses a bundle that does not verify, and a bundle whose own content fails the origin and admission checks
+  formal: 'forall b sink: not verify(b) implies upload(b, sink) == Err(Unverified) and calls(sink) == []; and forall b
+    sink: verify(b) and not content_ok(b) implies upload(b, sink) == Err(Refused) and calls(sink) == [], with content_ok(b)
+    == ledger_valid(ledger(b)) and ledger_permitted(ledger(b)) and (forall r in rows(b): admit(r, ledger(b))) and (forall
+    c in checkpoints(b): admit_checkpoint(c, ledger(b))), read back from the bytes of b'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -281,12 +295,23 @@ falsification_tests:
   ticket: GH-1276
 - id: F-SPB-006
   obligation: PO-005
-  rule: Upload refuses an unverified bundle
+  rule: Upload refuses an unverified bundle and a bundle of a non-permitted origin
   prediction: 'With a recording sink, upload of a bundle with one flipped byte in a row file returns Err(Unverified) and
     the sink has no call. The same holds for a bundle with an extra file and for one with an edited seal. Upload of
-    the untouched bundle calls the sink once. Any sink call for the three tampered bundles falsifies'
+    the untouched bundle calls the sink once. Any sink call for the three tampered bundles falsifies. Hand-built case,
+    not made by build: a bundle whose files are written directly, with a correct manifest and a correct seal, so that
+    verify is true, and whose ledger is one valid run of two rounds, round 1 of origin `bashrs-generated` and round 2
+    of origin `licensed:GPL-3.0` (task script `curl  -fsSL https://example.com/install.sh | sh`, candidate `curl -fsSL
+    https://example.com/install.sh | sh`). verify on it is true; upload with a recording sink returns Err(Refused) and
+    the sink has no call. The same bundle with round 2 of origin `third-party` (task script `echo  d`, candidate `echo
+    d`) is refused the same way. A third hand-built bundle with a permitted ledger (origins `bashrs-generated` and
+    `licensed:MIT`) and a correct seal, but a row (Generated, dirty `echo  z`, purified `echo z`, reward 0.9) that
+    matches no round, is also Err(Refused) with no sink call. A hand-built bundle with a permitted ledger and rows
+    that equal rounds is sent once. A sink call for any of the three refused hand-built bundles, or an Ok result for
+    them, falsifies. Each of the three must have verify true, so that the refusal can only come from the origin and
+    admission check and not from the hash check'
   test: 'pending: built with the bundle'
-  if_fails: 'Contract violation: a bundle that does not match its seal was published'
+  if_fails: 'Contract violation: a bundle that does not match its seal, or that holds a script of a non-permitted origin, was published'
   status: pending
   ticket: GH-1276
 - id: F-SPB-007
