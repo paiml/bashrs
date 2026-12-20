@@ -1,0 +1,53 @@
+{
+  "tree_sha": "f62465fbae77b25983aa8ceccd3a937728a4f978",
+  "toolchain": "leanprover/lean4:v4.29.0-rc4",
+  "mathlib_rev": null,
+  "build_exit": 0,
+  "lake_exit": 0,
+  "leanchecker_exit": 0,
+  "axioms_ok": true,
+  "escapes_ok": true,
+  "challenges_closed": "3/3",
+  "modules": [
+    {
+      "path": "ProvableContracts.lean",
+      "blake3": "4813116fcdb6c4c4e408d0a805c6b537dc4e309b69e30896bc4b14e9e3959351",
+      "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Theorems/Purify/Determinism.lean",
+      "blake3": "6eac916bef714f13c186872883d300ef8ae42b151317cb81bbdda7bd373a86ba",
+      "theorems": [
+        "ProvableContracts.Purify.hasNonDet_purifyWord",
+        "ProvableContracts.Purify.hasNonDet_purifyCmd",
+        "ProvableContracts.Purify.hasNonDet_purifyStmt",
+        "ProvableContracts.Purify.purify_deterministic",
+        "ProvableContracts.Purify.purify_random_witness",
+        "ProvableContracts.Purify.purify_random_removed_witness"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Purify/Idempotence.lean",
+      "blake3": "f9cfccbb2728cfc112118ec0048eba03bef24beb27b106e5d308bf9e47f14113",
+      "theorems": [
+        "ProvableContracts.Purify.purifyWord_idem",
+        "ProvableContracts.Purify.map_purifyWord_idem",
+        "ProvableContracts.Purify.hasFlag_purifyWord",
+        "ProvableContracts.Purify.any_hasFlag_map_purifyWord",
+        "ProvableContracts.Purify.hasFlag_dash",
+        "ProvableContracts.Purify.mkdirArgs_idem",
+        "ProvableContracts.Purify.rmArgs_idem",
+        "ProvableContracts.Purify.purifyCmd_idem",
+        "ProvableContracts.Purify.purifyStmt_idem",
+        "ProvableContracts.Purify.purify_idempotent",
+        "ProvableContracts.Purify.purify_mkdir_witness",
+        "ProvableContracts.Purify.purify_deterministic_and_idempotent"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Purify/Model.lean",
+      "blake3": "6a39412e1b61cf89bafe47ecd061650bf18d5f801aee1f8ac0056db7f513e84c",
+      "theorems": []
+    }
+  ]
+}

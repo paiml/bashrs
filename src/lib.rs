@@ -9,3 +9,20 @@ pub mod verification_specs;
 mod build_speed_tests;
 #[cfg(test)]
 mod release_floor_tests;
+
+// CE-5 (#1236): `ci / test` runs library tests only. The contract gates and the
+// contract tests under tests/ are compiled into this target so that job runs them.
+#[cfg(test)]
+mod contract_gate_tests;
+// CE-9 (#1240): the Lean model proofs and the discharge summary, checked without `lean` or `lake`.
+#[cfg(test)]
+mod contract_lean_tests;
+#[cfg(test)]
+#[path = "../tests/contract_traits.rs"]
+mod contract_traits;
+#[cfg(test)]
+#[path = "../tests/contracts_bump.rs"]
+mod contracts_bump;
+#[cfg(test)]
+#[path = "../tests/contracts_toolchain.rs"]
+mod contracts_toolchain;

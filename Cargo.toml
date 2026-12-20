@@ -31,6 +31,9 @@ bashrs = { path = "rash", version = "7.0.1" }
 [dev-dependencies]
 aprender-contracts = "=0.82.0"
 aprender-contracts-macros = "=0.82.0"
+# The `pv` command surface as a library: src/contract_gate_tests.rs runs the contract gates
+# in-process, so `ci / test` needs no `pv` binary on the runner (CE-5, #1236).
+aprender-contracts-cli = "=0.82.0"
 criterion.workspace = true
 # Runner-label check (tests/runner_labels.rs) parses workflow YAML. serde-saphyr is the
 # maintained parser already in Cargo.lock; serde_yaml is deprecated (RUSTSEC-2024-0449).

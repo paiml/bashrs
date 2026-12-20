@@ -1,0 +1,24 @@
+{
+  "ticket": "1236",
+  "contract": "CE-5 pv gates and contract tests in the CI test job",
+  "claim": "The existing `ci / test` job, which runs `cargo test --workspace --lib` (or nextest with the same selection), fails when a contract gate fails. The gates run in-process from the `aprender-contracts-cli` library at the exact version in contracts/TOOLCHAIN, so no `pv` binary has to be present on a runner, and the contract tests that lived only under `tests/` are compiled into the library test targets the job runs.",
+  "inputs": {
+    "contracts": "contracts/*.yaml and contracts/binding.yaml in a repository checkout",
+    "verifier": "the `aprender_contracts_cli::run_cli_code` entry point of aprender-contracts-cli, pinned `=<contracts/TOOLCHAIN version>` as a dev-dependency of the root package and locked in Cargo.lock",
+    "job": "the `test` job of the shared CI workflow as called from .github/workflows/ci.yml with `test_workspace: true`"
+  },
+  "obligations": [
+    "GATE-001: `pv lint <contracts> --no-cache --armed-baseline-ref HEAD` returns 0 on the committed tree, and returns non-zero on a copy of the contracts directory that has no source tree beside it",
+    "GATE-002: `pv obligations --gate <repository root>` returns 0 on the committed tree, and returns non-zero on a copy in which one contract has lost its falsification tests",
+    "GATE-003: `pv proof-status --binding contracts/binding.yaml contracts` and `pv verify-bindings contracts/binding.yaml` return 0 on the committed tree, and each returns non-zero for a binding file whose functions cannot be found",
+    "GATE-004: `pv check-symbolic <file>` returns 0 for every contracts/*.yaml other than binding.yaml, and returns non-zero for a contract whose stated invariant contradicts its formula",
+    "GATE-005: every aprender-family dependency, `aprender-contracts-cli` included, is pinned exactly to the contracts/TOOLCHAIN version (TOOLCHAIN-001 to TOOLCHAIN-004 of .pmat-work/1232/contract.json still hold)",
+    "GATE-006: the test functions of tests/contracts_toolchain.rs, tests/contracts_bump.rs and tests/contract_traits.rs are part of the `bashrs-specs` library test target, and those of rash/tests/build_binding_yaml.rs, build_binding_check.rs, build_contract_macros.rs and build_contract_conditions.rs are part of the `bashrs` library test target",
+    "GATE-007: every external program those tests start (`cargo`, `git`, `make`, `sh`, `shellcheck`) is found on PATH, checked by a test in the same target so that a runner without one fails by name",
+    "GATE-008: .github/workflows/ci.yml gains no job and no required check name"
+  ],
+  "limits": [
+    "`pv check-symbolic` cannot parse any invariant of the committed contracts today (holds 0, violated 0); GATE-004 therefore only refuses a violated invariant. Making the invariants parse is CE-6 (#1237).",
+    "`--armed-baseline-ref HEAD` compares the armed gate set with itself, because the job's checkout has no origin/main to compare against and a comparison with an earlier commit is a ratchet."
+  ]
+}

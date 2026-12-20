@@ -166,6 +166,7 @@ version = "0.82.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac2f2b76f7d96c3793007fbd9530d1433df1039d6720cbb6d156656d220e8edd"
 dependencies = [
+ "clap",
  "lz4_flex",
  "zstd",
 ]
@@ -211,6 +212,23 @@ dependencies = [
  "sha2 0.10.9",
  "syn 2.0.119",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aprender-contracts-cli"
+version = "0.82.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec1fd12a846aacd4db037971e3b592a3d50d857c772b60523618d4b2a44fb7d0"
+dependencies = [
+ "aprender-common",
+ "aprender-contracts",
+ "aprender-pv-grade",
+ "clap",
+ "regex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -300,6 +318,20 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "aprender-pv-grade"
+version = "0.82.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da9f1ccbfaff5ac770f23ee9e918e0a23c5230cd7f6372fde9549d71597026ae"
+dependencies = [
+ "aprender-contracts",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -586,6 +618,7 @@ name = "bashrs-specs"
 version = "7.6.0"
 dependencies = [
  "aprender-contracts",
+ "aprender-contracts-cli",
  "aprender-contracts-macros",
  "assert_cmd",
  "bashrs",
