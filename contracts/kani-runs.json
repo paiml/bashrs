@@ -148,11 +148,11 @@
       "harness": "verify_normalize_bounds",
       "package": "bashrs-specs",
       "file": "src/verification_specs.rs",
-      "verdict": "FAILURE",
-      "seconds": 7,
+      "verdict": "SUCCESSFUL",
+      "seconds": 42,
       "kani_version": "0.67.0",
       "unwind": null,
-      "note": "not cited by any contract; Kani printed VERIFICATION:- FAILED (cause not investigated here)"
+      "note": "not cited by any contract; FAILED before #1278 was fixed (PR #1280), re-run after merging that fix: 0 of 9 failed"
     },
     {
       "harness": "verify_validate_index_bounds",
