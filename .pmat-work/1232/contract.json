@@ -10,8 +10,8 @@
   "obligations": [
     "TOOLCHAIN-001: TOOLCHAIN holds exactly one `version = X.Y.Z` line (spaces only around `=`) plus `#` comment lines and empty lines, all in printable ASCII (a NUL, tab, CR or non-ASCII byte is refused); the test and the Makefile accept and refuse the same files",
     "TOOLCHAIN-002: every dependency on `aprender` or an `aprender-*` crate (in any spelling: `-` or `_`, any letter case) has crates.io as its source (not a path, git or another registry) and requirement `=V`",
-    "TOOLCHAIN-003: Cargo.lock has exactly one aprender-contracts block and one aprender-contracts-macros block, both at V, counting every spelling of the name as the same package",
-    "TOOLCHAIN-004: no manifest and no lock entry names `provable-contracts` (in any spelling), as a package or as the alias of another package",
+    "TOOLCHAIN-003: Cargo.lock has exactly one aprender-contracts `[[package]]` table and one aprender-contracts-macros `[[package]]` table (other tables, such as `[[patch.unused]]`, are not packages), both at V, counting every spelling of the name as the same package",
+    "TOOLCHAIN-004: no manifest and no lock entry names `provable-contracts` (in any spelling), as a workspace package, a dependency, a locked package or the alias of another package",
     "TOOLCHAIN-005: `make contracts` exits non-zero when `pv --version` is not V or `pv --version` itself fails"
   ],
   "falsification": "tests/contracts_toolchain.rs runs the same checker over planted inputs (loose requirements, a path, git or other-registry dependency, a second or duplicate locked block, the facade, a malformed TOOLCHAIN, malformed metadata) and each must be reported; TOOLCHAIN-005 is exercised by running the Makefile version check with a fake pv; TOOLCHAIN-001 parity by running both readers over the same planted files",

@@ -93,29 +93,40 @@ fn metadata_problems(metadata: &serde_json::Value, version: &str) -> Vec<String>
     }
     for package in packages {
         let owner = package["name"].as_str().unwrap_or("?");
+        if is_facade(owner) {
+            out.push(format!(
+                "{owner}: a workspace package is the `{FACADE}` facade"
+            ));
+        }
         let Some(deps) = package["dependencies"].as_array() else {
             out.push(format!("{owner}: no `dependencies` array"));
             continue;
         };
-        for dep in deps {
-            let name = dep["name"].as_str().unwrap_or("");
-            let req = dep["req"].as_str().unwrap_or("");
-            let alias = dep["rename"].as_str().unwrap_or("");
-            if is_facade(name) || is_facade(alias) {
-                out.push(format!(
-                    "{owner}: the `{FACADE}` facade is still a dependency"
-                ));
-            } else if in_family(name) && dep["source"].as_str() != Some(CRATES_IO) {
-                out.push(format!(
-                    "{owner}: `{name}` does not come from crates.io (source {})",
-                    dep["source"]
-                ));
-            } else if in_family(name) && req != want {
-                out.push(format!("{owner}: `{name}` is `{req}`, want `{want}`"));
-            }
-        }
+        out.extend(deps.iter().filter_map(|dep| dep_problem(owner, dep, &want)));
     }
     out
+}
+
+/// The one problem, if any, of a single dependency entry of package `owner`.
+fn dep_problem(owner: &str, dep: &serde_json::Value, want: &str) -> Option<String> {
+    let name = dep["name"].as_str().unwrap_or("");
+    let req = dep["req"].as_str().unwrap_or("");
+    let alias = dep["rename"].as_str().unwrap_or("");
+    if is_facade(name) || is_facade(alias) {
+        return Some(format!(
+            "{owner}: the `{FACADE}` facade is still a dependency"
+        ));
+    }
+    if !in_family(name) {
+        return None;
+    }
+    if dep["source"].as_str() != Some(CRATES_IO) {
+        return Some(format!(
+            "{owner}: `{name}` does not come from crates.io (source {})",
+            dep["source"]
+        ));
+    }
+    (req != want).then(|| format!("{owner}: `{name}` is `{req}`, want `{want}`"))
 }
 
 /// Names of every dependency any workspace package declares.
@@ -139,18 +150,38 @@ fn lock_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
+/// The lines of each `[[package]]` table. A block ends at the next table header of any
+/// kind, so `[[patch.unused]]` and `[metadata]` are never read as part of a package.
+fn package_blocks(lock: &str) -> Vec<Vec<&str>> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut in_package = false;
+    for line in lock.lines() {
+        if line.starts_with('[') {
+            in_package = line.trim_end() == "[[package]]";
+            if in_package {
+                blocks.push(Vec::new());
+            }
+        } else if in_package {
+            if let Some(block) = blocks.last_mut() {
+                block.push(line);
+            }
+        }
+    }
+    blocks
+}
+
 /// The version of every locked `package` block, one entry per block. A `[[package]]` block is read whole, so
 /// the order of its lines does not matter.
 fn locked_versions(lock: &str, package: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for block in lock.split("[[package]]") {
+    for block in package_blocks(lock) {
         let named = block
-            .lines()
+            .iter()
             .any(|l| lock_value(l, "name").map(canon) == Some(canon(package)));
         if !named {
             continue;
         }
-        match block.lines().find_map(|l| lock_value(l, "version")) {
+        match block.iter().find_map(|l| lock_value(l, "version")) {
             Some(v) => out.push(v.to_string()),
             None => out.push("<no version line>".to_string()),
         };
@@ -618,4 +649,41 @@ fn test_CE_001_toolchain_lock_reads_one_spelling_of_a_name() {
     let only_underscore =
         block("aprender_contracts", "0.82.0") + &block("Aprender-Contracts-Macros", "0.82.0");
     assert!(lock_problems(&only_underscore, "0.82.0").is_empty());
+}
+
+// Review round 5 on PR #1242 (lane 2 at 584ef0d).
+
+#[test]
+fn test_CE_001_toolchain_lock_reads_only_package_tables() {
+    let macros = "[[package]]\nname = \"aprender-contracts-macros\"\nversion = \"0.82.0\"\n\n";
+    // cargo writes an unused `[patch]` entry as a trailing `[[patch.unused]]` table.
+    let unused = "[[patch.unused]]\nname = \"aprender-contracts\"\nversion = \"0.75.3\"\n";
+    let problems = lock_problems(&format!("{macros}{unused}"), "0.82.0");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`aprender-contracts` locked at []"));
+
+    let core = "[[package]]\nname = \"aprender-contracts\"\nversion = \"0.82.0\"\n\n";
+    assert!(lock_problems(&format!("{core}{macros}{unused}"), "0.82.0").is_empty());
+    let metadata = "[metadata]\nname = \"provable-contracts\"\nversion = \"0.4.0\"\n";
+    assert!(lock_problems(&format!("{core}{macros}{metadata}"), "0.82.0").is_empty());
+    // A table between two package blocks ends the first and hides nothing in the second.
+    let facade = "[[package]]\nname = \"provable-contracts\"\nversion = \"0.4.0\"\n";
+    let lock = format!("{core}{macros}{unused}\n{facade}");
+    assert_eq!(lock_problems(&lock, "0.82.0").len(), 1);
+}
+
+#[test]
+fn test_CE_001_toolchain_planted_facade_workspace_package_is_reported() {
+    for name in [
+        "provable-contracts",
+        "provable_contracts",
+        "Provable-Contracts",
+    ] {
+        let text = format!(r#"{{"packages":[{{"name":"{name}","dependencies":[]}}]}}"#);
+        let metadata: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let problems = metadata_problems(&metadata, "0.82.0");
+        assert_eq!(problems.len(), 1, "{name}: {problems:?}");
+        assert!(problems[0].contains("workspace package"), "{problems:?}");
+    }
+    assert!(metadata_problems(&planted(""), "0.82.0").is_empty());
 }
