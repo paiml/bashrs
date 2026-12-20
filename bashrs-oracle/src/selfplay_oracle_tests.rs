@@ -652,3 +652,32 @@ fn test_SPO_003_recorded_bashism_run_is_not_parity_and_a_posix_run_is() {
     let r = run_oracle(&spec(), "printf 'a\\n'", &clean(), &Found, &posix).unwrap();
     assert!(parity(&r));
 }
+
+// F-SPO-008: two runs whose captured prefixes are equal may differ after the cut, so a cut
+// observation is not evidence of parity.
+#[test]
+fn test_SPO_009_a_truncated_observation_is_not_parity() {
+    let base = agreeing();
+    assert!(parity(&base));
+    for shell in Shell::PARITY {
+        assert!(
+            !parity(&change(&base, shell, |o| o.truncated = true)),
+            "one truncated {shell:?}"
+        );
+    }
+    // All three cut, with equal captured prefixes: still not parity.
+    let mut all = base.clone();
+    all.observations.iter_mut().for_each(|o| o.truncated = true);
+    assert!(!parity(&all));
+    // zsh is never read, truncated or not.
+    let mut with_zsh = base.clone();
+    let mut z = obs(Shell::Zsh, "a\n");
+    z.truncated = true;
+    with_zsh.observations.push(z);
+    assert!(parity(&with_zsh));
+    // A suite with one truncated observation is not suite parity.
+    let mut cut_suite = suite(true);
+    assert!(suite_parity(&cut_suite));
+    cut_suite[3].observations[1].truncated = true;
+    assert!(!suite_parity(&cut_suite));
+}

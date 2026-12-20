@@ -121,7 +121,9 @@ pub struct ShellObservation {
     pub exit_code: Option<i32>,
     /// The run passed its timeout.
     pub timed_out: bool,
-    /// An output stream was cut at the sandbox's output cap.
+    /// What was captured is not everything the run produced: an output stream was cut at the
+    /// sandbox's output cap, or the scan of the work directory was cut (see
+    /// [`Observation::truncated`]). Parity needs it false.
     pub truncated: bool,
     /// What the run left in the work directory.
     pub fs_entries: Vec<FsEntry>,
@@ -239,8 +241,10 @@ fn only(receipt: &OracleReceipt, shell: Shell) -> Option<&ShellObservation> {
     found.next().is_none().then_some(first)
 }
 
+/// The one observation of `shell`, if it finished and was captured whole: a run that timed out, or
+/// whose output or work directory was cut, is not evidence of what the shell does.
 fn ran(receipt: &OracleReceipt, shell: Shell) -> Option<&ShellObservation> {
-    only(receipt, shell).filter(|o| !o.timed_out)
+    only(receipt, shell).filter(|o| !o.timed_out && !o.truncated)
 }
 
 fn behaviour(obs: &ShellObservation) -> (&[u8], Option<i32>, Vec<&FsEntry>) {
@@ -249,8 +253,9 @@ fn behaviour(obs: &ShellObservation) -> (&[u8], Option<i32>, Vec<&FsEntry>) {
     (&obs.stdout, obs.exit_code, fs)
 }
 
-/// All three parity shells ran, none timed out, and their stdout, exit code and filesystem state
-/// are equal. stderr and the shell versions are not compared; `zsh` is never read.
+/// All three parity shells ran, none timed out, none was truncated (two runs that differ only
+/// after a cut have equal captures), and their stdout, exit code and filesystem state are equal.
+/// stderr and the shell versions are not compared; `zsh` is never read.
 #[must_use]
 #[contract("selfplay-oracle-v1", equation = "parity")]
 pub fn parity(receipt: &OracleReceipt) -> bool {

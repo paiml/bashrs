@@ -42,13 +42,14 @@ equations:
   parity:
     formula: 'parity(r) == (ran(r.dash) and ran(r.bash) and ran(r.ash) and behaviour(r.dash) == behaviour(r.bash) and
       behaviour(r.bash) == behaviour(r.ash))'
-    domain: 'r: OracleReceipt of one input case. ran(o) holds when exactly one observation of that shell is present and
-      it did not time out. behaviour(o) is (stdout, exit code, filesystem diff)'
+    domain: 'r: OracleReceipt of one input case. ran(o) holds when exactly one observation of that shell is present, it
+      did not time out and it was not truncated (an output stream or the scan of the work directory was cut, so what
+      was captured may not be all the run did). behaviour(o) is (stdout, exit code, filesystem diff)'
     codomain: bool
     function: bashrs_oracle::selfplay_oracle::parity
     invariants:
     - Parity compares stdout, exit code and filesystem diff; stderr and the shell version are recorded and not compared
-    - A shell that timed out or was not run makes parity false
+    - A shell that timed out, was truncated or was not run makes parity false
     - zsh is never read by parity
   suite_parity:
     formula: 'suite_parity(R) == (cases(R) == INPUTS and forall i in INPUTS: parity(R[i]))'
@@ -99,7 +100,7 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: Parity is true only when all three parity shells agree on stdout, exit code and filesystem diff
-  formal: 'forall r: parity(r) implies obs(dash) == obs(bash) == obs(ash), and a missing or timed-out shell gives false'
+  formal: 'forall r: parity(r) implies obs(dash) == obs(bash) == obs(ash), and a missing, timed-out or truncated shell gives false'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -170,9 +171,10 @@ falsification_tests:
     a receipt whose parity is false. With a recording runner that answers `a` and a newline for all three shells,
     run_oracle on the script `printf ''a\n''` gives a receipt whose parity is true. Parity true for the first
     receipt, or parity false for the second, falsifies'
-  scope: 'The real-shell check is the #[ignore]d test test_SPO_003_real_container_tells_a_bashism_from_posix: in the
-    container, dash and busybox ash print `none` for the first script, bash --posix prints something else, and parity
-    is true for the second script. CI cannot run it until paiml/infra#7379 lands (the CI image lacks busybox and
+  scope: '`status: enforced` here covers only the claim of the bound test, which runs on recorded observations in CI.
+    The real-shell check is the #[ignore]d test test_SPO_003_real_container_tells_a_bashism_from_posix, which is NOT
+    enforced by CI: in the container, dash and busybox ash print `none` for the first script, bash --posix prints
+    something else, and parity is true for the second script. CI cannot run it until paiml/infra#7379 lands (the CI image lacks busybox and
     strace); it is run by hand before a release. Until then no CI test shows that the real shells disagree, nor that
     all three exit 0; the bound test shows only how the verdict treats the observations it is given'
   test: cargo test -p bashrs-oracle --lib test_SPO_003_recorded_bashism_run_is_not_parity_and_a_posix_run_is
@@ -219,4 +221,15 @@ falsification_tests:
     matching request, a request without an observation, a receipt after a refusal, or the marker file falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPO_007_the_oracle_runs_shells_only_through_the_sandbox
   if_fails: 'KILL: the oracle ran, or reported, a shell outside the sandbox'
+  status: enforced
+- id: F-SPO-008
+  obligation: PO-001
+  rule: A truncated observation is not parity
+  prediction: 'Take a receipt on which dash, bash --posix and busybox ash captured equal stdout, exit code and
+    filesystem diff. Setting truncated true on any one of the three gives parity false, and so does setting it on all
+    three (equal captured prefixes of different full outputs are not agreement). Setting it on zsh alone leaves parity
+    true. A suite with one truncated observation has suite_parity false. Parity true on any receipt with a truncated
+    parity shell falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPO_009_a_truncated_observation_is_not_parity
+  if_fails: 'Contract violation: two runs that differ after a cut were scored as parity'
   status: enforced
