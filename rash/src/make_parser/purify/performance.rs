@@ -160,3 +160,59 @@ pub(super) fn analyze_performance_optimization(ast: &MakeAst) -> Vec<Transformat
 
     transformations
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `detect_pattern_rule_opportunities` on `(target name, one recipe line)` pairs.
+    fn pattern_rules(targets: &[(&str, &str)]) -> Vec<Transformation> {
+        let owned: Vec<(String, Vec<String>)> = targets
+            .iter()
+            .map(|(name, recipe)| (name.to_string(), vec![recipe.to_string()]))
+            .collect();
+        let refs: Vec<(&String, &Vec<String>)> = owned.iter().map(|(n, r)| (n, r)).collect();
+        detect_pattern_rule_opportunities(&refs)
+    }
+
+    /// The `target_count` of every `SuggestPatternRule` in `ts`, in order.
+    fn target_counts(ts: &[Transformation]) -> Vec<usize> {
+        ts.iter()
+            .filter_map(|t| match t {
+                Transformation::SuggestPatternRule { target_count, .. } => Some(*target_count),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_pattern_rule_suggested_at_three_matching_targets() {
+        let ts = pattern_rules(&[
+            ("a.o", "cc -c a.c"),
+            ("b.o", "cc -c b.c"),
+            ("c.o", "cc -c c.c"),
+        ]);
+        assert_eq!(target_counts(&ts), vec![3]);
+    }
+
+    #[test]
+    fn test_pattern_rule_not_suggested_at_two_matching_targets() {
+        let ts = pattern_rules(&[("a.o", "cc -c a.c"), ("b.o", "cc -c b.c")]);
+        assert_eq!(target_counts(&ts), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn test_pattern_rule_count_skips_targets_without_dash_c_or_not_ending_in_o() {
+        // Four `.o` targets whose recipe has `-c`, plus a `.o` target without `-c`
+        // and a `.c` target with `-c`; neither extra target is counted.
+        let ts = pattern_rules(&[
+            ("a.o", "cc -c a.c"),
+            ("x.o", "ld x"),
+            ("b.o", "cc -c b.c"),
+            ("y.c", "cc -c y.c"),
+            ("c.o", "cc -c c.c"),
+            ("d.o", "cc -c d.c"),
+        ]);
+        assert_eq!(target_counts(&ts), vec![4]);
+    }
+}
