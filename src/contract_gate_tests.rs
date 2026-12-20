@@ -446,6 +446,8 @@ struct Marks {
     path: Option<String>,
     /// Files a `cfg_attr` may name with `path`; only the `wide` reading fills it.
     also: Vec<String>,
+    /// A `path` whose value is not a string literal; only the `wide` reading sets it.
+    unread: bool,
 }
 
 /// The marks of an item, or `None` when its attributes do not show that a default
@@ -478,11 +480,18 @@ fn wide_marks(attrs: &[Attribute]) -> Marks {
         marks.test |= testy(attr.path()) || added.iter().any(|m| testy(m.path()));
         if attr.path().is_ident("path") {
             marks.path = path_value(attr);
+            marks.unread |= marks.path.is_none();
         }
         for meta in added {
-            if let (true, Meta::NameValue(pair)) = (meta.path().is_ident("path"), &meta) {
-                marks.also.extend(string_value(pair));
+            if !meta.path().is_ident("path") {
+                continue;
             }
+            let named = match &meta {
+                Meta::NameValue(pair) => string_value(pair),
+                _ => None,
+            };
+            marks.unread |= named.is_none();
+            marks.also.extend(named);
         }
     }
     marks
@@ -693,9 +702,31 @@ fn mentions_test(tokens: proc_macro2::TokenStream) -> bool {
 }
 
 /// True when rustc accepts a `#[test]` on this signature: no parameter, not
-/// `async`, no generic parameter.
+/// `async`, no generic parameter, and a return type that is written as nothing,
+/// `()` or `Result<(), _>`. Any other return type is refused, also one libtest
+/// would take (`ExitCode`, an alias of one of these).
 fn can_be_a_test(sig: &syn::Signature) -> bool {
-    sig.inputs.is_empty() && sig.asyncness.is_none() && sig.generics.params.is_empty()
+    let plain = sig.inputs.is_empty() && sig.asyncness.is_none() && sig.generics.params.is_empty();
+    plain && returns_unit(&sig.output)
+}
+
+/// True for no return type, `()`, and a path ending in `Result` whose first type
+/// argument is `()`.
+fn returns_unit(output: &syn::ReturnType) -> bool {
+    let unit = |ty: &syn::Type| matches!(ty, syn::Type::Tuple(t) if t.elems.is_empty());
+    let syn::ReturnType::Type(_, ty) = output else {
+        return true;
+    };
+    let syn::Type::Path(named) = ty.as_ref() else {
+        return unit(ty);
+    };
+    let Some(last) = named.path.segments.last().filter(|s| s.ident == "Result") else {
+        return false;
+    };
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return false;
+    };
+    matches!(args.args.first(), Some(syn::GenericArgument::Type(first)) if unit(first))
 }
 
 impl Walk<'_> {
@@ -757,6 +788,9 @@ impl Walk<'_> {
         let name = name.trim_start_matches("r#");
         let inside = at.dir.join(name);
         let module = at.path_of(name);
+        if marks.unread {
+            self.unread += 1;
+        }
         // A `path` a `cfg_attr` may give is one more file this module can be.
         for rel in marks
             .also
@@ -952,7 +986,7 @@ fn binding_fault(test: &str, index: &Index) -> Option<String> {
     };
     if target.unread > 0 {
         return Some(format!(
-            "package {package:?} has {} `include!` the gate cannot resolve to a file",
+            "package {package:?} has {} `include!` or `#[path]` the gate cannot resolve to a file",
             target.unread
         ));
     }
@@ -1958,5 +1992,46 @@ fn test_CE_006_gate_refuses_a_test_fn_rustc_does_not_accept() {
     ] {
         let fault = one_file_fault("falsify_x", refused).expect("rustc refuses this test fn");
         assert!(fault.contains("no runnable test fn"), "{refused}: {fault}");
+    }
+}
+
+// Review round 7 on PR #1263 (lane 2 at ae0cad2): a `#[test]` fn whose return
+// type libtest does not take, and a `#[path]` whose value is not a string literal.
+
+#[test]
+fn test_CE_006_gate_refuses_a_test_fn_with_a_return_type_libtest_refuses() {
+    for taken in [
+        "#[test]\nfn falsify_x() -> () {}\n",
+        "#[test]\nfn falsify_x() -> Result<(), String> { Ok(()) }\n",
+        "#[test]\nfn falsify_x() -> std::result::Result<(), Box<dyn std::error::Error>> { Ok(()) }\n",
+    ] {
+        assert_eq!(one_file_fault("falsify_x", taken), None, "{taken}");
+    }
+    for refused in [
+        "#[test]\nfn falsify_x() -> u8 { 0 }\n",
+        "#[test]\nfn falsify_x() -> Result<u8, String> { Ok(0) }\n",
+        "#[test]\nfn falsify_x() -> Option<()> { None }\n",
+        "#[test]\nfn falsify_x() -> (u8,) { (0,) }\n",
+    ] {
+        let fault = one_file_fault("falsify_x", refused).expect("libtest refuses this return type");
+        assert!(fault.contains("no runnable test fn"), "{refused}: {fault}");
+    }
+}
+
+#[test]
+fn test_CE_006_gate_refuses_a_package_with_a_path_it_cannot_read() {
+    let alone = "#[test]\nfn falsify_x() {}\n";
+    let literal = format!("{alone}#[path = \"absent.rs\"]\nmod m;\n");
+    assert_eq!(one_file_fault("falsify_x", &literal), None);
+    for unread in [
+        "#[path = concat!(\"y\", \".rs\")]\nmod m;\n",
+        "#[cfg_attr(unix, path = concat!(\"y\", \".rs\"))]\nmod m;\n",
+        "#[cfg_attr(unix, cfg_attr(feature = \"f\", path = env!(\"Y\")))]\nmod m;\n",
+        "#[cfg(unix)]\n#[path(\"y.rs\")]\nmod m;\n",
+        "#[path = concat!(\"y\", \".rs\")]\nmod m {}\n",
+    ] {
+        let fault = one_file_fault("falsify_x", &format!("{alone}{unread}"));
+        let fault = fault.expect("the module file may hold a test the filter selects");
+        assert!(fault.contains("cannot resolve"), "{unread}: {fault}");
     }
 }
