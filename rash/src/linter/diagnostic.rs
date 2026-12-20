@@ -341,3 +341,34 @@ impl fmt::Display for FixSafetyLevel {
     }
 }
 include!("diagnostic_fix.rs");
+
+#[cfg(test)]
+mod severity_display_tests {
+    use super::Severity;
+
+    #[test]
+    fn test_severity_display_text_for_each_variant() {
+        assert_eq!(Severity::Info.to_string(), "info");
+        assert_eq!(Severity::Note.to_string(), "note");
+        assert_eq!(Severity::Perf.to_string(), "perf");
+        assert_eq!(Severity::Risk.to_string(), "risk");
+        assert_eq!(Severity::Warning.to_string(), "warning");
+        assert_eq!(Severity::Error.to_string(), "error");
+    }
+
+    #[test]
+    fn test_severity_display_is_lowercase_debug_name_for_each_variant() {
+        let variants = [
+            Severity::Info,
+            Severity::Note,
+            Severity::Perf,
+            Severity::Risk,
+            Severity::Warning,
+            Severity::Error,
+        ];
+        for variant in variants {
+            let debug_name = format!("{variant:?}").to_lowercase();
+            assert_eq!(variant.to_string(), debug_name);
+        }
+    }
+}
