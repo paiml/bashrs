@@ -814,6 +814,10 @@ fn key_problems(bindings: &[Binding]) -> Vec<String> {
             out.push(format!("{label}: `{key}` is not a variable name"));
         } else if uses.get(&key).copied().unwrap_or(0) > 1 {
             out.push(format!("{label}: entries share the variable `{key}`"));
+        } else if key == "CONTRACT_BINDING_SOURCE" {
+            out.push(format!(
+                "{label}: `{key}` is the marker that hands the registry to `#[contract]`"
+            ));
         } else if reads_as_condition(&key) {
             out.push(format!(
                 "{label}: `{key}` is a name `#[contract]` reads as a condition of another equation"

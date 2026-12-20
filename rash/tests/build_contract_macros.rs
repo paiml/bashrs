@@ -304,3 +304,28 @@ fn test_CE_004_macro_build_refuses_a_key_the_macro_reads_as_a_condition() {
         );
     }
 }
+
+/// Review round 3 on #1247: contract `BINDING.yaml` with equation `source` has
+/// the key `CONTRACT_BINDING_SOURCE`, the marker that tells the macro a
+/// registry was handed over. Printing it again with a status would switch the
+/// macro's refusal off, so the name is refused in any spelling.
+#[test]
+fn test_CE_004_macro_build_refuses_the_registry_marker_as_a_key() {
+    for (contract, equation) in [
+        ("BINDING.yaml", "source"),
+        ("bInDiNg.yaml", "SOURCE"),
+        ("Binding.yaml", "Source"),
+    ] {
+        let entries = pending(contract, equation);
+        let dir = planted_with("", contract, &[equation], &entries);
+        let found = problems_of(&dir);
+        assert_eq!(found.len(), 1, "{contract}: {found:?}");
+        assert!(
+            found[0].contains("CONTRACT_BINDING_SOURCE") && found[0].contains("marker"),
+            "{contract}: {found:?}"
+        );
+    }
+    let entries = pending("BINDING.yaml", "sources");
+    let dir = planted_with("", "BINDING.yaml", &["sources"], &entries);
+    assert!(matches!(check_repo(dir.path()), Verdict::Bound { .. }));
+}
