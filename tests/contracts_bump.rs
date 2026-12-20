@@ -443,3 +443,142 @@ fn test_CE_002_bump_pins_it_cannot_rewrite_are_refused() {
         assert_eq!(cargo_calls(dir.path()), "", "{extra}");
     }
 }
+
+// Review round 2 on PR #1245 (lane 2 at 6966bf7).
+#[test]
+fn test_CE_002_bump_glob_root_with_a_file_error_midway_restores_only_that_tree() {
+    let parent = tempfile::tempdir().unwrap();
+    for name in ["h[x]", "hx"] {
+        let root = parent.path().join(name);
+        fs::create_dir_all(root.join("contracts")).unwrap();
+        fs::create_dir_all(root.join("rash")).unwrap();
+        fs::write(root.join("contracts/TOOLCHAIN"), TOOLCHAIN).unwrap();
+        fs::write(root.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
+        fs::write(root.join("rash/Cargo.toml"), MEMBER_MANIFEST).unwrap();
+    }
+    append(&parent.path().join("hx/Cargo.toml"), "# sibling\n");
+    let locked = parent.path().join("h[x]/rash/Cargo.toml");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+    fs::set_permissions(&locked, mode).unwrap();
+    Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--to", "0.83.0", "--root"])
+        .arg(parent.path().join("h[x]"))
+        .env("CARGO", "true")
+        .assert()
+        .failure();
+    let read = |p: &str| fs::read_to_string(parent.path().join(p)).unwrap();
+    assert_eq!(read("hx/Cargo.toml"), format!("{ROOT_MANIFEST}# sibling\n"));
+    assert_eq!(read("hx/rash/Cargo.toml"), MEMBER_MANIFEST);
+    assert_eq!(read("h[x]/Cargo.toml"), ROOT_MANIFEST);
+    assert_eq!(read("h[x]/rash/Cargo.toml"), MEMBER_MANIFEST);
+    assert_eq!(read("h[x]/contracts/TOOLCHAIN"), TOOLCHAIN);
+}
+
+#[test]
+fn test_CE_002_bump_pin_text_inside_a_comment_is_kept() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    let line = "aprender-x = { version = \"=0.82.0\" } # was \"=0.82.0\", see \"a#b\"\n";
+    append(&root.join("rash/Cargo.toml"), line);
+    bump(root, "0.83.0").success();
+    let got = fs::read_to_string(root.join("rash/Cargo.toml")).unwrap();
+    let want = "aprender-x = { version = \"=0.83.0\" } # was \"=0.82.0\", see \"a#b\"\n";
+    assert!(got.ends_with(want), "{got}");
+}
+
+#[test]
+fn test_CE_002_bump_hash_inside_a_string_does_not_hide_a_pin() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    let line = "aprender-h = { git = \"https://example.invalid/x#frag\", version = \"=0.82.0\" }\n";
+    append(&root.join("rash/Cargo.toml"), line);
+    bump(root, "0.83.0").success();
+    let got = fs::read_to_string(root.join("rash/Cargo.toml")).unwrap();
+    assert!(got.ends_with(&line.replace("0.82.0", "0.83.0")), "{got}");
+    assert!(!got.contains("0.82.0"), "{got}");
+}
+
+#[test]
+fn test_CE_002_bump_exact_pins_in_another_spelling_are_refused() {
+    let odd = [
+        "aprender-q = '=0.82.0'\n",
+        "aprender-s = \"= 0.82.0\"\n",
+        "aprender-t = { version = '=0.81.0' }\n",
+        "aprender-u = \"=0.82.0\"",
+    ];
+    for line in odd {
+        let dir = plant(TOOLCHAIN, 0);
+        let root = dir.path();
+        append(&root.join("rash/Cargo.toml"), line);
+        let before = snapshot(root);
+        refused(bump(root, "0.83.0"));
+        assert_eq!(snapshot(root), before, "{line:?}");
+        assert_eq!(cargo_calls(root), "", "{line:?}");
+    }
+}
+
+#[test]
+fn test_CE_002_bump_committed_manifests_are_all_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut pins = 0;
+    let mut copied = Vec::new();
+    let top = fs::read_dir(repo()).unwrap().map(|e| e.unwrap().path());
+    for path in top.filter(|p| p.join("Cargo.toml").is_file()) {
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        fs::create_dir(root.join(&name)).unwrap();
+        copied.push(format!("{name}/Cargo.toml"));
+    }
+    copied.push("Cargo.toml".to_string());
+    fs::create_dir(root.join("contracts")).unwrap();
+    for file in &copied {
+        fs::copy(repo().join(file), root.join(file)).unwrap();
+    }
+    let toolchain = fs::read_to_string(repo().join("contracts/TOOLCHAIN")).unwrap();
+    fs::write(root.join("contracts/TOOLCHAIN"), &toolchain).unwrap();
+    let cur = toolchain
+        .lines()
+        .find_map(|l| l.strip_prefix("version = "))
+        .unwrap();
+    let run = Command::new("sh")
+        .arg(repo().join(SCRIPT))
+        .args(["--to", "999.0.0", "--root", root.to_str().unwrap()])
+        .env("CARGO", "true")
+        .assert()
+        .success();
+    assert_eq!(
+        last_line(&run),
+        format!("status=bumped from={cur} to=999.0.0")
+    );
+    for file in &copied {
+        let before = fs::read_to_string(repo().join(file)).unwrap();
+        let after = fs::read_to_string(root.join(file)).unwrap();
+        let outside = file.starts_with("fuzz/") || file.starts_with("rash-mcp/");
+        let old = format!("\"={cur}\"");
+        let want = match outside {
+            true => before.clone(),
+            false => before.replace(&old, "\"=999.0.0\""),
+        };
+        assert_eq!(after, want, "{file}");
+        pins += before.matches(&old).count() * usize::from(!outside);
+    }
+    assert!(
+        pins >= 6,
+        "{pins} pins in the committed workspace manifests"
+    );
+}
+
+#[test]
+fn test_CE_002_bump_manifest_without_a_pin_is_not_rewritten() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    let bare = "[package]\nname = \"aprender-free\" # \"=0.82.0\"";
+    fs::create_dir(root.join("other")).unwrap();
+    fs::write(root.join("other/Cargo.toml"), bare).unwrap();
+    bump(root, "0.83.0").success();
+    assert_eq!(
+        fs::read_to_string(root.join("other/Cargo.toml")).unwrap(),
+        bare
+    );
+}

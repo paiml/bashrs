@@ -4,7 +4,8 @@
 # Usage: scripts/contracts-bump.sh --to X.Y.Z [--root DIR]
 #
 # Runs under dash. Beyond POSIX it needs `mktemp -d`, `realpath`, `sed -E` and
-# `grep -E` (GNU coreutils, sed and grep have them).
+# `grep -E` (GNU coreutils, sed and grep have them), and `awk` (gawk, mawk and
+# busybox awk all pass the tests).
 #
 # Rewrites the version line of contracts/TOOLCHAIN and every exact aprender pin
 # ("=CUR") in the workspace manifests, then re-resolves Cargo.lock with
@@ -109,24 +110,61 @@ done
 # characters in its name is read as written.
 set -f
 
-# A pin is the text "=CUR" (with its quotes) after the word aprender on a line,
-# both outside a comment. Dots are escaped: they are not wildcards.
+# A pin is the text "=CUR" (with its quotes) on a manifest line whose code names
+# aprender. The code of a line ends at the first `#` outside a string, so a
+# comment is never read or rewritten. On such a line every exact requirement
+# must be written "=CUR": another version, single quotes or a space after `=`
+# is refused, not left stale. The match is literal: a dot is not a wildcard.
+# shellcheck disable=SC2016
+pins_awk='
+function code_len(s,    i, c, q) {
+    q = ""
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "\"" && c == "\\") { i++; continue }
+        if (q != "") { if (c == q) q = ""; continue }
+        if (c == "\"" || c == "\047") q = c
+        else if (c == "#") return i - 1
+    }
+    return length(s)
+}
+function count(s, t,    n, at) {
+    n = 0
+    while ((at = index(s, t)) > 0) { n++; s = substr(s, at + length(t)) }
+    return n
+}
+BEGIN {
+    old = "\"=" cur "\""; new = "\"=" to "\""
+    exact_re = "[\"\047][ \t]*=[ \t]*[0-9]"
+}
+{
+    n = code_len($0); code = substr($0, 1, n); rest = substr($0, n + 1)
+    if (index(code, "aprender") == 0) { if (mode == "rewrite") print; next }
+    if (code ~ /^[ \t]*\[/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
+    pins = count(code, old)
+    any = code
+    if (gsub(exact_re, "", any) != pins) { bad = "line " NR " pins an aprender crate in a form other than " old; exit }
+    total += pins
+    if (mode != "rewrite") next
+    out = ""
+    while ((at = index(code, old)) > 0) { out = out substr(code, 1, at - 1) new; code = substr(code, at + length(old)) }
+    print out code rest
+}
+END {
+    if (bad != "") { print bad; exit 3 }
+    if (mode == "check") print total + 0
+}
+'
 cur_re=$(printf '%s' "$cur" | sed 's/\./\\./g')
-pin_line="^[^#]*aprender[^#]*\"=$cur_re\""
 pins=0
 old_ifs=$IFS
 IFS='
 '
 for m in $manifests; do
-    n=$(grep -c -E "$pin_line" "$m" || true)
+    n=$(awk -v mode=check -v cur="$cur" -v to="$to" "$pins_awk" "$m") || refuse "$m: $n"
     pins=$((pins + n))
-    # Pins this script cannot rewrite line by line are refused, not left stale.
-    if grep -E '^[^#]*aprender[^#]*"=[0-9]' "$m" | grep -q -v -E "$pin_line"; then
-        refuse "$m pins an aprender crate to a version other than \"=$cur\""
-    fi
-    if grep -q -E '^[[:space:]]*\[[^#]*aprender' "$m"; then
-        refuse "$m declares an aprender dependency as a table; write it on one line"
-    fi
+    # awk prints every line with a newline: a file without a final one would change.
+    [ "$n" -eq 0 ] || [ -z "$(tail -c 1 "$m")" ] || refuse "$m does not end with a newline"
 done
 [ "$pins" -gt 0 ] || refuse "no aprender dependency is pinned to \"=$cur\" under $root"
 
@@ -151,8 +189,10 @@ restore() {
 }
 cleanup() {
     rc=$?
-    set +f
+    # The restore reads the manifest list: keep pathname expansion off for it.
+    set -f
     [ "$done_ok" = yes ] || restore
+    set +f
     rm -f "$backup"/TOOLCHAIN "$backup"/Cargo.lock "$backup"/manifest.*
     rmdir "$backup"
     exit "$rc"
@@ -172,7 +212,10 @@ sed -E "s/^(version *= *)$cur_re\$/\1$to/" "$backup/TOOLCHAIN" >"$toolchain"
 i=0
 for m in $manifests; do
     i=$((i + 1))
-    sed -E "/$pin_line/s/\"=$cur_re\"/\"=$to\"/g" "$backup/manifest.$i" >"$m"
+    # A manifest with no pin is not rewritten at all.
+    n=$(awk -v mode=check -v cur="$cur" -v to="$to" "$pins_awk" "$backup/manifest.$i")
+    [ "$n" -eq 0 ] ||
+        awk -v mode=rewrite -v cur="$cur" -v to="$to" "$pins_awk" "$backup/manifest.$i" >"$m"
 done
 IFS=$old_ifs
 
