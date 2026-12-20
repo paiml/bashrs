@@ -28,7 +28,7 @@ use super::escape::{
 // ---------------------------------------------------------------------------
 
 /// The body of `escape_shell_string` as it stood at 6.66.3, minus the
-/// `contract_pre_roundtrip!` debug-assert (which is a precondition on the caller,
+/// non-empty debug-assert (which is a precondition on the caller,
 /// not part of the transformation).
 fn reference(s: &str) -> String {
     if s.is_empty() {
@@ -602,9 +602,9 @@ fn test_GH225_escape_variable_name_matches_frozen_reference_fuzz() {
     }
 }
 
-/// `escape_variable_name` is NOT total: `contract_pre_roundtrip!(name)` sits ahead of
+/// `escape_variable_name` is NOT total: its non-empty debug assert sits ahead of
 /// any emptiness handling, so the empty string is outside its precondition and trips the
-/// debug assert. Pinned here so a future refactor that "helpfully" reorders the macro is
+/// debug assert. Pinned here so a future refactor that "helpfully" reorders the assert is
 /// caught as the behaviour change it is.
 #[test]
 #[cfg(debug_assertions)]

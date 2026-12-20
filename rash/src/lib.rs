@@ -63,14 +63,9 @@
 //! assert!(result.is_ok());
 //! ```
 
-// Contract assertions from YAML (pv codegen)
 // `#[contract]` on every function contracts/binding.yaml binds (CE-4, #1235).
 #[macro_use]
 extern crate provable_contracts_macros;
-
-#[macro_use]
-#[allow(unused_macros)]
-mod generated_contracts;
 
 /// Action script generator (`action-contract/v1` to a work-step script)
 #[cfg(not(target_arch = "wasm32"))]

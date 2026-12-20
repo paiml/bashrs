@@ -23,6 +23,10 @@ pub(crate) struct Binding {
     pub(crate) file: Option<String>,
     /// `#N` ticket of a `pending` entry (CE-3).
     pub(crate) ticket: Option<String>,
+    /// Rust expressions true on entry to the bound function (CE-4b).
+    pub(crate) requires: Vec<String>,
+    /// Rust expressions true of `ret`, the value the bound function returns (CE-4b).
+    pub(crate) ensures: Vec<String>,
 }
 
 /// The contract name a `#[contract]` attribute uses: the file name without `.yaml`.
@@ -56,6 +60,8 @@ struct Item {
     function: Option<Option<String>>,
     file: Option<Option<String>>,
     ticket: Option<Option<String>>,
+    requires: Option<Vec<String>>,
+    ensures: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -132,27 +138,37 @@ impl Doc {
     fn binding_line(&mut self, n: usize, indent: usize, text: &str) -> Result<(), String> {
         let dash_col = *self.dash_col.get_or_insert(indent);
         let key_col = dash_col + 2;
-        if indent == dash_col && (text == "-" || text.starts_with("- ")) {
-            self.close_item()?;
-            self.item = Some(Item::default());
-            self.last_key = None;
-            let rest = text[1..].trim_start();
-            if rest.is_empty() {
-                return Ok(());
-            }
-            return self.item_key(n, rest);
+        let is_item = text == "-" || text.starts_with("- ");
+        if indent == dash_col && is_item {
+            return self.start_item(n, text);
         }
-        if indent == key_col && self.item.is_some() {
+        if self.item.is_none() || indent < key_col {
+            return Err(format!("line {n}: unexpected indentation in `bindings`"));
+        }
+        let in_list = self.last_key.as_deref().is_some_and(is_list);
+        if in_list && (is_item || indent > key_col) {
+            return self.list_item(n, text);
+        }
+        if indent == key_col {
             return self.item_key(n, text);
         }
-        if indent > key_col && self.item.is_some() {
-            return match self.last_key.as_deref() {
-                Some(k) if is_used(k) => Err(format!("line {n}: multi-line value for `{k}`")),
-                Some(_) => Ok(()),
-                None => Err(format!("line {n}: unexpected indentation")),
-            };
+        match self.last_key.as_deref() {
+            Some(k) if is_used(k) => Err(format!("line {n}: multi-line value for `{k}`")),
+            Some(_) => Ok(()),
+            None => Err(format!("line {n}: unexpected indentation")),
         }
-        Err(format!("line {n}: unexpected indentation in `bindings`"))
+    }
+
+    /// A `- ` line at the item column: close the open item and begin the next.
+    fn start_item(&mut self, n: usize, text: &str) -> Result<(), String> {
+        self.close_item()?;
+        self.item = Some(Item::default());
+        self.last_key = None;
+        let rest = text[1..].trim_start();
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.item_key(n, rest)
     }
 
     fn item_key(&mut self, n: usize, text: &str) -> Result<(), String> {
@@ -162,29 +178,37 @@ impl Doc {
             .as_mut()
             .ok_or(format!("line {n}: key outside an item"))?;
         self.last_key = Some(key.to_string());
-        let slot = match key {
-            "contract" => &mut item.contract,
-            "equation" => &mut item.equation,
-            "status" => &mut item.status,
-            "function" | "file" | "ticket" => {
-                let optional = match key {
-                    "function" => &mut item.function,
-                    "file" => &mut item.file,
-                    _ => &mut item.ticket,
-                };
-                if optional.is_some() {
-                    return Err(format!("line {n}: duplicate key `{key}`"));
-                }
-                *optional = Some(scalar(n, value)?);
-                return Ok(());
-            }
-            _ => return Ok(()),
-        };
-        if slot.is_some() {
-            return Err(format!("line {n}: duplicate key `{key}`"));
+        match key {
+            "contract" => required_key(n, key, value, &mut item.contract),
+            "equation" => required_key(n, key, value, &mut item.equation),
+            "status" => required_key(n, key, value, &mut item.status),
+            "requires" => list_key(n, key, value, &mut item.requires),
+            "ensures" => list_key(n, key, value, &mut item.ensures),
+            "function" => optional_key(n, key, value, &mut item.function),
+            "file" => optional_key(n, key, value, &mut item.file),
+            "ticket" => optional_key(n, key, value, &mut item.ticket),
+            _ => Ok(()),
         }
-        let v = scalar(n, value)?.ok_or(format!("line {n}: `{key}` is null"))?;
-        *slot = Some(v);
+    }
+
+    /// One `- <expression>` line of `requires:` or `ensures:` (COND-001).
+    fn list_item(&mut self, n: usize, text: &str) -> Result<(), String> {
+        let key = self.last_key.clone().unwrap_or_default();
+        let rest = match text.strip_prefix('-') {
+            Some(r) if r.is_empty() || r.starts_with(' ') => r,
+            _ => return Err(format!("line {n}: `{key}` takes `- <expression>` items")),
+        };
+        let expr = scalar(n, rest)?.ok_or(format!("line {n}: empty item in `{key}`"))?;
+        let item = self
+            .item
+            .as_mut()
+            .ok_or(format!("line {n}: item outside a binding"))?;
+        let list = if key == "requires" {
+            &mut item.requires
+        } else {
+            &mut item.ensures
+        };
+        list.get_or_insert_with(Vec::new).push(expr);
         Ok(())
     }
 
@@ -193,6 +217,11 @@ impl Doc {
             return Ok(());
         };
         let missing = |k: &str| format!("binding missing `{k}`");
+        for (key, list) in [("requires", &item.requires), ("ensures", &item.ensures)] {
+            if list.as_ref().is_some_and(Vec::is_empty) {
+                return Err(format!("binding has an empty `{key}`"));
+            }
+        }
         let b = Binding {
             contract: item.contract.ok_or_else(|| missing("contract"))?,
             equation: item.equation.ok_or_else(|| missing("equation"))?,
@@ -200,6 +229,8 @@ impl Doc {
             function: item.function.flatten(),
             file: item.file.flatten(),
             ticket: item.ticket.flatten(),
+            requires: item.requires.unwrap_or_default(),
+            ensures: item.ensures.unwrap_or_default(),
         };
         if let Some(list) = self.bindings.as_mut() {
             list.push(b);
@@ -215,6 +246,55 @@ impl Doc {
         self.bindings
             .ok_or_else(|| "missing top-level `bindings`".into())
     }
+}
+
+fn duplicate<T>(n: usize, key: &str, slot: &Option<T>) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("line {n}: duplicate key `{key}`"));
+    }
+    Ok(())
+}
+
+/// `contract`, `equation`, `status`: once, and never null.
+fn required_key(n: usize, key: &str, value: &str, slot: &mut Option<String>) -> Result<(), String> {
+    duplicate(n, key, slot)?;
+    let v = scalar(n, value)?.ok_or(format!("line {n}: `{key}` is null"))?;
+    *slot = Some(v);
+    Ok(())
+}
+
+/// `function`, `file`, `ticket`: once, null allowed.
+fn optional_key(
+    n: usize,
+    key: &str,
+    value: &str,
+    slot: &mut Option<Option<String>>,
+) -> Result<(), String> {
+    duplicate(n, key, slot)?;
+    *slot = Some(scalar(n, value)?);
+    Ok(())
+}
+
+/// `requires`, `ensures`: once, with nothing on the key line (COND-001).
+fn list_key(
+    n: usize,
+    key: &str,
+    value: &str,
+    slot: &mut Option<Vec<String>>,
+) -> Result<(), String> {
+    duplicate(n, key, slot)?;
+    if scalar(n, value)?.is_some() {
+        return Err(format!(
+            "line {n}: `{key}` takes a block list of expressions"
+        ));
+    }
+    *slot = Some(Vec::new());
+    Ok(())
+}
+
+/// Keys whose value is a block list of expressions (CE-4b).
+fn is_list(key: &str) -> bool {
+    matches!(key, "requires" | "ensures")
 }
 
 fn is_used(key: &str) -> bool {

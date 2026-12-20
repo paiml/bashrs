@@ -7,6 +7,11 @@
 #
 # implemented: `file` (repository-relative) and, for Rust source, `function`.
 # pending:     `ticket: '#N'` for the issue that will build it.
+#
+# Optional on an implemented Rust function under rash/src/ (CE-4, #1235):
+#   requires: block list of Rust expressions true on entry
+#   ensures:  block list of Rust expressions true of `ret`, the returned value
+# `#[contract]` checks them with `debug_assert!` (debug builds only).
 version: 1.0.0
 target_crate: bashrs
 bindings:
@@ -68,6 +73,8 @@ bindings:
   status: implemented
   file: rash/src/emitter/escape.rs
   function: escape_shell_string
+  ensures:
+    - '!ret.is_empty()'
 - contract: linter-coverage-v1.yaml
   equation: rule_coverage
   status: implemented
@@ -145,6 +152,8 @@ bindings:
   status: implemented
   file: rash/src/bash_parser/parser.rs
   function: parse
+  requires:
+    - '!self.tokens.is_empty()'
 - contract: property-invariants-v1.yaml
   equation: invariant_checking
   status: implemented
@@ -169,6 +178,8 @@ bindings:
   status: implemented
   file: rash/src/corpus/training_config.rs
   function: training_config_from_counts
+  ensures:
+    - ret.training.class_weights.len() == 2
 - contract: training-config-v1.yaml
   equation: constants
   status: implemented
@@ -189,3 +200,5 @@ bindings:
   status: implemented
   file: rash/src/stdlib.rs
   function: get_shell_function_name
+  ensures:
+    - 'ret.starts_with("rash_")'

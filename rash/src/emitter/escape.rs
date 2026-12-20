@@ -195,7 +195,7 @@ fn sanitized_ident_byte(b: u8, first: bool) -> u8 {
 /// `"hello______"`. Those cases route to the character path in the wrapper.
 ///
 /// Unlike `escape_variable_name`, this accepts the empty slice (returning `Some(0)`);
-/// the caller's `contract_pre_roundtrip!` precondition lives in the wrapper.
+/// the non-empty precondition is asserted in the wrapper.
 pub fn escape_variable_bytes_into(name: &[u8], out: &mut [u8]) -> Option<usize> {
     if out.len() < name.len() || !name.is_ascii() {
         return None;
@@ -229,12 +229,6 @@ pub fn escape_shell_string(s: &str) -> String {
         return "''".to_string();
     }
 
-    // Contract: encoder-roundtrip-v1.yaml precondition (pv codegen).
-    // MUST stay below the is_empty() early return: this macro expands to
-    // debug_assert!(!s.is_empty()), so hoisting it would panic on escape_shell_string("")
-    // in every debug and test build.
-    contract_pre_roundtrip!(s);
-
     let mut buf = vec![0u8; escape_shell_len(s)];
     let n = escape_shell_into(s, &mut buf).expect("buffer was sized by escape_shell_len");
     buf.truncate(n);
@@ -248,10 +242,12 @@ pub fn escape_shell_string(s: &str) -> String {
 /// input takes the character path below, which emits one byte per *character* — see
 /// [`escape_variable_bytes_into`] for why that distinction cannot be flattened.
 pub fn escape_variable_name(name: &str) -> String {
-    // Contract: encoder-roundtrip-v1.yaml precondition (pv codegen).
-    // Note this sits ahead of any emptiness handling and always has: the empty string is
-    // outside this function's precondition. Do not move it.
-    contract_pre_roundtrip!(name);
+    // The empty string is outside this function's precondition, and always has been:
+    // this sits ahead of any emptiness handling. Do not move it.
+    debug_assert!(
+        !name.is_empty(),
+        "Contract roundtrip: precondition violated — name is empty"
+    );
 
     let bytes = name.as_bytes();
     if bytes.is_ascii() {
@@ -284,8 +280,10 @@ fn sanitize_identifier_chars(name: &str) -> String {
 
 /// Escape a command name for shell execution
 pub fn escape_command_name(cmd: &str) -> String {
-    // Contract: encoder-roundtrip-v1.yaml precondition (pv codegen)
-    contract_pre_roundtrip!(cmd);
+    debug_assert!(
+        !cmd.is_empty(),
+        "Contract roundtrip: precondition violated — cmd is empty"
+    );
     // Commands should not contain special characters
     if is_safe_command_name(cmd) {
         cmd.to_string()

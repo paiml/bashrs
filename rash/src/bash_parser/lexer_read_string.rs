@@ -22,13 +22,18 @@ impl Lexer {
         Ok(Token::Heredoc { delimiter, content })
     }
 
+    /// Skip spaces and tabs.
+    fn skip_spaces_and_tabs(&mut self) {
+        while !self.is_at_end() && (self.current_char() == ' ' || self.current_char() == '\t') {
+            self.advance();
+        }
+    }
+
     /// Read a heredoc delimiter, handling optional quoting (<<'EOF' or <<"EOF").
     /// BUG-006 FIX: Handle quoted delimiters.
     fn read_heredoc_delimiter(&mut self) -> Result<String, LexerError> {
         // Skip any leading whitespace
-        while !self.is_at_end() && (self.current_char() == ' ' || self.current_char() == '\t') {
-            self.advance();
-        }
+        self.skip_spaces_and_tabs();
 
         // Check for quoted delimiter
         let quote_char =
@@ -41,21 +46,10 @@ impl Lexer {
             };
 
         // Read delimiter characters
-        let mut delimiter = String::new();
-        while !self.is_at_end() {
-            let ch = self.current_char();
-            if let Some(q) = quote_char {
-                if ch == q {
-                    self.advance(); // skip closing quote
-                    break;
-                }
-                delimiter.push(self.advance());
-            } else if ch.is_alphanumeric() || ch == '_' {
-                delimiter.push(self.advance());
-            } else {
-                break;
-            }
-        }
+        let delimiter = match quote_char {
+            Some(q) => self.read_quoted_delimiter(q),
+            None => self.read_bare_delimiter(),
+        };
 
         if delimiter.is_empty() {
             let ch = if self.is_at_end() {
@@ -69,6 +63,32 @@ impl Lexer {
         Ok(delimiter)
     }
 
+    /// Delimiter characters up to the closing quote `q`, which is consumed.
+    fn read_quoted_delimiter(&mut self, q: char) -> String {
+        let mut delimiter = String::new();
+        while !self.is_at_end() {
+            if self.current_char() == q {
+                self.advance(); // skip closing quote
+                break;
+            }
+            delimiter.push(self.advance());
+        }
+        delimiter
+    }
+
+    /// An unquoted delimiter: alphanumerics and underscores.
+    fn read_bare_delimiter(&mut self) -> String {
+        let mut delimiter = String::new();
+        while !self.is_at_end() {
+            let ch = self.current_char();
+            if !(ch.is_alphanumeric() || ch == '_') {
+                break;
+            }
+            delimiter.push(self.advance());
+        }
+        delimiter
+    }
+
     /// Skip to the end of the current line and consume the newline character.
     fn skip_to_next_line(&mut self) {
         while !self.is_at_end() && self.current_char() != '\n' {
@@ -79,6 +99,24 @@ impl Lexer {
         }
     }
 
+    /// A heredoc line as compared with the delimiter, and as added to the content.
+    fn heredoc_line(line: &str, strip_tabs: bool) -> (&str, &str) {
+        if strip_tabs {
+            let stripped = line.trim_start_matches('\t');
+            (stripped, stripped)
+        } else {
+            (line.trim(), line)
+        }
+    }
+
+    /// Append a line to heredoc content, separated from the previous one by a newline.
+    fn push_heredoc_line(content: &mut String, line: &str) {
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(line);
+    }
+
     /// Read heredoc content lines until a line matches the delimiter.
     /// If `strip_tabs` is true, leading tabs are stripped from each line (<<- mode).
     fn read_heredoc_content(&mut self, delimiter: &str, strip_tabs: bool) -> String {
@@ -86,56 +124,30 @@ impl Lexer {
         let mut current_line = String::new();
 
         while !self.is_at_end() {
-            let ch = self.current_char();
-
-            if ch == '\n' {
-                let check_line = if strip_tabs {
-                    current_line.trim_start_matches('\t')
-                } else {
-                    current_line.trim()
-                };
-
-                if check_line == delimiter {
-                    // Don't consume the trailing newline — let it become a
-                    // Token::Newline so the parser sees the statement boundary.
-                    break;
-                }
-
-                // Not delimiter - add line to content (with newline)
-                if !content.is_empty() {
-                    content.push('\n');
-                }
-                let line_to_add = if strip_tabs {
-                    current_line.trim_start_matches('\t')
-                } else {
-                    &current_line
-                };
-                content.push_str(line_to_add);
-                current_line.clear();
-
-                self.advance(); // skip newline
-            } else {
+            if self.current_char() != '\n' {
                 current_line.push(self.advance());
+                continue;
             }
+
+            let (check_line, line_to_add) = Self::heredoc_line(&current_line, strip_tabs);
+            if check_line == delimiter {
+                // Don't consume the trailing newline — let it become a
+                // Token::Newline so the parser sees the statement boundary.
+                break;
+            }
+
+            // Not delimiter - add line to content (with newline)
+            Self::push_heredoc_line(&mut content, line_to_add);
+            current_line.clear();
+
+            self.advance(); // skip newline
         }
 
         // Handle delimiter on last line without trailing newline
         if !current_line.is_empty() {
-            let check_line = if strip_tabs {
-                current_line.trim_start_matches('\t')
-            } else {
-                current_line.trim()
-            };
+            let (check_line, line_to_add) = Self::heredoc_line(&current_line, strip_tabs);
             if check_line != delimiter {
-                if !content.is_empty() {
-                    content.push('\n');
-                }
-                let line_to_add = if strip_tabs {
-                    current_line.trim_start_matches('\t')
-                } else {
-                    &current_line
-                };
-                content.push_str(line_to_add);
+                Self::push_heredoc_line(&mut content, line_to_add);
             }
         }
 
@@ -150,42 +162,46 @@ impl Lexer {
     ///   cmd <<< "$variable"
     fn read_herestring(&mut self) -> Result<Token, LexerError> {
         // Skip whitespace after <<<
-        while !self.is_at_end() && (self.current_char() == ' ' || self.current_char() == '\t') {
-            self.advance();
-        }
+        self.skip_spaces_and_tabs();
 
         if self.is_at_end() {
             return Err(LexerError::UnexpectedChar('\0', self.line, self.column));
         }
 
         let ch = self.current_char();
+        let content = if ch == '"' || ch == '\'' {
+            self.read_quoted_herestring(ch)
+        } else {
+            self.read_bare_herestring()
+        };
+        Ok(Token::HereString(content))
+    }
 
-        // Handle quoted strings
-        if ch == '"' || ch == '\'' {
-            let quote = ch;
-            self.advance(); // skip opening quote
-            let mut content = String::new();
+    /// The body of a quoted here-string; the cursor is on the opening quote.
+    fn read_quoted_herestring(&mut self, quote: char) -> String {
+        self.advance(); // skip opening quote
+        let mut content = String::new();
 
-            while !self.is_at_end() {
-                let c = self.current_char();
-                if c == quote {
-                    self.advance(); // skip closing quote
-                    break;
-                } else if c == '\\' && quote == '"' {
-                    // Handle escape sequences in double quotes
-                    self.advance();
-                    if !self.is_at_end() {
-                        content.push(self.advance());
-                    }
-                } else {
+        while !self.is_at_end() {
+            let c = self.current_char();
+            if c == quote {
+                self.advance(); // skip closing quote
+                break;
+            } else if c == '\\' && quote == '"' {
+                // Handle escape sequences in double quotes
+                self.advance();
+                if !self.is_at_end() {
                     content.push(self.advance());
                 }
+            } else {
+                content.push(self.advance());
             }
-
-            return Ok(Token::HereString(content));
         }
+        content
+    }
 
-        // Handle unquoted word (or $variable)
+    /// An unquoted here-string word (or $variable).
+    fn read_bare_herestring(&mut self) -> String {
         let mut content = String::new();
 
         while !self.is_at_end() {
@@ -196,8 +212,37 @@ impl Lexer {
             }
             content.push(self.advance());
         }
+        content
+    }
 
-        Ok(Token::HereString(content))
+    /// Push what the escape `\<escaped>` stands for inside a quoted string.
+    fn push_string_escape(string: &mut String, escaped: char) {
+        match escaped {
+            'n' => string.push('\n'),
+            't' => string.push('\t'),
+            'r' => string.push('\r'),
+            '\\' => string.push('\\'),
+            _ => {
+                string.push('\\');
+                string.push(escaped);
+            }
+        }
+    }
+
+    /// Follow `$(...)` nesting inside a quoted string: `ch` was just pushed.
+    fn track_command_substitution(&mut self, ch: char, depth: &mut i32, string: &mut String) {
+        if ch == '$' && !self.is_at_end() && self.current_char() == '(' {
+            // Entering command substitution $(...)
+            // Issue #59: Handle nested quotes inside command substitution
+            string.push(self.advance()); // push '('
+            *depth += 1;
+        } else if ch == '(' && *depth > 0 {
+            // Nested parenthesis inside command substitution
+            *depth += 1;
+        } else if ch == ')' && *depth > 0 {
+            // Closing parenthesis - might be end of command substitution
+            *depth -= 1;
+        }
     }
 
     fn read_string(&mut self, quote: char) -> Result<Token, LexerError> {
@@ -226,33 +271,12 @@ impl Lexer {
             if ch == '\\' && !self.is_at_end() {
                 // Handle escape sequences
                 let escaped = self.advance();
-                match escaped {
-                    'n' => string.push('\n'),
-                    't' => string.push('\t'),
-                    'r' => string.push('\r'),
-                    '\\' => string.push('\\'),
-                    _ => {
-                        string.push('\\');
-                        string.push(escaped);
-                    }
-                }
-            } else if ch == '$' && !self.is_at_end() && self.current_char() == '(' {
-                // Entering command substitution $(...)
-                // Issue #59: Handle nested quotes inside command substitution
-                string.push(ch);
-                string.push(self.advance()); // push '('
-                cmd_subst_depth += 1;
-            } else if ch == '(' && cmd_subst_depth > 0 {
-                // Nested parenthesis inside command substitution
-                string.push(ch);
-                cmd_subst_depth += 1;
-            } else if ch == ')' && cmd_subst_depth > 0 {
-                // Closing parenthesis - might be end of command substitution
-                string.push(ch);
-                cmd_subst_depth -= 1;
-            } else {
-                string.push(ch);
+                Self::push_string_escape(&mut string, escaped);
+                continue;
             }
+
+            string.push(ch);
+            self.track_command_substitution(ch, &mut cmd_subst_depth, &mut string);
         }
 
         if self.is_at_end() {

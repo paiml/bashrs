@@ -22,20 +22,9 @@ impl Lexer {
         while i < self.input.len() && depth > 0 {
             let ch = self.input[i];
 
-            // Handle quote state
-            if ch == '\'' && !in_double_quote {
-                in_single_quote = !in_single_quote;
-                i += 1;
-                continue;
-            }
-            if ch == '"' && !in_single_quote {
-                in_double_quote = !in_double_quote;
-                i += 1;
-                continue;
-            }
-
-            // Skip content inside quotes
-            if in_single_quote || in_double_quote {
+            // Handle quote state, and skip content inside quotes
+            let toggled = Self::toggle_quote(ch, &mut in_single_quote, &mut in_double_quote);
+            if toggled || in_single_quote || in_double_quote {
                 i += 1;
                 continue;
             }
@@ -45,23 +34,45 @@ impl Lexer {
                 return false; // Not brace expansion - likely function body
             }
 
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return false; // No expansion marker found before closing brace
-                    }
-                }
-                ',' => return true, // Found comma - it's brace expansion
-                '.' if i + 1 < self.input.len() && self.input[i + 1] == '.' => {
-                    return true; // Found .. - it's sequence expansion
-                }
-                _ => {}
+            if let Some(verdict) = self.brace_scan_step(ch, i, &mut depth) {
+                return verdict;
             }
             i += 1;
         }
         false
+    }
+
+    /// Flip the quote state when `ch` opens or closes a quote; says whether it did.
+    fn toggle_quote(ch: char, in_single: &mut bool, in_double: &mut bool) -> bool {
+        if ch == '\'' && !*in_double {
+            *in_single = !*in_single;
+            return true;
+        }
+        if ch == '"' && !*in_single {
+            *in_double = !*in_double;
+            return true;
+        }
+        false
+    }
+
+    /// One unquoted character of a `{...}` look-ahead: `Some(answer)` once it is
+    /// known whether the braces are an expansion.
+    fn brace_scan_step(&self, ch: char, i: usize, depth: &mut i32) -> Option<bool> {
+        match ch {
+            '{' => *depth += 1,
+            '}' => {
+                *depth -= 1;
+                if *depth == 0 {
+                    return Some(false); // No expansion marker found before closing brace
+                }
+            }
+            ',' => return Some(true), // Found comma - it's brace expansion
+            '.' if i + 1 < self.input.len() && self.input[i + 1] == '.' => {
+                return Some(true); // Found .. - it's sequence expansion
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Issue #67: Read process substitution <(cmd) or >(cmd)

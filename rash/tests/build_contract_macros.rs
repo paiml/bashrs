@@ -250,7 +250,12 @@ fn test_CE_004_macro_committed_repository_is_bound_and_keyed() {
     else {
         panic!("{:?}", check_repo(root));
     };
-    assert_eq!(env.len(), implemented + pending);
+    // One status pair per entry; condition pairs (CE-4b) come on top.
+    let statuses = env
+        .iter()
+        .filter(|(_, v)| v == "implemented" || v == "pending")
+        .count();
+    assert_eq!(statuses, implemented + pending);
     assert!(env
         .iter()
         .any(|(k, v)| k == "CONTRACT_ENCODER_ROUNDTRIP_V1_ESCAPE_ROUNDTRIP" && v == "implemented"));

@@ -41,32 +41,21 @@ pub mod config_contracts {
     /// #[ensures(result == true ==> size <= max)]
     /// #[ensures(result == false ==> size > max)]
     pub fn validate_size(size: usize, max: usize) -> bool {
-        contract_pre_configuration!();
-        let result = size <= max;
-        contract_post_configuration!(&"ok");
-        result
+        size <= max
     }
 
     /// #[requires(len > 0)]
     /// #[ensures(result == true ==> index < len)]
     /// #[ensures(result == false ==> index >= len)]
     pub fn validate_index(index: usize, len: usize) -> bool {
-        contract_pre_configuration!();
-        let result = index < len;
-        contract_post_configuration!(&"ok");
-        result
+        index < len
     }
 
     /// #[requires(data.len() > 0)]
     /// #[ensures(result == data.len())]
     /// #[invariant(data.len() > 0)]
     pub fn validated_len(data: &[u8]) -> usize {
-        // Contract: serialization-v1.yaml precondition (pv codegen)
-        contract_pre_serialize_roundtrip!(data);
-
-        let result = data.len();
-        contract_post_configuration!(&"ok");
-        result
+        data.len()
     }
 }
 
@@ -90,10 +79,7 @@ pub mod numeric_contracts {
     /// #[ensures(result == true ==> !val.is_nan())]
     /// #[ensures(result == false ==> val.is_nan() || val.is_infinite())]
     pub fn is_valid_float(val: f64) -> bool {
-        contract_pre_configuration!();
-        let result = val.is_finite();
-        contract_post_configuration!(&"ok");
-        result
+        val.is_finite()
     }
 
     /// #[requires(max > min)]

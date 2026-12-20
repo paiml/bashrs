@@ -194,8 +194,6 @@ impl BashParser {
     /// ```
     #[contract("parser-soundness-v1", equation = "parse_soundness")]
     pub fn parse(&mut self) -> ParseResult<BashAst> {
-        // Contract: parser-soundness-v1.yaml precondition (pv codegen)
-        contract_pre_parse!(self.tokens);
         let start_time = std::time::Instant::now();
 
         // Emit ParseStart trace event
