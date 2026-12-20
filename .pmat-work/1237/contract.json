@@ -1,0 +1,30 @@
+{
+  "ticket": "1237",
+  "contract": "CE-6 every falsification obligation is bound to a test that can fail",
+  "claim": "Every entry of `falsification_tests:` in the 19 top-level contracts (`contracts/*.yaml` without `binding.yaml`; `contracts/work/` is out of scope) names exactly one real Rust test function in its `test:` field, that function is compiled into a `--lib` test target so the required `ci / test` job runs it, and a gate test fails when an entry holds prose, an unknown name, a test that only lives in a file no lib target compiles, or an `#[ignore]`d test. Every `proof_obligations:` item of those contracts is cited by at least one falsification entry.",
+  "inputs": {
+    "contracts": "contracts/*.yaml (19 files, 271 falsification entries at the time of writing) read as YAML text by the gate test",
+    "sources": "the Rust files of the lib test targets: `<package>/src/**/*.rs` of bashrs, bashrs-specs and bashrs-oracle, plus every file a `#[path = \"...\"]` attribute in a package's `src/lib.rs` pulls in",
+    "binding_spelling": "`cargo test -p <package> --lib <module path>::<test fn>`; this is the form `aprender-contracts` 0.82.0 `classify_binding` reads as `CargoTest`, so `pv lint --strict-test-binding` counts one ref per entry",
+    "obligation_link": "`proof_obligations[].id` on the obligation and `obligation: <id>` on the falsification entry; both are fields of the pinned schema (`ProofObligation.id`, `FalsificationTest.obligation`)"
+  },
+  "obligations": [
+    "FALS-001: every falsification entry of the 19 contracts has a `test:` that is a `cargo test -p <package> --lib <path>` command whose last path segment is the name of exactly one `#[test]` (or proptest) function in the lib file set of `<package>`",
+    "FALS-002: `pv lint contracts --no-cache --armed-baseline-ref HEAD --strict-test-binding` reports refs equal to the number of entries of the 19 contracts, together with the entries of other contracts already counted, and 0 missing",
+    "FALS-003: the contract test files under rash/tests/ that bind entries (corpus_registry, encoder_roundtrip, linter_coverage, linter_det_idem, linter_docker_make, linter_security, parser_soundness, purification, transpiler_core, property_falsification) are part of the `bashrs` lib test target and still build as their own integration targets; a test that needs a built binary is not included and its entry is bound to an in-process test of the same rule",
+    "FALS-004: the gate returns failure for a copy of a contract in which one `test:` is prose, one names a function that does not exist, one names a function that exists only in a file no lib target compiles, one names an `#[ignore]`d function, and one names a function defined twice",
+    "FALS-005: the gate's planted cases are pure functions of (contract text, source index); they read no temp directory, no working directory and nothing outside the repository, so the result does not depend on where the host puts temporary files",
+    "FALS-006: every proof obligation of the 19 contracts has an `id` and is cited by `obligation:` of at least one falsification entry of the same contract; every `obligation:` value resolves to an obligation id of that contract",
+    "FALS-007: every test written for this ticket was run against a planted defect in the behaviour it checks and failed there (recorded per test in the ticket's final report, not asserted by CI)",
+    "FALS-008: `contracts/work/`, `.github/` and every existing test and gate are unchanged in strength: no test deleted, ignored or loosened"
+  ],
+  "limits": [
+    "A source file under `<package>/src/` counts as part of the lib target without proof that some `mod` declaration reaches it; an orphan file would be counted. The check is the same one `cargo test -p <package> --lib <name>` answers by running, and the ticket's final run lists every bound test by that command.",
+    "\"Exercises the entry's rule\" is decided by review of the name and the assertion, not by a machine. The gate proves a named test exists, is not ignored and runs in `ci / test`; it does not prove the test is a good test.",
+    "\"Can fail on a planted defect\" is shown by hand for the tests written in this ticket (cargo mutants is refused on this host). Existing tests bound here were not re-mutated; they hold whatever strength they already had.",
+    "The link between obligation and entry is a stated claim in the YAML (`obligation:`), checked for existence and coverage, not for whether the entry really discharges the obligation.",
+    "`readme-root.yaml` has no `proof_obligations:`; the coverage check is vacuously true for it.",
+    "A test that needs a built `bashrs` binary cannot run in the `--lib` target (`CARGO_BIN_EXE_bashrs` is unset). The CLI test of F-PURIFY-005 stays as an integration test in its own file and the entry is bound to an in-process test of the same command function; the process-level wiring is therefore not run by `ci / test`.",
+    "`pv check-symbolic` still holds 0 parsed invariants for these contracts; that is not part of this ticket."
+  ]
+}
