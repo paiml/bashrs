@@ -643,17 +643,21 @@ pub(crate) fn module_tail(file: &str) -> Vec<String> {
         Some(src) => src + 1,
         None => parts.len().saturating_sub(1),
     };
-    parts[from..]
-        .iter()
-        .map(|p| p.strip_suffix(".rs").unwrap_or(p))
-        .filter(|p| !matches!(*p, "mod" | "lib" | "main"))
-        .map(str::to_string)
-        .collect()
+    let mut tail: Vec<String> = parts[from..].iter().map(|p| (*p).to_string()).collect();
+    // Only the file name loses `.rs`, and only it can be `mod`, `lib` or `main`:
+    // a directory with one of those names is a module like any other.
+    if let Some(last) = tail.pop() {
+        let stem = last.strip_suffix(".rs").unwrap_or(&last);
+        if !matches!(stem, "mod" | "lib" | "main") {
+            tail.push(stem.to_string());
+        }
+    }
+    tail
 }
 
 /// `pv validate` refuses an implemented function with no `module_path`
 /// (BINDING-005). It must be `<crate>` then the modules of `file`, so the two
-/// keys cannot name different places.
+/// keys cannot name different modules. The crate part is checked for shape only.
 fn module_path_problem(file: &str, b: &Binding) -> Option<String> {
     let want = module_tail(file).join("::");
     let Some(path) = b.module_path.as_deref() else {
@@ -661,12 +665,17 @@ fn module_path_problem(file: &str, b: &Binding) -> Option<String> {
             "an implemented function needs `module_path: <crate>::{want}`"
         ));
     };
-    let (krate, tail) = path.split_once("::").unwrap_or((path, ""));
+    let krate = path.split("::").next().unwrap_or(path);
+    let whole = if want.is_empty() {
+        krate.to_string()
+    } else {
+        format!("{krate}::{want}")
+    };
     let named = !krate.is_empty()
         && krate
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    (!named || tail != want)
+    (!named || path != whole)
         .then(|| format!("`module_path: {path}` is not `<crate>::{want}`, the modules of `{file}`"))
 }
 

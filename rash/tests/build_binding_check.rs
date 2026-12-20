@@ -677,6 +677,11 @@ fn test_BIND_003_module_path_drops_mod_lib_and_main() {
     assert_eq!(module_tail("src/main.rs"), Vec::<String>::new());
     assert_eq!(module_tail("bashrs-oracle/src/triage.rs"), ["triage"]);
     assert_eq!(module_tail("rash/tests/t.rs"), ["t"]);
+    // Only the file name is dropped: a directory called `main`, `mod` or `lib`
+    // is a module like any other.
+    assert_eq!(module_tail("rash/src/a/main/b.rs"), ["a", "main", "b"]);
+    assert_eq!(module_tail("rash/src/lib/mod/x.rs"), ["lib", "mod", "x"]);
+    assert_eq!(module_tail("rash/src/a/lib/mod.rs"), ["a", "lib"]);
 }
 
 #[test]
@@ -695,5 +700,26 @@ fn test_BIND_005_committed_registry_has_no_problem() {
     match check_repo(repo_root()) {
         Verdict::Bound { implemented, .. } => assert!(implemented >= 35),
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn test_BIND_003_crate_root_module_path_has_no_trailing_separator() {
+    let root = "- contract: c-v1.yaml\n  equation: a\n  status: implemented\n  file: rash/src/lib.rs\n  function: real\n";
+    let dir = planted(None);
+    std::fs::write(
+        dir.path().join("rash/src/lib.rs"),
+        "#[contract(\"c-v1\", equation = \"a\")]\npub fn real() {}\n",
+    )
+    .unwrap();
+    let equations = vec![
+        ("c-v1.yaml".to_string(), "a".to_string()),
+        ("c-v1.yaml".to_string(), "b".to_string()),
+    ];
+    for (path, count) in [("bashrs", 0), ("'bashrs::'", 1), ("'bashrs::lib'", 1)] {
+        let text = format!("{HEAD}{root}  module_path: {path}\n{B_OK}");
+        let bindings = parse_bindings(&text).expect("parses");
+        let found = problems(dir.path(), &bindings, &equations);
+        assert_eq!(found.len(), count, "{path}: {found:?}");
     }
 }

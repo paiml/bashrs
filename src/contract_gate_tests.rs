@@ -307,3 +307,18 @@ fn test_BIND_001_registry_without_a_module_path_or_notes_does_not_validate() {
         assert_ne!(pv(&[p("validate"), &file]), 0, "without `{key}`");
     }
 }
+
+#[test]
+fn test_BIND_001_registry_with_one_entry_missing_its_module_path_does_not_validate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = copy_contracts(tmp.path()).join("binding.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let first = text
+        .lines()
+        .find(|line| line.starts_with("  module_path: "))
+        .expect("the registry has a module_path line");
+    let cut = text.replacen(&format!("{first}\n"), "", 1);
+    assert_eq!(cut.lines().count() + 1, text.lines().count());
+    std::fs::write(&file, cut).unwrap();
+    assert_ne!(pv(&[p("validate"), &file]), 0);
+}
