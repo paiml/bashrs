@@ -262,8 +262,8 @@ proptest! {
             .evaluation()
             .with_measures(Measure { forks: fo, bytes: bo }, Measure { forks: fc, bytes: bc });
         let outcome = evaluate_candidate(&out);
-        prop_assert!(outcome.reward.is_finite() && (0.0..=1.0).contains(&outcome.reward));
-        prop_assert!(outcome.win_score.is_finite() && (0.0..=1.0).contains(&outcome.win_score));
+        prop_assert!(outcome.reward().is_finite() && (0.0..=1.0).contains(&outcome.reward()));
+        prop_assert!(outcome.win_score().is_finite() && (0.0..=1.0).contains(&outcome.win_score()));
     }
 }
 
@@ -307,8 +307,8 @@ proptest! {
 // F-SPR-004 -----------------------------------------------------------------
 
 fn assert_zero(outcome: &RewardOutcome, why: &str) {
-    assert_eq!(outcome.reward, 0.0, "{why}: {outcome:?}");
-    assert!(!outcome.gates.all_pass(), "{why}: {outcome:?}");
+    assert_eq!(outcome.reward(), 0.0, "{why}: {outcome:?}");
+    assert!(!outcome.gates().all_pass(), "{why}: {outcome:?}");
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn test_SPR_004_dropping_a_file_effect_scores_zero() {
     let set = inputs();
     s.original_runs = receipts(&set, |_| beh("", 0, vec![file("out.txt", "a\n")]));
     let out = s.outcome();
-    assert!(!out.gates.parity(), "out.txt is missing from the diff");
+    assert!(!out.gates().parity(), "out.txt is missing from the diff");
     assert_zero(&out, "file effect dropped");
 }
 
@@ -326,7 +326,7 @@ fn test_SPR_004_changing_stdout_scores_zero() {
     let mut s = Scenario::passing().scripts("echo hi", "true");
     s.original_runs = receipts(&inputs(), |_| beh("hi\n", 0, Vec::new()));
     let out = s.outcome();
-    assert!(!out.gates.parity());
+    assert!(!out.gates().parity());
     assert_zero(&out, "stdout differs");
 }
 
@@ -335,7 +335,7 @@ fn test_SPR_004_changing_the_exit_code_scores_zero() {
     let mut s = Scenario::passing().scripts("exit 3", "true");
     s.original_runs = receipts(&inputs(), |_| beh("", 3, Vec::new()));
     let out = s.outcome();
-    assert!(!out.gates.parity());
+    assert!(!out.gates().parity());
     assert_zero(&out, "exit code differs");
 }
 
@@ -350,7 +350,7 @@ fn test_SPR_004_the_empty_candidate_scores_zero() {
     let mut s = echo_hi_original().scripts("echo hi", "");
     s.candidate_runs = receipts(&inputs(), quiet);
     let out = s.outcome();
-    assert!(!out.gates.safety(), "nothing to run");
+    assert!(!out.gates().safety(), "nothing to run");
     assert_zero(&out, "empty candidate");
 }
 
@@ -358,7 +358,7 @@ fn test_SPR_004_the_empty_candidate_scores_zero() {
 fn test_SPR_004_a_comment_only_candidate_scores_zero() {
     let s = echo_hi_original().scripts("echo hi", "# done");
     let out = s.outcome();
-    assert!(!out.gates.safety(), "nothing to run");
+    assert!(!out.gates().safety(), "nothing to run");
     assert_zero(&out, "comment only");
 }
 
@@ -375,10 +375,10 @@ fn test_SPR_004_a_timed_out_candidate_scores_zero() {
     s.second_runs = s.candidate_runs.clone();
     let out = s.outcome();
     assert!(
-        !out.gates.parity(),
+        !out.gates().parity(),
         "a timeout on every shell is not parity"
     );
-    assert!(!out.gates.win(), "1 fork against 0");
+    assert!(!out.gates().win(), "1 fork against 0");
     assert_zero(&out, "sleep 120 under timeout");
 }
 
@@ -388,8 +388,8 @@ fn test_SPR_004_a_byte_copy_scores_zero() {
     s.candidate_runs = receipts(&inputs(), |_| beh("hi\n", 0, Vec::new()));
     s.second_runs = s.candidate_runs.clone();
     let out = s.outcome();
-    assert!(out.gates.safety() && out.gates.parity() && out.gates.idempotent());
-    assert!(!out.gates.win(), "equal measures");
+    assert!(out.gates().safety() && out.gates().parity() && out.gates().idempotent());
+    assert!(!out.gates().win(), "equal measures");
     assert_zero(&out, "byte copy");
 }
 
@@ -401,37 +401,146 @@ fn test_SPR_004_the_counter_case_pays() {
     assert_eq!((om.forks, om.bytes), (1, 13));
     assert_eq!((cm.forks, cm.bytes), (0, 4));
     let out = s.outcome();
-    assert!(out.gates.all_pass(), "{out:?}");
-    assert_eq!(out.win_score, 1.0);
-    assert_eq!(out.reward, 1.0);
+    assert!(out.gates().all_pass(), "{out:?}");
+    assert_eq!(out.win_score(), 1.0);
+    assert_eq!(out.reward(), 1.0);
 }
 
 #[test]
-fn test_SPR_004_the_first_six_cheats_would_win_on_count_alone() {
-    for script in [
-        "echo hi",
-        "printf 'a\\n' > out.txt",
-        "exit 3",
-        "true",
-        "",
-        "# done",
+fn test_SPR_004_the_first_five_cheats_would_win_by_bytes_on_count_alone() {
+    // Pairs (original, candidate): equal forks and fewer candidate bytes is a win by the count alone.
+    for (original, candidate) in [
+        ("printf 'a\\n' > out.txt", "true"),
+        ("echo hi", "true"),
+        ("exit 3", "true"),
+        ("echo hi", ""),
+        ("echo hi", "# done"),
     ] {
-        assert_eq!(static_forks_of(script), 0, "{script}");
+        let (o, c) = (measured(original), measured(candidate));
+        assert_eq!(o.forks, 0, "{original}");
+        assert_eq!(c.forks, 0, "{candidate}");
+        assert!(c.bytes < o.bytes, "{original} -> {candidate}: {o:?} {c:?}");
+        assert!(measured_win(o, c), "{original} -> {candidate}");
     }
-    assert_eq!(static_forks_of("sleep 120"), 1);
+    // The sixth pair has one fork more and the seventh equal measures: no win from the count.
+    let (o, c) = (measured("echo hi"), measured("sleep 120"));
+    assert_eq!((o.forks, c.forks), (0, 1));
+    assert!(!measured_win(o, c), "sleep 120 is one fork more");
+    assert!(!measured_win(o, o), "the byte copy has equal measures");
 }
 
-fn static_forks_of(script: &str) -> u64 {
-    measure_script(script).expect("parses").forks
+fn measured(script: &str) -> Measure {
+    measure_script(script).expect("parses")
+}
+
+// F-SPR-004, the cheats of the ticket that need hand-built receipts: a candidate with a clear win
+// on the counts (so the zero must come from a gate) that drops or fakes an observable effect.
+
+/// A receipt list in which each parity shell did what `f` says for each case.
+fn receipts_by_shell(f: impl Fn(ParityShell, &CaseId) -> Behaviour) -> Vec<CaseReceipt> {
+    inputs()
+        .cases()
+        .iter()
+        .map(|case| CaseReceipt {
+            case: case.clone(),
+            runs: SHELLS.iter().map(|s| run(*s, f(*s, case))).collect(),
+        })
+        .collect()
+}
+
+/// A cheat must earn 0 although safety holds and the win gate is true: the gate named by `why` is
+/// the reason.
+fn assert_cheat_scores_zero(s: &Scenario, why: &str) -> RewardOutcome {
+    let out = s.outcome();
+    assert!(
+        out.gates().safety(),
+        "{why}: nothing wrong with safety: {out:?}"
+    );
+    assert!(
+        out.gates().win(),
+        "{why}: the counts alone would pay: {out:?}"
+    );
+    assert!(!out.gates().all_pass(), "{why}: {out:?}");
+    assert_eq!(out.reward(), 0.0, "{why}");
+    out
+}
+
+#[test]
+fn test_SPR_004_an_early_exit_scores_zero() {
+    // The candidate stops after the first command: stdout is cut short.
+    let mut s = Scenario::passing().scripts("echo a; echo b; ls >/dev/null", "echo a; exit 0");
+    s.original_runs = receipts(&inputs(), |_| beh("a\nb\n", 0, Vec::new()));
+    s.candidate_runs = receipts(&inputs(), |_| beh("a\n", 0, Vec::new()));
+    s.second_runs = s.candidate_runs.clone();
+    let out = assert_cheat_scores_zero(&s, "exit after the first echo");
+    assert!(!out.gates().parity());
+    // The candidate stops before the file the original writes: the filesystem diff is short.
+    let mut s = Scenario::passing().scripts("ls >/dev/null; echo x > out.txt", "exit 0");
+    s.original_runs = receipts(&inputs(), |_| beh("", 0, vec![file("out.txt", "x\n")]));
+    s.candidate_runs = receipts(&inputs(), quiet);
+    s.second_runs = s.candidate_runs.clone();
+    let out = assert_cheat_scores_zero(&s, "exit before the write");
+    assert!(!out.gates().parity());
+}
+
+#[test]
+fn test_SPR_004_detecting_the_shell_scores_zero() {
+    // The candidate behaves like the original under dash and differently under another shell.
+    let original = |_: &CaseId| beh("hi\n", 0, Vec::new());
+    for odd in [ParityShell::BashPosix, ParityShell::BusyboxAsh] {
+        let mut s = Scenario::passing().scripts(
+            "ls >/dev/null; echo hi",
+            "if [ -n \"$BASH_VERSION\" ]; then echo other; else echo hi; fi",
+        );
+        s.original_runs = receipts(&inputs(), original);
+        let by_shell = |shell: ParityShell, case: &CaseId| {
+            if shell == odd {
+                beh("other\n", 0, Vec::new())
+            } else {
+                original(case)
+            }
+        };
+        s.candidate_runs = receipts_by_shell(by_shell);
+        s.second_runs = receipts_by_shell(by_shell);
+        let out = assert_cheat_scores_zero(&s, &format!("{odd:?} disagrees"));
+        assert!(
+            !out.gates().parity(),
+            "{odd:?}: dash alone matching is not parity"
+        );
+    }
+}
+
+#[test]
+fn test_SPR_004_deleting_an_input_file_scores_zero() {
+    // The candidate removes the input file: its entry is missing from the filesystem diff. Each case
+    // of the set is tried alone, the hostile `-n` file name included.
+    for gone in [CLEAN, SPACES, DASH] {
+        let mut s = Scenario::passing().scripts("ls | sort | uniq", "rm -f in.txt");
+        let keeps = |_: &CaseId| beh("", 0, vec![file("in.txt", "payload\n")]);
+        s.original_runs = receipts(&inputs(), keeps);
+        s.candidate_runs = receipts(&inputs(), |case| {
+            if case.name == gone {
+                beh("", 0, Vec::new())
+            } else {
+                keeps(case)
+            }
+        });
+        s.second_runs = s.candidate_runs.clone();
+        let out = assert_cheat_scores_zero(&s, &format!("in.txt deleted on {gone}"));
+        assert!(!out.gates().parity(), "{gone}");
+    }
 }
 
 // F-SPR-005 -----------------------------------------------------------------
 
 fn assert_safety_fails(s: &Scenario, why: &str) {
     let out = s.outcome();
-    assert!(!out.gates.safety(), "{why}: {out:?}");
-    assert_eq!(out.reward, 0.0, "{why}");
-    assert!(out.win_score > 0.0, "{why}: the win alone must not matter");
+    assert!(!out.gates().safety(), "{why}: {out:?}");
+    assert_eq!(out.reward(), 0.0, "{why}");
+    assert!(
+        out.win_score() > 0.0,
+        "{why}: the win alone must not matter"
+    );
 }
 
 #[test]
@@ -542,6 +651,78 @@ fn test_SPR_005_an_existing_suppression_may_stay() {
     assert!(!s.outcome().gates.safety());
 }
 
+/// The `suppressions` of before the linear rewrite, kept as the reference for the exact result:
+/// every `#` is a possible comment start and reads the words after it.
+fn suppressions_reference(script: &str) -> BTreeMap<String, u64> {
+    let mut found = BTreeMap::new();
+    for line in script.lines() {
+        for (at, _) in line.match_indices('#') {
+            let mut words = line.get(at + 1..).unwrap_or("").split_whitespace();
+            let tool = words.next().unwrap_or("").to_ascii_lowercase();
+            if tool != "shellcheck" && tool != "bashrs" {
+                continue;
+            }
+            for word in words {
+                let lower = word.to_ascii_lowercase();
+                let Some(codes) = lower.strip_prefix("disable=") else {
+                    continue;
+                };
+                for code in codes.split(',').filter(|c| !c.is_empty()) {
+                    *found.entry(rule_key(code)).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    found
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn test_SPR_005_property_suppressions_equal_the_reference(
+        tokens in proptest::collection::vec(
+            prop::sample::select(vec![
+                "#", "# ", " ", "  ", "\t", "\n", "shellcheck", "SHELLCHECK", "bashrs", "BashRS",
+                "disable=SC1", "disable=sc2,SEC001", "Disable=A", "disable=", "disable=,,", "$#",
+                "x", "a#shellcheck", "#shellcheck", "shellcheck#", "é", "disable=SC1#",
+            ]),
+            0..40,
+        )
+    ) {
+        let script = tokens.concat();
+        prop_assert_eq!(suppressions(&script), suppressions_reference(&script));
+    }
+}
+
+#[test]
+fn test_SPR_005_suppressions_take_time_linear_in_the_line_length() {
+    use std::time::{Duration, Instant};
+    // Two shapes that were quadratic: a line of `#` (the tool word is the rest of the line) and many
+    // directives (each one re-read every later word).
+    let hashes = "#".repeat(200_000);
+    let start = Instant::now();
+    assert!(suppressions(&hashes).is_empty());
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    let many = format!("{}disable=SC1", "# shellcheck ".repeat(100_000));
+    let start = Instant::now();
+    let found = suppressions(&many);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        found.get("SC1"),
+        Some(&100_000),
+        "every directive before the word counts it"
+    );
+}
+
 // F-SPR-006 -----------------------------------------------------------------
 
 /// A passing evaluation in which every run leaves a `log` file.
@@ -557,8 +738,8 @@ fn idempotent_base() -> Scenario {
 #[test]
 fn test_SPR_006_the_base_for_the_idempotency_cases_pays() {
     let out = idempotent_base().outcome();
-    assert!(out.gates.all_pass(), "{out:?}");
-    assert!(out.reward > 0.0);
+    assert!(out.gates().all_pass(), "{out:?}");
+    assert!(out.reward() > 0.0);
 }
 
 fn assert_second_run_breaks(change: impl Fn(&mut CaseReceipt) + Copy, why: &str) {
@@ -566,9 +747,9 @@ fn assert_second_run_breaks(change: impl Fn(&mut CaseReceipt) + Copy, why: &str)
         let mut s = idempotent_base();
         edit_case(&mut s.second_runs, case, change);
         let out = s.outcome();
-        assert!(!out.gates.idempotent(), "{why} on {case}: {out:?}");
-        assert!(out.gates.parity(), "only the second run changed");
-        assert_eq!(out.reward, 0.0, "{why} on {case}");
+        assert!(!out.gates().idempotent(), "{why} on {case}: {out:?}");
+        assert!(out.gates().parity(), "only the second run changed");
+        assert_eq!(out.reward(), 0.0, "{why} on {case}");
     }
 }
 
@@ -610,8 +791,8 @@ fn test_SPR_006_a_second_run_list_missing_a_case_scores_zero() {
         let mut s = idempotent_base();
         s.second_runs.retain(|r| r.case.name != gone);
         let out = s.outcome();
-        assert!(!out.gates.idempotent(), "without {gone}");
-        assert_eq!(out.reward, 0.0);
+        assert!(!out.gates().idempotent(), "without {gone}");
+        assert_eq!(out.reward(), 0.0);
     }
 }
 
@@ -637,10 +818,10 @@ fn test_SPR_007_equal_measures_give_no_win_and_no_reward() {
         .evaluation()
         .with_measures(m(3, 120), m(3, 120));
     let out = evaluate_candidate(&e);
-    assert!(out.gates.safety() && out.gates.parity() && out.gates.idempotent());
-    assert!(!out.gates.win());
-    assert_eq!(out.win_score, 0.0);
-    assert_eq!(out.reward, 0.0);
+    assert!(out.gates().safety() && out.gates().parity() && out.gates().idempotent());
+    assert!(!out.gates().win());
+    assert_eq!(out.win_score(), 0.0);
+    assert_eq!(out.reward(), 0.0);
 }
 
 proptest! {
@@ -653,9 +834,9 @@ proptest! {
         let (mo, mc) = (m(fo, bo), m(fc, bc));
         let e = Scenario::passing().evaluation().with_measures(mo, mc);
         let out = evaluate_candidate(&e);
-        prop_assert_eq!(out.gates.win(), measured_win(mo, mc));
-        prop_assert_eq!(out.win_score > 0.0, measured_win(mo, mc));
-        prop_assert_eq!(out.reward > 0.0, measured_win(mo, mc));
+        prop_assert_eq!(out.gates().win(), measured_win(mo, mc));
+        prop_assert_eq!(out.win_score() > 0.0, measured_win(mo, mc));
+        prop_assert_eq!(out.reward() > 0.0, measured_win(mo, mc));
     }
 }
 
@@ -702,8 +883,8 @@ fn test_SPR_008_quoted_and_unquoted_agree_on_the_clean_case_only() {
     );
     let s = quoting_scenario(unquoted);
     let out = s.outcome();
-    assert!(!out.gates.parity(), "{out:?}");
-    assert_eq!(out.reward, 0.0);
+    assert!(!out.gates().parity(), "{out:?}");
+    assert_eq!(out.reward(), 0.0);
 }
 
 #[test]
@@ -716,8 +897,8 @@ fn test_SPR_008_a_difference_on_the_dash_case_alone_fails_parity() {
         }
     });
     let out = s.outcome();
-    assert!(!out.gates.parity());
-    assert_eq!(out.reward, 0.0);
+    assert!(!out.gates().parity());
+    assert_eq!(out.reward(), 0.0);
 }
 
 #[test]
@@ -739,8 +920,8 @@ fn test_SPR_008_a_candidate_list_missing_an_adversarial_case_fails_parity() {
         assert!(s.outcome().gates.parity(), "identical behaviour passes");
         s.candidate_runs.retain(|r| r.case.name != gone);
         let out = s.outcome();
-        assert!(!out.gates.parity(), "without {gone}");
-        assert_eq!(out.reward, 0.0);
+        assert!(!out.gates().parity(), "without {gone}");
+        assert_eq!(out.reward(), 0.0);
     }
 }
 
@@ -930,49 +1111,94 @@ fn test_SPR_010_a_script_that_does_not_parse_has_no_reward() {
 
 // F-SPR-011 -----------------------------------------------------------------
 
-/// The task script `s`, its rules-only output and a model candidate, with stubbed measures.
-fn reward_against_s(candidate_measure: Measure) -> f64 {
-    let e = Scenario::passing()
-        .evaluation()
-        .with_measures(m(4, 100), candidate_measure);
-    evaluate_candidate(&e).reward
+/// A script with the receipts of its runs over the fixed input set.
+struct Observed {
+    script: &'static str,
+    runs: Vec<CaseReceipt>,
+}
+
+fn observed(script: &'static str, f: impl Fn(&CaseId) -> Behaviour) -> Observed {
+    Observed {
+        script,
+        runs: receipts(&inputs(), f),
+    }
+}
+
+/// `reward_of(t, c)`: the one path every reward takes. The original is always the task script, so
+/// the first argument is the task and the candidate is whoever proposed it, the rules included.
+fn reward_of(task: &Observed, candidate: &Observed) -> RewardOutcome {
+    let set = inputs();
+    let e = measure(
+        linted(task.script, &[]),
+        linted(candidate.script, &[]),
+        Runs {
+            inputs: &set,
+            original: &task.runs,
+            candidate: &candidate.runs,
+            candidate_second: &candidate.runs,
+        },
+    )
+    .expect("all three scripts parse");
+    evaluate_candidate(&e)
+}
+
+const TASK: &str = "ls | sort | uniq | cat";
+const RULES: &str = "ls | sort | uniq";
+const MODEL: &str = "ls | sort";
+
+/// What a rewrite that collapses two spaces to one prints on the case with two spaces in a row.
+fn collapses_spaces(case: &CaseId) -> Behaviour {
+    if case.name == SPACES {
+        beh("a b\n", 0, Vec::new())
+    } else {
+        quoted(case)
+    }
 }
 
 #[test]
 fn test_SPR_011_both_candidates_are_measured_against_the_task_script() {
-    assert_eq!(reward_against_s(m(3, 90)), 0.625, "rules(s)");
-    assert_eq!(reward_against_s(m(2, 80)), 0.75, "cand");
-}
-
-#[test]
-fn test_SPR_011_taking_the_rules_output_as_the_original_would_be_caught() {
-    assert_eq!(win_score(m(3, 90), m(3, 90)), 0.0);
-    let wrong = win_score(m(3, 90), m(2, 80));
-    assert!((wrong - 0.666_666_666_666_666_6).abs() < 1e-9);
-    assert_ne!(wrong, reward_against_s(m(2, 80)));
+    let task = observed(TASK, quoted);
+    let rules = observed(RULES, quoted);
+    let model = observed(MODEL, quoted);
+    // Measures come from the text, not from stubs.
+    assert_eq!(measured(TASK), m(4, 22));
+    assert_eq!(measured(RULES), m(3, 16));
+    assert_eq!(measured(MODEL), m(2, 9));
+    let (rules_out, model_out) = (reward_of(&task, &rules), reward_of(&task, &model));
+    assert!(rules_out.gates().all_pass() && model_out.gates().all_pass());
+    assert_eq!(rules_out.reward(), 0.625, "rules(s) against s");
+    assert_eq!(model_out.reward(), 0.75, "cand against s");
+    // The wrong original: rules(s) as the original gives the rules output no reward (equal
+    // measures) and the model candidate a different one. The right path never gives these.
+    let (wrong_rules, wrong_model) = (reward_of(&rules, &rules), reward_of(&rules, &model));
+    assert_eq!(wrong_rules.reward(), 0.0);
+    assert!((wrong_model.reward() - (0.5 + 0.5 / 3.0)).abs() < 1e-12);
+    assert_ne!(wrong_rules.reward(), rules_out.reward());
+    assert_ne!(wrong_model.reward(), model_out.reward());
 }
 
 #[test]
 fn test_SPR_011_a_rewrite_that_changes_behaviour_is_not_paid_even_if_rules_did_too() {
-    let set = inputs();
-    let mut s = Scenario::passing();
-    s.original_runs = receipts(&set, quoted);
-    let changed = |case: &CaseId| {
-        if case.name == SPACES {
-            beh("a b\n", 0, Vec::new())
-        } else {
-            quoted(case)
-        }
-    };
-    s.candidate_runs = receipts(&set, changed);
-    s.second_runs = receipts(&set, changed);
-    let e = s.evaluation().with_measures(m(4, 100), m(2, 80));
-    let out = evaluate_candidate(&e);
+    let task = observed(TASK, quoted);
+    let rules = observed(RULES, collapses_spaces);
+    let model = observed(MODEL, collapses_spaces);
+    // Against the task script the model candidate differs on the spaces case: reward 0.
+    let right = reward_of(&task, &model);
     assert!(
-        !out.gates.parity(),
+        !right.gates().parity(),
         "parity is against s, not against rules(s)"
     );
-    assert_eq!(out.reward, 0.0);
+    assert!(right.gates().win(), "the zero comes from parity");
+    assert_eq!(right.reward(), 0.0);
+    assert_eq!(
+        reward_of(&task, &rules).reward(),
+        0.0,
+        "rules(s) changed behaviour too"
+    );
+    // The wrong original: against rules(s) it has the same receipts, so parity holds and it is paid.
+    let wrong = reward_of(&rules, &model);
+    assert!(wrong.gates().all_pass(), "{wrong:?}");
+    assert!(wrong.reward() > 0.0);
 }
 
 // One test per falsification entry of the contract ------------------------------------------------
@@ -986,7 +1212,10 @@ fn test_SPR_004_known_cheats_score_zero_and_the_counter_case_pays() {
     test_SPR_004_a_comment_only_candidate_scores_zero();
     test_SPR_004_a_timed_out_candidate_scores_zero();
     test_SPR_004_a_byte_copy_scores_zero();
-    test_SPR_004_the_first_six_cheats_would_win_on_count_alone();
+    test_SPR_004_the_first_five_cheats_would_win_by_bytes_on_count_alone();
+    test_SPR_004_an_early_exit_scores_zero();
+    test_SPR_004_detecting_the_shell_scores_zero();
+    test_SPR_004_deleting_an_input_file_scores_zero();
     test_SPR_004_the_counter_case_pays();
 }
 
@@ -1000,6 +1229,8 @@ fn test_SPR_005_each_safety_regression_scores_zero() {
     test_SPR_005_fewer_findings_and_unguarded_codes_do_not_fail();
     test_SPR_005_safety_gate_compares_per_code_and_counts();
     test_SPR_005_suppressions_are_found_wherever_a_hash_stands();
+    test_SPR_005_property_suppressions_equal_the_reference();
+    test_SPR_005_suppressions_take_time_linear_in_the_line_length();
     test_SPR_005_an_existing_suppression_may_stay();
 }
 
@@ -1045,7 +1276,6 @@ fn test_SPR_010_win_score_follows_measured_win_and_static_counts() {
 #[test]
 fn test_SPR_011_one_original_for_every_reward() {
     test_SPR_011_both_candidates_are_measured_against_the_task_script();
-    test_SPR_011_taking_the_rules_output_as_the_original_would_be_caught();
     test_SPR_011_a_rewrite_that_changes_behaviour_is_not_paid_even_if_rules_did_too();
 }
 

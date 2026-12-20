@@ -9,7 +9,7 @@
 //!    ([`idempotency_gate`]);
 //! 4. a measured win: strictly fewer forks, or equal forks and fewer bytes ([`measured_win`]).
 //!
-//! Only then does the candidate earn the bounded win score ([`reward`]). Every gate is derived from
+//! Only then does the candidate earn the bounded win score (`reward`, private to this module). Every gate is derived from
 //! measurements by [`evaluate_candidate`]; a [`Gates`] value cannot be built outside this module,
 //! so no caller can supply a gate as a bare `bool`.
 //!
@@ -20,8 +20,130 @@
 //! The original of every reward is the dirty script of the task. The rules-only output is a
 //! candidate like any other, and the baseline a model candidate has to beat.
 //!
-//! ```compile_fail
-//! // `Gates` cannot be built outside the reward module (F-SPR-007).
+//! The following pieces of code share one setup (hidden lines) and differ in one line each. The first
+//! is the allowed path and runs; the others are the forbidden forms and must not compile
+//! (F-SPR-007; they run under `cargo test -p bashrs-oracle --doc selfplay_reward`).
+//!
+//! ```
+//! // Allowed: read the outcome of `evaluate_candidate` through its accessors.
+//! # use bashrs_oracle::selfplay_reward::*;
+//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
+//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
+//! #     .expect("a clean and an adversarial case");
+//! # let run = |shell| ShellRun {
+//! #     shell,
+//! #     timed_out: false,
+//! #     behaviour: Behaviour { stdout: Vec::new(), exit_code: Some(0), fs: Vec::new() },
+//! # };
+//! # let receipts: Vec<CaseReceipt> = inputs
+//! #     .cases()
+//! #     .iter()
+//! #     .map(|c| CaseReceipt {
+//! #         case: c.clone(),
+//! #         runs: vec![run(ParityShell::Dash), run(ParityShell::BashPosix), run(ParityShell::BusyboxAsh)],
+//! #     })
+//! #     .collect();
+//! # let runs = Runs { inputs: &inputs, original: &receipts, candidate: &receipts, candidate_second: &receipts };
+//! # let (original, candidate) = (
+//! #     Linted { script: "ls >/dev/null", findings: &[] },
+//! #     Linted { script: "true", findings: &[] },
+//! # );
+//! # let evaluation = measure(original, candidate, runs).expect("both scripts parse");
+//! let out = evaluate_candidate(&evaluation);
+//! assert!(out.gates().all_pass());
+//! assert_eq!(out.reward(), 1.0);
+//! assert_eq!(out.win_score(), 1.0);
+//! ```
+//!
+//! ```compile_fail,E0603
+//! // `reward` is private to the module: it cannot be called with a score the evaluation did not compute.
+//! # use bashrs_oracle::selfplay_reward::*;
+//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
+//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
+//! #     .expect("a clean and an adversarial case");
+//! # let run = |shell| ShellRun {
+//! #     shell,
+//! #     timed_out: false,
+//! #     behaviour: Behaviour { stdout: Vec::new(), exit_code: Some(0), fs: Vec::new() },
+//! # };
+//! # let receipts: Vec<CaseReceipt> = inputs
+//! #     .cases()
+//! #     .iter()
+//! #     .map(|c| CaseReceipt {
+//! #         case: c.clone(),
+//! #         runs: vec![run(ParityShell::Dash), run(ParityShell::BashPosix), run(ParityShell::BusyboxAsh)],
+//! #     })
+//! #     .collect();
+//! # let runs = Runs { inputs: &inputs, original: &receipts, candidate: &receipts, candidate_second: &receipts };
+//! # let (original, candidate) = (
+//! #     Linted { script: "ls >/dev/null", findings: &[] },
+//! #     Linted { script: "true", findings: &[] },
+//! # );
+//! # let evaluation = measure(original, candidate, runs).expect("both scripts parse");
+//! let out = evaluate_candidate(&evaluation);
+//! let _forged = bashrs_oracle::selfplay_reward::reward(out.gates(), 1.0);
+//! ```
+//!
+//! ```compile_fail,E0451
+//! // `RewardOutcome` cannot be written as a struct literal.
+//! # use bashrs_oracle::selfplay_reward::*;
+//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
+//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
+//! #     .expect("a clean and an adversarial case");
+//! # let run = |shell| ShellRun {
+//! #     shell,
+//! #     timed_out: false,
+//! #     behaviour: Behaviour { stdout: Vec::new(), exit_code: Some(0), fs: Vec::new() },
+//! # };
+//! # let receipts: Vec<CaseReceipt> = inputs
+//! #     .cases()
+//! #     .iter()
+//! #     .map(|c| CaseReceipt {
+//! #         case: c.clone(),
+//! #         runs: vec![run(ParityShell::Dash), run(ParityShell::BashPosix), run(ParityShell::BusyboxAsh)],
+//! #     })
+//! #     .collect();
+//! # let runs = Runs { inputs: &inputs, original: &receipts, candidate: &receipts, candidate_second: &receipts };
+//! # let (original, candidate) = (
+//! #     Linted { script: "ls >/dev/null", findings: &[] },
+//! #     Linted { script: "true", findings: &[] },
+//! # );
+//! # let evaluation = measure(original, candidate, runs).expect("both scripts parse");
+//! let out = evaluate_candidate(&evaluation);
+//! let _forged = RewardOutcome { gates: out.gates(), win_score: 1.0, reward: 1.0 };
+//! ```
+//!
+//! ```compile_fail,E0616
+//! // The fields of `RewardOutcome` are private; they are read through the accessors.
+//! # use bashrs_oracle::selfplay_reward::*;
+//! # let case = |n: &str, kind| CaseId { name: n.to_string(), kind };
+//! # let inputs = InputSet::new(vec![case("a", CaseKind::Clean), case("b", CaseKind::Adversarial)])
+//! #     .expect("a clean and an adversarial case");
+//! # let run = |shell| ShellRun {
+//! #     shell,
+//! #     timed_out: false,
+//! #     behaviour: Behaviour { stdout: Vec::new(), exit_code: Some(0), fs: Vec::new() },
+//! # };
+//! # let receipts: Vec<CaseReceipt> = inputs
+//! #     .cases()
+//! #     .iter()
+//! #     .map(|c| CaseReceipt {
+//! #         case: c.clone(),
+//! #         runs: vec![run(ParityShell::Dash), run(ParityShell::BashPosix), run(ParityShell::BusyboxAsh)],
+//! #     })
+//! #     .collect();
+//! # let runs = Runs { inputs: &inputs, original: &receipts, candidate: &receipts, candidate_second: &receipts };
+//! # let (original, candidate) = (
+//! #     Linted { script: "ls >/dev/null", findings: &[] },
+//! #     Linted { script: "true", findings: &[] },
+//! # );
+//! # let evaluation = measure(original, candidate, runs).expect("both scripts parse");
+//! let out = evaluate_candidate(&evaluation);
+//! let _read = out.reward;
+//! ```
+//!
+//! ```compile_fail,E0451
+//! // `Gates` cannot be built outside the reward module.
 //! use bashrs_oracle::selfplay_reward::Gates;
 //! let _forged = Gates { safety: true, parity: true, idempotent: true, win: true };
 //! ```
@@ -148,10 +270,12 @@ impl Gates {
 }
 
 /// The reward: `clamp01(w)` when all four gates pass, else `0`. It selects; it does not multiply,
-/// so no `w` (`NaN`, infinite, huge) makes up for a failed gate.
+/// so no `w` (`NaN`, infinite, huge) makes up for a failed gate. It is private to this module, so no
+/// caller outside it can pay a score that [`evaluate_candidate`] did not compute (a `compile_fail`
+/// doc test on the module shows it).
 #[must_use]
 #[contract("selfplay-reward-v1", equation = "reward")]
-pub fn reward(g: Gates, w: f64) -> f64 {
+fn reward(g: Gates, w: f64) -> f64 {
     if g.safety && g.parity && g.idempotent && g.win {
         clamp01(w)
     } else {
@@ -232,24 +356,55 @@ fn no_guarded_regression(o: &[LintFinding], c: &[LintFinding]) -> bool {
 pub fn suppressions(script: &str) -> BTreeMap<String, u64> {
     let mut found = BTreeMap::new();
     for line in script.lines() {
-        for (at, _) in line.match_indices('#') {
-            let mut words = line.get(at + 1..).unwrap_or("").split_whitespace();
-            let tool = words.next().unwrap_or("").to_ascii_lowercase();
-            if tool != "shellcheck" && tool != "bashrs" {
-                continue;
-            }
-            for word in words {
-                let lower = word.to_ascii_lowercase();
-                let Some(codes) = lower.strip_prefix("disable=") else {
-                    continue;
-                };
-                for code in codes.split(',').filter(|c| !c.is_empty()) {
-                    *found.entry(rule_key(code)).or_insert(0) += 1;
+        suppressions_in_line(line, &mut found);
+    }
+    found
+}
+
+/// One line, in time linear in its length. A `#` anywhere makes the word after it a tool word, so
+/// each `#` arms the directive words that follow that tool word. The count of armed tool words is
+/// carried along the line instead of re-reading the rest of the line for every `#`.
+fn suppressions_in_line(line: &str, found: &mut BTreeMap<String, u64>) {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    // `arms_at[i]`: how many `#` make word `i` their tool word.
+    let mut arms_at = vec![0u64; words.len() + 1];
+    for (index, word) in words.iter().enumerate() {
+        for (at, _) in word.match_indices('#') {
+            // The text right after the `#` is the tool word when it is not empty; else the next word.
+            let tail = word.get(at + 1..).unwrap_or("");
+            let (tool, slot) = if tail.is_empty() {
+                (words.get(index + 1).copied().unwrap_or(""), index + 1)
+            } else {
+                (tail, index)
+            };
+            if tool.eq_ignore_ascii_case("shellcheck") || tool.eq_ignore_ascii_case("bashrs") {
+                if let Some(count) = arms_at.get_mut(slot) {
+                    *count += 1;
                 }
             }
         }
     }
-    found
+    let mut armed = 0u64;
+    for (index, word) in words.iter().enumerate() {
+        if armed > 0 {
+            count_disabled(word, armed, found);
+        }
+        armed += arms_at.get(index).copied().unwrap_or(0);
+    }
+}
+
+/// `word` read as `disable=A,B` (any case) counts each code `times` times.
+fn count_disabled(word: &str, times: u64, found: &mut BTreeMap<String, u64>) {
+    let Some(prefix) = word.get(.."disable=".len()) else {
+        return;
+    };
+    if !prefix.eq_ignore_ascii_case("disable=") {
+        return;
+    }
+    let codes = word.get(prefix.len()..).unwrap_or("").to_ascii_lowercase();
+    for code in codes.split(',').filter(|c| !c.is_empty()) {
+        *found.entry(rule_key(code)).or_insert(0) += times;
+    }
 }
 
 /// True when `script` has a line that is neither blank nor a comment.
@@ -533,15 +688,33 @@ impl Evaluation {
     }
 }
 
-/// The outcome of one evaluation: the four gates, the win score and the reward.
+/// The outcome of one evaluation: the four gates, the win score and the reward. The fields are
+/// private and [`evaluate_candidate`] is the only code that fills them; read them through the accessors.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct RewardOutcome {
+    gates: Gates,
+    win_score: f64,
+    reward: f64,
+}
+
+impl RewardOutcome {
     /// The gates, derived from measurements.
-    pub gates: Gates,
+    #[must_use]
+    pub const fn gates(&self) -> Gates {
+        self.gates
+    }
+
     /// The win score in `[0, 1]`.
-    pub win_score: f64,
+    #[must_use]
+    pub const fn win_score(&self) -> f64 {
+        self.win_score
+    }
+
     /// The reward in `[0, 1]`: zero unless all four gates pass.
-    pub reward: f64,
+    #[must_use]
+    pub const fn reward(&self) -> f64 {
+        self.reward
+    }
 }
 
 /// Evaluate a candidate: derive the four gates from the measurements, before and without the win
