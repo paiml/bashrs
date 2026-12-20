@@ -370,4 +370,40 @@ fn test_declare_uppercase_a_sets_assoc_array() {
     );
 }
 
+// ============================================================================
+// is_gradual_compatible Tests
+// ============================================================================
+
+#[test]
+fn test_is_gradual_compatible_string_expected_accepts_integer_actual() {
+    assert!(is_gradual_compatible(
+        &ShellType::String,
+        &ShellType::Integer
+    ));
+    assert!(!is_gradual_compatible(
+        &ShellType::String,
+        &ShellType::Boolean
+    ));
+    assert!(!is_gradual_compatible(
+        &ShellType::String,
+        &ShellType::String
+    ));
+}
+
+#[test]
+fn test_is_gradual_compatible_integer_expected_rejects_string_actual() {
+    assert!(!is_gradual_compatible(
+        &ShellType::Integer,
+        &ShellType::String
+    ));
+    assert!(!is_gradual_compatible(
+        &ShellType::Integer,
+        &ShellType::Integer
+    ));
+    assert!(!is_gradual_compatible(
+        &ShellType::Boolean,
+        &ShellType::Integer
+    ));
+}
+
 include!("type_check_tests_tests_declare_with.rs");
