@@ -2159,9 +2159,11 @@ fn test_CE_006_gate_reads_a_raw_name_as_libtest_lists_it() {
 }
 
 // Review round 11 on PR #1263 (lane 2 at b5ea4c9): the listed-name rule leans on
-// which words `syn` refuses as an identifier. Probe raw_words lists a test in a
-// raw-named module for each word below (rustc 1.100.1, edition 2021): the first
-// table kept the `r#`, the second lost it. The five refused words are left out.
+// which words `syn` refuses as an identifier. Two probes list each word below
+// (rustc 1.100.1, edition 2021): raw_top_words as a top-level `#[test] fn r#word`,
+// one file per word, the form this test uses (it also ran the filters `r#word`
+// and `word`), and raw_words as a test in a raw-named module. In both, the first
+// table kept the `r#` and the second lost it. The five refused words are left out.
 
 #[test]
 fn test_CE_006_gate_lists_each_reserved_word_as_the_compiler_does() {
