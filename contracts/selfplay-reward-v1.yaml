@@ -116,7 +116,10 @@ equations:
       measurements, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
       candidate. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
       script s), whoever the candidate comes from. The rules-only output rules(s) is a candidate, measured against
-      that same original; it is the baseline that a model candidate must beat, never the original'
+      that same original; it is the baseline that a model candidate must beat, never the original. Notation used by
+      this contract and by selfplay-codegen-v1 and selfplay-protocol-v1: reward_of(t, c) == evaluate(measure(t.script,
+      c)).reward for a task t and a candidate script c; it is the f64 reward of c against the dirty script of t, not a
+      separate equation'
     codomain: 'RewardOutcome (the four gates, the win score and the reward in [0, 1])'
     function: bashrs_oracle::selfplay_reward::evaluate_candidate
     invariants:

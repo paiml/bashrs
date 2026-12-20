@@ -39,7 +39,9 @@ equations:
       are exactly these, in this order: Hello (kind, protocol, contract, model_hash); Task (kind, round, task_id,
       step_seed, origin, script); Proposal (kind, round, task_id, candidate_script, receipt); Verdict (kind, round,
       reward_bits, round_hash); Bye (kind, final_hash). kind is the lower-case message name. protocol and round are
-      u32 and step_seed and reward_bits are u64, written as decimal integers; hashes are 64 lower-case hex digits;
+      u32 and step_seed and reward_bits are u64, written as decimal integers; every hash field (model_hash, receipt,
+      round_hash, final_hash) is a JSON string of exactly 64 lower-case hex digits, [0-9a-f], and decode refuses any
+      other value of one (63 or 65 digits, an upper-case letter, a character that is not hex, an empty string);
       reward_bits is the IEEE-754 bit pattern of the f64 reward. origin is a string that says where the task script
       (the dirty script) comes from: `bashrs-generated` when the teacher binary produced it from the step seed,
       `licensed:` followed by an SPDX licence id when it is a licensed third-party script, and any other string for
@@ -48,6 +50,8 @@ equations:
     function: bashrs_oracle::selfplay_protocol::decode
     invariants:
     - Unknown fields, missing fields and unknown message kinds are errors, not defaults
+    - A hash field that is not exactly 64 lower-case hex digits is an error, so a short value such as `ab` never
+      decodes, and encode writes every hash field as 64 lower-case hex digits
     - encode writes fields in one fixed order, the order of the domain, so equal messages give equal bytes
     - decode accepts keys in any order; the fixed order is a property of encode alone
   handshake:
@@ -73,7 +77,8 @@ equations:
     formula: 'h[0] == sha256("bashrs-selfplay-hello-v1" || 0x00 || enc(t.protocol, t.contract, t.model_hash, s.protocol,
       s.contract, s.model_hash))'
     domain: 't: the Hello the teacher sent, s: the Hello the student sent, in that order; protocol is a u32, contract
-      and model_hash are strings'
+      is a string of any length and model_hash is the string of its 64 lower-case hex digits, as decode accepts it;
+      each enters enc as its UTF-8 bytes (model_hash as 64 bytes, not as 32 raw bytes)'
     codomain: '[u8; 32]'
     function: bashrs_oracle::selfplay_protocol::hello_chain_root
     invariants:
@@ -103,7 +108,8 @@ equations:
     function: bashrs_oracle::selfplay_protocol::chain
     invariants:
     - Changing, dropping or reordering any round changes every later hash
-    - Moving bytes between two neighbouring fields (task id and script, script and candidate script) changes the hash
+    - Moving bytes between two neighbouring fields (task id and origin, origin and script, script and candidate
+      script) changes the hash
     - Changing the reward recorded for a round changes the hash
     - Changing the origin of a task changes the hash
     - A record in which a proposal does not answer its task has no chain hash, so it cannot be replayed to one
@@ -147,8 +153,9 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: Messages round-trip and malformed lines are refused
-  formal: 'forall m: decode(encode(m)) == Ok(m); a line with an unknown, missing or extra field is Err; encode(m) is
-    the keys of the kind of m in the one order of the schema'
+  formal: 'forall m: decode(encode(m)) == Ok(m); a line with an unknown, missing or extra field is Err; a line whose
+    hash field is not exactly 64 lower-case hex digits is Err; encode(m) is the keys of the kind of m in the one order
+    of the schema'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -232,8 +239,14 @@ falsification_tests:
 - id: F-SPT-001
   obligation: PO-001
   rule: Round-trip and strict decoding
-  prediction: Arbitrary messages survive encode then decode unchanged; a line with an added field, a removed field or an
-    unknown kind is an error
+  prediction: 'Arbitrary messages survive encode then decode unchanged; a line with an added field, a removed field or
+    an unknown kind is an error. decode also refuses a hash field that is not exactly 64 lower-case hex digits. With
+    H_AB the 64 characters `ab` written 32 times, the Hello line with model_hash H_AB decodes, and each of these
+    Hello lines is an error: model_hash of 63 digits (H_AB without its last character), of 65 digits (H_AB followed by
+    `a`), with an upper-case digit (`AB` in place of the first `ab` of H_AB), with a non-hex character (`g` in place of
+    the last character of H_AB), the short `ab`, and the empty string. The 63-digit, 65-digit, upper-case and non-hex
+    values in the receipt of a Proposal, the round_hash of a Verdict and the final_hash of a Bye are each an error
+    too. An Ok for any of these lines falsifies'
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: the two binaries can silently disagree about a message'
   status: pending
@@ -301,8 +314,9 @@ falsification_tests:
   rule: Field boundaries are part of the hash
   prediction: 'Round A has task script `ab` and candidate script `c`; round B has task script `a` and candidate script
     `bc`; everything else is equal. chain(A) != chain(B). The same holds for task id `t1` with script `x` against task
-    id `t` with script `1x`. enc of the field `ab` begins with the bytes 00 00 00 00 00 00 00 02. Equal hashes for
-    either pair, or a different length prefix, falsifies'
+    id `t` with script `1x`, and for origin `licensed:MIT` with script `x` against origin `licensed:MI` with script
+    `Tx`. enc of the field `ab` begins with the bytes 00 00 00 00 00 00 00 02. Equal hashes for any of the three
+    pairs, or a different length prefix, falsifies'
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: a run can be edited across a field boundary and keep its hash'
   status: pending
@@ -310,10 +324,16 @@ falsification_tests:
 - id: F-SPT-009
   obligation: PO-007
   rule: The chain root covers both hellos
-  prediction: 'For a fixed hello pair, h[0] equals sha256 of the tag `bashrs-selfplay-hello-v1`, a zero byte and the six
-    framed fields, teacher first, computed by hand in the test. Changing the contract version `1.0.0` to `1.0.1` on
-    either side changes h[0]. Contract `1.0` with model hash `0ab` and contract `1.00` with model hash `ab` give
-    different h[0]. Equal roots in either case, or a root that differs from the hand-computed one, falsifies'
+  prediction: 'H_AB is the 64 characters `ab` written 32 times, the model hash of both sides unless stated. For a fixed
+    hello pair (protocol 1, contract `1.0.0`, model hash H_AB, on both sides), h[0] equals sha256 of the tag
+    `bashrs-selfplay-hello-v1`, a zero byte and the six framed fields, teacher first, computed by hand in the test
+    (the model hash enters as its 64 characters). Changing the contract version `1.0.0` to `1.0.1` on either side
+    changes h[0]. Teacher contract `1.0` with student contract `1.00` and teacher contract `1.00` with student
+    contract `1.0` give different h[0] (the contract is the variable-length hello field; both pairs have 7 contract
+    bytes in all). Changing the last character of the teacher model hash, or of the student model hash, from `b` to `c`
+    changes h[0]. Equal roots in any of these cases, or a root that differs from the hand-computed one, falsifies.
+    The hello has no two neighbouring variable-length fields once the hash has a fixed length, so a byte shift across
+    a field boundary is tested on the round fields in F-SPT-008, not here'
   test: 'pending: built with the protocol'
   if_fails: 'Contract violation: two different sessions share a chain root'
   status: pending
@@ -333,8 +353,12 @@ falsification_tests:
 - id: F-SPT-011
   obligation: PO-001
   rule: encode writes one fixed byte sequence per message
-  prediction: 'With Z standing for 64 `0` characters, encode gives exactly these lines, each followed by one newline.
-    Hello: `{"kind":"hello","protocol":1,"contract":"1.0.0","model_hash":"ab"}`. Task:
+  prediction: 'With Z standing for 64 `0` characters and H_AB for the 64 characters `ab` written 32 times
+    (abababababababababababababababababababababababababababababababab), encode gives exactly these lines, each
+    followed by one newline. The entry pins these byte strings, not a digest of them; a test may hash them but this
+    entry states no hash. Hello:
+    `{"kind":"hello","protocol":1,"contract":"1.0.0","model_hash":"abababababababababababababababababababababababababababababababab"}`.
+    Task:
     `{"kind":"task","round":2,"task_id":"t7","step_seed":7,"origin":"bashrs-generated","script":"echo  a"}`. Proposal:
     `{"kind":"proposal","round":2,"task_id":"t7","candidate_script":"echo a","receipt":"Z"}`. Verdict:
     `{"kind":"verdict","round":2,"reward_bits":4604930618986332160,"round_hash":"Z"}` (the bits of 0.75). Bye:

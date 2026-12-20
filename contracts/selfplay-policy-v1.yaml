@@ -43,7 +43,8 @@ equations:
       clamp(score(W[a], x), 0, FP_ONE)) * x[i] / (8 * max(1, sum of x[j]^2))), -WEIGHT_BOUND, WEIGHT_BOUND) for every
       i; hence r == 0 implies score(W2[a], x) <= score(W[a], x)'
     domain: 'W: weights within WEIGHT_BOUND, x: context vector, a in 0..ARMS, r: fixed-point reward in 0..=FP_ONE
-      (parts per million of the reward in [0, 1]). trunc rounds toward zero. All arithmetic is exact integer'
+      (parts per million of the reward in [0, 1]), so FP_ONE == 1000000. WEIGHT_BOUND >= FP_ONE, so a weight equal to
+      FP_ONE is within the bound. trunc rounds toward zero. All arithmetic is exact integer'
     codomain: 'weights within WEIGHT_BOUND'
     function: bashrs_oracle::selfplay_policy::update
     invariants:
@@ -135,9 +136,18 @@ falsification_tests:
   obligation: PO-004
   rule: A reward of 0 never raises the chosen arm
   prediction: 'For arbitrary in-bound weights, contexts and arms, score(update(W, x, a, 0)[a], x) <= score(W[a], x).
-    With W[a] == [FP_ONE, 0, ..], x == [1, 0, ..] and reward 0, W2[a][0] == 875000 (FP_ONE minus FP_ONE / 8). With
-    x == [1, -3, 0, ..] and W[a] == [WEIGHT_BOUND, -WEIGHT_BOUND, 0, ..] the score does not rise. A higher score after
-    a reward of 0 falsifies'
+    FP_ONE == 1000000 and WEIGHT_BOUND >= FP_ONE, as in the update equation; both examples need that. Example 1:
+    W[a] == [FP_ONE, 0, ..], x == [1, 0, ..], reward 0. score(W[a], x) == 1000000, clamp(1000000, 0, FP_ONE) ==
+    1000000, sum of x[j]^2 == 1, denominator 8 * 1 == 8, so W2[a][0] == 1000000 + trunc((0 - 1000000) * 1 / 8) ==
+    1000000 - 125000 == 875000 (FP_ONE minus FP_ONE / 8), every other weight of arm a stays 0, and the score falls
+    from 1000000 to 875000. Example 2: x == [1, -3, 0, ..], W[a] == [WEIGHT_BOUND, -WEIGHT_BOUND, 0, ..], reward 0.
+    score(W[a], x) == WEIGHT_BOUND * 1 + (-WEIGHT_BOUND) * (-3) == 4 * WEIGHT_BOUND, which is at least 4000000, so the
+    clamp gives FP_ONE == 1000000. Sum of x[j]^2 == 1 + 9 == 10, denominator 80. W2[a][0] == WEIGHT_BOUND +
+    trunc((0 - 1000000) * 1 / 80) == WEIGHT_BOUND - 12500. W2[a][1] == -WEIGHT_BOUND + trunc((0 - 1000000) * (-3) /
+    80) == -WEIGHT_BOUND + 37500. Both are within the bound; the other weights stay 0. score(W2[a], x) ==
+    (WEIGHT_BOUND - 12500) * 1 + (-WEIGHT_BOUND + 37500) * (-3) == 4 * WEIGHT_BOUND - 125000, so the score falls by
+    125000. A higher score after a reward of 0, or a W2[a][0] other than 875000 in example 1, or a W2[a][0], W2[a][1]
+    other than WEIGHT_BOUND - 12500 and -WEIGHT_BOUND + 37500 in example 2, falsifies'
   test: 'pending: built with the policy'
   if_fails: 'Contract violation: the policy learned to prefer a pass set that earned nothing'
   status: pending

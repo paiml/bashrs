@@ -99,7 +99,8 @@ proof_obligations:
   id: PO-006
   property: The model earns its place, measured by two rewards against the same original
   formal: 'count(t in HELDOUT: reward_of(t, propose(t.script, M, step_seed(HELDOUT_SEED, index(t)))) > reward_of(t,
-    rules(t.script))) >= 1, with reward_of(t, c) == evaluate(measure(t.script, c)).reward as in selfplay-reward-v1'
+    rules(t.script))) >= 1, with reward_of(t, c) == evaluate(measure(t.script, c)).reward, the notation defined in the
+    evaluate equation of selfplay-reward-v1'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -154,7 +155,8 @@ falsification_tests:
   rule: The model earns its place
   prediction: 'For each of the 200 held-out tasks (HELDOUT of selfplay-protocol-v1), with s the task script, the
     original of both rewards, r = rules(s) the rules-only output and cand = propose(s, M, step_seed(HELDOUT_SEED,
-    index(t))), two rewards are computed against s: reward_of(t, cand) == evaluate(measure(s, cand)).reward and
+    index(t))), two rewards are computed against s (reward_of of selfplay-reward-v1): reward_of(t, cand) ==
+    evaluate(measure(s, cand)).reward and
     reward_of(t, r) == evaluate(measure(s, r)).reward. The model beats the rules-only output on a task exactly when
     reward_of(t, cand) is strictly greater than reward_of(t, r); r is a candidate here, never the original. At least 1
     of the 200 tasks is such a task. For a stub model whose proposal is r itself the two rewards are equal on all 200

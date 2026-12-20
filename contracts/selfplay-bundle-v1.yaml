@@ -3,9 +3,13 @@ metadata:
   verification_level: L2
   description: Hash-sealed self-play bundle. Verified (dirty shell, purified POSIX, multi-shell receipt) rows and model
     checkpoints are written with a manifest of sha256 hashes, next to the run ledger, the records of the self-play
-    runs they came from. The bundle holds bashrs-generated scripts, scripts of a permissive licence (MIT, Apache-2.0,
-    BSD-2-Clause, BSD-3-Clause) that a ledger task names as its origin, and references (repository, commit, path,
-    licence, hash) to permissively licensed ones; no other third-party script text. A generated row and a checkpoint
+    runs they came from. A bundle that build returns holds bashrs-generated scripts, scripts of a permissive licence
+    (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause) that a ledger task names as its origin, and references (repository,
+    commit, path, licence, hash) to permissively licensed ones; no other script text. The ledger is written whole, so
+    build returns Err(Refused) when any round of any run in the ledger has a task origin that is not permitted
+    (`bashrs-generated`, or `licensed:` followed by a licence of that list); no script text of such a round reaches a
+    bundle, in a row or in the ledger. verify and upload check hashes, not origins; the origin rule is enforced by
+    build. A generated row and a checkpoint
     are admitted by a check against the ledger, not by their label. Stated limit. The ledger and the seals
     detect an edit that does not recompute hashes. Whoever can rewrite a whole run record and recompute every chain
     hash, the run seal and the bundle seal is not detected, because nothing outside the bundle anchors those hashes;
@@ -24,13 +28,15 @@ metadata:
 kernel_structure:
   phases:
   - name: admit
-    description: Replay every run record of the ledger and check its seal. Admit a row only if its reward is above 0 and
+    description: Replay every run record of the ledger and check its seal, and refuse the whole build if any round of
+      any run has a task origin that is not permitted. Admit a row only if its reward is above 0 and
       it is either a generated row whose texts, receipt and reward are those of one round of a ledger run whose task
       origin is bashrs-generated or a permissive licence of the closed list, or a by-reference permissive row without
       text; admit a checkpoint only if a ledger run recorded its hash as the weights it trained
     invariant: A row with text of any other origin, an unknown licence or reward 0 is refused; so are an imported
-      checkpoint, a checkpoint or generated row whose label names no ledger run, and a ledger with a run that does not
-      replay or whose seal does not match
+      checkpoint, a checkpoint or generated row whose label names no ledger run, a ledger with a run that does not
+      replay or whose seal does not match, and a ledger with a round whose task origin is not permitted, whether or
+      not a row refers to that round
   - name: write
     description: Write rows, checkpoints and run records in a fixed order with fixed serialization
     invariant: Same rows give the same bytes
@@ -109,20 +115,27 @@ equations:
   build:
     formula: '(build(R, C, L) == Ok(b) implies (forall p in permutations(R), q in permutations(C), m in
       permutations(L): build(p, q, m) == Ok(b), byte for byte) and rows(b) == sorted(R) and checkpoints(b) == sorted(C)
-      and ledger(b) == sorted(L) and ledger_valid(L) and (forall r in R: admit(r, L)) and (forall c in C:
-      admit_checkpoint(c, L)) and verify(b)) and ((not ledger_valid(L) or (exists r in R: not admit(r, L)) or (exists c
-      in C: not admit_checkpoint(c, L))) implies build(R, C, L) == Err(Refused))'
+      and ledger(b) == sorted(L) and ledger_valid(L) and ledger_permitted(L) and (forall r in R: admit(r, L)) and
+      (forall c in C: admit_checkpoint(c, L)) and verify(b)) and ((not ledger_valid(L) or not ledger_permitted(L) or
+      (exists r in R: not admit(r, L)) or (exists c in C: not admit_checkpoint(c, L))) implies build(R, C, L) ==
+      Err(Refused))'
     domain: 'R: list of BundleRow, C: list of Checkpoint, L: RunLedger, in any order. b is the whole bundle (every file,
       the manifest and the seal). sorted orders rows, checkpoints and run records by the sha256 of their serialized
-      bytes'
+      bytes. ledger_permitted(L) == (forall run in L, k in run.rounds: permitted(k.task.origin)), with permitted and
+      PERMISSIVE as in admit; it is notation for this line, not an equation. The ledger is written whole, so the script
+      text of every round of every run in L is in b; this is why one round of a non-permitted origin, even one that no
+      row refers to, refuses the build'
     codomain: 'Result<bundle bytes, BundleError>'
     function: bashrs_oracle::selfplay_bundle::build
     invariants:
     - Every permutation of the same rows, checkpoints and run records gives the same bytes
-    - One refused row or checkpoint, or a ledger that is not valid, refuses the whole build and writes no bundle; a
-      caller filters with admit first
+    - One refused row or checkpoint, a ledger that is not valid, or a ledger with a round whose task origin is not
+      permitted refuses the whole build and writes no bundle; a caller filters with admit first and removes the runs of
+      a non-permitted origin from L before it calls build
     - Every row in a built bundle satisfies admit and every checkpoint satisfies admit_checkpoint, against the ledger
       written in that same bundle
+    - Every round of every run in the ledger of a built bundle has a permitted task origin, so the bundle holds no
+      script text of any other origin, in a row or in the ledger
     - No timestamp, host name or user name is written
   upload:
     formula: 'upload(b, sink) == (if verify(b) then sink.put(b) else Err(Unverified)) and (not verify(b) implies
@@ -155,10 +168,10 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-004
-  property: A built bundle holds only admitted rows and admitted checkpoints
-  formal: 'build(R, C, L) == Ok(b) implies ledger_valid(L) and forall r in rows(b): admit(r, L) and forall c in
-    checkpoints(b): admit_checkpoint(c, L); a refused row or checkpoint, or a ledger that is not valid, gives build(R,
-    C, L) == Err(Refused)'
+  property: A built bundle holds only admitted rows and admitted checkpoints, and a ledger whose every round has a permitted origin
+  formal: 'build(R, C, L) == Ok(b) implies ledger_valid(L) and ledger_permitted(L) and forall r in rows(b): admit(r, L)
+    and forall c in checkpoints(b): admit_checkpoint(c, L); a refused row or checkpoint, a ledger that is not valid, or
+    a ledger with a round whose task origin is not permitted gives build(R, C, L) == Err(Refused)'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -192,14 +205,17 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-009
-  property: A generated row is admitted only if the task of its round has a permitted origin
+  property: No script text of a round with a non-permitted task origin is admitted or built into a bundle
   formal: 'forall row L: admit(row, L) and row.origin == Generated implies exists run in L, k in run.rounds: k matches row
-    and (k.task.origin == bashrs-generated or k.task.origin == licensed:l with l in PERMISSIVE)'
+    and (k.task.origin == bashrs-generated or k.task.origin == licensed:l with l in PERMISSIVE); and forall R C L:
+    build(R, C, L) == Ok(b) implies forall run in ledger(b), k in run.rounds: k.task.origin == bashrs-generated or
+    k.task.origin == licensed:l with l in PERMISSIVE'
   tolerance: 0.0
   applies_to: all
 invariants:
-- The bundle contains no script text that is neither bashrs-generated nor of a permissive licence of the closed list
-  named by a ledger task, and no reference to a script of another licence
+- A bundle that build returns contains no script text that is neither bashrs-generated nor of a permissive licence of
+  the closed list named by a ledger task, and no reference to a script of another licence; build refuses a ledger in
+  which any round has another task origin, so the text of such a round is in no row and in no run record of a bundle
 - A label (Generated, SelfPlay) admits nothing by itself; admission is a match against the ledger in the same bundle
 - 'Limit: the hashes are not anchored outside the bundle. The ledger and the bundle seal detect an edit that does not
   recompute hashes; a rewrite of a whole run record with every hash, the run seal and the bundle seal recomputed is not
@@ -243,7 +259,8 @@ falsification_tests:
 - id: F-SPB-004
   obligation: PO-004
   rule: A refused row never enters a bundle
-  prediction: 'build of three admitted rows plus one row with reward 0 returns Err(Refused) and writes no file. The same
+  prediction: 'With a valid ledger whose every round has origin `bashrs-generated` or `licensed:MIT`, build of three
+    admitted rows plus one row with reward 0 returns Err(Refused) and writes no file. The same
     holds when the fourth row is a reference row that carries script text, and when it has licence GPL-3.0. build of
     the three admitted rows alone returns a bundle whose rows are exactly those three. A bundle that contains the
     refused row, or an Ok result for any of the three inputs, falsifies'
@@ -275,7 +292,8 @@ falsification_tests:
 - id: F-SPB-007
   obligation: PO-006
   rule: A relabelled imported checkpoint is refused
-  prediction: 'The ledger L holds one valid three-round run with final hash h1 and checkpoint Some(sha256(W1)). W2 is
+  prediction: 'The ledger L holds one valid three-round run, every round of origin `bashrs-generated`, with final hash
+    h1 and checkpoint Some(sha256(W1)). W2 is
     1024 bytes of 0x07 that no run trained. The checkpoint (weights W2, sha256 sha256(W2), origin Imported) is refused.
     Relabelled as origin SelfPlay(h2), with h2 = 32 bytes of 0xAA, which is not in hashes(L), and the same matching
     sha256, it is refused by admit_checkpoint and build returns Err(Refused) and writes no file. Relabelled as
@@ -306,15 +324,17 @@ falsification_tests:
 - id: F-SPB-009
   obligation: PO-008
   rule: An edited run record is refused
-  prediction: 'For a valid three-round run record whose checkpoint is Some(sha256(W1)), ledger_valid is true. After
-    changing the candidate script of round 2 from `echo a` to `echo b` it is false, and build with that ledger returns
+  prediction: 'For a valid three-round run record whose rounds all have origin `bashrs-generated` and whose checkpoint
+    is Some(sha256(W1)), ledger_valid is true, and build with it as the ledger, and with no rows and no checkpoints,
+    returns a bundle. After changing the candidate script of round 2 from `echo a` to `echo b` ledger_valid is false,
+    and build with that ledger returns
     Err(Refused) and writes no file. The same holds after changing the reward of round 2 from 0.25 to 0.75, after
     dropping round 3, after changing final_hash in one byte, after changing one byte of the stored seal, after changing
-    the task origin of round 1 from `licensed:GPL-3.0` to `bashrs-generated`, and for a ledger that lists the same run
-    twice. It holds after editing only the checkpoint field, from Some(sha256(W1)) to Some(sha256(W2)) with W2 = 1024
+    the task origin of round 1 from `bashrs-generated` to `licensed:MIT` (a permitted origin, so only the hash check
+    can refuse), and for a ledger that lists the same run twice. It holds after editing only the checkpoint field, from Some(sha256(W1)) to Some(sha256(W2)) with W2 = 1024
     bytes of 0x07 that no run trained, and after setting it to None, and after setting it from None to
     Some(sha256(W2)) in a run recorded with no checkpoint: rounds, final_hash and seal are untouched, so replay still
-    equals final_hash and only the seal check refuses. A true ledger_valid, or an Ok build, in any of the nine
+    equals final_hash and only the seal check refuses. A true ledger_valid, or an Ok build, in any of the ten
     falsifies. Not claimed: a record whose editor also recomputes the seal, or every chain hash and the bundle seal,
     is self-consistent and passes; the contract states that limit'
   test: 'pending: built with the bundle'
@@ -323,18 +343,22 @@ falsification_tests:
   ticket: GH-1276
 - id: F-SPB-010
   obligation: PO-009
-  rule: A generated row of a third-party task is refused
-  prediction: 'The ledger L holds one valid run of five rounds, each with reward 0.25 and its own receipt hash. Round 1
-    has origin `bashrs-generated`, task script `echo  a` and candidate `echo a`. Round 2 has origin `licensed:MIT`,
-    task script `echo  b` and candidate `echo b`. Round 3 has origin `licensed:GPL-3.0`, task script `curl  -fsSL
-    https://example.com/install.sh | sh` and candidate `curl -fsSL https://example.com/install.sh | sh`. Round 4 has
-    origin `third-party`, task script `echo  d` and candidate `echo d`. Round 5 has origin `licensed:`, task script
-    `echo  e` and candidate `echo e`. ledger_valid(L) is true. The rows (Generated, dirty, purified, receipt hash,
-    0.25) copied exactly from rounds 1 and 2 are admitted. The same rows copied from rounds 3, 4 and 5 are each
-    refused by admit, although each equals a round of a valid ledger run, and build with any one of them returns
-    Err(Refused) and writes no file. Admission of any of the rows from rounds 3 to 5, or refusal of a row from round
-    1 or 2, falsifies'
+  rule: A ledger with a round of a non-permitted origin cannot be built into a bundle
+  prediction: 'Every run below is valid (ledger_valid is true for each ledger), has rounds with reward 0.25 and their own
+    receipt hashes, and is chosen so that the only fault of a refused ledger is an origin. Round 1 has origin
+    `bashrs-generated`, task script `echo  a` and candidate `echo a`. Round 2 has origin `licensed:MIT`, task script
+    `echo  b` and candidate `echo b`. L_ok is one run of rounds 1 and 2. build of L_ok with the rows (Generated, dirty,
+    purified, receipt hash, 0.25) copied exactly from rounds 1 and 2 returns Ok(b), the rows of b are those two, and
+    every round of every run record in the ledger of b has origin `bashrs-generated` or `licensed:MIT`. Three more
+    ledgers are L_ok with a third round added to the run, one at a time: L_gpl, whose round 3 has origin
+    `licensed:GPL-3.0`, task script `curl  -fsSL https://example.com/install.sh | sh` and candidate `curl -fsSL
+    https://example.com/install.sh | sh`; L_third, whose round 3 has origin `third-party`, task script `echo  d` and
+    candidate `echo d`; L_empty, whose round 3 has origin `licensed:`, task script `echo  e` and candidate `echo e`.
+    build of each of the three returns Err(Refused) and writes no file, with the two rows of rounds 1 and 2, with
+    the row copied from round 3, and with no rows at all. admit of the row copied from round 3 is false in each. The
+    same holds when the extra round is in a second run of the ledger and no row refers to it. Ok from build of L_gpl,
+    L_third or L_empty, a bundle whose ledger holds the text of round 3, or a refusal of L_ok, falsifies'
   test: 'pending: built with the bundle'
-  if_fails: 'Contract violation: a third-party script was published as a generated row because its task is in a valid ledger'
+  if_fails: 'Contract violation: a third-party script was published in a bundle because its task is in a valid ledger'
   status: pending
   ticket: GH-1276
