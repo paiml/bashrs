@@ -76,6 +76,8 @@ struct Doc {
     item: Option<Item>,
     /// The item key whose value may continue on deeper lines.
     last_key: Option<String>,
+    /// Column of the items of the open `requires:` / `ensures:` list.
+    list_col: Option<usize>,
 }
 
 impl Doc {
@@ -147,7 +149,7 @@ impl Doc {
         }
         let in_list = self.last_key.as_deref().is_some_and(is_list);
         if in_list && (is_item || indent > key_col) {
-            return self.list_item(n, text);
+            return self.list_item(n, indent, text);
         }
         if indent == key_col {
             return self.item_key(n, text);
@@ -164,6 +166,7 @@ impl Doc {
         self.close_item()?;
         self.item = Some(Item::default());
         self.last_key = None;
+        self.list_col = None;
         let rest = text[1..].trim_start();
         if rest.is_empty() {
             return Ok(());
@@ -178,6 +181,7 @@ impl Doc {
             .as_mut()
             .ok_or(format!("line {n}: key outside an item"))?;
         self.last_key = Some(key.to_string());
+        self.list_col = None;
         match key {
             "contract" => required_key(n, key, value, &mut item.contract),
             "equation" => required_key(n, key, value, &mut item.equation),
@@ -192,8 +196,13 @@ impl Doc {
     }
 
     /// One `- <expression>` line of `requires:` or `ensures:` (COND-001).
-    fn list_item(&mut self, n: usize, text: &str) -> Result<(), String> {
+    fn list_item(&mut self, n: usize, indent: usize, text: &str) -> Result<(), String> {
         let key = self.last_key.clone().unwrap_or_default();
+        // Every item sits at the column of the first: a deeper `- x` continues
+        // the previous plain scalar in YAML, it is not another item.
+        if indent != *self.list_col.get_or_insert(indent) {
+            return Err(format!("line {n}: `{key}` items must share one column"));
+        }
         let rest = match text.strip_prefix('-') {
             Some(r) if r.is_empty() || r.starts_with(' ') => r,
             _ => return Err(format!("line {n}: `{key}` takes `- <expression>` items")),
@@ -283,7 +292,9 @@ fn list_key(
     slot: &mut Option<Vec<String>>,
 ) -> Result<(), String> {
     duplicate(n, key, slot)?;
-    if scalar(n, value)?.is_some() {
+    // Only a comment may follow the colon: `null` and `~` are values as well.
+    let rest = value.trim();
+    if !(rest.is_empty() || rest.starts_with('#')) {
         return Err(format!(
             "line {n}: `{key}` takes a block list of expressions"
         ));

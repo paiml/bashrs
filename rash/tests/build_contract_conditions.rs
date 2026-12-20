@@ -47,6 +47,24 @@ fn test_CE_004_cond_refused_shapes_are_read_errors() {
     let bad = [
         ("value on the key line", "  requires: x > 0\n"),
         ("flow list", "  requires: [x > 0]\n"),
+        // Review round 1 on PR #1250: a null on the key line is a value too.
+        (
+            "null on the key line before items",
+            "  requires: null\n    - x > 0\n",
+        ),
+        (
+            "tilde on the key line before items",
+            "  ensures: ~\n    - x > 0\n",
+        ),
+        // Review round 1 on PR #1250: items of one list share a column.
+        (
+            "deeper second item",
+            "  ensures:\n    - x > 0\n         - y\n",
+        ),
+        (
+            "shallower second item",
+            "  ensures:\n      - x > 0\n    - y\n",
+        ),
         ("empty list", "  requires:\n"),
         (
             "empty list before another key",
