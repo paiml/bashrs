@@ -128,6 +128,42 @@ mod tests {
         assert_eq!(calculate_grade(8.0, FileType::Config), "A-");
         assert_eq!(calculate_grade(7.5, FileType::Config), "B+");
     }
+    #[test]
+    fn test_grade_calculation_library_at_each_threshold() {
+        let cases = [
+            (9.3, "A+"),
+            (8.8, "A"),
+            (8.3, "A-"),
+            (7.8, "B+"),
+            (7.3, "B"),
+            (6.8, "B-"),
+            (6.3, "C+"),
+            (5.8, "C"),
+            (5.3, "C-"),
+            (4.8, "D"),
+        ];
+        for (score, expected) in cases {
+            assert_eq!(calculate_grade(score, FileType::Library), expected);
+        }
+    }
+    #[test]
+    fn test_grade_calculation_library_just_below_each_threshold() {
+        let cases = [
+            (9.2, "A"),
+            (8.7, "A-"),
+            (8.2, "B+"),
+            (7.7, "B"),
+            (7.2, "B-"),
+            (6.7, "C+"),
+            (6.2, "C"),
+            (5.7, "C-"),
+            (5.2, "D"),
+            (4.7, "F"),
+        ];
+        for (score, expected) in cases {
+            assert_eq!(calculate_grade(score, FileType::Library), expected);
+        }
+    }
     #[cfg(test)]
     mod property_tests {
         use super::*;
