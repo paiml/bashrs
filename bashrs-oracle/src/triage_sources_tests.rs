@@ -239,16 +239,46 @@ fn test_LABEL_008_manifest_rejects_duplicates_and_empty() {
 
 #[test]
 fn test_LABEL_008_no_third_party_text_in_the_data_files() {
-    for text in [DEFAULT_WILD_MANIFEST, DEFAULT_FIX_HISTORY] {
-        assert!(!text.contains("#!/usr/bin/env bash\nset -e"));
-    }
-    // The manifest holds references only: every non-comment line has 5 columns.
+    // The manifest holds references only. Each field has a closed shape, so no
+    // column can carry script text: a repo URL, a commit, a relative path with
+    // no blank in it, a licence from the allow-list, a hash.
+    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut entries = 0;
     for line in DEFAULT_WILD_MANIFEST
         .lines()
-        .filter(|l| !l.starts_with('#'))
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
     {
-        assert_eq!(line.split('\t').count(), 5, "{line}");
-        assert!(line.len() < 300);
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 5, "{line}");
+        let repo = cols[0].strip_prefix("https://github.com/").expect(line);
+        assert_eq!(repo.split('/').count(), 2, "{line}");
+        assert!(hex(cols[1], 40) && hex(cols[4], 64), "{line}");
+        assert!(LICENCE_ALLOW_LIST.contains(&cols[3]), "{line}");
+        for col in [repo, cols[2]] {
+            assert!(col.len() <= 120, "{line}");
+            assert!(
+                col.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)),
+                "{line}"
+            );
+        }
+        entries += 1;
+    }
+    assert_eq!(
+        entries,
+        parse_wild_manifest(DEFAULT_WILD_MANIFEST).unwrap().len()
+    );
+    // Comment lines are the header only: nothing else can hide text there.
+    let comments = DEFAULT_WILD_MANIFEST
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .count();
+    assert_eq!(comments, 3);
+    // The seed rows are fragments written for this repository's tests: each is
+    // a few lines, far below the size of any script the manifest points at.
+    for row in parse_fix_history(DEFAULT_FIX_HISTORY).unwrap() {
+        assert!(row.script.len() <= 200, "{}", row.script);
+        assert!(row.script.lines().count() <= 10, "{}", row.script);
     }
 }
 

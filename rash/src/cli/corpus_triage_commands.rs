@@ -185,7 +185,7 @@ fn corpus_subjects(limit: Option<usize>) -> Vec<Subject> {
 }
 
 #[cfg(feature = "rand")]
-fn generated_subjects(seed: u64, count: usize) -> Vec<Subject> {
+fn generated_subjects(seed: u64, count: usize) -> Result<Vec<Subject>> {
     use crate::corpus::adversarial_generator::{generate_adversarial, AdversarialConfig};
     let result = generate_adversarial(&AdversarialConfig {
         seed,
@@ -193,7 +193,7 @@ fn generated_subjects(seed: u64, count: usize) -> Vec<Subject> {
         extra_needs_quoting: count,
         verify: false,
     });
-    result
+    Ok(result
         .rows
         .into_iter()
         .filter_map(|row| {
@@ -203,12 +203,17 @@ fn generated_subjects(seed: u64, count: usize) -> Vec<Subject> {
                 class: Some(class),
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(not(feature = "rand"))]
-fn generated_subjects(_seed: u64, _count: usize) -> Vec<Subject> {
-    Vec::new()
+fn generated_subjects(_seed: u64, count: usize) -> Result<Vec<Subject>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    Err(invalid(
+        "--mutation-count needs a build with the `rand` feature; pass --mutation-count 0",
+    ))
 }
 
 fn read_text(path: &Path, what: &str) -> Result<String> {
@@ -217,7 +222,7 @@ fn read_text(path: &Path, what: &str) -> Result<String> {
 }
 
 fn mutation_subjects(args: &ExportTriageArgs) -> Result<Vec<Subject>> {
-    let mut subjects = generated_subjects(args.seed, args.mutation_count);
+    let mut subjects = generated_subjects(args.seed, args.mutation_count)?;
     if let Some(path) = &args.mutations {
         let parsed =
             parse_mutations_jsonl(&read_text(path, "mutations file")?).map_err(|e| invalid(e.0))?;

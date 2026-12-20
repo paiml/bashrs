@@ -12,6 +12,10 @@
 # to <out-dir>/<owner>/<repo>/<path>, hashed, and moved into place only if the
 # hash matches. A mismatch, a failed download or a bad row stops with exit 1.
 # `bashrs corpus export-triage --wild-dir <out-dir>` reads the same layout.
+#
+# WILD_BASH_RAW_BASE replaces https://raw.githubusercontent.com as the place
+# files are read from (a mirror, or a file:// directory in the tests). The
+# pinned SHA-256 is checked whatever the base is.
 
 set -eu
 
@@ -68,6 +72,7 @@ refuse_links() {
     done
 }
 
+base=${WILD_BASH_RAW_BASE:-https://raw.githubusercontent.com}
 tab=$(printf '\t')
 count=0
 while IFS="$tab" read -r url sha relpath licence want; do
@@ -95,7 +100,7 @@ while IFS="$tab" read -r url sha relpath licence want; do
     refuse_links "$out" "$repo/$relpath.part"
     dest="$out/$repo/$relpath"
     mkdir -p "$(dirname "$dest")"
-    raw="https://raw.githubusercontent.com/$repo/$sha/$relpath"
+    raw="$base/$repo/$sha/$relpath"
     curl --fail --silent --show-error --location --max-time 60 \
         --output "$dest.part" "$raw" || fail "download failed: $raw"
     got=$(hash_file "$dest.part")

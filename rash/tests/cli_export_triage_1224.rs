@@ -248,7 +248,24 @@ fn test_LABEL_004_limit_zero_takes_no_corpus_entry_and_limit_is_a_cap() {
             .filter(|x| field(x, "source") == "corpus")
             .count()
     };
-    assert!(count(&few) <= count(&more));
+    // The cap itself: no more distinct corpus scripts than the limit, and a
+    // larger limit takes more of them. A limit that is ignored fails both.
+    let scripts = |r: &Run| {
+        rows(r)
+            .iter()
+            .filter(|x| field(x, "source") == "corpus")
+            .map(|x| field(x, "script_hash").to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    assert!(
+        scripts(&few) >= 1 && scripts(&few) <= 3,
+        "{}",
+        scripts(&few)
+    );
+    assert!(scripts(&more) <= 12, "{}", scripts(&more));
+    assert!(scripts(&few) < scripts(&more));
+    assert!(count(&few) < count(&more));
 }
 
 // ---------------------------------------------------------------------------
@@ -773,4 +790,91 @@ fn test_LABEL_008_fetch_script_refuses_an_absolute_manifest_path() {
     let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
     assert!(err.contains("unsafe path in manifest"), "{err}");
     assert!(!abs.exists() && !dir.path().join("out").exists());
+}
+
+/// Review round 1 on PR #1255 (lane 2 at 2c4eb7d): the verify path had no
+/// test because the download host was fixed. `WILD_BASH_RAW_BASE` points the
+/// script at a local directory; the pinned SHA-256 is still what decides.
+fn fetch_from_local_mirror(body: &str, pinned: &str) -> (TempDir, assert_cmd::assert::Assert) {
+    let dir = TempDir::new().unwrap();
+    let commit = "c".repeat(40);
+    let mirror = dir.path().join("mirror/o/r").join(&commit).join("bin");
+    std::fs::create_dir_all(&mirror).unwrap();
+    std::fs::write(mirror.join("a.sh"), body).unwrap();
+    let manifest = dir.path().join("m.tsv");
+    std::fs::write(
+        &manifest,
+        format!("https://github.com/o/r\t{commit}\tbin/a.sh\tMIT\t{pinned}\n"),
+    )
+    .unwrap();
+    let run = assert_cmd::Command::new("sh")
+        .arg(repo_root().join("scripts/fetch-wild-bash.sh"))
+        .arg(&manifest)
+        .arg(dir.path().join("out"))
+        .env(
+            "WILD_BASH_RAW_BASE",
+            format!("file://{}", dir.path().join("mirror").display()),
+        )
+        .assert();
+    (dir, run)
+}
+
+#[test]
+fn test_LABEL_008_fetch_script_writes_a_file_whose_hash_matches() {
+    let body = "echo own text\n";
+    let (dir, run) = fetch_from_local_mirror(body, &script_hash(body));
+    let run = run.success();
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(err.contains("1 files verified"), "{err}");
+    let dest = dir.path().join("out/o/r/bin/a.sh");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), body);
+    assert!(!dir.path().join("out/o/r/bin/a.sh.part").exists());
+}
+
+#[test]
+fn test_LABEL_008_fetch_script_refuses_a_file_whose_hash_differs() {
+    let pinned = script_hash("echo own text\n");
+    let (dir, run) = fetch_from_local_mirror("echo other text\n", &pinned);
+    let run = run.code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(
+        err.contains("SHA-256 mismatch") && err.contains(&pinned),
+        "{err}"
+    );
+    assert!(!dir.path().join("out/o/r/bin/a.sh").exists());
+    assert!(!dir.path().join("out/o/r/bin/a.sh.part").exists());
+}
+
+#[test]
+fn test_LABEL_008_fetch_script_stops_when_a_download_fails() {
+    let body = "echo own text\n";
+    let (dir, _) = fetch_from_local_mirror(body, &script_hash(body));
+    let manifest = dir.path().join("two.tsv");
+    let commit = "c".repeat(40);
+    let sha = script_hash(body);
+    std::fs::write(
+        &manifest,
+        format!(
+            "https://github.com/o/r\t{commit}\tbin/gone.sh\tMIT\t{sha}\nhttps://github.com/o/r\t{commit}\tbin/a.sh\tMIT\t{sha}\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.path().join("out2");
+    let run = assert_cmd::Command::new("sh")
+        .arg(repo_root().join("scripts/fetch-wild-bash.sh"))
+        .arg(&manifest)
+        .arg(&out)
+        .env(
+            "WILD_BASH_RAW_BASE",
+            format!("file://{}", dir.path().join("mirror").display()),
+        )
+        .assert()
+        .code(1);
+    let err = String::from_utf8_lossy(&run.get_output().stderr).to_string();
+    assert!(
+        err.contains("download failed") && err.contains("bin/gone.sh"),
+        "{err}"
+    );
+    // It stops at the first failure: the second row is not fetched.
+    assert!(!out.join("o/r/bin/a.sh").exists());
 }
