@@ -200,6 +200,46 @@ bindings:
   status: implemented
   file: tests/readme-shape-falsifier.sh
   notes: the script is the implementation and fails when a README claim does not resolve
+- contract: selfplay-oracle-v1.yaml
+  equation: parity
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: receipt_hash
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: input_set
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: suite_parity
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: shell_versions
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-oracle-v1.yaml
+  equation: oracle_uses_sandbox
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: command_is_confined
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: no_host_fallback
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: run_is_confined
+  status: pending
+  ticket: '#1268'
+- contract: selfplay-sandbox-v1.yaml
+  equation: timeout_is_enforced
+  status: pending
+  ticket: '#1268'
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented
