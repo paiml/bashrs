@@ -374,7 +374,7 @@ fn case_subject_range(line: &str) -> Option<(usize, usize)> {
 /// True if the 1-based column `col` starts the first word of `line`.
 fn is_first_word(line: &str, col: usize) -> bool {
     line.get(..col.saturating_sub(1))
-        .is_some_and(|before| before.trim().is_empty())
+        .is_some_and(|before| before.trim_matches(is_blank).is_empty())
 }
 
 /// Quoting at a point in the script, carried from one physical line to the next.
