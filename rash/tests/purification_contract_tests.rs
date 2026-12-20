@@ -100,32 +100,36 @@ fn falsify_PURIFY_004_rm_f() {
 // F-PURIFY-005: POSIX compliance
 // ============================================================================
 
-/// F-PURIFY-005: CLI purify replaces #!/bin/bash → #!/bin/sh
-/// NOTE: The library API (purify_bash) preserves shebangs; the CLI layer
-/// performs the replacement. This test validates via CLI.
+/// F-PURIFY-005: purify replaces #!/bin/bash → #!/bin/sh, in process.
+///
+/// `purify_bash` keeps the shebang; the `bashrs purify` command parses, runs the
+/// `Purifier` and emits with `generate_purified_bash`. This test runs those three
+/// steps, the same ones `purify_single_file` runs. The process-level test of the
+/// command is `falsify_PURIFY_005_posix_shebang_cli` in
+/// `purification_cli_contract_tests.rs`; it needs the built binary, so it cannot be
+/// part of the library test target.
 #[test]
-fn falsify_PURIFY_005_posix_shebang_cli() {
-    use std::io::Write;
-    let mut f = tempfile::NamedTempFile::new().unwrap();
-    f.write_all(b"#!/bin/bash\necho hello\n").unwrap();
-    f.flush().unwrap();
+fn falsify_PURIFY_005_posix_shebang_generated() {
+    use bashrs::bash_parser::codegen::generate_purified_bash;
+    use bashrs::bash_parser::parser::BashParser;
+    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
 
-    let output = assert_cmd::Command::cargo_bin("bashrs")
+    let ast = BashParser::new("#!/bin/bash\necho hello\n")
         .unwrap()
-        .arg("purify")
-        .arg(f.path())
-        .output()
+        .parse()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let purified = Purifier::new(PurificationOptions::default())
+        .purify(&ast)
+        .unwrap();
+    let out = generate_purified_bash(&purified);
 
     assert!(
-        stdout.contains("#!/bin/sh"),
-        "F-PURIFY-005: CLI purify must emit #!/bin/sh, got:\n{}",
-        stdout
+        out.starts_with("#!/bin/sh\n"),
+        "F-PURIFY-005: purified output must start with #!/bin/sh, got:\n{out}"
     );
     assert!(
-        !stdout.contains("#!/bin/bash"),
-        "F-PURIFY-005: CLI purify must replace #!/bin/bash"
+        !out.contains("#!/bin/bash"),
+        "F-PURIFY-005: purified output must not keep #!/bin/bash, got:\n{out}"
     );
 }
 

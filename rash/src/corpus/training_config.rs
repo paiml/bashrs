@@ -403,6 +403,30 @@ mod tests {
         );
     }
 
+    /// F-TC-008: no test of this module walks the full corpus. A walk cost
+    /// 477-660 s per test in CI. Checked on the source text: no test that is
+    /// not `#[ignore]`d calls the no-argument entry point.
+    #[test]
+    fn test_F_TC_008_no_unit_test_walks_the_full_corpus() {
+        let src = include_str!("training_config.rs");
+        let Some(at) = src.find("#[cfg(test)]\nmod tests {") else {
+            panic!("the tests module was not found in the source");
+        };
+        let call = ["generate_training_config", "()"].concat();
+        let walkers: Vec<&str> = src[at..]
+            .split("#[test]")
+            .filter(|chunk| !chunk.contains("#[ignore"))
+            .flat_map(str::lines)
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && !l.contains('"'))
+            .filter(|l| l.contains(call.as_str()))
+            .collect();
+        assert!(
+            walkers.is_empty(),
+            "tests walk the full corpus: {walkers:?}"
+        );
+    }
+
     /// Full-corpus data properties (unsafe entries exist, corpus is large).
     /// Walks all 17,942 entries: ~8 minutes. Run with `cargo test -- --ignored`.
     #[test]

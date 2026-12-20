@@ -23,3 +23,8 @@ mod contracts_bump;
 #[cfg(test)]
 #[path = "../tests/contracts_toolchain.rs"]
 mod contracts_toolchain;
+
+// CE-6 (#1237): FALSIFY-RDM-001/002 of contracts/readme-root.yaml run in process.
+#[cfg(test)]
+#[path = "../tests/readme_root_falsification.rs"]
+mod readme_root_falsification;

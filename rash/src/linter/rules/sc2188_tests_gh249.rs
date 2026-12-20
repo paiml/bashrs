@@ -85,3 +85,31 @@ fn test_PMAT251_gh249_lone_redirect_in_heredoc_or_comment_is_not_reported() {
         "a real lone redirect after a heredoc must still be reported"
     );
 }
+
+/// F-SC2188-NO-LINTER-REGRESSION: folding continuations for SC2188 does not
+/// change what the other rules report for the statement after a continued
+/// command. The same script written with and without a backslash continuation
+/// yields the same codes on its last statement, and SC2188 stays silent.
+#[test]
+fn test_F_SC2188_continuation_folding_leaves_other_rules_unchanged() {
+    let continued = "#!/bin/sh\necho $a \\\n  $b\nrm -rf $c\n";
+    let joined = "#!/bin/sh\necho $a   $b\nrm -rf $c\n";
+    let last_statement = |src: &str, line: usize| -> Vec<String> {
+        lint_shell(src)
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.span.start_line == line)
+            .map(|d| d.code)
+            .collect()
+    };
+    let (with, without) = (last_statement(continued, 4), last_statement(joined, 3));
+    assert!(
+        !without.is_empty(),
+        "control: the joined script must draw diagnostics from other rules"
+    );
+    assert_eq!(
+        with, without,
+        "the `rm` line keeps its diagnostics at physical line 4"
+    );
+    assert!(!codes(continued).contains(&"SC2188".to_string()));
+}

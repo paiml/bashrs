@@ -208,3 +208,25 @@ fn falsify_CORE_011_capture_simple_direct_subst() {
         output
     );
 }
+
+// ============================================================================
+// F-CORE-013: live command substitution in exec() stays refused (GH-294)
+// ============================================================================
+
+#[test]
+fn falsify_CORE_013_exec_with_live_substitution_is_refused() {
+    for source in [
+        "fn main() { exec(\"echo `date`\"); }",
+        "fn main() { exec(\"echo $(date)\"); }",
+    ] {
+        let result = bashrs::transpile(source, &bashrs::Config::default());
+        assert!(
+            result.is_err(),
+            "F-CORE-013: exec() must still refuse live substitution, got:\n{}",
+            result.unwrap_or_default()
+        );
+    }
+    // The inert case stays accepted: the same bytes in a printed literal are text.
+    let literal = "fn main() { let s = \"a `b` c\"; println!(\"{}\", s); }";
+    assert!(bashrs::transpile(literal, &bashrs::Config::default()).is_ok());
+}

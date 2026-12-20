@@ -649,3 +649,284 @@ fn test_LT_FEAT_034_logical_or_is_not_a_pipe() {
     assert_eq!(feats("SC2086", 1, 1, "a || b | c")[idx::HAS_PIPE], 1.0);
     assert_eq!(feats("SC2086", 1, 1, "a |& b")[idx::HAS_PIPE], 1.0);
 }
+
+// ---------------------------------------------------------------------------
+// Falsification tests for contracts/lint-triage-v1.yaml (F-LT-001 .. F-LT-005)
+// ---------------------------------------------------------------------------
+
+mod contract {
+    use super::*;
+    use proptest::prelude::*;
+
+    const SOURCE_RE: &str = "[ -~\n\t\u{e9}\u{4e2d}\u{1f600}]{0,160}";
+
+    fn kind(n: u8) -> FileKind {
+        match n % 3 {
+            0 => FileKind::Shell,
+            1 => FileKind::Makefile,
+            _ => FileKind::Dockerfile,
+        }
+    }
+
+    /// Everything an extraction reads, as owned values a strategy can build.
+    #[derive(Debug, Clone)]
+    struct Case {
+        code: String,
+        severity: u8,
+        span: (usize, usize, usize, usize),
+        source: String,
+        kind: u8,
+        neighbours: Vec<String>,
+    }
+
+    impl Case {
+        fn features(&self) -> Vector {
+            let neighbours: Vec<&str> = self.neighbours.iter().map(String::as_str).collect();
+            DiagnosticFeatures::extract(&DiagnosticInput {
+                code: &self.code,
+                severity: self.severity,
+                start_line: self.span.0,
+                start_col: self.span.1,
+                end_line: self.span.2,
+                end_col: self.span.3,
+                source: &self.source,
+                file_kind: kind(self.kind),
+                neighbour_codes: &neighbours,
+            })
+            .features
+        }
+    }
+
+    fn case_with(
+        span: impl Strategy<Value = (usize, usize, usize, usize)>,
+    ) -> impl Strategy<Value = Case> {
+        (
+            "[A-Za-z]{0,10}[0-9]{0,6}",
+            any::<u8>(),
+            span,
+            SOURCE_RE,
+            any::<u8>(),
+            prop::collection::vec("[A-Z]{2,5}[0-9]{3}", 0..5),
+        )
+            .prop_map(|(code, severity, span, source, kind, neighbours)| Case {
+                code,
+                severity,
+                span,
+                source,
+                kind,
+                neighbours,
+            })
+    }
+
+    fn near_spans() -> impl Strategy<Value = (usize, usize, usize, usize)> {
+        (0usize..40, 0usize..200, 0usize..40, 0usize..200)
+    }
+
+    proptest! {
+        /// F-LT-001: two extractions of the same input are bit-identical.
+        #[test]
+        fn falsify_LT_001_extraction_is_bit_identical(case in case_with(near_spans())) {
+            let (a, b) = (case.features(), case.features());
+            for i in 0..DiagnosticFeatures::SIZE {
+                prop_assert_eq!(a[i].to_bits(), b[i].to_bits(), "feature {}", i);
+            }
+        }
+
+        /// F-LT-002: every value of every vector is finite and within [0, 1].
+        #[test]
+        fn falsify_LT_002_every_feature_is_finite_and_in_unit_range(case in case_with(near_spans())) {
+            let v = case.features();
+            for i in 0..DiagnosticFeatures::SIZE {
+                prop_assert!(v[i].is_finite() && (0.0..=1.0).contains(&v[i]), "feature {} = {}", i, v[i]);
+            }
+        }
+
+        /// F-LT-003: extraction returns for any span, however far outside the file.
+        #[test]
+        fn falsify_LT_003_extraction_is_total_over_unconstrained_spans(
+            case in case_with((any::<usize>(), any::<usize>(), any::<usize>(), any::<usize>()))
+        ) {
+            let v = case.features();
+            for i in 0..DiagnosticFeatures::SIZE {
+                prop_assert!(v[i].is_finite() && (0.0..=1.0).contains(&v[i]), "feature {} = {}", i, v[i]);
+            }
+        }
+    }
+
+    /// The edge cases F-LT-003 names, fixed: beyond the source, zero spans,
+    /// reversed spans and non-ASCII text.
+    #[test]
+    fn falsify_LT_003_fixed_edge_spans_return_unit_range_vectors() {
+        let sources = ["", "x\n", "echo $x\n", "écho \"$é\" # 中文 😀\n", "\n\n\n"];
+        let spans = [
+            (0, 0, 0, 0),
+            (1, 1, 1, 1),
+            (99, 99, 99, 99),
+            (usize::MAX, usize::MAX, usize::MAX, usize::MAX),
+            (3, 9, 1, 2),
+            (1, 40, 1, 2),
+            (1, 1, usize::MAX, usize::MAX),
+        ];
+        for source in sources {
+            for span in spans {
+                let case = Case {
+                    code: "SC2086".into(),
+                    severity: 9,
+                    span,
+                    source: source.into(),
+                    kind: 0,
+                    neighbours: vec![],
+                };
+                let v = case.features();
+                for i in 0..DiagnosticFeatures::SIZE {
+                    assert!(
+                        v[i].is_finite() && (0.0..=1.0).contains(&v[i]),
+                        "{source:?} {span:?} feature {i} = {}",
+                        v[i]
+                    );
+                }
+            }
+        }
+    }
+
+    const QUOTING: [usize; 5] = [
+        idx::IN_DOUBLE_QUOTES,
+        idx::IN_SINGLE_QUOTES,
+        idx::IN_COMMENT,
+        idx::IN_COMMAND_SUBST,
+        idx::IN_ARITHMETIC,
+    ];
+
+    /// Indices among `watched` where `a` and `b` differ.
+    fn differing(a: &Vector, b: &Vector, watched: &[usize]) -> Vec<usize> {
+        watched.iter().copied().filter(|&i| a[i] != b[i]).collect()
+    }
+
+    /// F-LT-004: each context flips its named feature, and no quoting feature
+    /// other than the one it names.
+    #[test]
+    fn falsify_LT_004_each_context_flips_only_its_named_feature() {
+        let bare = feats("SC2086", 1, 6, "echo $x\n");
+        // (context, named feature, the same diagnostic inside that context)
+        let quoted = feats("SC2086", 1, 7, "echo \"$x\"\n");
+        assert_eq!(
+            differing(&bare, &quoted, &QUOTING),
+            vec![idx::IN_DOUBLE_QUOTES]
+        );
+        assert_eq!(quoted[idx::IN_DOUBLE_QUOTES], 1.0);
+
+        let commented = feats("SC2086", 1, 8, "true # $x\n");
+        assert_eq!(
+            differing(&bare, &commented, &QUOTING),
+            vec![idx::IN_COMMENT]
+        );
+        assert_eq!(commented[idx::IN_COMMENT], 1.0);
+
+        let directive_src = "echo $x\n# shellcheck disable=SC2086\necho $y\n";
+        let disabled = feats("SC2086", 1, 6, directive_src);
+        let other_code = feats("SC2046", 1, 6, directive_src);
+        assert_eq!(disabled[idx::DISABLE_DIRECTIVE], 1.0);
+        assert_eq!(other_code[idx::DISABLE_DIRECTIVE], 0.0);
+        assert!(differing(&disabled, &other_code, &QUOTING).is_empty());
+
+        let literal_src = "d=/tmp/out\nrm -rf ${d}/cache $1\n";
+        let literal = feats("SC2086", 2, 8, literal_src);
+        let unknown = feats("SC2086", 2, 19, literal_src);
+        assert_eq!(literal[idx::LITERAL_VARIABLE], 1.0);
+        assert_eq!(unknown[idx::LITERAL_VARIABLE], 0.0);
+        assert!(differing(&literal, &unknown, &QUOTING).is_empty());
+    }
+
+    /// The names a manifest declares as dependencies, in any dependency table.
+    fn dependency_names(manifest: &str) -> Vec<String> {
+        let mut section = String::new();
+        let mut names = Vec::new();
+        for line in manifest.lines().map(str::trim) {
+            if let Some(header) = line.strip_prefix('[') {
+                section = header.trim_end_matches(']').to_string();
+                if let Some((_, name)) = section.split_once("dependencies.") {
+                    names.push(name.to_string());
+                }
+            } else if section.ends_with("dependencies") {
+                if let Some((name, _)) = line.split_once('=') {
+                    names.push(name.trim().to_string());
+                }
+                if let Some((_, rest)) = line.split_once("package") {
+                    names.extend(rest.split('"').nth(1).map(str::to_string));
+                }
+            }
+        }
+        names
+    }
+
+    /// Every feature the `default` feature turns on, directly or through
+    /// another feature, as written in the `[features]` table.
+    fn default_closure(manifest: &str) -> Vec<String> {
+        let table: Vec<(String, Vec<String>)> = manifest
+            .split("[features]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split('#').next())
+            .filter_map(|l| l.split_once('='))
+            .map(|(name, list)| {
+                let items = list
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_string)
+                    .collect();
+                (name.trim().to_string(), items)
+            })
+            .collect();
+        let mut seen: Vec<String> = vec!["default".into()];
+        let mut at = 0;
+        while at < seen.len() {
+            let current = seen[at].clone();
+            at += 1;
+            let items = table
+                .iter()
+                .filter(|(n, _)| *n == current)
+                .flat_map(|(_, i)| i.clone());
+            for item in items {
+                if !seen.contains(&item) {
+                    seen.push(item);
+                }
+            }
+        }
+        seen
+    }
+
+    /// F-LT-005: the oracle does not depend on bashrs, and bashrs does not
+    /// switch the oracle on by default.
+    #[test]
+    fn falsify_LT_005_dependency_points_one_way_and_oracle_is_off_by_default() {
+        let oracle = include_str!("../Cargo.toml");
+        let rash = include_str!("../../rash/Cargo.toml");
+
+        let oracle_deps = dependency_names(oracle);
+        assert!(
+            oracle_deps.iter().any(|n| n == "serde"),
+            "control: the parser sees dependencies"
+        );
+        assert!(
+            !oracle_deps.iter().any(|n| n == "bashrs"),
+            "oracle depends on bashrs: {oracle_deps:?}"
+        );
+
+        let enabled = default_closure(rash);
+        assert!(
+            enabled.iter().any(|f| f == "validation"),
+            "control: the closure sees default features"
+        );
+        assert!(
+            !enabled.iter().any(|f| f.contains("oracle")),
+            "default features of rash enable the oracle: {enabled:?}"
+        );
+        assert!(
+            rash.contains("oracle = [\"bashrs-oracle\"]"),
+            "control: the oracle feature exists"
+        );
+    }
+}

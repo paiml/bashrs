@@ -327,3 +327,28 @@ fn test_gh526_backticks_report_sc2006_only() {
         shell_absent(src, "SC2225");
     }
 }
+
+/// F-LCX-010: the tier-1 corpus (30 entries) still transpiles and lints clean
+/// of failures after the lexer-context fixes. The contract's full-corpus
+/// figure (>= 17,942 entries, <= 333 failures) is measured by `bashrs corpus
+/// run` at release; walking 18,000 entries costs minutes in a debug build, so
+/// this is the sampled form that runs in CI.
+#[test]
+fn falsify_LCX_010_tier1_corpus_runs_without_failures() {
+    use crate::corpus::{CorpusRegistry, CorpusRunner};
+    let registry = CorpusRegistry::load_tier1();
+    assert_eq!(registry.len(), 30, "control: the tier-1 set is 30 entries");
+    let score = CorpusRunner::new(crate::Config::default()).run(&registry);
+    assert_eq!(score.total, 30);
+    assert_eq!(
+        score.failed,
+        0,
+        "tier-1 entries that failed: {:?}",
+        score
+            .results
+            .iter()
+            .filter(|r| !r.transpiled)
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+    );
+}
