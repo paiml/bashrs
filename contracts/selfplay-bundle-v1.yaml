@@ -31,11 +31,11 @@ kernel_structure:
   phases:
   - name: admit
     description: Replay every run record of the ledger and check its seal, and refuse the whole build if any round of
-      any run has a task origin that is not permitted. Admit a row only if its reward is above 0 and
+      any run has a task origin that is not permitted. Admit a row only if its reward is above 0 and at most 1 and
       it is either a generated row whose texts, receipt and reward are those of one round of a ledger run whose task
       origin is bashrs-generated or a permissive licence of the closed list, or a by-reference permissive row without
       text; admit a checkpoint only if a ledger run recorded its hash as the weights it trained
-    invariant: A row with text of any other origin, an unknown licence or reward 0 is refused; so are an imported
+    invariant: A row with text of any other origin, an unknown licence, reward 0, or a reward above 1 or not a number is refused; so are an imported
       checkpoint, a checkpoint or generated row whose label names no ledger run, a ledger with a run that does not
       replay or whose seal does not match, and a ledger with a round whose task origin is not permitted, whether or
       not a row refers to that round
@@ -72,7 +72,7 @@ equations:
       by someone who can recompute every chain hash, the run seal and the bundle seal, because nothing outside the
       bundle anchors the hashes; it does not re-run the oracle'
   admit:
-    formula: 'admit(row, L) == (row.reward > 0 and ((row.origin == Generated and exists run in L, k in run.rounds:
+    formula: 'admit(row, L) == (0 < row.reward <= 1 and ((row.origin == Generated and exists run in L, k in run.rounds:
       k.task.script == row.dirty and k.proposal.candidate_script == row.purified and k.receipt == row.receipt_hash and
       k.reward == row.reward and permitted(k.task.origin)) or (row.origin == Reference(licence) and licence in
       PERMISSIVE and row.dirty is None and row.purified is None)))'
@@ -160,7 +160,7 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: Only verified rows of permitted origin enter the bundle
-  formal: 'forall row in bundle: reward > 0 and ((Generated and the row equals one round of a run in the bundle ledger,
+  formal: 'forall row in bundle: 0 < reward <= 1 and ((Generated and the row equals one round of a run in the bundle ledger,
     and that round''s task origin is permitted) or (Reference with a licence of the closed list and no text))'
   tolerance: 0.0
   applies_to: all
@@ -375,4 +375,13 @@ falsification_tests:
     L_third or L_empty, a bundle whose ledger holds the text of round 3, or a refusal of L_ok, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPB_010_non_permitted_ledger_round_refused
   if_fails: 'Contract violation: a third-party script was published in a bundle because its task is in a valid ledger'
+  status: enforced
+- id: F-SPB-011
+  obligation: PO-001
+  rule: A reward outside (0, 1] is refused
+  prediction: An MIT reference row without text is admitted with reward 1.0 and refused with reward +infinity, 1.5,
+    1.0 + f64::EPSILON, NaN and -infinity. A generated row copied exactly from a ledger round whose recorded reward is
+    1.5 is refused. Admitting any of the refused rows falsifies
+  test: cargo test -p bashrs-oracle --lib test_SPB_001_a_reward_outside_zero_to_one_is_refused
+  if_fails: 'Contract violation: a row with a reward the reward contract cannot produce was published'
   status: enforced

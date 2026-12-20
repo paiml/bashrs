@@ -382,13 +382,13 @@ pub fn ledger_permitted(ledger: &RunLedger) -> bool {
     })
 }
 
-/// `admit(row, L)`: a positive reward and either a generated row equal to one
+/// `admit(row, L)`: a reward in (0, 1] and either a generated row equal to one
 /// round of a ledger run of a permitted origin, or a permissive reference row
 /// without text.
 #[must_use]
 #[contract("selfplay-bundle-v1", equation = "admit")]
 pub fn admit(row: &BundleRow, ledger: &RunLedger) -> bool {
-    if row.reward > 0.0 {
+    if row.reward > 0.0 && row.reward <= 1.0 {
         match &row.origin {
             RowOrigin::Generated => admit_generated(row, ledger),
             RowOrigin::Reference(src) => {
@@ -1017,6 +1017,24 @@ mod tests {
         let ckpt = selfplay_ckpt(&w, r.final_hash);
         let ledger = vec![r];
         (build(&[row(&r1)], &[ckpt], &ledger).unwrap(), ledger)
+    }
+
+    #[test]
+    fn test_SPB_001_a_reward_outside_zero_to_one_is_refused() {
+        let ledger: RunLedger = Vec::new();
+        assert!(admit(&reference("MIT", None, None, 1.0), &ledger));
+        for bad in [
+            f64::INFINITY,
+            1.5,
+            1.0 + f64::EPSILON,
+            f64::NAN,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(!admit(&reference("MIT", None, None, bad), &ledger), "{bad}");
+        }
+        let over = round(1, "bashrs-generated", "echo  a", "echo a", 0x11, 1.5);
+        let ledger = vec![run(0xAC, vec![over.clone()], None)];
+        assert!(!admit(&row(&over), &ledger));
     }
 
     #[test]
@@ -1772,7 +1790,7 @@ mod tests {
         ) {
             let dirty = if has_text { Some("echo a") } else { None };
             let admitted = admit(&reference(&licence, dirty, None, reward), &Vec::new());
-            prop_assert_eq!(admitted, reward > 0.0 && !has_text && is_permissive_licence(&licence));
+            prop_assert_eq!(admitted, reward > 0.0 && reward <= 1.0 && !has_text && is_permissive_licence(&licence));
         }
 
         #[test]
