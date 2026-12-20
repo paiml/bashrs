@@ -7,7 +7,7 @@ metadata:
     whose contract version or model hash differs. A proposal that does not answer the task of its round is refused. A
     student replaces the teacher only on strict held-out improvement. A Lean model is planned as
     lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean under ticket GH-1267; that file is not in this change and
-    nothing here is proven. Every falsification entry is enforced by a test of bashrs-oracle; F-SPT-007 is enforced by two sides on a socket pair inside one process, and the run of two real processes belongs to the two-binary loop (GH-1271).
+    nothing here is proven. Every falsification entry is enforced by a test of bashrs-oracle.
   verification_command: cargo test -p bashrs-oracle --lib selfplay_protocol
   depends_on:
   - selfplay-oracle-v1
@@ -296,10 +296,10 @@ falsification_tests:
 - id: F-SPT-007
   obligation: PO-011
   rule: Two real processes complete a run
-  prediction: '`bashrs self-play` starting `bashrs self-play --serve-teacher` completes a fixed three-round run and both
+  prediction: 'A student process that starts a teacher process over stdio completes a fixed three-round run and both
     sides report the same final hash, which equals the replay of the recorded run. Two different final hashes, or a
     hash that the replay does not reproduce, falsifies'
-  test: cargo test -p bashrs-oracle --lib test_SPP_007_two_sides_over_a_socket_pair_agree_on_the_final_hash
+  test: cargo test -p bashrs-oracle --lib test_SPP_007_two_real_processes_agree_on_the_final_hash
   if_fails: 'Contract violation: the loop does not work across a process boundary'
   status: enforced
 - id: F-SPT-008

@@ -1186,3 +1186,224 @@ fn test_SPP_012_the_teacher_changes_only_on_promotion() {
     assert_eq!(heldout_score(&vec![f64::NAN; HELDOUT_COUNT]), Ok(0));
     assert_eq!(heldout_score(&[1.0; 3]), Err(ProtocolError::HeldoutSize(3)));
 }
+
+// ============================================== F-SPT-007 two real OS processes
+//
+// The parent test is the student. It starts this very test binary again
+// (`current_exe`), filtered to `helper_serve_teacher_on_stdio`, which serves the
+// teacher on its stdin and stdout. libtest prints its own lines on the same
+// stdout ("running 1 test", "test .. ok"), so the protocol is framed: every
+// protocol line goes out as "\nSPP|<json>\n" (the leading newline puts it at the
+// start of a line even after libtest's unfinished "test .. " text) and the
+// student's reader drops every line that does not start with "SPP|". The
+// teacher's final hash goes to stderr, which the harness leaves alone.
+
+const SERVE_ENV: &str = "SPP_SERVE_TEACHER";
+const LINE_TAG: &str = "SPP|";
+const FINAL_TAG: &str = "SPP-FINAL ";
+const HELPER: &str = "selfplay_protocol::tests::helper_serve_teacher_on_stdio";
+
+/// Writes each flushed message as one tagged line in a single `write`.
+struct TaggedWriter<W: Write> {
+    inner: W,
+    pending: Vec<u8>,
+}
+
+impl<W: Write> Write for TaggedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut framed = b"\n".to_vec();
+        framed.extend_from_slice(LINE_TAG.as_bytes());
+        framed.append(&mut self.pending);
+        self.inner.write_all(&framed)?;
+        self.inner.flush()
+    }
+}
+
+/// Reads only the tagged lines of a stream, with the tag removed.
+struct TaggedReader<R: BufRead> {
+    inner: R,
+    line: Vec<u8>,
+    pos: usize,
+}
+
+impl<R: BufRead> TaggedReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            line: Vec::new(),
+            pos: 0,
+        }
+    }
+
+    /// Read what is left, so the writer never meets a closed pipe.
+    fn drain(&mut self) {
+        let mut rest = Vec::new();
+        self.inner.read_to_end(&mut rest).unwrap();
+    }
+}
+
+impl<R: BufRead> Read for TaggedReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(out.len());
+        out[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: BufRead> BufRead for TaggedReader<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        while self.pos >= self.line.len() {
+            let mut raw = Vec::new();
+            if self.inner.read_until(b'\n', &mut raw)? == 0 {
+                return Ok(&[]);
+            }
+            if let Some(rest) = raw.strip_prefix(LINE_TAG.as_bytes()) {
+                self.line = rest.to_vec();
+                self.pos = 0;
+            }
+        }
+        Ok(&self.line[self.pos..])
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.pos = (self.pos + amt).min(self.line.len());
+    }
+}
+
+fn fixed_tasks() -> [TaskSpec; 3] {
+    [
+        spec("t1", "bashrs-generated", "echo  a"),
+        spec("t2", "licensed:MIT", "ls $x"),
+        spec("t3", "other", "rm -rf $d/"),
+    ]
+}
+
+fn fixed_reward(task: &Task, _: &Proposal) -> f64 {
+    if task.round == 2 {
+        0.75
+    } else {
+        0.25
+    }
+}
+
+/// Not a test of its own: in the child process (`SPP_SERVE_TEACHER` set to
+/// `<contract>|<model hash>`) it serves the teacher on stdin and stdout; in a
+/// normal run the variable is absent and it returns at once.
+#[test]
+fn helper_serve_teacher_on_stdio() {
+    let Ok(setting) = std::env::var(SERVE_ENV) else {
+        return;
+    };
+    let (contract, model) = setting.split_once('|').unwrap();
+    let heldout: BTreeSet<String> = ["h1".to_string()].into();
+    let tasks = fixed_tasks();
+    let plan = TeacherPlan {
+        hello: hello(contract, model),
+        run_seed: 42,
+        heldout: &heldout,
+        tasks: &tasks,
+    };
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = TaggedWriter {
+        inner: std::io::stdout(),
+        pending: Vec::new(),
+    };
+    match run_teacher(&mut input, &mut output, &plan, fixed_reward) {
+        Ok(done) => eprintln!("{FINAL_TAG}{}", Hash32(done.final_hash()).to_hex()),
+        Err(e) => eprintln!("SPP-ERR {e}"),
+    }
+}
+
+struct Session {
+    result: Result<Outcome, ProtocolError>,
+    code_ok: bool,
+    stderr: String,
+}
+
+/// Start a teacher process with this contract version and model hash and run
+/// the student against it over the child's stdin and stdout.
+fn session_with_teacher(contract: &str, model: &str) -> Session {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([HELPER, "--exact", "--nocapture", "--test-threads=1"])
+        .env(SERVE_ENV, format!("{contract}|{model}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to_teacher = child.stdin.take().unwrap();
+    let mut from_teacher = TaggedReader::new(BufReader::new(child.stdout.take().unwrap()));
+    let result = run_student(
+        &mut from_teacher,
+        &mut to_teacher,
+        &hello("1.0.0", H_AB),
+        propose,
+    );
+    drop(to_teacher);
+    from_teacher.drain();
+    let done = child.wait_with_output().unwrap();
+    Session {
+        result,
+        code_ok: done.status.success(),
+        stderr: String::from_utf8(done.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn test_SPP_007_two_real_processes_agree_on_the_final_hash() {
+    let session = session_with_teacher("1.0.0", H_AB);
+    assert!(
+        session.code_ok,
+        "teacher process failed: {}",
+        session.stderr
+    );
+    let student = session.result.unwrap();
+    assert_eq!(student.run.rounds.len(), 3);
+    let student_hex = Hash32(student.final_hash()).to_hex();
+    let teacher_hex = session
+        .stderr
+        .lines()
+        .find_map(|l| l.strip_prefix(FINAL_TAG))
+        .unwrap_or_else(|| panic!("teacher printed no final hash: {}", session.stderr));
+    assert_eq!(teacher_hex, student_hex, "the two processes disagree");
+    // and both equal the replay of the recorded run
+    assert_eq!(final_of(&student.run), student.final_hash());
+    let heldout: BTreeSet<String> = ["h1".to_string()].into();
+    assert_eq!(audit(&student.run, 42, &heldout), Ok(student.final_hash()));
+    assert_eq!(student.run.rounds[1].reward_bits, 0.75_f64.to_bits());
+}
+
+#[test]
+fn test_SPP_007_a_teacher_process_with_another_model_or_contract_is_refused() {
+    let other_model = "cd".repeat(32);
+    for (contract, model, field) in [
+        ("1.0.0", other_model.as_str(), "model_hash"),
+        ("2.0.0", H_AB, "contract"),
+    ] {
+        let session = session_with_teacher(contract, model);
+        assert_eq!(
+            session.result.map(|o| o.final_hash()),
+            Err(ProtocolError::Mismatch(field)),
+            "teacher {contract} {model}"
+        );
+        assert!(session.code_ok, "teacher process: {}", session.stderr);
+        assert!(
+            session.stderr.contains("SPP-ERR"),
+            "the teacher saw the student leave: {}",
+            session.stderr
+        );
+        assert!(!session.stderr.contains(FINAL_TAG));
+    }
+}
