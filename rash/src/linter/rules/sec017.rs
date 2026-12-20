@@ -421,3 +421,66 @@ mod property_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod boundary_pin_tests {
+    use super::*;
+
+    #[test]
+    fn test_SEC017_boundary_before_start_of_word_is_ok() {
+        assert!(is_mode_boundary_before("777", 0));
+        assert!(is_mode_boundary_before("x777", 0));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_before_digit_rejects() {
+        // '0' and '9' are the two ends of the digit range
+        assert!(!is_mode_boundary_before("0777", 1));
+        assert!(!is_mode_boundary_before("9777", 1));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_before_neighbours_of_digit_range_accept() {
+        // '/' is one below '0' and ':' is one above '9'
+        assert!(is_mode_boundary_before("/777", 1));
+        assert!(is_mode_boundary_before(":777", 1));
+        assert!(is_mode_boundary_before("a777", 1));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_after_end_of_word_is_ok() {
+        // index equal to the word length: nothing follows the mode
+        assert!(is_mode_boundary_after("777", 0, 3));
+        assert!(is_mode_boundary_after("77", 0, 2));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_after_one_short_of_end_checks_digit() {
+        // "777" with mode_len 2: the char at index 2 is '7', a digit
+        assert!(!is_mode_boundary_after("777", 0, 2));
+        assert!(!is_mode_boundary_after("7779", 0, 3));
+        assert!(!is_mode_boundary_after("7770", 0, 3));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_after_neighbours_of_digit_range_accept() {
+        assert!(is_mode_boundary_after("777/", 0, 3));
+        assert!(is_mode_boundary_after("777:", 0, 3));
+        assert!(is_mode_boundary_after("x777y", 1, 3));
+    }
+
+    #[test]
+    fn test_SEC017_boundary_after_uses_offset_position() {
+        // same mode, offset 1: the digit after it decides
+        assert!(!is_mode_boundary_after("x7779", 1, 3));
+        assert!(is_mode_boundary_after("x777y", 1, 3));
+    }
+
+    #[test]
+    fn test_SEC017_standalone_mode_two_inputs() {
+        assert!(word_contains_standalone_mode("a=777", "777"));
+        assert!(word_contains_standalone_mode("777", "777"));
+        assert!(!word_contains_standalone_mode("1777", "777"));
+        assert!(!word_contains_standalone_mode("7771", "777"));
+    }
+}
