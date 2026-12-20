@@ -164,4 +164,30 @@ mod tests {
         let script = "main() {\n    echo 'rash_'\n}\n";
         assert!(verify_calls_are_defined(script).is_ok());
     }
+
+    #[test]
+    fn is_identifier_accepts_single_letter_and_underscore_names() {
+        // Length 1 is the shortest accepted name.
+        assert!(is_identifier("a"));
+        assert!(is_identifier("rash_exec"));
+        assert!(is_identifier("_x9"));
+    }
+
+    #[test]
+    fn is_identifier_rejects_empty_string() {
+        // Length 0 is one below the shortest accepted name.
+        assert!(!is_identifier(""));
+    }
+
+    #[test]
+    fn is_identifier_rejects_hyphen_and_space() {
+        assert!(!is_identifier("rash-exec"));
+        assert!(!is_identifier("rash exec"));
+    }
+
+    #[test]
+    fn is_identifier_rejects_non_ascii_letter() {
+        // 'é' is alphabetic in Unicode but not ASCII.
+        assert!(!is_identifier("rashé"));
+    }
 }
