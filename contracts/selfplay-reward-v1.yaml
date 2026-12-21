@@ -65,7 +65,8 @@ equations:
       addition to the commands inside it. (4) In a pipeline of two or more stages, one for each stage that is a
       simple command whose name is in BUILTINS and one for each stage that is a compound command other than a subshell
       (brace group, loop, if, case); a stage that is not a builtin counts under (1) and a subshell stage under (3), so
-      every stage counts exactly once. (5) One for each list ended by `&`, in addition to the commands inside it. The
+      no stage counts twice; a stage with no command name (an assignment such as `x=1`) or a function definition
+      counts none. (5) One for each list ended by `&`, in addition to the commands inside it. The
       keywords of if, while, until, for, case and function definitions count none themselves, and their commands count
       by these rules. Stated limit: this is a static count of the script text, not a measured process count. A loop
       body counts once however many times it runs, a function body counts once where it is written and each call one

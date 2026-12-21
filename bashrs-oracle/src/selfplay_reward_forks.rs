@@ -123,33 +123,52 @@ fn closer_word(word: &str) -> Option<&'static str> {
 /// external name; `command command NAME` is `command NAME`. Options are the words made of `p`, `v`
 /// and `V` after a `-`, up to `--`. An operand or option that is an expansion has an unknown value
 /// and counts as an external name.
+///
+/// One loop over the operands and no recursion: a run of `command` words costs no stack (#1304).
 fn runs_in_shell(operands: &[Word]) -> bool {
-    let mut rest = operands;
-    while let Some((first, tail)) = rest.split_first() {
-        let Some(text) = first.literal.as_deref() else {
+    // Whether the next word is still read as an option of the current `command`.
+    let mut options = true;
+    for word in operands {
+        let Some(text) = word.literal.as_deref() else {
             return false;
         };
-        if text == "--" {
-            return tail.first().is_none_or(|w| names_a_builtin(w, tail));
+        match Operand::of(text, options) {
+            Operand::EndOfOptions => options = false,
+            Operand::Option => {}
+            Operand::Lookup => return true,
+            // `command command NAME` is `command NAME`: the next word starts over.
+            Operand::Name if text == "command" => options = true,
+            Operand::Name => return BUILTINS.contains(&text),
         }
-        let options = text.strip_prefix('-').filter(|o| !o.is_empty());
-        let Some(options) = options else {
-            return names_a_builtin(first, rest);
-        };
-        if options.contains(['v', 'V']) {
-            return true;
-        }
-        rest = tail;
     }
     true
 }
 
-/// `word` is the operand that `command` would run, `rest` the operands from it on.
-fn names_a_builtin(word: &Word, rest: &[Word]) -> bool {
-    match word.literal.as_deref() {
-        Some("command") => runs_in_shell(rest.get(1..).unwrap_or_default()),
-        Some(l) => BUILTINS.contains(&l),
-        None => false,
+/// What one literal operand of `command` is.
+enum Operand {
+    /// `--`: the words after it are not options.
+    EndOfOptions,
+    /// An option with `v` or `V`: the name is looked up and nothing starts.
+    Lookup,
+    /// Any other option word.
+    Option,
+    /// The name `command` would run.
+    Name,
+}
+
+impl Operand {
+    fn of(text: &str, options: bool) -> Self {
+        if !options {
+            return Self::Name;
+        }
+        if text == "--" {
+            return Self::EndOfOptions;
+        }
+        match text.strip_prefix('-').filter(|o| !o.is_empty()) {
+            Some(letters) if letters.contains(['v', 'V']) => Self::Lookup,
+            Some(_) => Self::Option,
+            None => Self::Name,
+        }
     }
 }
 
