@@ -577,6 +577,69 @@ pub fn round_reward(
     ))
 }
 
+/// Outcome of verifying a learned candidate rewrite for `bashrs purify --learned` (#1275).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LearnedDecision {
+    /// Candidate passed all four reward gates (safety, parity, idempotent, win) and stderr check.
+    Accepted(String),
+    /// Candidate failed a gate or the oracle could not run; fall back to `rules_only` with reason.
+    Fallback {
+        /// Rules-only purified output, unchanged.
+        output: String,
+        /// Human-readable reason the learned rewrite was not used.
+        reason: String,
+    },
+}
+
+/// Verify `candidate` against `original` in the container oracle (`env`, `lint`), accepting it
+/// only when all four hard reward gates pass (`reward > 0.0`); otherwise return `rules_only` with
+/// a stated reason (#1275, `selfplay-loop-v1` `learned_select`).
+#[must_use]
+#[contract("selfplay-loop-v1", equation = "learned_select")]
+pub fn select_verified_rewrite(
+    original: &str,
+    rules_only: &str,
+    candidate: &str,
+    env: &Environment<'_>,
+    lint: Lint<'_>,
+) -> LearnedDecision {
+    let fallback = |reason: String| LearnedDecision::Fallback {
+        output: rules_only.to_string(),
+        reason,
+    };
+    if let Err(err) = preflight(env) {
+        return fallback(format!("oracle unavailable ({err})"));
+    }
+    if candidate == rules_only {
+        return fallback("learned policy proposed no change over rules-only output".to_string());
+    }
+    let task_id = task_id_of(original);
+    let observed = match observe(env, 1, &task_id, original, candidate) {
+        Ok(obs) => obs,
+        Err(err) => return fallback(format!("oracle run failed ({err})")),
+    };
+    let task = Task {
+        round: 1,
+        task_id,
+        script: original.to_string(),
+        step_seed: 0,
+        origin: "purify-learned".to_string(),
+    };
+    let reward = grade(
+        env,
+        lint,
+        &task,
+        candidate,
+        &Hash32(observed.digest),
+        &observed,
+    );
+    if reward > 0.0 {
+        LearnedDecision::Accepted(candidate.to_string())
+    } else {
+        fallback("learned candidate failed one or more oracle reward gates".to_string())
+    }
+}
+
 /// The reward as the policy sees it: `clamp01` and then parts per million, truncated. NaN and
 /// negative rewards give 0, values above 1 give 1.0.
 #[must_use]

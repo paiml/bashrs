@@ -229,6 +229,9 @@ pub enum Commands {
         /// Recursively purify all .sh files in a directory
         #[arg(long)]
         recursive: bool,
+        /// Opt-in: apply a learned rewrite only if it passes all four reward gates in the container oracle
+        #[arg(long)]
+        learned: bool,
     },
     /// Combined safety check: lint findings + classification (SSC v11 S8.2)
     SafetyCheck {

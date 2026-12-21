@@ -56,6 +56,7 @@ fn dispatch_analysis(
             diff,
             verify,
             recursive,
+            learned,
         } => purify_command(PurifyCommandOptions {
             input: &input,
             output: output.as_deref(),
@@ -68,6 +69,7 @@ fn dispatch_analysis(
             diff,
             verify,
             recursive,
+            learned,
         }),
         Commands::SafetyCheck {
             input,

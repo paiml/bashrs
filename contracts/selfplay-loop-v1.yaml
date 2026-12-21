@@ -222,6 +222,17 @@ equations:
     function: bashrs_oracle::selfplay_loop::inputs_agree
     invariants:
     - The cases the reward gates are read against are the cases the oracle runs
+  learned_select:
+    formula: 'select_verified_rewrite(original, rules_only, candidate, env, lint) == Accepted(candidate) iff (round_reward(env, lint, task(original), honest_proposal(candidate)) > 0)'
+    domain: 'original, rules_only, candidate: shell scripts; env: oracle environment; lint: injected linter (#1275).
+      Returns Accepted(candidate) only when candidate passes all four reward gates (safety, parity, idempotency via
+      second sandbox run, measurable win + default-deny opaque_ok) and stderr_preserved in the container oracle; on any
+      gate failure or oracle/runtime unavailability, returns Fallback { output: rules_only, reason }'
+    codomain: LearnedDecision
+    function: bashrs_oracle::selfplay_loop::select_verified_rewrite
+    invariants:
+    - A candidate that fails any one of the four gates (safety, parity, idempotent, win) is never accepted
+    - When the container runtime or oracle is unavailable, rules_only is returned with a non-empty reason
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -486,4 +497,13 @@ falsification_tests:
     result is within 0..=1000000 for random f64 bit patterns'
   test: cargo test -p bashrs-oracle --lib test_SPL_019_reward_fixed_maps_every_f64_into_the_integer_range
   if_fails: 'Contract violation: a non-finite reward reached the policy'
+  status: enforced
+- id: F-SPL-020
+  obligation: PO-001
+  rule: Learned rewrite selection accepts a candidate only when all four reward gates pass (#1275)
+  prediction: 'Through select_verified_rewrite: a candidate passing all four gates returns Accepted(candidate); a
+    candidate failing any single gate (safety, parity, idempotent, or win/opaque) returns Fallback with rules_only and
+    a non-empty reason; and a missing container runtime returns Fallback with rules_only and a non-empty reason'
+  test: cargo test -p bashrs-oracle --lib test_SPL_020_select_verified_rewrite_enforces_all_four_gates_and_fallback
+  if_fails: 'Contract violation: an unverified rewrite was returned by bashrs purify --learned'
   status: enforced

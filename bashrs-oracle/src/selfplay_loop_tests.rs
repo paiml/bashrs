@@ -1196,6 +1196,75 @@ fn test_SPL_019_reward_fixed_maps_every_f64_into_the_integer_range() {
         .unwrap();
 }
 
+// ----------------------------------------------------------------- F-SPL-020 (#1275)
+
+struct Missing;
+
+impl RuntimeLookup for Missing {
+    fn find(&self, _binary: &str) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn test_SPL_020_select_verified_rewrite_enforces_all_four_gates_and_fallback() {
+    let spec = spec();
+    let stub = Stub::new(stdout_depends_on_script);
+    let env = Environment::new(&spec, &Found, &stub);
+    let rules_only = "cat input | wc -c\n";
+
+    // Passing all four gates -> Accepted(WINNER).
+    assert_eq!(
+        select_verified_rewrite(ORIGINAL, rules_only, WINNER, &env, &no_findings),
+        LearnedDecision::Accepted(WINNER.to_string())
+    );
+
+    // Gate 1 (safety) fails -> Fallback(rules_only).
+    let unsafe_lint = |s: &str| {
+        if s == WINNER {
+            vec![LintFinding {
+                code: "SEC001".to_string(),
+                severity: Severity::Error,
+            }]
+        } else {
+            Vec::new()
+        }
+    };
+    assert!(matches!(
+        select_verified_rewrite(ORIGINAL, rules_only, WINNER, &env, &unsafe_lint),
+        LearnedDecision::Fallback { ref output, ref reason } if output == rules_only && !reason.is_empty()
+    ));
+
+    // Gate 2 (parity) fails -> Fallback(rules_only).
+    assert!(matches!(
+        select_verified_rewrite(ORIGINAL, rules_only, "echo CHANGED\n", &env, &no_findings),
+        LearnedDecision::Fallback { ref output, ref reason } if output == rules_only && !reason.is_empty()
+    ));
+
+    // Gate 3 (idempotent) fails -> Fallback(rules_only).
+    fn empty_second(_: &[CaseReceipt]) -> Vec<CaseReceipt> {
+        Vec::new()
+    }
+    let non_idem = env.with_second(empty_second);
+    assert!(matches!(
+        select_verified_rewrite(ORIGINAL, rules_only, WINNER, &non_idem, &no_findings),
+        LearnedDecision::Fallback { ref output, ref reason } if output == rules_only && !reason.is_empty()
+    ));
+
+    // Gate 4 (win / opaque) fails -> Fallback(rules_only).
+    assert!(matches!(
+        select_verified_rewrite(ORIGINAL, rules_only, "eval \"cat input\"\n", &env, &no_findings),
+        LearnedDecision::Fallback { ref output, ref reason } if output == rules_only && !reason.is_empty()
+    ));
+
+    // Missing container runtime -> Fallback(rules_only) with stated reason.
+    let no_rt = Environment::new(&spec, &Missing, &stub);
+    assert!(matches!(
+        select_verified_rewrite(ORIGINAL, rules_only, WINNER, &no_rt, &no_findings),
+        LearnedDecision::Fallback { ref output, ref reason } if output == rules_only && reason.contains("unavailable")
+    ));
+}
+
 // ----------------------------------------------------------------- F-SPL-017
 
 /// The compile-time proof is the `compile_fail,E0451` doc test on `Observed`; `ci / test` runs only
