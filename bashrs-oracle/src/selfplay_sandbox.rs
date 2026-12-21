@@ -1028,14 +1028,17 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
     let writer = feed(child.stdin.take(), request.stdin.clone());
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
-    let (status, timed_out) = wait_until(&mut child, Duration::from_secs(request.timeout_secs))?;
-    if timed_out {
+    let waited = wait_until(&mut child, Duration::from_secs(request.timeout_secs));
+    // A run that did not end by itself is stopped: at its timeout, and also when asking for
+    // its state failed, so that no error path leaves the container running.
+    if !matches!(waited, Ok((_, false))) {
         let _ = child.kill();
         // One deadline for removing the container and reaping the killed process.
         let cleanup_by = Instant::now() + Duration::from_secs(CLEANUP_SECS);
         remove_container(&request.runtime_path, &plan.name, cleanup_by);
         reap_by(&mut child, cleanup_by);
     }
+    let (status, timed_out) = waited?;
     // One deadline for the script writer and both readers, so that waiting for them costs
     // DRAIN_SECS in all. A writer still blocked then (a process of the run holds the pipe
     // without reading it) is left behind; it ends when that pipe closes.
