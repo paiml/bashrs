@@ -242,3 +242,38 @@ impl RuntimeScore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeScore;
+
+    // The base falls with the layer count: 100 up to 5 layers, 80 up to 10, 60 beyond.
+    #[test]
+    fn test_layer_score_base_for_each_layer_band() {
+        assert_eq!(RuntimeScore::calculate_layer_score(1, 0), 100.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(5, 0), 100.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(6, 0), 80.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(10, 0), 80.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(11, 0), 60.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(40, 0), 60.0);
+    }
+
+    // Each bloat pattern costs 20 points, checked with three different inputs.
+    #[test]
+    fn test_layer_score_subtracts_twenty_per_bloat_pattern() {
+        assert_eq!(RuntimeScore::calculate_layer_score(3, 1), 80.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(3, 3), 40.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(8, 2), 40.0);
+    }
+
+    // The score is floored at zero: the last score above zero and the first at
+    // zero are pinned for the 100 and the 60 bases.
+    #[test]
+    fn test_layer_score_floors_at_zero() {
+        assert_eq!(RuntimeScore::calculate_layer_score(5, 4), 20.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(5, 5), 0.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(11, 2), 20.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(11, 3), 0.0);
+        assert_eq!(RuntimeScore::calculate_layer_score(11, 4), 0.0);
+    }
+}
