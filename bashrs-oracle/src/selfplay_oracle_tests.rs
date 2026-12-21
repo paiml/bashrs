@@ -622,6 +622,42 @@ fn test_SPO_003_real_container_tells_a_bashism_from_posix() {
     assert!(parity(&go("printf 'a\\n'")));
 }
 
+// F-SPO-009, the part that needs the real image: the script of review R2's finding, which
+// rewrites the version file in every shell but bash --posix, is not parity, while a script that
+// leaves the file alone is, although the shells' version strings differ.
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPO_010_real_container_a_rewritten_version_file_fails_parity() {
+    let image = std::env::var("SELFPLAY_IMAGE").expect("SELFPLAY_IMAGE=<name>@sha256:<digest>");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec();
+    s.image = image;
+    s.work_dir = dir.path().join("w1").to_str().unwrap().to_string();
+    let go = |script: &str| {
+        run_oracle(
+            &s,
+            script,
+            &clean(),
+            &sb::SystemLookup,
+            &sb::ProductionRunner,
+        )
+        .unwrap()
+    };
+    let planted = go("[ -n \"$BASH_VERSION\" ] || printf x > /work/.selfplay-version");
+    assert!(!parity(&planted));
+    let untouched = go("true");
+    assert!(parity(&untouched));
+    let versions: std::collections::BTreeSet<&str> = untouched
+        .observations
+        .iter()
+        .map(|o| o.shell_version.as_str())
+        .collect();
+    assert!(
+        versions.len() > 1,
+        "the shells report their own: {versions:?}"
+    );
+}
+
 // F-SPO-003, the part that needs no container: the verdict on the observations a real run
 // yields for a bashism (dash and busybox ash print `none`, bash --posix prints its version).
 #[test]

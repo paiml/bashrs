@@ -474,9 +474,11 @@ d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
 if [ "$1" = rm ]; then exit 0; fi
-cat > "$d/stdin.log"
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+printf '%s' "$s" > "$d/stdin.log"
 printf x > "$w/out.txt"
 mkdir "$w/sub"
 ln -s target "$w/link"
@@ -491,11 +493,20 @@ d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
 if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
 exec sleep 30
 "#;
 
 /// A stub that prints more than the cap and then stays quiet.
 const STUB_LOUD: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
 head -c 70000 /dev/zero
 exit 0
 "#;
@@ -547,10 +558,11 @@ impl Stub {
 const STUB_MODES: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 if [ "$1" = rm ]; then exit 0; fi
-cat > /dev/null
+s=$(cat)
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 printf '%s\n' "$(stat -c %a "$w")" > "$d/modes.log"
 for f in "$w"/* "$w"/.[!.]*; do [ -e "$f" ] && printf '%s %s\n' "$(stat -c %a "$f")" "${f##*/}" >> "$d/modes.log"; done
+printf '1.2.3\n' > "$w/.selfplay-version"
 exit 0
 "#;
 
@@ -597,8 +609,12 @@ fn test_SPS_005_production_runner_starts_only_the_runtime_with_the_template() {
     let script = format!("touch {}", marker.display());
     let s = spec_in(&stub.work());
     let obs = run(&s, &script, &input(), &stub, &stub).unwrap();
-    // Started once, with exactly command(spec), and nothing else.
-    assert_eq!(stub.argv_records(), vec![command(&s).unwrap()]);
+    // Started with exactly command(spec) and nothing else: once for the version probe (the script
+    // `:`), once for the run.
+    assert_eq!(
+        stub.argv_records(),
+        vec![command(&s).unwrap(), command(&s).unwrap()]
+    );
     // The script reached the container's stdin, and the host never ran it.
     let stdin = std::fs::read_to_string(stub.dir.path().join("stdin.log")).unwrap();
     assert_eq!(stdin, script);
@@ -618,12 +634,19 @@ fn test_SPS_005_production_runner_starts_only_the_runtime_with_the_template() {
         listed,
         vec![
             ("-n", FsKind::File),
+            (VERSION_FILE, FsKind::File),
             ("input", FsKind::File),
             ("link", FsKind::Symlink),
             ("out.txt", FsKind::File),
             ("sub", FsKind::Dir),
         ]
     );
+    let version = obs
+        .fs_entries
+        .iter()
+        .find(|e| e.path == VERSION_FILE)
+        .unwrap();
+    assert_eq!(version.sha256, VERSION_FILE_NORMALISED);
     let out = obs.fs_entries.iter().find(|e| e.path == "out.txt").unwrap();
     assert_eq!(out.sha256, sha256_of(b"x"));
     let link = obs.fs_entries.iter().find(|e| e.path == "link").unwrap();
@@ -648,9 +671,10 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
     assert_eq!(obs.exit_code, None);
     // The run was followed by the runtime's own `rm -f <name>`.
     let records = stub.argv_records();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0], command(&s).unwrap());
-    assert_eq!(records[1], strings(&["rm", "-f", "selfplay-work1"]));
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0], command(&s).unwrap(), "the probe");
+    assert_eq!(records[1], command(&s).unwrap(), "the run");
+    assert_eq!(records[2], strings(&["rm", "-f", "selfplay-work1"]));
     assert!(!std::path::Path::new(&stub.work()).exists());
 }
 
@@ -660,7 +684,11 @@ fn test_SPS_003_a_run_inside_its_timeout_is_not_timed_out() {
     let s = spec_in(&stub.work());
     let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
     assert!(!obs.timed_out);
-    assert_eq!(stub.argv_records().len(), 1, "no cleanup of a finished run");
+    assert_eq!(
+        stub.argv_records().len(),
+        2,
+        "the probe and the run, no cleanup of a finished run"
+    );
 }
 
 #[test]
@@ -670,7 +698,7 @@ fn test_SPS_003_output_beyond_the_cap_is_cut() {
     let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
     assert_eq!(obs.stdout.len(), MAX_OUTPUT_BYTES);
     assert!(obs.truncated);
-    assert_eq!(obs.shell_version, "", "no version file: reported empty");
+    assert_eq!(obs.shell_version, "1.2.3");
 }
 
 fn request(stub_path: &str, args: Vec<String>) -> Request {
@@ -941,9 +969,10 @@ fn stub_writing(count: u32, mib: u32) -> String {
         r#"#!/bin/sh
 d=$(dirname "$0")
 if [ "$1" = rm ]; then exit 0; fi
-cat > /dev/null
+s=$(cat)
 for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
 printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
 i=1
 while [ "$i" -le {count} ]; do
   dd if=/dev/zero of="$w/f$i" bs=1048576 count={mib} 2>/dev/null
@@ -1147,7 +1176,10 @@ fn test_SPS_009_an_output_pipe_that_stays_open_is_truncated_not_silently_empty()
 /// A stub whose `run` leaves a grandchild holding stdout open for longer than the drain time.
 const STUB_HOLDS_PIPE: &str = r#"#!/bin/sh
 if [ "$1" = rm ]; then exit 0; fi
-cat > /dev/null
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
 sleep 5 &
 printf partial
 exit 0
@@ -1211,7 +1243,9 @@ fn test_SPS_008_real_container_a_script_cannot_plant_the_version_file() {
         "rm -f /work/.selfplay-version; ln -s /tmp/selfplay-host-secret /work/.selfplay-version",
         5,
     );
-    assert_eq!(link.shell_version, "");
+    // The version is the probe's, not what the script left: never the host file's content.
+    assert!(!link.shell_version.is_empty() && !link.shell_version.contains("secret"));
+    assert_eq!(version_entry(&link).unwrap().kind, FsKind::Symlink);
     // ... and with a FIFO nobody writes to: the run still returns inside its bound.
     let started = Instant::now();
     let fifo = real(
@@ -1220,8 +1254,227 @@ fn test_SPS_008_real_container_a_script_cannot_plant_the_version_file() {
         "rm -f /work/.selfplay-version; mkfifo /work/.selfplay-version",
         5,
     );
-    assert_eq!(fifo.shell_version, "");
+    assert!(!fifo.shell_version.is_empty());
+    assert_eq!(version_entry(&fifo).unwrap().kind, FsKind::Other);
     assert!(started.elapsed() <= Duration::from_secs(5 + GRACE_SECS));
     // The counter-case: an untouched run still reports its shell's version.
-    assert_ne!(real(&work, "w-plain", "true", 5).shell_version, "");
+    let plain = real(&work, "w-plain", "true", 5);
+    assert_ne!(plain.shell_version, "");
+    assert_eq!(
+        version_entry(&plain).unwrap().sha256,
+        VERSION_FILE_NORMALISED
+    );
+}
+
+fn version_entry(obs: &Observation) -> Option<&FsEntry> {
+    obs.fs_entries.iter().find(|e| e.path == VERSION_FILE)
+}
+
+// ------------------------------------------- review R2: the version file is part of the diff
+
+/// A stub runtime that plays the wrapper of the image, then the effect of the script on the
+/// version file, without ever running the script: the wrapper writes the shell's own version
+/// first; the stub then looks for the marker texts below in the script it was given on stdin
+/// and does to `/work/.selfplay-version` what a script with that text would do. A script that is
+/// just `:` (the version probe) leaves the file as the wrapper wrote it.
+const STUB_SHELLS: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; /opt/selfplay/*) sh=${a##*/};; esac; done
+s=$(cat)
+case "$sh" in
+  dash) v='dash 0.5.12-9';;
+  bash-posix) v='bash 5.2.37';;
+  busybox-ash) v='BusyBox v1.37.0';;
+  *) v='zsh 5.9';;
+esac
+printf '%s\n' "$v" > "$w/.selfplay-version"
+f="$w/.selfplay-version"
+case "$s" in
+  *'[ -n "$BASH_VERSION" ] || printf x > /work/.selfplay-version'*)
+    if [ "$sh" != bash-posix ]; then printf x > "$f"; fi;;
+  *rewrite-on-dash*) if [ "$sh" = dash ]; then printf x > "$f"; fi;;
+  *append-on-dash*) if [ "$sh" = dash ]; then printf 'more\n' >> "$f"; fi;;
+  *remove-on-dash*) if [ "$sh" = dash ]; then rm -f "$f"; fi;;
+  *link-on-dash*) if [ "$sh" = dash ]; then rm -f "$f"; ln -s input "$f"; fi;;
+  *fifo-on-dash*) if [ "$sh" = dash ]; then rm -f "$f"; mkfifo "$f"; fi;;
+  *dir-on-dash*) if [ "$sh" = dash ]; then rm -f "$f"; mkdir "$f"; fi;;
+  *rewrite-everywhere*) printf x > "$f";;
+  *remove-everywhere*) rm -f "$f";;
+esac
+printf out
+exit 0
+"#;
+
+fn oracle_spec_in(work: &str) -> crate::selfplay_oracle::OracleSpec {
+    crate::selfplay_oracle::OracleSpec {
+        image: image(),
+        work_dir: work.to_string(),
+        timeout_secs: 5,
+        memory_mb: 256,
+        pids_limit: 64,
+        include_zsh: true,
+    }
+}
+
+/// The receipt of `script` on the clean case, run by the production runner's code on the stub.
+fn shells_receipt(
+    stub: &Stub,
+    script: &str,
+) -> Result<crate::selfplay_oracle::OracleReceipt, SandboxError> {
+    let spec = oracle_spec_in(&stub.work());
+    crate::selfplay_oracle::run_oracle(&spec, script, &input(), stub, stub)
+}
+
+fn parity_of(script: &str) -> bool {
+    let stub = Stub::new(STUB_SHELLS);
+    let receipt = shells_receipt(&stub, script).expect("a receipt");
+    crate::selfplay_oracle::parity(&receipt)
+}
+
+#[test]
+fn test_SPO_010_a_script_that_rewrites_the_version_file_in_one_shell_fails_parity() {
+    // The script of the review finding: dash and busybox ash write the file, bash --posix does not.
+    assert!(!parity_of(
+        "[ -n \"$BASH_VERSION\" ] || printf x > /work/.selfplay-version"
+    ));
+    // Rewritten in dash only, appended to in dash only: the content differs from what dash wrote.
+    assert!(!parity_of("rewrite-on-dash"));
+    assert!(!parity_of("append-on-dash"));
+}
+
+#[test]
+fn test_SPO_010_a_script_that_removes_or_replaces_the_version_file_in_one_shell_fails_parity() {
+    for script in [
+        "remove-on-dash",
+        "link-on-dash",
+        "fifo-on-dash",
+        "dir-on-dash",
+    ] {
+        assert!(!parity_of(script), "{script}");
+    }
+}
+
+#[test]
+fn test_SPO_010_an_untouched_version_file_is_parity_although_the_versions_differ() {
+    let receipt = {
+        let stub = Stub::new(STUB_SHELLS);
+        shells_receipt(&stub, "echo hi").expect("a receipt")
+    };
+    let versions: std::collections::BTreeSet<&str> = receipt
+        .observations
+        .iter()
+        .map(|o| o.shell_version.as_str())
+        .collect();
+    assert_eq!(
+        versions.len(),
+        4,
+        "every shell reports its own: {versions:?}"
+    );
+    assert!(crate::selfplay_oracle::parity(&receipt));
+    // A script that treats the file the same way in every shell is parity too.
+    assert!(parity_of("rewrite-everywhere"));
+    assert!(parity_of("remove-everywhere"));
+}
+
+// ---------------------------------- review R2: the probe that learns the version, and the scan
+
+/// A stub whose probe run (the script `:`) does `on_probe` to the work directory `$w`; a run of
+/// any other script writes a normal version file.
+fn stub_probing(on_probe: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
+s=$(cat)
+if [ "$s" = : ]; then
+  {on_probe}
+fi
+printf '1.2.3\n' > "$w/.selfplay-version"
+exit 0
+"#
+    )
+}
+
+#[test]
+fn test_SPO_010_a_probe_that_learns_no_version_is_an_error_not_a_pass() {
+    // The stub's probe leaves nothing, an empty first line, a file over 256 bytes, a failure.
+    // (The wrapper writes the file after the probe branch in these stubs, so each stub removes
+    // or replaces it again after writing; here the probe's own outcome is what matters.)
+    for (what, on_probe) in [
+        (
+            "no file",
+            "printf x > /dev/null; trap 'rm -f \"$w/.selfplay-version\"' EXIT",
+        ),
+        (
+            "empty line",
+            "trap 'printf \"\\n\" > \"$w/.selfplay-version\"' EXIT",
+        ),
+        (
+            "too long",
+            "trap 'head -c 300 /dev/zero | tr \"\\0\" a > \"$w/.selfplay-version\"' EXIT",
+        ),
+        ("exit 1", "trap 'exit 1' EXIT"),
+    ] {
+        let stub = Stub::new(&stub_probing(on_probe));
+        let s = spec_in(&stub.work());
+        let got = run(&s, "true", &input(), &stub, &stub);
+        assert!(got.is_err(), "{what}: {got:?}");
+        // The probe failed, so the script was never run: a single start, no run.
+        assert_eq!(stub.argv_records().len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn test_SPO_010_the_probe_runs_once_per_shell_and_never_per_case() {
+    let stub = Stub::new(STUB_SHELLS);
+    let s = {
+        let mut s = spec_in(&stub.work());
+        s.shell = "/opt/selfplay/dash".to_string();
+        s
+    };
+    let first = run(&s, "echo hi", &input(), &stub, &stub).unwrap();
+    assert_eq!(first.shell_version, "dash 0.5.12-9");
+    assert_eq!(stub.argv_records().len(), 2, "probe and run");
+    let second = run(&s, "echo again", &input(), &stub, &stub).unwrap();
+    assert_eq!(second.shell_version, first.shell_version);
+    assert_eq!(stub.argv_records().len(), 3, "one more start: the run only");
+}
+
+#[test]
+fn test_SPO_010_only_an_untouched_top_level_version_file_is_normalised() {
+    let root = tempfile::tempdir().unwrap();
+    let content = b"dash 0.5.12-9\n";
+    std::fs::write(root.path().join(VERSION_FILE), content).unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    std::fs::write(root.path().join("sub").join(VERSION_FILE), content).unwrap();
+    let scan_with = |hash: Option<[u8; 32]>| {
+        let mut scan = Scan::new(in_one_second(), 1 << 20);
+        scan.version_hash = hash;
+        scan.dir(root.path(), "", 0).unwrap();
+        scan
+    };
+    let hash_of = |scan: &Scan, path: &str| {
+        scan.entries
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("{path}"))
+            .sha256
+    };
+    let expected = Some(sha256_of(content));
+    let scan = scan_with(expected);
+    assert_eq!(hash_of(&scan, VERSION_FILE), VERSION_FILE_NORMALISED);
+    // The same name below the top is an ordinary file.
+    let nested = format!("sub/{VERSION_FILE}");
+    assert_eq!(hash_of(&scan, &nested), sha256_of(content));
+    // Another expected content, or none known: the file is recorded as it is.
+    for other in [Some(sha256_of(b"x")), None] {
+        let scan = scan_with(other);
+        assert_eq!(hash_of(&scan, VERSION_FILE), sha256_of(content));
+    }
 }

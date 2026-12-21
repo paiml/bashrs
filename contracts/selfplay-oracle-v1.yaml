@@ -21,7 +21,7 @@ kernel_structure:
     invariant: Each run starts from the same empty work directory and the same environment
   - name: observe
     description: Record stdout, stderr, exit code, the shell version and the sorted list of (path, kind, sha256) left
-      in the work directory
+      in the work directory, which includes the version file `.selfplay-version` that the shell''s wrapper writes
     invariant: The observation is a pure function of what the run produced
   - name: seal
     description: Hash the observations of one input case into one receipt
@@ -44,11 +44,20 @@ equations:
       behaviour(r.bash) == behaviour(r.ash))'
     domain: 'r: OracleReceipt of one input case. ran(o) holds when exactly one observation of that shell is present, it
       did not time out and it was not truncated (an output stream or the scan of the work directory was cut, so what
-      was captured may not be all the run did). behaviour(o) is (stdout, exit code, filesystem diff)'
+      was captured may not be all the run did). behaviour(o) is (stdout, exit code, filesystem diff), and the
+      filesystem diff is every entry the run left in the work directory with no carve-out, the version file
+      `.selfplay-version` included: the wrapper of each shell writes its version string there before the script runs,
+      so the sandbox lists it with a constant in place of the content hash when, and only when, it is still a regular
+      file with exactly the content a script-free probe run of that shell left, and as what it is otherwise (other
+      content, a link, a FIFO, a directory) or not at all (removed)'
     codomain: bool
     function: bashrs_oracle::selfplay_oracle::parity
     invariants:
-    - Parity compares stdout, exit code and filesystem diff; stderr and the shell version are recorded and not compared
+    - Parity compares stdout, exit code and filesystem diff; stderr and the shell version string are recorded and not
+      compared
+    - The version file is part of the filesystem diff. A script that changes, replaces or removes it in one parity shell
+      and not in another makes parity false; a version file nobody touched does not, although its content (the shell''s
+      version) differs per shell, because an untouched one is listed with a constant in place of its content hash
     - A shell that timed out, was truncated or was not run makes parity false
     - zsh is never read by parity
   suite_parity:
@@ -89,8 +98,12 @@ equations:
   shell_versions:
     formula: 'run_oracle(spec, script, input) == Ok(r) implies forall o in r.observations: o.shell_version ==
       reported(o.shell) and o.shell_version != ""'
-    domain: 'any spec, script and input case; reported(s) is the version string the run of shell s returned. A run that
-      reports an empty version makes run_oracle return Err'
+    domain: 'any spec, script and input case; reported(s) is the first line of the version file that the wrapper of shell s
+      wrote, as left by a probe, one run of that shell with the script `:` before the script''s own run, not as left by
+      the script (which can rewrite it, and is compared through the filesystem diff). A probe that fails, or leaves an
+      empty version, makes the run Err, so does a runner that reports an empty version. The probe costs one extra
+      container start per shell and process, not per case: the first run of a process starts the three parity shells
+      (four with zsh) once more for their probes and every later case starts none'
     codomain: 'Result<OracleReceipt, SandboxError>'
     function: bashrs_oracle::selfplay_oracle::run_oracle
     invariants:
@@ -232,4 +245,24 @@ falsification_tests:
     parity shell falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPO_009_a_truncated_observation_is_not_parity
   if_fails: 'Contract violation: two runs that differ after a cut were scored as parity'
+  status: enforced
+- id: F-SPO-009
+  obligation: PO-001
+  rule: A script that changes the version file in one shell only is not parity, an untouched one is
+  prediction: 'With a stub runtime that plays each shell''s wrapper (dash `dash 0.5.12-9`, bash --posix `bash 5.2.37`,
+    busybox ash `BusyBox v1.37.0`, zsh `zsh 5.9` written to `/work/.selfplay-version` before the script) and then the
+    script''s effect, the script `[ -n "$BASH_VERSION" ] || printf x > /work/.selfplay-version` gives parity false.
+    So does a script that rewrites, appends to, removes, replaces by a symlink, by a FIFO or by a directory that file
+    in dash only. The clean-case run of `echo hi` gives four different shell versions and parity true; a script that
+    rewrites or removes the file in every shell gives parity true. Parity true after a change in one shell only, or
+    parity false for an untouched file, falsifies'
+  scope: 'The three tests bound by this entry (test_SPO_010_a_script_that_rewrites_the_version_file_in_one_shell_fails_parity,
+    test_SPO_010_a_script_that_removes_or_replaces_the_version_file_in_one_shell_fails_parity and
+    test_SPO_010_an_untouched_version_file_is_parity_although_the_versions_differ; the `test:` below names the first)
+    run in CI against a stub runtime and live in the sandbox module''s tests. The same script on the real image is
+    the #[ignore]d test test_SPO_010_real_container_a_rewritten_version_file_fails_parity, which is NOT enforced by CI
+    (the CI image lacks busybox and strace: paiml/infra#7379) and is run by hand before a release. The probe that
+    learns the expected version, and what a failed probe does, are F-SPS-010..012 of selfplay-sandbox-v1'
+  test: cargo test -p bashrs-oracle --lib test_SPO_010_a_script_that_rewrites_the_version_file_in_one_shell_fails_parity
+  if_fails: 'Contract violation: a script can make the shells differ in the version file and still be scored as parity'
   status: enforced

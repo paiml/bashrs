@@ -30,11 +30,25 @@
 //! carries one small executable per shell (see `Shell::image_path` in the oracle). Each
 //! one writes the version of the shell it starts to `/work/.selfplay-version` ([`VERSION_FILE`])
 //! and then `exec`s the shell with the arguments it was given (`-s`), `--posix` for bash and
-//! `ash` for busybox included. The runner reads that file after the run and leaves it out
-//! of the filesystem listing. A run whose version file is missing reports an empty version,
-//! which the oracle refuses. The script runs after the wrapper wrote that file and can replace
-//! it, so the runner reads it only if it is still a regular file (not a symlink, FIFO or device)
-//! and reads at most 256 bytes of it; anything else is an empty version.
+//! `ash` for busybox included.
+//!
+//! The script runs after the wrapper wrote that file and can change, replace or remove it, so
+//! the version file is part of the filesystem listing like any other entry, and the runner never
+//! takes the shell version from the file a script could have touched. It learns what the
+//! wrapper writes from a probe: the first time it runs a shell of an image under one runtime it
+//! runs that shell once more, with the same confined command line and the script `:`, and reads
+//! the version file that run leaves (a regular file, opened without blocking, at most 256 bytes;
+//! anything else makes the probe fail). The probe's first line is the observation's
+//! `shell_version`; the probe's file content is what an untouched version file looks like. In the
+//! run proper, a version file that is a regular file with exactly that content is listed with
+//! [`VERSION_FILE_NORMALISED`] in place of its content hash (the content is the shell's version,
+//! which differs between shells by design). Any other state, other content, removed, a link, a
+//! FIFO or a directory, is listed as it is, or is absent, so it differs from the normalised
+//! record of a shell where the script left the file alone. A probe that fails (timeout, a nonzero
+//! exit, no regular file, more than 256 bytes) is [`SandboxError::RunnerFailed`] and one with an
+//! empty first line is [`SandboxError::EmptyShellVersion`]; the run is not made. A successful
+//! probe is kept for the life of the process, so the cost is one extra container start per
+//! (runtime, image, shell), not per run.
 //!
 //! # Time
 //!
@@ -42,12 +56,16 @@
 //! container (at most 3 s), the output readers get 1 s in all, and the scan of the work directory
 //! reads at most [`MAX_SCAN_BYTES`] and stops one second before `timeout + GRACE_SECS`. What the
 //! scan did not hash or list is marked ([`Observation::truncated`]). The removal of the work
-//! directory itself, after the observation is built, is not timed.
+//! directory itself, after the observation is built, is not timed. The probe is a run of its own,
+//! with the same timeout and the same bound, and it is not counted in the bound of the run it
+//! precedes.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,6 +82,9 @@ pub const MAX_TIMEOUT_SECS: u64 = 60;
 pub const MAX_OUTPUT_BYTES: usize = 65_536;
 /// File in the work directory in which the in-image shell wrapper records the shell version.
 pub const VERSION_FILE: &str = ".selfplay-version";
+/// What the scan records in place of the content hash of an untouched version file (see "Image
+/// contract"). It is not all zeros, which means "not hashed", and no known input hashes to it.
+pub const VERSION_FILE_NORMALISED: [u8; 32] = [0xFF; 32];
 /// File in the work directory that holds the payload of the input case.
 pub const INPUT_FILE: &str = "input";
 /// Number of arguments of the container command line.
@@ -315,7 +336,9 @@ pub struct Observation {
     /// [`MAX_OUTPUT_BYTES`], an output pipe was still open after the run ended, or the scan of the
     /// work directory stopped at its byte budget ([`MAX_SCAN_BYTES`]) or its deadline.
     pub truncated: bool,
-    /// Sorted entries left in the work directory. A file the scan did not hash (over 16 MiB, past
+    /// Sorted entries left in the work directory, the version file ([`VERSION_FILE`]) included: an
+    /// untouched one is listed with [`VERSION_FILE_NORMALISED`] in place of its content hash. A
+    /// file the scan did not hash (over 16 MiB, past
     /// the byte budget or past the deadline) is listed with an all-zero `sha256`.
     pub fs_entries: Vec<FsEntry>,
 }
@@ -548,19 +571,22 @@ impl Runner for ProductionRunner {
 /// [`SYSTEM_DIRS`]; only the unit tests pass another list, to run a stub runtime.
 ///
 /// The whole call, the run, the reads of its output and the scan of the work directory, is
-/// bounded by `timeout + GRACE_SECS` except for the removal of the work directory.
+/// bounded by `timeout + GRACE_SECS` except for the removal of the work directory and, on the
+/// first call for a (runtime, image, shell) in the process, the version probe ([`probe_of`]),
+/// which is a run of the same kind with its own bound and is not counted in this one.
 fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation, SandboxError> {
-    let started = Instant::now();
     let plan = Plan::check(request, runtime_dirs)?;
+    check_input(&request.input)?;
+    let probe = probe_of(request, &plan)?;
+    let started = Instant::now();
     let work = WorkDir::create(&plan.work, &request.input)?;
     let finished = launch(request, &plan)?;
-    let shell_version = work.version();
     let scan_by = started
         + Duration::from_secs(request.timeout_secs + GRACE_SECS)
             .saturating_sub(Duration::from_secs(SCAN_MARGIN_SECS));
-    let scanned = work.entries(scan_by, MAX_SCAN_BYTES)?;
+    let scanned = work.entries(scan_by, MAX_SCAN_BYTES, Some(probe.file_hash))?;
     Ok(Observation {
-        shell_version,
+        shell_version: probe.version,
         stdout: finished.stdout,
         stderr: finished.stderr,
         exit_code: finished.exit_code,
@@ -568,6 +594,98 @@ fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation,
         truncated: finished.truncated || scanned.cut,
         fs_entries: scanned.entries,
     })
+}
+
+/// The script of the version probe: it does nothing, so the version file its run leaves is the
+/// one the shell's own wrapper wrote.
+const PROBE_SCRIPT: &str = ":\n";
+
+/// What a run of the probe script left in the version file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Probe {
+    /// First line, trimmed; never empty.
+    version: String,
+    /// sha256 of the whole file (at most [`MAX_VERSION_BYTES`] bytes).
+    file_hash: [u8; 32],
+}
+
+/// Probes are kept for the life of the process, per (runtime path, image, shell). An image is
+/// named by digest, so what its wrapper writes does not change; only a success is kept.
+static PROBES: Mutex<BTreeMap<(String, String, String), Probe>> = Mutex::new(BTreeMap::new());
+
+/// The probe of the shell of `request`: from the cache, or by running the probe once.
+fn probe_of(request: &Request, plan: &Plan) -> Result<Probe, SandboxError> {
+    let key = (
+        request.runtime_path.clone(),
+        request.args[14].clone(),
+        request.args[15].clone(),
+    );
+    let cached = PROBES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .cloned();
+    if let Some(probe) = cached {
+        return Ok(probe);
+    }
+    let probe = run_probe(request, plan)?;
+    PROBES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, probe.clone());
+    Ok(probe)
+}
+
+/// One script-free run of the shell of `request` (the same confined command line, `:` on stdin, an
+/// empty input case, the same timeout) and the version file it leaves. Only such a run knows what
+/// the shell's wrapper wrote, since a script can change the file afterwards.
+///
+/// # Errors
+/// [`SandboxError::RunnerFailed`] when the probe times out, does not exit 0, or leaves a version
+/// file that is not a regular file of at most 256 bytes; [`SandboxError::EmptyShellVersion`] when
+/// its first line is empty. A run is never scored against a version nobody could learn.
+fn run_probe(request: &Request, plan: &Plan) -> Result<Probe, SandboxError> {
+    let shell = request.args[15].clone();
+    let fail = |why: &str| SandboxError::RunnerFailed(format!("version probe of {shell}: {why}"));
+    let probe_request = Request {
+        stdin: PROBE_SCRIPT.to_string(),
+        input: InputCase {
+            name: "probe".to_string(),
+            kind: InputKind::Clean,
+            payload: String::new(),
+            files: Vec::new(),
+        },
+        ..request.clone()
+    };
+    let work = WorkDir::create(&plan.work, &probe_request.input)?;
+    let finished = launch(&probe_request, plan)?;
+    if finished.timed_out || finished.exit_code != Some(0) {
+        return Err(fail("the run did not exit 0 in time"));
+    }
+    let raw = work
+        .version_bytes(MAX_VERSION_BYTES + 1)
+        .ok_or_else(|| fail("no regular version file"))?;
+    if raw.len() > MAX_VERSION_BYTES {
+        return Err(fail("the version file is over 256 bytes"));
+    }
+    let version = first_line(&raw);
+    if version.is_empty() {
+        return Err(SandboxError::EmptyShellVersion(shell));
+    }
+    Ok(Probe {
+        version,
+        file_hash: sha256_of(&raw),
+    })
+}
+
+/// The first line of `bytes`, trimmed.
+fn first_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 /// A request that passed the runner's checks.
@@ -624,11 +742,7 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), SandboxError> {
 
 impl WorkDir {
     fn create(path: &Path, input: &InputCase) -> Result<Self, SandboxError> {
-        for name in &input.files {
-            if !plain_name(name) {
-                return Err(SandboxError::InvalidInput(name.clone()));
-            }
-        }
+        check_input(input)?;
         std::fs::create_dir(path)
             .map_err(|e| SandboxError::RunnerFailed(format!("work directory: {e}")))?;
         let dir = Self {
@@ -654,31 +768,31 @@ impl WorkDir {
         input.files.iter().try_for_each(|name| write(name))
     }
 
-    /// The first line of the version file, from at most [`MAX_VERSION_BYTES`] bytes. The script
-    /// can replace that file, so only a regular file is read ([`open_regular`]); a symlink, a
-    /// FIFO, a device or a missing file gives an empty version.
-    fn version(&self) -> String {
-        let Some((file, _)) = open_regular(&self.path.join(VERSION_FILE)) else {
-            return String::new();
-        };
+    /// The first `limit` bytes of the version file, or `None` when it is not a regular file. A
+    /// script can replace that file, so only a regular file is read ([`open_regular`]): a symlink,
+    /// a FIFO, a device, a directory or a missing file gives `None`, and a FIFO does not block.
+    fn version_bytes(&self, limit: usize) -> Option<Vec<u8>> {
+        let (file, _) = open_regular(&self.path.join(VERSION_FILE))?;
         let mut text = Vec::new();
-        if file
-            .take(MAX_VERSION_BYTES as u64)
-            .read_to_end(&mut text)
-            .is_err()
-        {
-            return String::new();
-        }
-        String::from_utf8_lossy(&text)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        file.take(limit as u64).read_to_end(&mut text).ok()?;
+        Some(text)
     }
 
-    fn entries(&self, deadline: Instant, budget: u64) -> Result<Scan, SandboxError> {
+    /// The first line of the version file, from at most [`MAX_VERSION_BYTES`] bytes; empty when
+    /// [`Self::version_bytes`] has nothing.
+    #[cfg(test)]
+    fn version(&self) -> String {
+        first_line(&self.version_bytes(MAX_VERSION_BYTES).unwrap_or_default())
+    }
+
+    fn entries(
+        &self,
+        deadline: Instant,
+        budget: u64,
+        version_hash: Option<[u8; 32]>,
+    ) -> Result<Scan, SandboxError> {
         let mut scan = Scan::new(deadline, budget);
+        scan.version_hash = version_hash;
         scan.dir(&self.path, "", 0)?;
         scan.entries.sort();
         Ok(scan)
@@ -713,6 +827,14 @@ impl Drop for WorkDir {
     }
 }
 
+/// Every extra file of `input` has a plain name.
+fn check_input(input: &InputCase) -> Result<(), SandboxError> {
+    match input.files.iter().find(|name| !plain_name(name)) {
+        Some(bad) => Err(SandboxError::InvalidInput(bad.clone())),
+        None => Ok(()),
+    }
+}
+
 fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -729,6 +851,10 @@ struct Scan {
     cut: bool,
     bytes_left: u64,
     deadline: Instant,
+    /// sha256 of the version file as the shell's own wrapper wrote it (see [`Probe`]). A regular
+    /// file of that name at the top of the work directory with this content hash is recorded with
+    /// [`VERSION_FILE_NORMALISED`]; anything else is recorded as what it is.
+    version_hash: Option<[u8; 32]>,
 }
 
 impl Scan {
@@ -738,6 +864,7 @@ impl Scan {
             cut: false,
             bytes_left: budget,
             deadline,
+            version_hash: None,
         }
     }
 
@@ -753,9 +880,6 @@ impl Scan {
         }
         for os_name in sorted_names(dir)? {
             let name = os_name.to_string_lossy().into_owned();
-            if depth == 0 && name == VERSION_FILE {
-                continue;
-            }
             if self.expired() {
                 self.cut = true;
                 return Ok(());
@@ -772,7 +896,8 @@ impl Scan {
 
     /// Lists one entry and, for a directory, the entries below it.
     fn visit(&mut self, path: &Path, rel: String, depth: usize) -> Result<(), SandboxError> {
-        let entry = self.describe(path, rel.clone())?;
+        let mut entry = self.describe(path, rel.clone())?;
+        self.normalise_version(&mut entry);
         let is_dir = entry.kind == FsKind::Dir;
         self.entries.push(entry);
         if self.entries.len() > MAX_FS_ENTRIES {
@@ -782,6 +907,18 @@ impl Scan {
             self.dir(path, &rel, depth + 1)?;
         }
         Ok(())
+    }
+
+    /// An untouched version file is the same in every shell except for its content, which is that
+    /// shell's version, so its content hash is replaced by a constant. Whatever a script does to
+    /// the file (other content, removal, a link, a FIFO, a directory) leaves it unlike that.
+    fn normalise_version(&self, entry: &mut FsEntry) {
+        if entry.path == VERSION_FILE
+            && entry.kind == FsKind::File
+            && Some(entry.sha256) == self.version_hash
+        {
+            entry.sha256 = VERSION_FILE_NORMALISED;
+        }
     }
 
     fn describe(&mut self, path: &Path, rel: String) -> Result<FsEntry, SandboxError> {
