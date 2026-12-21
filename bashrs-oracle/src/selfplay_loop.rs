@@ -115,7 +115,18 @@ pub enum LoopError {
     /// A socket or a thread of the in-process pair failed.
     #[error("in-process session: {0}")]
     Session(String),
+    /// Requested more training tasks or rounds than [`MAX_TRAINING_TASKS`].
+    #[error("requested {requested} training tasks, which exceeds the limit of {max}")]
+    TooManyTasks {
+        /// Count requested by the caller.
+        requested: usize,
+        /// Hard upper bound ([`MAX_TRAINING_TASKS`]).
+        max: usize,
+    },
 }
+
+/// Hard upper bound on `training_tasks(seed, n)` and CLI `--rounds` (#1314).
+pub const MAX_TRAINING_TASKS: usize = 10_000;
 
 // ------------------------------------------------------------------------------ tasks
 
@@ -168,15 +179,23 @@ pub fn heldout_ids() -> BTreeSet<String> {
 }
 
 /// The first `n` scripts of the pool of `seed` whose id is not on the held-out list.
-#[must_use]
+///
+/// # Errors
+/// [`LoopError::TooManyTasks`] when `n > MAX_TRAINING_TASKS`.
 #[contract("selfplay-loop-v1", equation = "training_tasks")]
-pub fn training_tasks(seed: u64, n: usize) -> Vec<TaskSpec> {
+pub fn training_tasks(seed: u64, n: usize) -> Result<Vec<TaskSpec>, LoopError> {
+    if n > MAX_TRAINING_TASKS {
+        return Err(LoopError::TooManyTasks {
+            requested: n,
+            max: MAX_TRAINING_TASKS,
+        });
+    }
     let heldout = heldout_ids();
-    (0_u64..)
+    Ok((0_u64..)
         .map(|k| task_spec(pool_script(seed, k)))
         .filter(|spec| !heldout.contains(&spec.task_id))
         .take(n)
-        .collect()
+        .collect())
 }
 
 /// Refuse a training task that is on the held-out list: by its id, and by the id recomputed from
@@ -990,12 +1009,21 @@ fn run_pair(
     ) {
         (Ok(t), Ok(s)) => Ok((t, s)),
         (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
-        // The side that failed first closes the stream, so the other sees a protocol error.
-        (Err(t), Err(s)) => Err(if matches!(t, LoopError::Protocol(_)) {
-            s
-        } else {
-            t
-        }),
+        // When both sides fail, the side that failed second usually saw EOF or broken pipe
+        // because the other side closed the stream. Prefer the teacher's error (root cause)
+        // unless the teacher only saw a transport EOF/IO error while the student has a
+        // non-transport root cause (#1314).
+        (Err(t), Err(s)) => {
+            let t_transport = matches!(
+                t,
+                LoopError::Protocol(ProtocolError::Eof(_) | ProtocolError::Io(_))
+            );
+            let s_transport = matches!(
+                s,
+                LoopError::Protocol(ProtocolError::Eof(_) | ProtocolError::Io(_))
+            );
+            Err(if t_transport && !s_transport { s } else { t })
+        }
     }
 }
 
@@ -1057,7 +1085,7 @@ pub fn run_generations(
     let mut champion = initial;
     for generation in 0..generations {
         let run_seed = mix(seed ^ u64::from(generation));
-        let tasks = training_tasks(run_seed, rounds);
+        let tasks = training_tasks(run_seed, rounds)?;
         let report = run_generation(env, lint, rewrite, run_seed, &champion, &tasks)?;
         champion = report.champion.clone();
         reports.push(report);

@@ -1227,7 +1227,9 @@ printf '1.2.3\n' > "$w/.selfplay-version"
 if [ "$s" = : ]; then exit 0; fi
 i=1
 while [ "$i" -le {count} ]; do
-  dd if=/dev/zero of="$w/f$i" bs=1048576 count={mib} 2>/dev/null
+  # Sparse allocation avoids 75 MiB of dense disk writes under host I/O load (#1306) while
+  # preserving exact file size and full SHA-256 hashing of zero bytes up to the 64 MiB budget.
+  dd if=/dev/zero of="$w/f$i" bs=1 count=0 seek=$(({mib} * 1048576)) 2>/dev/null
   i=$((i + 1))
 done
 exit 0
@@ -1257,10 +1259,18 @@ fn test_SPS_009_a_file_over_the_per_file_cap_is_recorded_unhashed_and_the_run_is
 fn test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_truncated() {
     // Five files of 15 MiB are 75 MiB; the budget is 64 MiB, so four are hashed and one is not.
     let stub = Stub::new(&stub_writing(5, 15));
-    let s = spec_in(&stub.work());
+    let mut s = spec_in(&stub.work());
+    // Give debug-mode SHA-256 of 60 MiB ample headroom above the scan deadline under heavy
+    // parallel host load so this test measures the byte budget, not CPU contention (#1306).
+    s.timeout_secs = 30;
     let started = Instant::now();
     let obs = run(&s, "true", &input(), &stub, &stub).unwrap();
-    assert!(started.elapsed() <= Duration::from_secs(s.timeout_secs + GRACE_SECS));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed <= Duration::from_secs(s.timeout_secs + GRACE_SECS),
+        "byte-budget scan took {elapsed:?}"
+    );
+    assert!(!obs.timed_out);
     assert!(obs.truncated);
     assert_eq!(unhashed(&obs).len(), 1, "{:?}", unhashed(&obs));
     // Which file is left unhashed does not depend on the order the directory lists them: the

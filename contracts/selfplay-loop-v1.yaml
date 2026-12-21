@@ -6,10 +6,9 @@ metadata:
     teacher owns the reward and the held-out list; the student owns the policy. A receipt earns reward only when the
     teacher''s own observation of the proposal hashes to the receipt the student sent. The student replaces the teacher
     only on a strictly higher held-out score. Every falsification entry is bound to a test that runs without a
-    container: the oracle runner in those tests is an in-crate recording stub. Not covered, stated as limits in the
-    equations below: the sandbox cannot run a second invocation in the work directory the first left (R2 of
-    selfplay-reward-v1), so with the production environment the idempotency gate is false and every reward is 0; the
-    student''s policy is updated from the verdict of a round before the next proposal, never earlier.'
+    container: the oracle runner in those tests is an in-crate recording stub. In production, the sandbox runs each
+    candidate twice in the same kept work directory (`sandbox::run_twice`, #1309) so idempotency is evaluated live;
+    the student''s policy is updated from the verdict of a round before the next proposal, never earlier.'
   verification_command: cargo test -p bashrs-oracle --lib selfplay_loop
   depends_on:
   - selfplay-protocol-v1
@@ -70,12 +69,13 @@ equations:
     - The list is the same on every call and on every machine
     - Every script parses with the fork counter of selfplay-reward-v1
   training_tasks:
-    formula: 'training_tasks(seed, n) == the first n elements of script_pool(seed) whose id is not in ids(heldout_tasks())'
-    domain: 'seed: u64, n: usize'
-    codomain: 'list of n TaskSpec, none of which has the id or the script text of a held-out task'
+    formula: 'training_tasks(seed, n) == Err(TooManyTasks) if n > MAX_TRAINING_TASKS (10000), else Ok(the first n elements of script_pool(seed) whose id is not in ids(heldout_tasks()))'
+    domain: 'seed: u64, n: usize (bounded by MAX_TRAINING_TASKS = 10000)'
+    codomain: 'Result<list of n TaskSpec, LoopError>, none of which has the id or the script text of a held-out task'
     function: bashrs_oracle::selfplay_loop::training_tasks
     invariants:
     - No training task has an id in the held-out list (Lean trainSet, heldOut_never_in_training, training_subset_of_tasks)
+    - Requests above MAX_TRAINING_TASKS are refused with LoopError::TooManyTasks
     - The same seed and n give the same list
   isolation:
     formula: 'check_training_spec(spec, H) == Err(HeldoutLeak) if task_id_of(spec.script) in H or spec.task_id in H, else Ok'
@@ -188,9 +188,10 @@ equations:
     - A version or model-hash mismatch is an error of the session, surfaced as such
     - No script is run and no byte is written by the student before the mismatch is refused
   score_heldout:
-    formula: 'score_heldout(policy, env, lint, rewrite) == Champion(policy, Candidate(sha256(policy.to_bytes()), heldout_score([round_reward(t) : t in heldout_tasks()])))'
+    formula: 'score_heldout(policy, env, lint, rewrite) == Champion(policy, Candidate(sha256(policy.to_bytes()), heldout_score([grade(env, lint, t, c, observed.digest, observed) : t in heldout_tasks(), c = rewrite(t, clone.select_arm(featurize(t))), observed = observe(env, t, c)])))'
     domain: 'policy: the policy to score; it is cloned and the clone is used, so the policy argument is unchanged.
-      The teacher grades: every held-out task is a round of round_reward with the proposal of the clone'
+      For every held-out task, score_heldout calls observe on the clone''s rewrite and then calls grade with its own
+      observed digest (no stdio round-trip)'
     codomain: 'Result<Champion, LoopError>; a Champion (a policy with its measured score) can only be obtained from here'
     function: bashrs_oracle::selfplay_loop::score_heldout
     invariants:
@@ -324,6 +325,12 @@ proof_obligations:
   formal: 'Observed has private fields and one constructor, observe'
   tolerance: 0.0
   applies_to: all
+- type: invariant
+  id: PO-016
+  property: reward_fixed maps every f64 (including NaN, infinities, and out-of-range values) into FixedReward's integer range
+  formal: 'forall r: f64: 0 <= reward_fixed(r).ppm() <= 1000000'
+  tolerance: 0.0
+  applies_to: all
 kani_harnesses:
 - id: KANI-SELFPLAY_LOOP-001
   obligation: The champion changes only on a strictly higher held-out score
@@ -382,7 +389,8 @@ falsification_tests:
   obligation: PO-006
   rule: The held-out list is 200 distinct tasks
   prediction: 'heldout_tasks() has exactly 200 tasks with 200 distinct scripts and 200 distinct ids, each id equal to
-    task_id_of of its script, the same list on two calls, and every script parses'
+    task_id_of of its script, the same list on two calls, matches the pinned golden SHA-256 digest of the ordered list,
+    and every script parses'
   test: cargo test -p bashrs-oracle --lib test_SPL_006_heldout_list_is_200_distinct_content_addressed_tasks
   if_fails: 'Contract violation: the held-out list is not the fixed list of 200 distinct tasks'
   status: enforced
@@ -397,11 +405,12 @@ falsification_tests:
   status: enforced
 - id: F-SPL-008
   obligation: PO-006
-  rule: Training tasks never hold a held-out script
+  rule: Training tasks never hold a held-out script and refuse counts above MAX_TRAINING_TASKS
   prediction: 'For 100 or more random seeds and counts, training_tasks(seed, n) has n tasks with distinct ids, none of
-    them in the held-out ids and none with a held-out script text; the same seed and n give the same list'
+    them in the held-out ids and none with a held-out script text; the same seed and n give the same list; requesting
+    more than MAX_TRAINING_TASKS returns Err(TooManyTasks)'
   test: cargo test -p bashrs-oracle --lib test_SPL_008_training_tasks_never_hold_a_heldout_script
-  if_fails: 'Contract violation: the training generator can produce a held-out task'
+  if_fails: 'Contract violation: the training generator can produce a held-out task or accept unbounded counts'
   status: enforced
 - id: F-SPL-009
   obligation: PO-008
@@ -491,7 +500,7 @@ falsification_tests:
   if_fails: 'Contract violation: the loop changed the reward of the reward module'
   status: enforced
 - id: F-SPL-019
-  obligation: PO-011
+  obligation: PO-016
   rule: reward_fixed maps every f64 into the integer reward range
   prediction: 'NaN, -inf, -0.0 and negative values give 0; +inf and values above 1 give 1000000; 0.5 gives 500000; the
     result is within 0..=1000000 for random f64 bit patterns'

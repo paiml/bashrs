@@ -283,8 +283,10 @@ fn test_SPL_001_a_forged_or_replayed_receipt_earns_zero_and_an_honest_one_pays()
         0.0,
         "other candidate"
     );
-    // the teacher observed on its own: five proposals, one honest, so 1 + 5 suites of two scripts
-    assert!(stub.calls() > 0);
+    // 4 honest_receipt() calls + 6 round_reward() calls = 10 observe() calls;
+    // each observe() runs 1 original + 2 candidate (run_oracle_twice) = 3 runs
+    // across 7 input cases * 3 parity shells = 63 stub calls per observe().
+    assert_eq!(stub.calls(), 10 * 3 * 7 * 3);
 }
 
 // ----------------------------------------------------------------- F-SPL-002
@@ -490,6 +492,12 @@ fn test_SPL_006_heldout_list_is_200_distinct_content_addressed_tasks() {
         task_id_of("abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+    // Golden SHA-256 digest of the ordered 200 held-out task IDs (#1314).
+    let joined: String = tasks.iter().map(|t| format!("{}\n", t.task_id)).collect();
+    assert_eq!(
+        task_id_of(&joined),
+        "ba35d57b68e4764f0496a3dbd1b1a386dea8a8c33645a35742f0d8993eeddfa1"
+    );
 }
 
 // ----------------------------------------------------------------- F-SPL-007
@@ -498,7 +506,7 @@ fn test_SPL_006_heldout_list_is_200_distinct_content_addressed_tasks() {
 fn test_SPL_007_a_training_round_on_a_heldout_task_is_refused() {
     let heldout = heldout_ids();
     let leaked = heldout_tasks().remove(17);
-    let fresh = training_tasks(5, 3);
+    let fresh = training_tasks(5, 3).unwrap();
     for spec in &fresh {
         assert_eq!(check_training_spec(spec, &heldout), Ok(()));
     }
@@ -572,7 +580,7 @@ fn test_SPL_008_training_tasks_never_hold_a_heldout_script() {
     let scripts: BTreeSet<String> = heldout_tasks().into_iter().map(|t| t.script).collect();
     runner()
         .run(&(any::<u64>(), 0_usize..24), |(seed, n)| {
-            let tasks = training_tasks(seed, n);
+            let tasks = training_tasks(seed, n).unwrap();
             prop_assert_eq!(tasks.len(), n);
             let ids: BTreeSet<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
             prop_assert_eq!(ids.len(), n);
@@ -581,18 +589,30 @@ fn test_SPL_008_training_tasks_never_hold_a_heldout_script() {
                 prop_assert!(!scripts.contains(&task.script));
                 prop_assert_eq!(&task.task_id, &task_id_of(&task.script));
             }
-            prop_assert_eq!(&tasks, &training_tasks(seed, n));
+            prop_assert_eq!(&tasks, &training_tasks(seed, n).unwrap());
             Ok(())
         })
         .unwrap();
 
     // the filter bites: the pool of the held-out seed starts with the held-out list
-    let skipped = training_tasks(HELDOUT_SEED, 5);
+    let skipped = training_tasks(HELDOUT_SEED, 5).unwrap();
     assert_eq!(skipped.len(), 5);
     for (i, task) in skipped.iter().enumerate() {
         assert_eq!(task.script, pool_script(HELDOUT_SEED, 200 + i as u64));
         assert!(!heldout.contains(&task.task_id));
     }
+    // Upper bound refusal (#1314) and exact-boundary acceptance (kills `>` -> `>=` mutant).
+    assert_eq!(
+        training_tasks(42, MAX_TRAINING_TASKS + 1),
+        Err(LoopError::TooManyTasks {
+            requested: MAX_TRAINING_TASKS + 1,
+            max: MAX_TRAINING_TASKS,
+        })
+    );
+    assert_eq!(
+        training_tasks(42, MAX_TRAINING_TASKS).unwrap().len(),
+        MAX_TRAINING_TASKS
+    );
 }
 
 // ----------------------------------------------------------------- F-SPL-009
@@ -602,7 +622,7 @@ fn test_SPL_009_the_student_learns_the_verdict_of_each_round_before_the_next() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
     let env = Environment::new(&spec, &Found, &stub);
     let start = BanditPolicy::new(11);
-    let tasks = training_tasks(3, 3);
+    let tasks = training_tasks(3, 3).unwrap();
     let rewards = [0.5_f64, 0.25, 1.0];
     let heldout = heldout_ids();
     let plan = TeacherPlan {
@@ -844,7 +864,7 @@ fn test_SPL_013_same_seed_same_teacher_same_tasks_give_identical_runs() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
     let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
     let teacher = score_heldout(&BanditPolicy::new(31), &env, &no_findings, &arm_rewrite).unwrap();
-    let tasks = training_tasks(9, 4);
+    let tasks = training_tasks(9, 4).unwrap();
     let run = |seed: u64| {
         run_generation(&env, &no_findings, &arm_rewrite, seed, &teacher, &tasks).unwrap()
     };
@@ -910,7 +930,7 @@ fn test_SPL_014_a_hello_mismatch_is_an_error_and_runs_nothing() {
     contract.contract = "2.0.0".to_string();
     let other = hello_of(&BanditPolicy::new(2));
     assert_ne!(other.model_hash, mine.model_hash);
-    let tasks = training_tasks(5, 2);
+    let tasks = training_tasks(5, 2).unwrap();
 
     for theirs in [protocol, contract, other] {
         // a student facing a different teacher
@@ -962,7 +982,7 @@ fn test_SPL_015_without_a_runtime_the_session_is_refused_before_any_round() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
     let env = Environment::new(&spec, &Nothing, &stub);
     let policy = BanditPolicy::new(1);
-    let tasks = training_tasks(5, 2);
+    let tasks = training_tasks(5, 2).unwrap();
     let session = TeacherSession {
         hello: hello_of(&policy),
         run_seed: 5,
@@ -1022,12 +1042,32 @@ fn test_SPL_015_without_a_runtime_the_session_is_refused_before_any_round() {
 fn test_SPL_015_an_oracle_failure_is_an_error_and_never_a_reward() {
     let (spec, stub) = (spec(), Stub::new(failing));
     let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
-    let tasks = training_tasks(5, 3);
+    let tasks = training_tasks(5, 3).unwrap();
     // the student fails first, on its own observation; the error is the error of the session
     let result = run_generation(&env, &no_findings, &arm_rewrite, 5, &champion(1, 0), &tasks);
     assert!(
         matches!(result, Err(LoopError::Sandbox(SandboxError::Refused(_)))),
         "{result:?}"
+    );
+    // When the teacher fails first (e.g. HeldoutLeak before writing hello) and the student
+    // consequently hits EOF, run_pair must return the teacher's root-cause error, not EOF (#1314).
+    let stub_ok = Stub::new(same_for_all);
+    let env_ok = Environment::new(&spec, &Found, &stub_ok).with_second(same_again);
+    let leaked = vec![heldout_tasks().remove(0)];
+    let teacher_err = run_generation(
+        &env_ok,
+        &no_findings,
+        &arm_rewrite,
+        5,
+        &champion(1, 0),
+        &leaked,
+    );
+    assert!(
+        matches!(
+            teacher_err,
+            Err(LoopError::Protocol(ProtocolError::HeldoutLeak(_)))
+        ),
+        "expected teacher's HeldoutLeak, not student's Eof: {teacher_err:?}"
     );
     // the teacher's side alone: a proposal it cannot observe is an error, not a zero
     let task = task_of(1, ORIGINAL);
