@@ -256,7 +256,8 @@ fn test_extract_read_variables_hyphen_and_dot_break_name() {
 
 #[test]
 fn test_extract_read_variables_semicolon_suffix_trimmed() {
-    // A trailing ';' ends the command, so it is trimmed before the name check.
+    // A trailing ';' is trimmed from each word before the name check, so "alpha;"
+    // counts as `alpha`. The scan does not stop at ';' (it reads past it).
     assert_eq!(
         extract_read_variables("read alpha; beta;"),
         vec!["alpha", "beta"]
