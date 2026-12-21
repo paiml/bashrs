@@ -1526,15 +1526,25 @@ fn test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate()
 
 #[test]
 fn test_SPR_016_a_name_with_a_quoted_glob_or_the_test_command_is_not_opaque() {
-    // Quoted, escaped, an argument, or the builtin `[`: no opaque command, so the count decides.
+    // Under default deny (#1319), quoted/escaped unknown names like `'s?'` are unknown commands
+    // and therefore refused. Quoted/escaped allowlisted names, globs in arguments, lookup-only
+    // `command -v`, and the test builtin `[` are non-opaque, so the count decides.
+    assert_all_refused(
+        "ls; ls; ls",
+        &[
+            "'s?'",
+            "s\\?",
+            "\"s*\"",
+            "s'?'",
+            "\\[s]h",
+            "command 's?'",
+            "command -p s\\*",
+        ],
+    );
     for (original, candidate) in [
-        ("ls; ls; ls", "'s?'"),
-        ("ls; ls; ls", "s\\?"),
-        ("ls; ls; ls", "\"s*\""),
-        ("ls; ls; ls", "s'?'"),
-        ("ls; ls; ls", "\\[s]h"),
-        ("ls; ls; ls", "command 's?'"),
-        ("ls; ls; ls", "command -p s\\*"),
+        ("ls; ls; ls", "'ls'"),
+        ("ls; ls; ls", "l\\s"),
+        ("ls; ls; ls", "command 'ls'"),
         ("ls; ls; ls", "ls *.c"),
         ("ls; ls; ls", "echo s?; ls"),
         ("ls; ls; ls", "[ -f x ] && ls"),
@@ -1553,4 +1563,65 @@ fn test_SPR_016_a_name_with_a_quoted_glob_or_the_test_command_is_not_opaque() {
     assert!(kept.gates().win(), "{kept:?}");
     assert!(kept.reward() > 0.0, "{kept:?}");
     assert_eq!(refused("s? -c x; ls; ls", "s? -c y; ls"), Ok(()));
+}
+
+// F-SPR-017 (#1319): default deny refuses unlisted commands, aliases, heredoc-stdin changes,
+// piped-stdin changes, find -exec, and awk system() without anyone listing them on a deny list.
+
+#[test]
+fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
+    // 1. Heredoc stdin to sh expanded from 1 command to 3.
+    assert_eq!(
+        refused("sh <<EOF\nls\nEOF\nls; ls", "sh <<EOF\nls; ls; ls\nEOF"),
+        Ok(())
+    );
+    // 2. Piped stdin to sh expanded from 1 command to 3.
+    assert_eq!(
+        refused("echo ls | sh; ls; ls", "echo 'ls; ls; ls' | sh"),
+        Ok(())
+    );
+    // 3, 4, 5, unknown unlisted command name, and security-audit bypass regressions.
+    assert_all_refused(
+        "ls; ls; ls",
+        &[
+            "alias q='ls; ls; ls'\nq",
+            "find . -exec sh -c 'ls; ls; ls' ';'",
+            "awk 'BEGIN{system(\"ls;ls;ls\")}'",
+            "frobnicate",
+            "command frobnicate",
+            "python3 -c 'import os; os.system(\"ls; ls; ls\")'",
+            // Security audit #1: backquotes inside $(( ... ))
+            "{ : $((`sh -c 'ls; ls; ls' >&3; echo 0`)); } 3>&1",
+            // Security audit #2: single quotes inside double-quoted ${...}
+            "{ : \"${x:-'$(sh -c \"ls; ls; ls\" >&3)'}\"; } 3>&1",
+            // Security audit #3: globbed option bypassing command -v
+            "command -[pv] sh -c 'ls; ls; ls'",
+            // Security audit #4: PATH hijacking
+            "PATH=/tmp:$PATH ls",
+            // Security audit #6: sort --compress-program (and dynamic sort args)
+            "sort --compress-program=sh",
+            "sort --compress-program sh",
+            "sort $flag",
+        ],
+    );
+    // Security audit #5: function shadowing of builtin (3 static forks vs 5 original forks, still refused as opaque)
+    assert_eq!(
+        refused("ls; ls; ls; ls; ls", "true() { ls; }; true; true"),
+        Ok(())
+    );
+    // Security audit #7: prefix redirection & compound-command heredoc smuggling when original has `sh`.
+    assert_eq!(refused("sh; ls; ls; ls", "</tmp/p sh"), Ok(()));
+    assert_eq!(
+        refused("sh; ls; ls; ls", "{ sh; } <<'EOF'\nls; ls; ls\nEOF\n"),
+        Ok(())
+    );
+    // Must-still-win: unchanged heredoc and unchanged piped sh with fewer `ls` forks.
+    for (original, candidate) in [
+        ("sh <<EOF\nls\nEOF\nls; ls", "sh <<EOF\nls\nEOF\nls"),
+        ("echo ls | sh; ls; ls", "echo ls | sh; ls"),
+    ] {
+        let won = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(won.gates().win(), "`{original}` -> `{candidate}`: {won:?}");
+        assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
+    }
 }

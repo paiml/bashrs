@@ -334,7 +334,7 @@ fn test_SPR_014_opaque_commands_reads_every_hiding_form() {
     assert_eq!(opaque("echo `eval y`"), one("eval y", true));
     assert_eq!(opaque("cat <<EOF\n$(eval y)\nEOF\n"), one("eval y", true));
     assert_eq!(opaque("if true; then eval y; fi"), one("eval y", true));
-    assert_eq!(opaque("ls | eval y"), one("eval y", true));
+    assert_eq!(opaque("ls | eval y"), one("ls | eval y ||> eval y", true));
     // Words that merely mention a name, and commands that start nothing.
     for quiet in [
         "echo eval",
@@ -388,7 +388,8 @@ fn test_SPR_014_opaque_long_chain_of_command_words_uses_bounded_stack() {
     assert_eq!(run("-p sh -c x"), Some(1));
     assert_eq!(run("$x"), Some(1));
     assert_eq!(run("ls"), Some(0));
-    assert_eq!(run("-- -v"), Some(0));
+    assert_eq!(run("-- ls"), Some(0));
+    assert_eq!(run("-- -v"), Some(1)); // `-v` after `--` is an unlisted command name (default deny)
     assert_eq!(run("-v eval"), Some(0));
     assert_eq!(run(""), Some(0));
 }
@@ -518,7 +519,9 @@ fn test_SPR_016_opaque_commands_reads_a_name_with_an_unquoted_glob() {
 
 #[test]
 fn test_SPR_016_opaque_commands_reads_no_quoted_glob_and_no_test_command() {
-    for quiet in [
+    // Under default deny (#1319), quoted/escaped unknown names are opaque because they are not
+    // in the allowlist.
+    for unknown in [
         "'s?' x",
         "s\\? x",
         "\"s*\" x",
@@ -526,6 +529,17 @@ fn test_SPR_016_opaque_commands_reads_no_quoted_glob_and_no_test_command() {
         "\\[s]h x",
         "command 's?' x",
         "command -p s\\* x",
+    ] {
+        assert_eq!(
+            opaque(unknown),
+            one(unknown, true),
+            "`{unknown}` is an unlisted name and must be opaque"
+        );
+    }
+    for quiet in [
+        "'ls' x",
+        "l\\s x",
+        "command 'ls' x",
         "ls *.c",
         "echo s? [a] *",
         "x=s? ls",
@@ -557,6 +571,7 @@ fn test_SPR_016_opaque_long_chain_of_command_words_before_a_glob_uses_bounded_st
     assert_eq!(run("s? -c x"), Some(1));
     assert_eq!(run("-p -- [s]h"), Some(1));
     assert_eq!(run("-v s?"), Some(0));
-    assert_eq!(run("'s?'"), Some(0));
+    assert_eq!(run("'s?'"), Some(1));
+    assert_eq!(run("'ls'"), Some(0));
     assert_eq!(run("["), Some(0));
 }

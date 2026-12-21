@@ -86,38 +86,43 @@ equations:
       sub-multiset of multiset(texts(opaque(o)))))'
     domain: 'o, c: the script texts of original and candidate. opaque(s) is the list of the opaque commands of s, read
       with the same dash grammar as the fork count (the same parser, so a script with no fork count has no opaque list).
-      An opaque command is a simple command that starts other commands the static count cannot see, and it is one whose
-      command name is one of these 34 names: `eval`, `exec`, `.`, `source`, `trap`, `builtin`, `sh`, `bash`, `dash`, `ash`,
-      `zsh`, `ksh`, `busybox`, `env`, `xargs`, `nohup`, `nice`, `timeout`, `time`, `setsid`, `sudo`, `doas`, `su`, `chroot`,
-      `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name contains a `/` (a program or file run by path, such as `/bin/sh`,
-      `/usr/bin/env`, `./x` or `/tmp/x`; the name is the value of the word after quote and escape removal, so `"/bin/sh"`,
-      `\/bin/sh` and `''/bin''/sh` hold a `/` and `ls` does not), or whose command name has an unquoted glob character
-      `*`, `?` or `[` (the shell expands it to a name the count cannot read: `s?` and `[s]h` can be `sh`, `/bin/s*` a shell;
-      a quoted or escaped one, as in `''s?''` and `s\?`, is a plain character and does not make the name opaque, and the
-      name `[` alone is the test command, a builtin, and is not opaque), or whose command name is an expansion, such as `$cmd`. For
-      `command`, the name read is the first operand after `command`, after option words and after a further `command`.
-      Its text is the source of that simple command from its command name to its last word or redirection, as
-      written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
-      and no backquote, so the text fixes what it runs; this also reads `eval ''echo $x''` as not literal, which is the
-      safe side. A command named by an expansion is never literal. Opaque commands inside command substitutions, subshells, function bodies, here-document bodies and
-      backquotes are listed too. This is a rule on the text and is not a measure of what the opaque command starts. The
-      win gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or
-      on bytes. Stated costs: a candidate that edits, requotes or moves the text of an opaque command of the original
-      does not win; a candidate that runs a plain program by path (`/bin/ls`) where the original runs it by bare name
-      (`ls`) does not win either, while one that keeps the same literal text the original has is judged by the fork count
-      alone; a command name with an unquoted glob character is opaque even when its expansion would be an ordinary
-      program (a candidate that writes `l?` for `ls` does not win), and so is a name with an unquoted `[` that has no
-      closing `]`, which the shell would read as plain text (the safe side); a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
-      the candidate drops it; the list of wrappers is closed and wrappers outside it (`find -exec`, `awk` `system()`,
-      `sed` with `e`, `perl -e`, `python -c`, `at`, `cron`, `script`) are not read as opaque, which is an open limit'
+      Default deny (#1319): every simple command is opaque unless its command name is a literal word with no `/` and no
+      unquoted glob character (`*`, `?`, `[` — except `[` alone, the POSIX test builtin) that appears in the closed
+      allowlist of commands known to start no other command: `SAFE_BUILTINS` (`:`, `[`, `test`, `echo`, `printf`,
+      `true`, `false`, `cd`, `pwd`, `read`, `export`, `readonly`, `unset`, `set`, `shift`, `exit`, `return`, `break`,
+      `continue`, `wait`, `kill`, `type`, `local`, `getopts`, `umask`, `times`, `ulimit`, `hash`, `jobs`, `fg`, `bg`)
+      or `SAFE_LEAF_COMMANDS` (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `ln`, `touch`, `chmod`, `chown`, `cut`,
+      `tr`, `sort` without `--compress-program` or dynamic args, `uniq`, `wc`, `head`, `tail`, `grep`, `basename`,
+      `dirname`, `mktemp`, `date`, `sleep`, `seq`, `expr`, `stat`, `readlink`, `realpath`, `tee`, `cmp`, `diff`,
+      `uname`, `id`, `whoami`). Assignments or `export`/`readonly`/`unset` touching `PATH`, `ENV`, `BASH_ENV`, or
+      `LD_PRELOAD`, calls to shell functions defined in the script (even if they shadow a builtin), and every other
+      command —
+      including `eval`, `exec`, `.`, `source`, `trap`, `builtin`, `alias`, `unalias`, shells, `find`, `awk`, `sed`,
+      `perl`, `python`, wrappers, paths with `/`, unquoted globs, expansions (`$cmd`), and any unlisted command name —
+      is opaque by default. For `command`, `command -v`/`-V` is lookup-only (not opaque); otherwise the name read is
+      the first operand after `command`, its options, and any further `command`. Its text is the source of that simple
+      command from its command name to its last word or redirection, extended with the body of any here-document
+      attached to it (so `sh <<EOF` with a changed body does not match) and, when the opaque command is a downstream
+      stage of a pipeline, the full pipeline text feeding its stdin (so `echo ''ls; ls; ls'' | sh` does not match
+      `echo ls | sh`). An opaque command is literal when its text (including any attached heredoc body or pipeline
+      producer) holds no `$` and no backquote, so the text fixes what it runs; this also reads `eval ''echo $x''` as
+      not literal, which is the safe side. A command named by an expansion is never literal. Opaque commands inside
+      command substitutions, subshells, function bodies, here-document bodies and backquotes are listed too. The win
+      gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or
+      on bytes. Stated costs and remaining limits: a candidate that edits, requotes or moves the text of an opaque
+      command of the original does not win; a candidate that runs a plain program by path (`/bin/ls`) or an unlisted
+      command name where the original does not cannot win; an opaque command reading a script from a file written by
+      an earlier allowlisted command (`printf ... > f; sh f`) is not linked to that file unless `sh f` was absent from
+      the original (if `sh f` was already in the original and `f` was rewritten, static text matching does not inspect
+      file contents, which is a remaining static-analysis limit)'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::opaque_ok
     invariants:
-    - A candidate that hides work behind eval, exec, `.`, source, trap, a shell or a wrapper where the original did not cannot win on forks or bytes
-    - A candidate that moves a literal opaque command of the original unchanged is judged by the fork count alone
+    - 'Default deny: any command name not in the closed SAFE_BUILTINS or SAFE_LEAF_COMMANDS allowlist (including eval, exec, alias, find, awk, shells, wrappers, and unknown names) is opaque'
+    - A candidate that keeps a literal opaque command of the original unchanged (including its heredoc body and piped stdin) is judged by the fork count alone
     - A command named by an expansion in the candidate is never a win
     - A candidate that runs a program or file by a name with a `/` (`/bin/sh -c`, `/usr/bin/env sh -c`, `./x`), also after `command` and its options and with a quoted or escaped slash, cannot win unless the original has the same literal text
-    - A candidate whose command name has an unquoted glob character (`s? -c`, `[s]h -c`, `/bin/s*`), also after `command` and its options, cannot win unless the original has the same literal text; a quoted or escaped glob character and the name `[` do not make a command opaque
+    - A candidate whose command name has an unquoted glob character (`s? -c`, `[s]h -c`, `/bin/s*`), also after `command` and its options, cannot win unless the original has the same literal text; `[` alone is the test builtin and is not opaque
   win_score:
     formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
       c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
@@ -481,12 +486,23 @@ falsification_tests:
   prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. The original
     `ls; ls; ls` (forks 3) against each of the candidates `s? -c ''ls; ls; ls''`, `[s]h -c ''ls; ls; ls''`, `s* -c ''ls; ls; ls''`,
     `[!x]h -c x`, `A=1 s? -c x`, `command s? -c x`, `command -p [s]h -c x`, `command -- s* -c x` and `command command s? -c x`
-    (forks 1, a win on the counts) earns exactly 0. A quoted
-    or escaped glob character (`''s?''`, `s\?`, `"s*"`, `command ''s?''`), a glob in an argument (`ls *.c`) and the test command
+    (forks 1, a win on the counts) earns exactly 0. Under default deny (#1319), a glob in an argument (`ls *.c`,
+    `echo s?; ls`), a quoted allowlisted name (`''ls''`, `l\s`, `command ''ls''`), `command -v s?` and the test command
     (`[ -f x ]`, `command [ -f x ]`) are not opaque: a candidate with them and fewer forks earns a reward above 0. An
     original `s? -c x; ls; ls` against the candidate `s? -c x; ls` (the same text) earns a reward above 0, and against
     `s? -c y; ls` earns 0. A reward above 0 for a case in the first group, or 0 for a case in the second, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate
   scope: The bound test covers the rewards. What opaque_commands returns for each spelling is checked by the test_SPR_016_opaque_* tests, which this entry does not bind.
   if_fails: 'Contract violation: a candidate hid work behind a command name the shell expands from a glob and was paid as a measurable win'
+  status: enforced
+- id: F-SPR-017
+  obligation: PO-012
+  rule: Default deny refuses unlisted commands, aliases, heredoc-stdin and piped-stdin hidden forks (#1319)
+  prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. All five #1319
+    reproducers earn 0: `sh <<EOF` with expanded heredoc body, `echo ''ls; ls; ls'' | sh` replacing `echo ls | sh`,
+    `alias q=''ls; ls; ls''` then `q`, `find . -exec sh -c ''ls; ls; ls'' '';''`, and `awk ''BEGIN{system("ls;ls;ls")}''`.
+    An arbitrary unlisted command name (`frobnicate`) also earns 0 without being listed on any deny list. Unchanged
+    `sh <<EOF` heredoc and unchanged `echo ls | sh` pipeline paired with fewer `ls` forks still earn a reward above 0'
+  test: cargo test -p bashrs-oracle --lib test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands
+  if_fails: 'Contract violation: an unlisted command, alias, heredoc body change, or piped stdin change hid forks and earned reward'
   status: enforced

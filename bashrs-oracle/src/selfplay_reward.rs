@@ -217,9 +217,11 @@ pub fn win_score(original: Measure, candidate: Measure) -> f64 {
 }
 
 /// Whether a candidate may win at all given the commands it hides from the static count: true when
-/// it has no opaque command (`eval`, `exec`, `.`, `source`, `trap`, a shell or a wrapper of
-/// `OPAQUE_NAMES`, a name with a `/`, or a name from an expansion), or when every one is literal and, counted with
-/// multiplicity, one the original has with the same text. A script with no count gives `false`.
+/// it has no opaque command (under default deny, any command not in `SAFE_BUILTINS` or
+/// `SAFE_LEAF_COMMANDS`, any name with a `/`, any unquoted glob other than `[`, or an expansion),
+/// or when every one is literal and, counted with multiplicity, one the original has with the same
+/// text (including attached heredoc bodies and upstream pipeline stages). A script with no count
+/// gives `false`.
 #[must_use]
 #[contract("selfplay-reward-v1", equation = "opaque_win")]
 pub fn opaque_ok(original: &str, candidate: &str) -> bool {

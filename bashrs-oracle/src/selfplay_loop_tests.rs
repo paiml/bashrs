@@ -16,7 +16,7 @@ use crate::selfplay_oracle::ShellObservation;
 use crate::selfplay_policy::ARMS;
 use crate::selfplay_protocol::{read_message, write_message, Message};
 use crate::selfplay_reward::{
-    idempotency_gate, measure_script, measured_win, parity_gate, Evaluation,
+    idempotency_gate, measure_script, measured_win, parity_gate, Evaluation, Severity,
 };
 use crate::selfplay_sandbox::{self as sb, FsEntry, Observation, Request};
 use proptest::prelude::*;
@@ -1079,7 +1079,25 @@ fn test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate
         expected.reward()
     );
 
-    // a candidate that changes stdout fails the parity gate and pays 0, even though it is cheaper
+    // Gate 1 (safety) false through the loop: candidate introduces a new lint error finding -> 0
+    let unsafe_findings = |script: &str| {
+        if script == WINNER {
+            vec![LintFinding {
+                code: "SEC001".to_string(),
+                severity: Severity::Error,
+            }]
+        } else {
+            Vec::new()
+        }
+    };
+    let (_, observed_safe) = evaluation_of(&env, &task, WINNER);
+    let safety_proposal = proposal_of(&task, WINNER, observed_safe.digest());
+    assert_eq!(
+        round_reward(&env, &unsafe_findings, &task, &safety_proposal).unwrap(),
+        0.0
+    );
+
+    // Gate 2 (parity) false through the loop: candidate changes stdout -> 0, even though cheaper
     let changed = "echo CHANGED\n";
     let (evaluation, observed) = evaluation_of(&env, &task, changed);
     let outcome = evaluate_candidate(&evaluation);
@@ -1091,7 +1109,19 @@ fn test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate
         0.0
     );
 
-    // a candidate that is not a win (the script itself) pays 0 although every gate passes
+    // Gate 3 (idempotent) false through the loop: second run fails -> 0
+    fn failing_second(_: &[CaseReceipt]) -> Vec<CaseReceipt> {
+        Vec::new()
+    }
+    let non_idem_env = Environment::new(&spec, &Found, &stub).with_second(failing_second);
+    let (_, observed_idem) = evaluation_of(&non_idem_env, &task, WINNER);
+    let idem_proposal = proposal_of(&task, WINNER, observed_idem.digest());
+    assert_eq!(
+        round_reward(&non_idem_env, &no_findings, &task, &idem_proposal).unwrap(),
+        0.0
+    );
+
+    // Gate 4 (win) false through the loop: no improvement (script itself) -> 0
     let (evaluation, observed) = evaluation_of(&env, &task, ORIGINAL);
     assert_eq!(evaluate_candidate(&evaluation).reward(), 0.0);
     let proposal = proposal_of(&task, ORIGINAL, observed.digest());
