@@ -15,7 +15,7 @@ use crate::linter::{lint_shell, Severity};
 use crate::models::{Error, Result};
 use bashrs_oracle::selfplay_loop::{
     hello_of, preflight, run_student_session, run_teacher_session, training_tasks, Environment,
-    LoopError, StudentState, TeacherSession,
+    LoopError, StudentState, TeacherSession, MAX_TRAINING_TASKS,
 };
 use bashrs_oracle::selfplay_oracle::OracleSpec;
 use bashrs_oracle::selfplay_policy::BanditPolicy;
@@ -259,9 +259,9 @@ fn loop_error(error: LoopError) -> Error {
 }
 
 fn teacher(seed: u64, rounds: usize) -> Result<()> {
+    let tasks = training_tasks(seed, rounds).map_err(loop_error)?;
     let scoped = oracle_spec("teacher")?;
     let env = checked_environment(&scoped.spec)?;
-    let tasks = training_tasks(seed, rounds);
     let session = TeacherSession {
         hello: hello_of(&BanditPolicy::new(seed)),
         run_seed: seed,
@@ -304,6 +304,12 @@ fn student(seed: u64) -> Result<()> {
 
 /// Start a teacher and a student of this binary and wire their pipes to each other.
 fn run(rounds: usize, seed: u64) -> Result<()> {
+    if rounds > MAX_TRAINING_TASKS {
+        return Err(loop_error(LoopError::TooManyTasks {
+            requested: rounds,
+            max: MAX_TRAINING_TASKS,
+        }));
+    }
     let scoped = oracle_spec("run")?;
     checked_environment(&scoped.spec)?;
     let exe = std::env::current_exe().map_err(Error::Io)?;
@@ -390,5 +396,15 @@ mod tests {
             "#!/bin/sh\n# note\necho a  \n\necho b\n"
         );
         assert_eq!(rewrite(script, 7), "#!/bin/sh\necho a\n\necho b\n");
+    }
+
+    #[test]
+    fn test_1314_rounds_above_max_is_refused_before_preflight() {
+        let err = super::run(super::MAX_TRAINING_TASKS + 1, 42).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("exceeds the limit"), "{msg}");
+        let err = super::teacher(42, super::MAX_TRAINING_TASKS + 1).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("exceeds the limit"), "{msg}");
     }
 }
