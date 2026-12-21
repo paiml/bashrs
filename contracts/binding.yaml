@@ -260,6 +260,54 @@ bindings:
   file: bashrs-oracle/src/selfplay_sandbox.rs
   function: run
   module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-reward-v1.yaml
+  equation: measured_win
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: measured_win
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: reward
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: reward
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: clamp01
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: clamp01
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: win_score
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: win_score
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: safety_gate
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: safety_gate
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: parity_gate
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: parity_gate
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: idempotency_gate
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: idempotency_gate
+  module_path: bashrs_oracle::selfplay_reward
+- contract: selfplay-reward-v1.yaml
+  equation: evaluate
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: evaluate_candidate
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-protocol-v1.yaml
   equation: chain
   status: implemented
