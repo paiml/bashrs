@@ -181,10 +181,11 @@ invariants:
 - Generated shell never runs on the host (kill criterion for the whole epic)
 kani_harnesses:
 - id: KANI-SELFPLAY_SANDBOX-001
-  obligation: Every sandbox command line is confined
-  property: Every sandbox command line is confined
-  bound: 4
+  obligation: 'Slice only: the numeric part of the confined command line (the timeout range, no overflow in the time bound, and the memory and pids digits that confined requires); the image, shell and work-directory shapes and the fixed template are NOT proven'
+  property: 'forall u64 timeouts: check_timeout (called by command) accepts exactly 1..=60 and refuses the rest as InvalidTimeout carrying the value, and timeout + GRACE_SECS cannot overflow for an accepted one; forall u32 pids limits and u64 memory limits: the Display digits command writes pass is_positive_digits (the check confined makes on them) iff the limit is not zero. A harness over command and confined with a fixed string spec and a symbolic choice of field corruptions returned no verdict in 900 s (the string search of split_once and rsplit is too costly), so the string shapes are not proven'
+  bound: 24
   strategy: bounded_int
+  harness: verify_command_numbers_are_bounded_and_confined
 falsification_tests:
 - id: F-SPS-001
   obligation: PO-001

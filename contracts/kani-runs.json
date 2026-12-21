@@ -421,6 +421,36 @@
       "kani_version": "0.67.0",
       "unwind": null,
       "note": "Candidate::new, promote and next_teacher over every pair of model hashes and u32 held-out scores; broken (promote uses >= instead of >) -> VERIFICATION:- FAILED on promoted == (student_score > teacher_score) (4 s); restored"
+    },
+    {
+      "harness": "verify_parity_needs_three_agreeing_complete_runs",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_oracle.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 1,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "all_agree (the decision parity makes, extracted from parity without a change of behaviour; parity now passes it `read` of dash, bash --posix and busybox ash) over every combination of present or missing shells, cut flags, exit codes and stdout bytes; 144 checks, 0 failed, 0.25 s of verification; slice: the filesystem entries and the zsh exclusion are not proven, and three harness shapes over parity with the real receipt types (with filesystem entries; without them; with ran and a vector of observations) each returned no verdict in 900 s and are not in the tree; broken (the ash_cut term dropped from the conjunction) -> VERIFICATION:- FAILED on all_agree(run(0), run(1), run(2)) == expected (0.19 s); restored"
+    },
+    {
+      "harness": "verify_admit_only_verified_rows_of_permitted_origin",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_bundle.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 49,
+      "kani_version": "0.67.0",
+      "unwind": 50,
+      "note": "admit over every f64 reward and six licences for a reference row, a generated row against an empty ledger, and recorded_by_a_run (extracted from admit_checkpoint without a change of behaviour, after the weights hash) against a run with no round; 1218 checks, 0 failed (17 unreachable), 48.5 s of verification; the SHA-256 of the weights is not modelled (sha2 uses cpuid, unsupported by Kani: a first shape that hashed the empty weights ended in a failed check on it); broken (reward <= 1.0 changed to <= 2.0) -> VERIFICATION:- FAILED on admitted == (permitted && reward > 0.0 && reward <= 1.0) (47 s) and broken (the !run.rounds.is_empty() term replaced by true) -> VERIFICATION:- FAILED on the SelfPlay refusal (57 s); both restored"
+    },
+    {
+      "harness": "verify_command_numbers_are_bounded_and_confined",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_sandbox.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 79,
+      "kani_version": "0.67.0",
+      "unwind": 24,
+      "note": "check_timeout (extracted from command without a change of behaviour) over every u64 timeout with the GRACE_SECS sum, and is_positive_digits over the Display digits of every u32 pids limit and u64 memory limit; 873 checks, 0 failed (5 unreachable), 79 s of verification; slice: the string shapes (image, shell, work directory) and the template are not proven, because two shapes of a harness over command and confined with fixed strings and symbolic field corruptions returned no verdict (the first in 900 s, the second stopped by hand at about 3 min in the symbolic execution of the string search); broken (the range widened to 1..=61) -> VERIFICATION:- FAILED on in_range (72 s) and broken (is_positive_digits no longer rejects all zeros) -> VERIFICATION:- FAILED on both digit checks (38 s); both restored"
     }
   ]
 }
