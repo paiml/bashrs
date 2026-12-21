@@ -129,6 +129,10 @@ mod makefile_coverage_tests2;
 #[path = "posix_coverage_tests.rs"]
 mod posix_coverage_tests;
 
+#[cfg(test)]
+#[path = "posix_predicate_tests.rs"]
+mod posix_predicate_tests;
+
 pub use posix::PosixEmitter;
 
 use crate::ir::ShellIR;
