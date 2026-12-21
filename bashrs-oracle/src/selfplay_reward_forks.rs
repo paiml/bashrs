@@ -680,8 +680,10 @@ impl Parser {
         self.pos += keyword.chars().count();
         self.expect_word_closer("do")?;
         self.expect_word_closer("done")?;
-        self.note_forking_loop(loop_start, forks_before, false);
+        let loop_idx = self.note_forking_loop(loop_start, self.forks > forks_before, false);
+        let redir_start = self.pos;
         self.compound_redirections(opaque_before)?;
+        self.append_loop_redirs(loop_idx, redir_start);
         Ok(Stage::Compound)
     }
 
@@ -708,20 +710,45 @@ impl Parser {
         self.skip_separators();
         self.eat_plain("do")?;
         self.expect_word_closer("done")?;
-        if sensitive_var || self.forks > forks_before {
-            // `for i; do ...` without `in` iterates over `$@`, which `set --` can alter outside
-            // the loop, so mark it non-literal.
-            self.note_forking_loop(loop_start, 0, !has_in);
-        }
+        // `for i; do ...` without `in` iterates over `$@`, which `set --` can alter outside
+        // the loop, so mark it non-literal. Always record when `sensitive_var` is rebound,
+        // even if the loop body itself has zero forks.
+        let loop_idx = self.note_forking_loop(
+            loop_start,
+            sensitive_var || self.forks > forks_before,
+            !has_in,
+        );
+        let redir_start = self.pos;
         self.compound_redirections(opaque_before)?;
+        self.append_loop_redirs(loop_idx, redir_start);
         Ok(Stage::Compound)
     }
 
-    fn note_forking_loop(&mut self, loop_start: usize, forks_before: u64, force_dynamic: bool) {
-        if self.forks > forks_before || force_dynamic {
-            let text: String = self.src[loop_start..self.pos].iter().collect();
-            let literal = !force_dynamic && !text.contains(['$', '`']);
-            self.opaque.push(OpaqueCommand { text, literal });
+    fn note_forking_loop(
+        &mut self,
+        loop_start: usize,
+        record: bool,
+        force_dynamic: bool,
+    ) -> Option<usize> {
+        if !record {
+            return None;
+        }
+        let text: String = self.src[loop_start..self.pos].iter().collect();
+        let literal = !force_dynamic && !text.contains(['$', '`']);
+        let idx = self.opaque.len();
+        self.opaque.push(OpaqueCommand { text, literal });
+        Some(idx)
+    }
+
+    fn append_loop_redirs(&mut self, loop_idx: Option<usize>, redir_start: usize) {
+        if let Some(idx) = loop_idx {
+            if self.pos > redir_start {
+                let tail: String = self.src[redir_start..self.pos].iter().collect();
+                if tail.contains(['$', '`']) {
+                    self.opaque[idx].literal = false;
+                }
+                self.opaque[idx].text.push_str(&tail);
+            }
         }
     }
 
@@ -1357,6 +1384,7 @@ impl SimpleScan {
 /// Whether the unquoted start of a word is `NAME=` or `NAME+=`, which makes it an assignment.
 struct AssignScan {
     name_ok: bool,
+    plus_pending: bool,
     found: bool,
     lhs: String,
 }
@@ -1365,6 +1393,7 @@ impl Default for AssignScan {
     fn default() -> Self {
         Self {
             name_ok: true,
+            plus_pending: false,
             found: false,
             lhs: String::new(),
         }
@@ -1374,6 +1403,7 @@ impl Default for AssignScan {
 impl AssignScan {
     fn break_name(&mut self) {
         self.name_ok = false;
+        self.plus_pending = false;
     }
 
     fn lhs_var(self) -> Option<String> {
@@ -1384,11 +1414,20 @@ impl AssignScan {
         if !self.name_ok {
             return;
         }
+        if self.plus_pending {
+            self.plus_pending = false;
+            if c == '=' {
+                self.found = true;
+            }
+            self.name_ok = false;
+            return;
+        }
         if c == '=' && !at_start {
             self.found = true;
             self.name_ok = false;
         } else if c == '+' && !at_start {
-            // Allow `NAME+=...` without recording `+` in `lhs`.
+            // Only `NAME+=...` is an append assignment; any other char after `+` breaks the name.
+            self.plus_pending = true;
         } else if !is_name_char(c) || (at_start && c.is_ascii_digit()) {
             self.name_ok = false;
         } else {

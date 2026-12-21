@@ -1637,6 +1637,15 @@ fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
         ),
         Ok(())
     );
+    // Fable Audit 1c: `a+b=c` is a command word (not an assignment), and `for PATH in ...; do :; done` must be opaque.
+    assert_eq!(refused("ls; ls; ls; ls", "a+b=c < f"), Ok(()));
+    assert_eq!(
+        refused(
+            "ls; ls; ls; ls",
+            "for PATH in /tmp/e:/usr/bin:/bin; do :; done; cat x"
+        ),
+        Ok(())
+    );
     // Fable re-audit #3: `printf '%s\n' "$x"` and `local x="$1"` must still win (not over-refused)
     for (original, candidate) in [
         ("printf '%s\\n' \"$x\"; ls; ls", "printf '%s\\n' \"$x\"; ls"),
