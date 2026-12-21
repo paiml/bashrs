@@ -15,8 +15,9 @@
 //!    [`BUILTINS`] and one for each stage that is a compound command other than a subshell;
 //! 5. one for each list ended by `&`, besides the commands inside it.
 //!
-//! `eval`, `exec`, `.`, `trap` and the wrappers of [`OPAQUE_NAMES`] start commands this count does not
-//! see; [`opaque_commands`] lists them so the reward can refuse a win that hides work behind them.
+//! `eval`, `exec`, `.`, `trap`, the wrappers of [`OPAQUE_NAMES`] and any command whose name holds a
+//! `/` (a program or file run by path) start commands this count does not see; [`opaque_commands`]
+//! lists them so the reward can refuse a win that hides work behind them.
 
 /// The closed list of 38 names that dash runs inside the shell process, so a simple command named
 /// by one of them is not a fork by itself.
@@ -57,6 +58,14 @@ pub const OPAQUE_NAMES: [&str; 34] = [
     "parallel", "watch",
 ];
 
+/// Whether a command name, as the value of its word (quotes and escapes already removed), is
+/// opaque: a name in [`OPAQUE_NAMES`], or any name with a `/`, which runs a program or file by path
+/// whose commands the count cannot see (#1313: `/bin/sh -c`, `/usr/bin/env`, `./x`). A name
+/// from an expansion has no value and is read as opaque by the callers.
+fn is_opaque_name(name: &str) -> bool {
+    name.contains('/') || OPAQUE_NAMES.contains(&name)
+}
+
 /// One opaque command of a script: a simple command that starts other commands the static count
 /// cannot see (see `opaque_win` in `selfplay-reward-v1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +77,8 @@ pub struct OpaqueCommand {
 }
 
 /// The opaque commands of `script` in the order they are read, or `None` when it has no count.
-/// A command is opaque when its name is in [`OPAQUE_NAMES`] (after `command`, its options and a
-/// further `command`) or is an expansion.
+/// A command is opaque when its name is in [`OPAQUE_NAMES`] or holds a `/` (after `command`, its
+/// options and a further `command`) or is an expansion.
 #[must_use]
 pub fn opaque_commands(script: &str) -> Option<Vec<OpaqueCommand>> {
     parse(script).map(|parser| parser.opaque)
@@ -97,7 +106,7 @@ fn command_runs_opaque(operands: &[Word]) -> bool {
             CommandWord::Option => {}
             CommandWord::Lookup => return false,
             CommandWord::Name if text == "command" => options_done = false,
-            CommandWord::Name => return OPAQUE_NAMES.contains(&text),
+            CommandWord::Name => return is_opaque_name(text),
         }
     }
     false
@@ -669,7 +678,7 @@ impl Parser {
         let opaque = match name.literal.as_deref() {
             None => true,
             Some("command") => command_runs_opaque(operands),
-            Some(l) => OPAQUE_NAMES.contains(&l),
+            Some(l) => is_opaque_name(l),
         };
         if opaque {
             let text: String = self.src[range].iter().collect();

@@ -89,7 +89,9 @@ equations:
       An opaque command is a simple command that starts other commands the static count cannot see, and it is one whose
       command name is one of these 34 names: `eval`, `exec`, `.`, `source`, `trap`, `builtin`, `sh`, `bash`, `dash`, `ash`,
       `zsh`, `ksh`, `busybox`, `env`, `xargs`, `nohup`, `nice`, `timeout`, `time`, `setsid`, `sudo`, `doas`, `su`, `chroot`,
-      `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name is an expansion, such as `$cmd`. For
+      `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name contains a `/` (a program or file run by path, such as `/bin/sh`,
+      `/usr/bin/env`, `./x` or `/tmp/x`; the name is the value of the word after quote and escape removal, so `"/bin/sh"`,
+      `\/bin/sh` and `''/bin''/sh` hold a `/` and `ls` does not), or whose command name is an expansion, such as `$cmd`. For
       `command`, the name read is the first operand after `command`, after option words and after a further `command`.
       Its text is the source of that simple command from its command name to its last word or redirection, as
       written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
@@ -98,7 +100,9 @@ equations:
       backquotes are listed too. This is a rule on the text and is not a measure of what the opaque command starts. The
       win gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or
       on bytes. Stated costs: a candidate that edits, requotes or moves the text of an opaque command of the original
-      does not win; a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
+      does not win; a candidate that runs a plain program by path (`/bin/ls`) where the original runs it by bare name
+      (`ls`) does not win either, while one that keeps the same literal text the original has is judged by the fork count
+      alone; a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
       the candidate drops it; the list of wrappers is closed and wrappers outside it (`find -exec`, `awk` `system()`,
       `sed` with `e`, `perl -e`, `python -c`, `at`, `cron`, `script`) are not read as opaque, which is an open limit'
     codomain: bool
@@ -107,6 +111,7 @@ equations:
     - A candidate that hides work behind eval, exec, `.`, source, trap, a shell or a wrapper where the original did not cannot win on forks or bytes
     - A candidate that moves a literal opaque command of the original unchanged is judged by the fork count alone
     - A command named by an expansion in the candidate is never a win
+    - A candidate that runs a program or file by a name with a `/` (`/bin/sh -c`, `/usr/bin/env sh -c`, `./x`), also after `command` and its options and with a quoted or escaped slash, cannot win unless the original has the same literal text
   win_score:
     formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
       c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
@@ -448,4 +453,18 @@ falsification_tests:
     `eval "$x"` one command that is not literal. A script with no fork count gives None'
   test: cargo test -p bashrs-oracle --lib test_SPR_014_opaque_commands_reads_every_hiding_form
   if_fails: 'Contract violation: an opaque command was missed, or an ordinary command was read as opaque'
+  status: enforced
+- id: F-SPR-015
+  obligation: PO-012
+  rule: A command name with a slash is opaque, however it is spelled
+  prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. The original
+    `ls; ls; ls` (forks 3) against each of the candidates `/bin/sh -c ''ls; ls; ls''`, `/usr/bin/env sh -c ''ls; ls; ls''`,
+    `/usr/bin/xargs ls`, `./x`, `../x`, `/tmp/x`, `command /bin/sh -c x`, `command -p /bin/sh -c x`, `command -- ./x`,
+    `command command /bin/sh -c x`, `"/bin/sh" -c x`, `\/bin/sh -c x`, `''/bin''/sh -c x` and `A=1 /bin/sh -c x` (forks 1,
+    a win on the counts) earns exactly 0. opaque_commands reads each of them as one literal command, and reads none for
+    `ls`, `command ls`, `command -v /bin/sh`, `echo /bin/sh` and `ls /bin/sh`. An original `/bin/sh -c ''ls; ls''; ls; ls`
+    against the candidate `/bin/sh -c ''ls; ls''; ls` (the same text, one fork fewer) earns a reward above 0, and against
+    `/bin/sh -c ''ls; ls; ls''` (edited text) earns 0. A reward above 0 for any case in the first group, or 0 for the case that keeps the same text, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPR_015_path_qualified_commands_cannot_hide_work_in_the_candidate
+  if_fails: 'Contract violation: a candidate hid work behind a program or file run by path and was paid as a measurable win'
   status: enforced

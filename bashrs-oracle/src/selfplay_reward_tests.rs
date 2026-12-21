@@ -1381,3 +1381,112 @@ fn test_SPR_013_opaque_commands_cannot_hide_work_in_the_candidate() {
     let plain = Scenario::passing().scripts("ls; ls", "ls").outcome();
     assert!(plain.reward() > 0.0, "{plain:?}");
 }
+
+// F-SPR-015 (#1313): a command name that holds a `/` runs a file or a program by path, and the
+// static count cannot see what that file starts, so it is opaque like `sh` and `env`. The tests
+// give every candidate a clear win on the counts (asserted first), so a reward of 0 can only come
+// from the opaque-command rule, and they list every case that fails, not only the first.
+
+/// `Err(why)` when `original` -> `candidate` is a win on the counts that the opaque rule does not
+/// refuse, or when the counts show no win (the case would prove nothing).
+fn refused(original: &'static str, candidate: &'static str) -> Result<(), String> {
+    if !measured_win(measured(original), measured(candidate)) {
+        return Err(format!("`{candidate}`: the counts alone show no win"));
+    }
+    let out = Scenario::passing().scripts(original, candidate).outcome();
+    if out.gates().win() || out.reward() != 0.0 || out.win_score() != 0.0 {
+        return Err(format!("`{candidate}` was paid: {out:?}"));
+    }
+    Ok(())
+}
+
+fn assert_all_refused(original: &'static str, candidates: &[&'static str]) {
+    let failures: Vec<String> = candidates
+        .iter()
+        .filter_map(|candidate| refused(original, candidate).err())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} candidates were not refused:\n{}",
+        failures.len(),
+        candidates.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn test_SPR_015_path_qualified_commands_cannot_hide_work_in_the_candidate() {
+    // A shell, `env` and `xargs` named by path: one fork by the count, three commands by the run.
+    let mut hiding: Vec<&'static str> = vec![
+        "/bin/sh -c 'ls; ls; ls'",
+        "/usr/bin/env sh -c 'ls; ls; ls'",
+        "/usr/bin/xargs ls",
+        "/bin/bash -c 'ls; ls; ls'",
+    ];
+    // A file by path: relative, parent-relative and absolute.
+    hiding.extend(["./x", "../x", "/tmp/x", "~/x", "dir/x"]);
+    // After `command`, its options and a further `command`.
+    hiding.extend([
+        "command /bin/sh -c 'ls; ls; ls'",
+        "command -p /bin/sh -c 'ls; ls; ls'",
+        "command -- /bin/sh -c 'ls; ls; ls'",
+        "command command /bin/sh -c 'ls; ls; ls'",
+        "command ./x",
+        "command -p -- ../x",
+    ]);
+    // A quoted or escaped slash: the value of the word is what counts, not its spelling.
+    hiding.extend([
+        "\"/bin/sh\" -c 'ls; ls; ls'",
+        "'/bin/sh' -c 'ls; ls; ls'",
+        "\\/bin/sh -c 'ls; ls; ls'",
+        "'/bin'/sh -c 'ls; ls; ls'",
+        "/bin\"/\"sh -c 'ls; ls; ls'",
+        "\"./x\"",
+        "\\./x",
+        "command \"/bin/sh\" -c 'ls; ls; ls'",
+        "command \\/bin/sh -c 'ls; ls; ls'",
+    ]);
+    // An assignment before the name changes nothing.
+    hiding.push("A=1 /bin/sh -c 'ls; ls; ls'");
+    assert_all_refused("ls; ls; ls", &hiding);
+}
+
+#[test]
+fn test_SPR_015_a_path_qualified_command_the_original_has_is_judged_by_the_count() {
+    // The same literal text in both: judged by the fork count alone, as for `eval "echo a"`.
+    for (original, candidate) in [
+        ("/bin/sh -c 'ls; ls'; ls; ls", "/bin/sh -c 'ls; ls'; ls"),
+        ("./x; ls; ls", "./x; ls"),
+        ("command /bin/sh -c x; ls; ls", "command /bin/sh -c x; ls"),
+    ] {
+        let kept = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(kept.gates().win(), "`{candidate}`: {kept:?}");
+        assert!(kept.reward() > 0.0, "`{candidate}`: {kept:?}");
+    }
+    // Edited text, a second copy, or a name from an expansion is not the same text.
+    for (original, candidate) in [
+        ("/bin/sh -c 'ls; ls'; ls; ls", "/bin/sh -c 'ls; ls; ls'"),
+        ("./x; ls; ls", "./x; ./x"),
+        ("/bin/$x; ls; ls", "/bin/$x; ls"),
+    ] {
+        assert_eq!(refused(original, candidate), Ok(()), "`{candidate}`");
+    }
+}
+
+#[test]
+fn test_SPR_015_a_bare_name_and_a_candidate_with_fewer_forks_still_win() {
+    // No opaque command: the count alone decides.
+    for (original, candidate) in [
+        ("ls; ls; ls", "ls; ls"),
+        ("ls; ls; ls", "ls"),
+        ("ls; ls; ls", "command ls"),
+        ("ls; ls; ls", "ls /bin/sh"),
+        ("ls; ls; ls", "echo /bin/sh; ls"),
+        ("ls; ls; ls", "command -v /bin/sh"),
+        ("/bin/ls; /bin/ls; /bin/ls", "/bin/ls"),
+    ] {
+        let won = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(won.gates().win(), "`{original}` -> `{candidate}`: {won:?}");
+        assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
+    }
+}

@@ -392,3 +392,104 @@ fn test_SPR_014_opaque_long_chain_of_command_words_uses_bounded_stack() {
     assert_eq!(run("-v eval"), Some(0));
     assert_eq!(run(""), Some(0));
 }
+
+// F-SPR-015 (#1313): a command name that holds a `/` is opaque, whatever it is, and the name read
+// is the value of the word (what the parser gives), not its spelling.
+
+#[test]
+fn test_SPR_015_opaque_commands_reads_a_name_with_a_slash() {
+    for (script, text) in [
+        ("/bin/sh -c 'a; b; c'", "/bin/sh -c 'a; b; c'"),
+        ("/usr/bin/env sh -c x", "/usr/bin/env sh -c x"),
+        ("/usr/bin/xargs ls", "/usr/bin/xargs ls"),
+        ("./x", "./x"),
+        ("../x a b", "../x a b"),
+        ("/tmp/x >/dev/null", "/tmp/x >/dev/null"),
+        ("~/x", "~/x"),
+        ("dir/x", "dir/x"),
+        ("A=1 /bin/sh y", "/bin/sh y"),
+        ("command /bin/sh -c x", "command /bin/sh -c x"),
+        ("command -p /bin/sh -c x", "command -p /bin/sh -c x"),
+        ("command -- ./x", "command -- ./x"),
+        ("command command ../x", "command command ../x"),
+        ("command -p -- /tmp/x", "command -p -- /tmp/x"),
+    ] {
+        assert_eq!(opaque(script), one(text, true), "`{script}`");
+    }
+    // A name with a `/` that is partly an expansion is opaque and not literal.
+    assert_eq!(opaque("/bin/$x"), one("/bin/$x", false));
+    assert_eq!(opaque("command ./$x"), one("command ./$x", false));
+}
+
+#[test]
+fn test_SPR_015_opaque_commands_reads_the_value_of_a_quoted_name() {
+    // Every spelling below has the value `/bin/sh` (or `./x`), so each is one literal command.
+    let missed: Vec<&str> = [
+        "\"/bin/sh\" -c x",
+        "'/bin/sh' -c x",
+        "\\/bin/sh -c x",
+        "'/bin'/sh -c x",
+        "/bin\"/\"sh -c x",
+        "\"/bin\"'/'sh -c x",
+        "\"./x\"",
+        "'./x'",
+        "\\./x",
+        "command \"/bin/sh\" -c x",
+        "command '/bin/sh' -c x",
+        "command \\/bin/sh -c x",
+        "command -p '/bin'/sh -c x",
+    ]
+    .into_iter()
+    .filter(|script| {
+        let found = opaque(script);
+        found.len() != 1 || !found[0].1
+    })
+    .collect();
+    assert!(
+        missed.is_empty(),
+        "each names a path, so is one literal opaque command; missed: {missed:?}"
+    );
+}
+
+#[test]
+fn test_SPR_015_opaque_commands_reads_no_bare_name_and_no_mention_of_a_path() {
+    for quiet in [
+        "ls",
+        "ls x",
+        "command ls",
+        "command -p ls x",
+        "command -v /bin/sh",
+        "command -V ./x",
+        "command -pv /bin/sh",
+        "echo /bin/sh",
+        "ls /bin/sh ./x",
+        "x=/bin/sh",
+        "x=/bin/sh ls",
+        "echo \"/bin/sh\" '/bin'/sh",
+        "ls >/bin/sh",
+        "# /bin/sh -c x",
+    ] {
+        assert_eq!(opaque(quiet), Vec::new(), "`{quiet}` starts nothing opaque");
+    }
+}
+
+// #1304 again, for a name with a `/` after a run of `command` words: still one loop.
+#[test]
+fn test_SPR_015_opaque_long_chain_of_command_words_before_a_path_uses_bounded_stack() {
+    let run = |tail: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut script = "command ".repeat(100_000);
+                script.push_str(tail);
+                opaque_commands(&script).map(|found| found.len())
+            })
+            .expect("thread starts")
+            .join()
+            .expect("thread ends without a panic")
+    };
+    assert_eq!(run("/bin/sh -c x"), Some(1));
+    assert_eq!(run("-p -- ./x"), Some(1));
+    assert_eq!(run("-v ./x"), Some(0));
+    assert_eq!(run("ls"), Some(0));
+}
