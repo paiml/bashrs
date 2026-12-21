@@ -51,6 +51,7 @@ pub(crate) struct PurifyCommandOptions<'a> {
     pub diff: bool,
     pub verify: bool,
     pub recursive: bool,
+    pub learned: bool,
 }
 
 pub(crate) fn purify_command(opts: PurifyCommandOptions<'_>) -> Result<()> {
@@ -156,6 +157,11 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
         }
     } else {
         generate_purified_bash(&purified_ast)
+    };
+    let purified_bash = if opts.learned {
+        apply_learned_rewrite(&source, purified_bash)
+    } else {
+        purified_bash
     };
     let codegen_time = codegen_start.elapsed();
 
@@ -367,6 +373,7 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
             diff: opts.diff,
             verify: opts.verify,
             recursive: false,
+            learned: opts.learned,
         };
 
         if let Err(e) = purify_single_file(&file_opts) {
@@ -381,6 +388,42 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(feature = "oracle")]
+fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
+    use crate::cli::commands::self_play_commands::{findings, oracle_spec, rewrite};
+    use bashrs_oracle::selfplay_loop::{select_verified_rewrite, Environment, LearnedDecision};
+    use bashrs_oracle::selfplay_policy::{featurize, BanditPolicy};
+    use bashrs_oracle::selfplay_sandbox::{ProductionRunner, SystemLookup};
+
+    let spec = match oracle_spec("purify-learned") {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("purify --learned: {err}; returning rules-only output");
+            return rules_only;
+        }
+    };
+    let mut policy = BanditPolicy::new(0);
+    let arm = policy.select_arm(&featurize(&rules_only));
+    let candidate = rewrite(&rules_only, arm);
+    let env = Environment::new(&spec, &SystemLookup, &ProductionRunner);
+    match select_verified_rewrite(source, &rules_only, &candidate, &env, &findings) {
+        LearnedDecision::Accepted(verified) => verified,
+        LearnedDecision::Fallback { output, reason } => {
+            eprintln!("purify --learned: {reason}; returning rules-only output");
+            output
+        }
+    }
+}
+
+#[cfg(not(feature = "oracle"))]
+fn apply_learned_rewrite(_source: &str, rules_only: String) -> String {
+    eprintln!(
+        "purify --learned: built without the `oracle` feature (container oracle unavailable); \
+         returning rules-only output"
+    );
+    rules_only
 }
 
 include!("purify_commands_walk.rs");
@@ -409,6 +452,7 @@ mod pmat257_cov_tests {
             diff: false,
             verify: false,
             recursive: false,
+            learned: false,
         }
     }
 
