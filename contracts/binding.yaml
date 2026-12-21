@@ -200,6 +200,18 @@ bindings:
   status: implemented
   file: tests/readme-shape-falsifier.sh
   notes: the script is the implementation and fails when a README claim does not resolve
+- contract: selfplay-policy-v1.yaml
+  equation: choose
+  status: implemented
+  file: bashrs-oracle/src/selfplay_policy.rs
+  function: choose
+  module_path: bashrs_oracle::selfplay_policy
+- contract: selfplay-policy-v1.yaml
+  equation: update
+  status: implemented
+  file: bashrs-oracle/src/selfplay_policy.rs
+  function: update
+  module_path: bashrs_oracle::selfplay_policy
 - contract: selfplay-reward-v1.yaml
   equation: measured_win
   status: implemented

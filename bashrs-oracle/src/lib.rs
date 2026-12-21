@@ -38,6 +38,7 @@ pub mod categories;
 pub mod classifier;
 pub mod corpus;
 pub mod features;
+pub mod selfplay_policy;
 pub mod selfplay_protocol;
 pub mod selfplay_reward;
 pub mod selfplay_reward_forks;
