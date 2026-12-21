@@ -389,3 +389,42 @@ mod tests_ext;
 #[cfg(test)]
 #[path = "sec010_tests_gh336.rs"]
 mod tests_gh336;
+
+#[cfg(test)]
+mod only_path_env_var_tests {
+    use super::only_path_env_var;
+
+    #[test]
+    fn test_only_path_env_var_bare_and_braced_expansion() {
+        assert!(only_path_env_var("echo $PATH"));
+        assert!(only_path_env_var("cat ${PATH}/bin"));
+    }
+
+    #[test]
+    fn test_only_path_env_var_whole_line_is_expansion() {
+        // Boundary: the expansion is the entire line.
+        assert!(only_path_env_var("$PATH"));
+    }
+
+    #[test]
+    fn test_only_path_env_var_equal_bare_and_expanded_mentions() {
+        // One expansion of each form, two mentions in total: still only PATH.
+        assert!(only_path_env_var("echo ${PATH} $PATH"));
+    }
+
+    #[test]
+    fn test_only_path_env_var_bare_name_beside_expansion_is_false() {
+        // The bare `PATH=` assignment mentions PATH without expanding it.
+        assert!(!only_path_env_var("echo $PATH; PATH=/tmp"));
+        assert!(!only_path_env_var("PATH=/x:$PATH"));
+    }
+
+    #[test]
+    fn test_only_path_env_var_no_expansion_is_false() {
+        assert!(!only_path_env_var("echo hello"));
+        assert!(!only_path_env_var("echo PATH"));
+        // One character short of the variable name.
+        assert!(!only_path_env_var("echo $PAT"));
+        assert!(!only_path_env_var(""));
+    }
+}
