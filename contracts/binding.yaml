@@ -236,6 +236,12 @@ bindings:
   file: bashrs-oracle/src/selfplay_oracle.rs
   function: run_oracle
   module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: oracle_second_run
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: run_oracle_twice
+  module_path: bashrs_oracle::selfplay_oracle
 - contract: selfplay-sandbox-v1.yaml
   equation: command_is_confined
   status: implemented
@@ -259,6 +265,12 @@ bindings:
   status: implemented
   file: bashrs-oracle/src/selfplay_sandbox.rs
   function: run
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-sandbox-v1.yaml
+  equation: second_run_same_workdir
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: run_twice
   module_path: bashrs_oracle::selfplay_sandbox
 - contract: selfplay-bundle-v1.yaml
   equation: ledger_valid

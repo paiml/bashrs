@@ -628,6 +628,10 @@ impl Runner for Stub {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
         execute_with(request, &[self.dir.path().to_str().unwrap()])
     }
+
+    fn execute_twice(&self, request: &Request) -> Result<(Observation, Observation), SandboxError> {
+        execute_twice_with(request, &[self.dir.path().to_str().unwrap()])
+    }
 }
 
 #[test]
@@ -789,6 +793,81 @@ fn test_SPS_014_failed_or_hanging_container_removal_returns_error() {
     assert_rm_failure_errors();
     assert_rm_hang_errors();
     assert_docker_rm_uses_plain_rf();
+}
+
+const STUB_EXEC_IN_WORK: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+body=$(cat)
+printf 'stub 1.0\n' > "$w/.selfplay-version"
+if [ "$body" = ":" ]; then exit 0; fi
+cd "$w" || exit 1
+exec /bin/sh -c "$body"
+"#;
+
+fn assert_run_twice_append_and_idempotent() {
+    let stub = Stub::new(STUB_EXEC_IN_WORK);
+    let s = spec_in(&stub.work());
+    // Appending script: run 2 sees run 1's file and appends, so fs_entries differ.
+    let (a1, a2) = run_twice(&s, "echo x >> log", &input(), &stub, &stub).unwrap();
+    assert_eq!(a1.exit_code, Some(0));
+    assert_eq!(a2.exit_code, Some(0));
+    assert!(!a1.timed_out && !a2.timed_out);
+    assert_ne!(a1.fs_entries, a2.fs_entries, "append must change fs state");
+    assert!(!std::path::Path::new(&stub.work()).exists());
+
+    // Idempotent script: run 1 creates d, run 2 succeeds with identical fs_entries.
+    let (i1, i2) = run_twice(&s, "mkdir -p d", &input(), &stub, &stub).unwrap();
+    assert_eq!(i1.exit_code, Some(0));
+    assert_eq!(i2.exit_code, Some(0));
+    assert!(!i1.timed_out && !i2.timed_out);
+    assert_eq!(i1.fs_entries, i2.fs_entries, "mkdir -p must be idempotent");
+    assert!(!std::path::Path::new(&stub.work()).exists());
+}
+
+fn assert_run_twice_second_timeout() {
+    let stub = Stub::new(STUB_EXEC_IN_WORK);
+    let mut s = spec_in(&stub.work());
+    s.timeout_secs = 1;
+    let script = "if [ -f seen ]; then exec sleep 30; else : > seen; fi";
+    let (t1, t2) = run_twice(&s, script, &input(), &stub, &stub).unwrap();
+    assert!(!t1.timed_out, "first run finishes");
+    assert_eq!(t1.exit_code, Some(0));
+    assert!(t2.timed_out, "second run times out");
+    assert!(!std::path::Path::new(&stub.work()).exists());
+}
+
+#[test]
+fn test_SPS_015_run_twice_keeps_workdir_and_enforces_second_timeout() {
+    assert_run_twice_append_and_idempotent();
+    assert_run_twice_second_timeout();
+}
+
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPS_015_real_container_run_twice_idempotency() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = real_spec(dir.path().join("run-twice-real").to_str().unwrap());
+    let (i1, i2) = run_twice(
+        &s,
+        "mkdir -p /work/d",
+        &input(),
+        &SystemLookup,
+        &ProductionRunner,
+    )
+    .unwrap();
+    assert_eq!(i1.exit_code, Some(0));
+    assert_eq!(i2.exit_code, Some(0));
+    assert_eq!(i1.fs_entries, i2.fs_entries);
+    let (a1, a2) = run_twice(
+        &s,
+        "echo x >> /work/log",
+        &input(),
+        &SystemLookup,
+        &ProductionRunner,
+    )
+    .unwrap();
+    assert_ne!(a1.fs_entries, a2.fs_entries);
 }
 
 #[test]

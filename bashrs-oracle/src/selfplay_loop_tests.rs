@@ -431,25 +431,36 @@ fn test_SPL_004_a_candidate_that_changes_stderr_earns_zero() {
 
 #[test]
 fn test_SPL_005_without_a_second_run_nothing_is_rewarded() {
+    fn no_second(_: &[CaseReceipt]) -> Vec<CaseReceipt> {
+        Vec::new()
+    }
     let (spec, stub) = (spec(), Stub::new(same_for_all));
     let task = task_of(1, ORIGINAL);
     let production = Environment::new(&spec, &Found, &stub);
     let proposal = proposal_of(&task, WINNER, honest_receipt(&production, &task, WINNER));
+
+    // Without a second run (empty second-run receipts), the idempotency gate is false and reward
+    // is 0: the first run is never passed off as the second.
+    let without_second = production.with_second(no_second);
     assert_eq!(
-        round_reward(&production, &no_findings, &task, &proposal).unwrap(),
+        round_reward(&without_second, &no_findings, &task, &proposal).unwrap(),
         0.0
     );
-
-    // the gate that makes it so: no second run does not cover the cases
     let observed = observe(&production, 1, &task.task_id, ORIGINAL, WINNER).unwrap();
     let first = runs_of(observed.candidate());
-    assert!(production.second_runs(&first).is_empty());
     assert!(!idempotency_gate(&InputSet::oracle(), &first, &[]));
-    // the first run is never passed off as the second by the production environment
     assert!(idempotency_gate(&InputSet::oracle(), &first, &first));
 
-    let tested = production.with_second(same_again);
-    assert!(round_reward(&tested, &no_findings, &task, &proposal).unwrap() > 0.0);
+    // #1309: Environment::new now runs candidates twice via sandbox::run_twice, so an idempotent
+    // winning candidate earns a positive reward in the production environment without test shims.
+    assert_eq!(
+        observed.candidate_second().len(),
+        observed.candidate().len()
+    );
+    assert!(
+        round_reward(&production, &no_findings, &task, &proposal).unwrap() > 0.0,
+        "production Environment::new must pay > 0 for an idempotent winner"
+    );
 }
 
 // ----------------------------------------------------------------- F-SPL-006
@@ -747,10 +758,21 @@ fn test_SPL_010_scoring_the_heldout_list_leaves_the_policy_unchanged() {
     );
     assert_eq!(policy.to_bytes(), before);
 
-    // without a second run (production shape) every held-out reward is 0
+    // #1309: production Environment::new runs candidates twice via sandbox::run_twice, so
+    // idempotent wins score all winnable held-out tasks; omitting the second run still scores 0.
+    fn no_second(_: &[CaseReceipt]) -> Vec<CaseReceipt> {
+        Vec::new()
+    }
     let production = Environment::new(&spec, &Found, &stub);
     assert_eq!(
         score_heldout(&policy, &production, &no_findings, &always_wins)
+            .unwrap()
+            .heldout() as usize,
+        winnable
+    );
+    let without_second = production.with_second(no_second);
+    assert_eq!(
+        score_heldout(&policy, &without_second, &no_findings, &always_wins)
             .unwrap()
             .heldout(),
         0
@@ -1040,7 +1062,9 @@ fn test_SPL_016_reward_input_set_equals_oracle_input_cases() {
 fn evaluation_of(env: &Environment<'_>, task: &Task, candidate: &str) -> (Evaluation, Observed) {
     let observed = observe(env, task.round, &task.task_id, &task.script, candidate).unwrap();
     let (o, c) = (runs_of(observed.original()), runs_of(observed.candidate()));
-    let second = env.second_runs(&c);
+    let second = env
+        .second
+        .map_or_else(|| runs_of(observed.candidate_second()), |f| f(&c));
     let inputs = InputSet::oracle();
     let evaluation = measure(
         Linted {

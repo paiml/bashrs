@@ -720,3 +720,36 @@ fn test_SPO_009_a_truncated_observation_is_not_parity() {
     cut_suite[3].observations[1].truncated = true;
     assert!(!suite_parity(&cut_suite));
 }
+
+// F-SPO-010 (#1309): run_oracle_twice collects first and second run receipts per shell via
+// sandbox::run_twice.
+#[test]
+fn test_SPO_011_run_oracle_twice_collects_both_runs_per_shell() {
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let diverging = Recording::new(move |req| {
+        let mut o = canned(req)?;
+        let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        o.fs_entries.push(FsEntry {
+            path: "log".to_string(),
+            kind: crate::selfplay_sandbox::FsKind::File,
+            sha256: [u8::try_from(n % 2).unwrap(); 32],
+        });
+        Ok(o)
+    });
+    let (r1, r2) =
+        run_oracle_twice(&spec(), "echo x >> log", &clean(), &Found, &diverging).unwrap();
+    assert_eq!(r1.observations.len(), 3);
+    assert_eq!(r2.observations.len(), 3);
+    assert!(r1.observations.iter().all(|o| !o.shell_version.is_empty()));
+    assert!(r2.observations.iter().all(|o| !o.shell_version.is_empty()));
+    assert_ne!(
+        r1.observations[0].fs_entries, r2.observations[0].fs_entries,
+        "non-idempotent second run must differ from first"
+    );
+
+    let idempotent = Recording::new(canned);
+    let (i1, i2) = run_oracle_twice(&spec(), "mkdir -p d", &clean(), &Found, &idempotent).unwrap();
+    assert_eq!(i1.observations.len(), 3);
+    assert_eq!(i2.observations.len(), 3);
+    assert_eq!(i1.observations[0].fs_entries, i2.observations[0].fs_entries);
+}

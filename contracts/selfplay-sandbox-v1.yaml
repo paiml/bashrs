@@ -141,6 +141,18 @@ equations:
       work directory whose whole content is byte for byte the content the probe read, and its own hash otherwise; a
       file that is absent, a link, a FIFO, a device or a directory is listed as what it is or not at all
     - No selfplay module starts a process except the production runner
+  second_run_same_workdir:
+    formula: 'run_twice(spec, script, input) == Ok((o1, o2)) implies (confined(command(spec)) and workdir_shared(o1, o2) and workdir_removed_after(run_twice))'
+    domain: 'any valid spec, script and input case with a runtime present (#1309). Creates one host work directory
+      seeded with input, launches the confined container for run 1 with timeout spec.timeout and snapshots o1, then
+      launches the identical confined container a second time against the SAME kept work directory with a fresh
+      timeout spec.timeout and snapshots o2. The host work directory is unconditionally removed on return or error'
+    codomain: 'Result<(Observation, Observation), SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run_twice
+    invariants:
+    - Both runs execute in the same host work directory so files written by run 1 are visible to run 2
+    - Each run gets its own confinement, output caps, scan budget, and fresh timeout_secs deadline
+    - The host work directory is removed on return, timeout, or error
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -396,4 +408,14 @@ falsification_tests:
     receives `rm -f -t 0 <name>` and Docker receives `rm -f <name>`'
   test: cargo test -p bashrs-oracle --lib test_SPS_014_failed_or_hanging_container_removal_returns_error
   if_fails: 'Contract violation: a container that could not be removed was hidden behind a normal timed-out observation'
+  status: enforced
+- id: F-SPS-015
+  obligation: PO-003
+  rule: run_twice runs twice in the same work directory with fresh timeout and cleans up (#1309)
+  prediction: 'With a stub runtime executing scripts against a real work directory: an appending script (`echo x >> f`)
+    produces different fs_entries between run 1 and run 2; an idempotent script (`mkdir -p d`) exits 0 on both runs
+    with identical fs_entries; a second run that hangs past timeout_secs returns o2.timed_out == true; and the host
+    work directory is removed after every call'
+  test: cargo test -p bashrs-oracle --lib test_SPS_015_run_twice_keeps_workdir_and_enforces_second_timeout
+  if_fails: 'Contract violation: the second run did not share the work directory, did not enforce timeout, or leaked the work directory'
   status: enforced

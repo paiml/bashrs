@@ -367,6 +367,45 @@ pub fn run_oracle(
     })
 }
 
+/// Run `script` twice under every shell of `spec` on `input` through `sandbox::run_twice` (sharing
+/// each shell's work directory across both runs for the idempotency gate, #1309), returning
+/// `(first_receipt, second_receipt)`.
+///
+/// # Errors
+/// The first [`SandboxError`] of a run, or [`SandboxError::EmptyShellVersion`].
+#[contract("selfplay-oracle-v1", equation = "oracle_second_run")]
+pub fn run_oracle_twice(
+    spec: &OracleSpec,
+    script: &str,
+    input: &InputCase,
+    lookup: &dyn RuntimeLookup,
+    runner: &dyn Runner,
+) -> Result<(OracleReceipt, OracleReceipt), SandboxError> {
+    let mut first_obs = Vec::new();
+    let mut second_obs = Vec::new();
+    for shell in spec.shells() {
+        let (obs1, obs2) =
+            sandbox::run_twice(&spec.sandbox_spec(shell), script, input, lookup, runner)?;
+        if obs1.shell_version.trim().is_empty() || obs2.shell_version.trim().is_empty() {
+            return Err(SandboxError::EmptyShellVersion(shell.name().to_string()));
+        }
+        first_obs.push(ShellObservation::new(shell, obs1));
+        second_obs.push(ShellObservation::new(shell, obs2));
+    }
+    Ok((
+        OracleReceipt {
+            input_name: input.name.clone(),
+            input_kind: input.kind,
+            observations: first_obs,
+        },
+        OracleReceipt {
+            input_name: input.name.clone(),
+            input_kind: input.kind,
+            observations: second_obs,
+        },
+    ))
+}
+
 /// [`run_oracle`] on every case of [`input_cases`], in order.
 ///
 /// # Errors

@@ -6,10 +6,9 @@
 //! image in `SELFPLAY_IMAGE` (`<name>@sha256:<64 hex>`) each mode exits with an error before it
 //! reads or writes a message.
 //!
-//! Stated limit: the sandbox has no second-run primitive yet, so the idempotency gate of the
-//! reward is false and every reward of these modes is 0 (see the module docs of
-//! `bashrs_oracle::selfplay_loop`). The modes run the protocol and the oracle for real; they
-//! cannot learn until that primitive exists.
+//! Candidate scripts are executed twice in the same kept work directory via
+//! `selfplay_oracle::run_oracle_twice` (`sandbox::run_twice`, #1309) so the idempotency gate is
+//! evaluated against real container runs.
 
 use crate::cli::args_ext::SelfPlayCommands;
 use crate::linter::{lint_shell, Severity};
@@ -129,7 +128,7 @@ fn report(role: &str, outcome: &Outcome) {
         h.iter().map(|b| format!("{b:02x}")).collect::<String>()
     });
     eprintln!(
-        "self-play {role}: {} rounds, chain head {head}; no second sandbox run is wired, so every reward is 0",
+        "self-play {role}: {} rounds, chain head {head}",
         outcome.run.rounds.len()
     );
 }

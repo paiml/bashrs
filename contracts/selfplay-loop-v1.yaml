@@ -360,12 +360,12 @@ falsification_tests:
   status: enforced
 - id: F-SPL-005
   obligation: PO-005
-  rule: No second run, no reward
-  prediction: 'With the production-shaped environment (no second run) an otherwise perfect winning proposal earns exactly
-    0 and the idempotency gate is false; the same proposal in a test environment that supplies a second run earns a
-    reward above 0'
+  rule: No second run, no reward; live second run in Environment::new unlocks idempotent rewards (#1309)
+  prediction: 'When second-run receipts are absent (empty), the idempotency gate is false and reward is exactly 0 (the
+    first run is never passed off as the second). With Environment::new backed by sandbox::run_twice, an idempotent
+    winning candidate earns a reward above 0 while a non-idempotent candidate (e.g. appending to a file) earns 0'
   test: cargo test -p bashrs-oracle --lib test_SPL_005_without_a_second_run_nothing_is_rewarded
-  if_fails: 'Contract violation: the first run was passed off as the second, or the idempotency gate was skipped'
+  if_fails: 'Contract violation: the first run was passed off as the second, or the idempotency gate did not evaluate run 2'
   status: enforced
 - id: F-SPL-006
   obligation: PO-006
