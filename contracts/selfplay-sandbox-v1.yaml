@@ -89,7 +89,10 @@ equations:
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
     - run returns within spec.timeout + 5 seconds, whatever the script does, including the scan and hashing of the
-      files it leaves (a total budget of 64 MiB and a deadline; what is not hashed makes the observation truncated)
+      files it leaves (a total budget of 64 MiB and a deadline; what is not hashed makes the observation truncated).
+      The bound is that of the run of the script. The version probe, which runs no script of the caller''s and happens
+      once per process and (runtime path, image, shell) before the first run, is outside it and has its own bound of
+      spec.timeout + 5 seconds, so the first call can take up to twice the bound
     - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
     - No container of a returned run is left, running or stopped
   run_is_confined:
@@ -150,7 +153,9 @@ proof_obligations:
   property: A run that passes its timeout is stopped and reported as timed out
   formal: 'forall spec script input: elapsed(run(..)) <= spec.timeout + GRACE_SECS with GRACE_SECS = 5 (elapsed counts
     the scan of the work directory, which has a total byte budget and a deadline, and not the later removal of that
-    directory), and a script still running at spec.timeout gives observation.timed_out and no container left'
+    directory, and not the version probe: a run of the script `:` once per process and (runtime path, image, shell),
+    itself bounded by spec.timeout + GRACE_SECS, so the first call for a shell can take up to twice the bound), and a
+    script still running at spec.timeout gives observation.timed_out and no container left'
   tolerance: 0.0
   applies_to: all
 - type: invariant

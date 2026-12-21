@@ -6,7 +6,7 @@ metadata:
     (stdout, stderr, exit code, filesystem diff) of each case is sealed in a receipt. zsh is run for information only
     and is not part of parity. This file fixes the claims; every falsification entry is bound to a test that runs without a
     container.
-  verification_command: cargo test -p bashrs-oracle --lib selfplay_oracle
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_
   depends_on:
   - selfplay-sandbox-v1
   references:
