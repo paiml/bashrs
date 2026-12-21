@@ -544,9 +544,9 @@ fn grade(
 }
 
 /// The reward of `proposal` for `task`: the teacher runs the oracle itself on the original and
-/// the candidate, and pays the reward of `selfplay_reward::evaluate_candidate` only when its own
-/// [`round_digest`] equals the receipt of the proposal, the receipts convert, and the stderr gate
-/// holds. Otherwise 0. With no second run in `env` the reward is always 0.
+/// the candidate (twice in the same work directory for idempotency), and pays the reward of
+/// `selfplay_reward::evaluate_candidate` only when its own [`round_digest`] equals the receipt of
+/// the proposal, the receipts convert, and the stderr gate holds. Otherwise 0.
 ///
 /// # Errors
 /// An error of the oracle: it is the error of the call, never a reward.

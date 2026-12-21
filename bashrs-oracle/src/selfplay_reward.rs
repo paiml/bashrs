@@ -677,7 +677,9 @@ pub fn idempotency_gate(inputs: &InputSet, first: &[CaseReceipt], second: &[Case
             .zip(second)
             .all(|(r1, r2)| match (r1.reference(), r2.reference()) {
                 (Some(a), Some(b)) => {
-                    r1.shells_agree()
+                    !a.timed_out
+                        && !b.timed_out
+                        && r1.shells_agree()
                         && r2.shells_agree()
                         && b.behaviour.exit_code == Some(0)
                         && a.behaviour.same_as(&b.behaviour)

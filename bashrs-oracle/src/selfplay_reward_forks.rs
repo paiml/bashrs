@@ -50,16 +50,17 @@ fn parse(script: &str) -> Option<Parser> {
 }
 
 /// Closed allowlist of POSIX builtins known to start no other command (#1319 default deny).
-/// Excludes `eval`, `exec`, `.`, `source`, `trap`, `alias`, `unalias`, `command`, and `builtin`.
-pub const SAFE_BUILTINS: [&str; 31] = [
+/// Excludes `eval`, `exec`, `.`, `source`, `trap`, `alias`, `unalias`, `command`, `builtin`, and
+/// `hash` (`hash -p /bin/sh cat` can redirect allowlisted command names).
+pub const SAFE_BUILTINS: [&str; 30] = [
     ":", "[", "test", "echo", "printf", "true", "false", "cd", "pwd", "read", "export", "readonly",
     "unset", "set", "shift", "exit", "return", "break", "continue", "wait", "kill", "type",
-    "local", "getopts", "umask", "times", "ulimit", "hash", "jobs", "fg", "bg",
+    "local", "getopts", "umask", "times", "ulimit", "jobs", "fg", "bg",
 ];
 
 /// Closed allowlist of leaf coreutils commands known to start no other command (#1319 default deny).
-/// Note: `sort` is checked additionally in `sort_runs_opaque` to refuse `--compress-program` and
-/// dynamic operands.
+/// Note: `sort` is checked additionally in `sort_runs_opaque` to refuse `--compress-program` (and
+/// any GNU `--c*` prefix abbreviation other than `--check`) and dynamic operands.
 pub const SAFE_LEAF_COMMANDS: [&str; 35] = [
     "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "chmod", "chown", "cut", "tr",
     "sort", "uniq", "wc", "head", "tail", "grep", "basename", "dirname", "mktemp", "date", "sleep",
@@ -70,16 +71,25 @@ fn sort_runs_opaque(operands: &[Word]) -> bool {
     operands.iter().any(|w| {
         w.literal
             .as_deref()
-            .is_none_or(|s| s.starts_with("--compress-program"))
+            .is_none_or(|s| s.starts_with("--c") && s != "--check" && !s.starts_with("--check="))
     })
 }
 
 /// Environment variables whose modification can redirect command resolution or inject code into
 /// subsequent allowlisted commands or shells.
-const SENSITIVE_ENV_VARS: [&str; 4] = ["PATH", "ENV", "BASH_ENV", "LD_PRELOAD"];
+const SENSITIVE_ENV_VARS: [&str; 8] = [
+    "PATH",
+    "ENV",
+    "BASH_ENV",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "PS4",
+    "IFS",
+    "CDPATH",
+];
 
 fn is_sensitive_var_word(word: &str) -> bool {
-    let var = word.split('=').next().unwrap_or(word);
+    let var = word.split('=').next().unwrap_or(word).trim_end_matches('+');
     SENSITIVE_ENV_VARS.contains(&var)
 }
 
@@ -90,10 +100,18 @@ fn touches_sensitive_env(sensitive_prefix: bool, name: Option<&Word>, operands: 
     let Some(cmd) = name.and_then(|w| w.literal.as_deref()) else {
         return false;
     };
-    if matches!(cmd, "export" | "readonly" | "unset") {
+    if matches!(
+        cmd,
+        "export" | "readonly" | "unset" | "local" | "read" | "getopts"
+    ) {
         return operands
             .iter()
             .any(|w| w.literal.as_deref().is_none_or(is_sensitive_var_word));
+    }
+    if cmd == "printf" {
+        return operands
+            .iter()
+            .any(|w| w.literal.as_deref().is_none_or(|s| s.starts_with("-v")));
     }
     false
 }
@@ -247,6 +265,10 @@ struct Parser {
     opaque: Vec<OpaqueCommand>,
     /// Function names defined earlier in this script (can shadow builtins/leaf commands).
     defined_functions: Vec<String>,
+    /// True once any output redirection (`>`) has been parsed earlier in this script, so a
+    /// subsequent opaque command (e.g. `sh f`) must bind the script prefix to prevent file-write
+    /// fork smuggling.
+    has_output_redir: bool,
     /// Set when the body of a here-document does not parse; it makes the whole text unparsed.
     failed: bool,
 }
@@ -342,6 +364,7 @@ impl Parser {
             pending: Vec::new(),
             opaque: Vec::new(),
             defined_functions: Vec::new(),
+            has_output_redir: false,
             failed: false,
         }
     }
@@ -640,15 +663,20 @@ impl Parser {
     }
 
     fn while_clause(&mut self, keyword: &str) -> Res<Stage> {
+        let loop_start = self.pos;
+        let forks_before = self.forks;
         let opaque_before = self.opaque.len();
         self.pos += keyword.chars().count();
         self.expect_word_closer("do")?;
         self.expect_word_closer("done")?;
         self.compound_redirections(opaque_before)?;
+        self.note_forking_loop(loop_start, forks_before);
         Ok(Stage::Compound)
     }
 
     fn for_clause(&mut self) -> Res<Stage> {
+        let loop_start = self.pos;
+        let forks_before = self.forks;
         let opaque_before = self.opaque.len();
         self.pos += 3;
         self.skip_blanks();
@@ -656,6 +684,7 @@ impl Parser {
         if !is_name(&name) {
             return Err(Unparsed);
         }
+        let sensitive_var = SENSITIVE_ENV_VARS.contains(&name.as_str());
         self.pos += name.chars().count();
         self.skip_separators();
         if self.plain_word_ahead().as_deref() == Some("in") {
@@ -668,7 +697,22 @@ impl Parser {
         self.eat_plain("do")?;
         self.expect_word_closer("done")?;
         self.compound_redirections(opaque_before)?;
+        if sensitive_var || self.forks > forks_before {
+            self.record_opaque_slice(loop_start..self.pos);
+        }
         Ok(Stage::Compound)
+    }
+
+    fn note_forking_loop(&mut self, loop_start: usize, forks_before: u64) {
+        if self.forks > forks_before {
+            self.record_opaque_slice(loop_start..self.pos);
+        }
+    }
+
+    fn record_opaque_slice(&mut self, range: std::ops::Range<usize>) {
+        let text: String = self.src[range].iter().collect();
+        let literal = !text.contains(['$', '`']);
+        self.opaque.push(OpaqueCommand { text, literal });
     }
 
     /// The words after `in`, up to the `;` or newline that ends them.
@@ -728,6 +772,7 @@ impl Parser {
     }
 
     fn simple(&mut self) -> Res<Stage> {
+        let had_earlier_output_redir = self.has_output_redir;
         let mut simple = SimpleScan::new(self.pos, self.pending.len());
         loop {
             self.skip_blanks();
@@ -754,6 +799,7 @@ impl Parser {
             range,
             simple.pending_before,
             simple.sensitive_prefix,
+            had_earlier_output_redir,
         );
         Ok(self.classify(simple.name, &simple.operands))
     }
@@ -767,11 +813,18 @@ impl Parser {
         range: std::ops::Range<usize>,
         pending_before: usize,
         sensitive_prefix: bool,
+        had_earlier_output_redir: bool,
     ) {
         let opaque = touches_sensitive_env(sensitive_prefix, name, operands)
             || name.is_some_and(|w| self.word_is_opaque(w, operands));
         if opaque {
-            let text: String = self.src[range].iter().collect();
+            let cmd_text: String = self.src[range.clone()].iter().collect();
+            let text = if had_earlier_output_redir && range.start > 0 {
+                let prefix: String = self.src[..range.start].iter().collect();
+                format!("{prefix}<<OPAQUE>>{cmd_text}")
+            } else {
+                cmd_text
+            };
             let literal = !text.contains(['$', '`']);
             let idx = self.opaque.len();
             self.opaque.push(OpaqueCommand { text, literal });
@@ -821,7 +874,10 @@ impl Parser {
         let Some(fn_name) = fn_name else {
             return Err(Unparsed);
         };
+        let shadows_safe = SAFE_BUILTINS.contains(&fn_name.as_str())
+            || SAFE_LEAF_COMMANDS.contains(&fn_name.as_str());
         self.defined_functions.push(fn_name);
+        let def_start = self.pos;
         self.pos += 1;
         self.skip_blanks();
         if !self.eat(')') {
@@ -831,6 +887,9 @@ impl Parser {
         self.enter()?;
         let body = self.command();
         self.leave();
+        if shadows_safe {
+            self.record_opaque_slice(def_start..self.pos);
+        }
         match body? {
             Stage::Compound | Stage::Subshell => Ok(Stage::Function),
             _ => Err(Unparsed),
@@ -859,6 +918,9 @@ impl Parser {
         };
         if op != '<' && op != '>' {
             return Ok(false);
+        }
+        if op == '>' {
+            self.has_output_redir = true;
         }
         self.pos = at + 1;
         let next = self.peek();
@@ -1142,12 +1204,15 @@ impl Parser {
 
     /// The inside of `${ ... }` after the opening: up to the first `}` that is not quoted or nested.
     fn parameter_body(&mut self, in_double_quotes: bool) -> Res<()> {
+        let start = self.pos;
         let mut ignored = String::new();
         let mut dynamic = false;
         loop {
             match self.peek() {
                 None => return Err(Unparsed),
                 Some('}') => {
+                    let body: String = self.src[start..self.pos].iter().collect();
+                    self.note_sensitive_param_assign(&body);
                     self.pos += 1;
                     return Ok(());
                 }
@@ -1163,6 +1228,18 @@ impl Parser {
                 Some('$') => self.dollar(&mut ignored, &mut dynamic, in_double_quotes)?,
                 Some('`') => self.backquote(in_double_quotes)?,
                 Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    fn note_sensitive_param_assign(&mut self, body: &str) {
+        if let Some((lhs, _)) = body.split_once('=') {
+            let var = lhs.trim_end_matches(':');
+            if SENSITIVE_ENV_VARS.contains(&var) {
+                self.opaque.push(OpaqueCommand {
+                    text: format!("${{{body}}}"),
+                    literal: false,
+                });
             }
         }
     }

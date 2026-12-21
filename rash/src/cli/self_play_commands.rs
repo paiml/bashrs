@@ -35,13 +35,27 @@ fn refuse(message: impl std::fmt::Display) -> Error {
     ))
 }
 
-/// The oracle spec of one process. The work directory carries the role and the process id, so
-/// the two processes of `run` never share one.
+/// The oracle spec of one process. Uses a private per-process `0o700` parent directory under
+/// `/tmp` with a nanosecond nonce so the work directory path is unpredictable (audit Finding #5).
 pub(crate) fn oracle_spec(role: &str) -> Result<OracleSpec> {
     let image = std::env::var(IMAGE_ENV).map_err(|_| refuse(format!("{IMAGE_ENV} is not set")))?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let parent = format!("/tmp/selfplay-priv-{role}-{}-{nonce:x}", std::process::id());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .map_err(Error::Io)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&parent).map_err(Error::Io)?;
     Ok(OracleSpec {
         image,
-        work_dir: format!("/tmp/selfplay-{role}-{}", std::process::id()),
+        work_dir: format!("{parent}/work"),
         timeout_secs: 10,
         memory_mb: 256,
         pids_limit: 64,
@@ -72,15 +86,50 @@ pub(crate) fn findings(script: &str) -> Vec<LintFinding> {
         .collect()
 }
 
+/// Extract a here-document delimiter if `line` opens one (`<<DELIM` or `<<-DELIM`).
+fn heredoc_delimiter(line: &str) -> Option<(String, bool)> {
+    let (_, after) = line.split_once("<<")?;
+    if after.starts_with('<') {
+        return None; // here-string `<<<`
+    }
+    let (strip_tabs, rest) = match after.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, after),
+    };
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let tok = rest.split([' ', '\t', ';', '|', '&', ')', '\n']).next()?;
+    let delim = tok.trim_matches(['\'', '"', '\\']);
+    if delim.is_empty() {
+        None
+    } else {
+        Some((delim.to_string(), strip_tabs))
+    }
+}
+
 fn strip_comment_lines(script: &str) -> String {
-    script
-        .split_inclusive('\n')
-        .enumerate()
-        .filter(|(i, line)| {
-            (*i == 0 && line.starts_with("#!")) || !line.trim_start().starts_with('#')
-        })
-        .map(|(_, line)| line)
-        .collect()
+    let mut out = String::with_capacity(script.len());
+    let mut in_heredoc: Option<(String, bool)> = None;
+    for (i, line) in script.split_inclusive('\n').enumerate() {
+        if let Some((ref delim, strip_tabs)) = in_heredoc {
+            out.push_str(line);
+            let trimmed = line.trim_end_matches('\n');
+            let cmp = if strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if cmp == delim {
+                in_heredoc = None;
+            }
+            continue;
+        }
+        let is_comment = i > 0 && line.trim_start().starts_with('#');
+        if !is_comment {
+            out.push_str(line);
+            in_heredoc = heredoc_delimiter(line);
+        }
+    }
+    out
 }
 
 fn trim_trailing_space(script: &str) -> String {
@@ -96,12 +145,28 @@ fn trim_trailing_space(script: &str) -> String {
 fn collapse_blank_lines(script: &str) -> String {
     let mut out = String::new();
     let mut blank = false;
+    let mut in_heredoc: Option<(String, bool)> = None;
     for line in script.split_inclusive('\n') {
+        if let Some((ref delim, strip_tabs)) = in_heredoc {
+            out.push_str(line);
+            blank = false;
+            let trimmed = line.trim_end_matches('\n');
+            let cmp = if strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if cmp == delim {
+                in_heredoc = None;
+            }
+            continue;
+        }
         let is_blank = line.trim().is_empty();
         if !(is_blank && blank) {
             out.push_str(line);
         }
         blank = is_blank;
+        in_heredoc = heredoc_delimiter(line);
     }
     out
 }

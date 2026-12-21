@@ -1598,11 +1598,29 @@ fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
             "command -[pv] sh -c 'ls; ls; ls'",
             // Security audit #4: PATH hijacking
             "PATH=/tmp:$PATH ls",
-            // Security audit #6: sort --compress-program (and dynamic sort args)
+            // Security audit #6: sort --compress-program (and GNU prefix abbreviations / dynamic args)
             "sort --compress-program=sh",
             "sort --compress-program sh",
+            "sort --compress-prog=./x",
             "sort $flag",
+            // Fable audit #1: loops hiding forks
+            "for i in 1 2 3 4; do cat a; done",
+            "while read l; do cat a; done < four",
+            // Fable audit #3: PATH / PS4 / hash smuggling
+            "for PATH in /tmp; do ls; done",
+            "read PATH < p; ls",
+            "hash -p /bin/sh ls; ls",
+            "PS4='$(ls; ls; ls)'; set -x; :; set +x",
+            ": ${PATH:=/tmp}; ls",
         ],
+    );
+    // Fable audit #2: file-write prefix before retained opaque `sh f`
+    assert_eq!(
+        refused(
+            "printf 'echo hi\\n' > f; sh f; ls; ls; ls",
+            "printf 'echo hi\\nls\\nls\\nls\\n' > f; sh f"
+        ),
+        Ok(())
     );
     // Security audit #5: function shadowing of builtin (3 static forks vs 5 original forks, still refused as opaque)
     assert_eq!(

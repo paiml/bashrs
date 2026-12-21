@@ -229,7 +229,7 @@ pub enum Commands {
         /// Recursively purify all .sh files in a directory
         #[arg(long)]
         recursive: bool,
-        /// Opt-in: apply a learned rewrite only if it passes all four reward gates in the container oracle
+        /// Opt-in: execute script in confined container oracle to verify a learned rewrite against all four reward gates (falls back to rules-only if unavailable or any gate fails)
         #[arg(long)]
         learned: bool,
     },
