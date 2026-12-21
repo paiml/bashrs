@@ -134,7 +134,7 @@ equations:
       name is not a free channel into upload
   admit_checkpoint:
     formula: 'admit_checkpoint(c, L) == (c.sha256 == sha256(c.weights) and exists run in L: c.origin ==
-      SelfPlay(run.final_hash) and run.checkpoint == Some(c.sha256))'
+      SelfPlay(run.final_hash) and run.checkpoint == Some(c.sha256) and len(run.rounds) >= 1)'
     domain: 'c: Checkpoint (weights bytes, their sha256, and an origin that is either SelfPlay(run_hash) or Imported),
       L: a RunLedger with ledger_valid(L). run_hash must be in hashes(L), the final chain hashes of the runs recorded
       in this bundle, and that run must have recorded these weights'' hash as its checkpoint'
@@ -146,6 +146,7 @@ equations:
     - A SelfPlay label whose run hash is not in the ledger is refused, even when the weights match their stated hash
     - A SelfPlay label that names a ledger run which recorded a different checkpoint hash, or none, is refused
     - A checkpoint whose bytes do not match its stated hash is refused
+    - A SelfPlay label that names a ledger run with no rounds is refused; a run that played no round trained nothing
     - admit_checkpoint does not check ledger_valid(L); a ledger whose checkpoint field was edited without its seal
       is refused by build and upload, not here
   build:
@@ -356,8 +357,9 @@ falsification_tests:
   rule: Checkpoint admission
   prediction: 'A checkpoint with origin Imported is refused by admit_checkpoint and makes build return Err(Refused). So
     does a SelfPlay checkpoint with one weight byte flipped after its hash was taken. A SelfPlay(h) checkpoint whose hash
-    matches, with h the final hash of a ledger run that recorded that hash as its checkpoint, is admitted. An admitted
-    imported or mismatched checkpoint falsifies'
+    matches, with h the final hash of a ledger run that recorded that hash as its checkpoint, is admitted. A SelfPlay
+    checkpoint whose run is valid, recorded that hash and has no rounds is refused by admit_checkpoint and by build. An
+    admitted imported, mismatched or zero-round checkpoint falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPB_005_checkpoint_admission
   if_fails: 'Contract violation: weights of unknown origin were published in a bundle'
   status: enforced

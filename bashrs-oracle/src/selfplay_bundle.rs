@@ -525,9 +525,11 @@ pub fn admit_checkpoint(checkpoint: &Checkpoint, ledger: &RunLedger) -> bool {
     }
     match checkpoint.origin {
         CheckpointOrigin::Imported => false,
-        CheckpointOrigin::SelfPlay(run_hash) => ledger
-            .iter()
-            .any(|run| run.final_hash == run_hash && run.checkpoint == Some(checkpoint.sha256)),
+        CheckpointOrigin::SelfPlay(run_hash) => ledger.iter().any(|run| {
+            !run.rounds.is_empty()
+                && run.final_hash == run_hash
+                && run.checkpoint == Some(checkpoint.sha256)
+        }),
     }
 }
 
@@ -1352,6 +1354,15 @@ mod tests {
         let good = selfplay_ckpt(&w, r.final_hash);
         assert!(admit_checkpoint(&good, &ledger));
         assert!(build(&[], &[good], &ledger).is_ok());
+
+        // A run with no rounds trained nothing: the checkpoint it names is refused,
+        // although the run replays and its seal matches.
+        let empty = run(0x02, vec![], Some(sha256_bytes(&w)));
+        let empty_ledger = vec![empty.clone()];
+        assert!(ledger_valid(&empty_ledger));
+        let untrained = selfplay_ckpt(&w, empty.final_hash);
+        assert!(!admit_checkpoint(&untrained, &empty_ledger));
+        assert_refused_writes_nothing(&[], &[untrained], &empty_ledger);
     }
 
     #[test]
@@ -1786,7 +1797,13 @@ mod tests {
 
         // The directory reader refuses a directory nested deeper than the layout.
         let tmp = tempfile::tempdir().unwrap();
-        for deep in ["rows/sub", "rows/sub/more", "other/a/b"] {
+        for deep in [
+            "rows/sub",
+            "rows/sub/more",
+            "checkpoints/sub",
+            "ledger/sub",
+            "other/a/b",
+        ] {
             let dir = tmp.path().join(deep.replace('/', "_"));
             good.write_dir(&dir).unwrap();
             std::fs::create_dir_all(dir.join(deep)).unwrap();
