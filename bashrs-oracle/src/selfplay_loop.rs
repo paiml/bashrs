@@ -248,7 +248,7 @@ impl<'a> Environment<'a> {
 ///
 /// # Errors
 /// [`SandboxError::NoRuntime`] or the error of `selfplay_sandbox::command`.
-fn preflight(env: &Environment<'_>) -> Result<(), LoopError> {
+pub fn preflight(env: &Environment<'_>) -> Result<(), LoopError> {
     select_runtime(env.lookup)?;
     command(&env.spec.sandbox_spec(Shell::Dash))?;
     Ok(())
