@@ -394,7 +394,7 @@ mod sc2164_set_e_tests_652 {
 
 #[cfg(test)]
 mod sc2162_read_without_r_tests {
-    use super::read_lacks_r;
+    use super::{has_bash_case_modification, read_lacks_r};
 
     #[test]
     fn read_without_r_is_flagged() {
@@ -444,5 +444,26 @@ mod sc2162_read_without_r_tests {
         ];
         let wrong: Vec<&str> = clear.into_iter().filter(|l| read_lacks_r(l)).collect();
         assert!(wrong.is_empty(), "flagged: {wrong:?}");
+    }
+
+    #[test]
+    fn case_modification_needs_a_doubled_operator() {
+        // One positive input per operator, so a hardcoded answer fails one of them.
+        assert!(has_bash_case_modification("echo ${name,,}"));
+        assert!(has_bash_case_modification("echo ${NAME^^} done"));
+        // A single comma or caret inside ${...} is not case modification.
+        assert!(!has_bash_case_modification("echo ${a,b}"));
+        assert!(!has_bash_case_modification("echo ${a^b}"));
+        assert!(!has_bash_case_modification("echo ${a^}"));
+    }
+
+    #[test]
+    fn case_modification_stops_at_closing_brace() {
+        // The operator must sit inside the braces.
+        assert!(!has_bash_case_modification("echo ${a} ,,"));
+        assert!(!has_bash_case_modification("echo ${a} ^^"));
+        // Boundary: a pair ending on the last byte counts; one comma at the end does not.
+        assert!(has_bash_case_modification("${a,,"));
+        assert!(!has_bash_case_modification("${a,"));
     }
 }
