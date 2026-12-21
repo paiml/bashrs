@@ -91,7 +91,10 @@ equations:
       `zsh`, `ksh`, `busybox`, `env`, `xargs`, `nohup`, `nice`, `timeout`, `time`, `setsid`, `sudo`, `doas`, `su`, `chroot`,
       `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name contains a `/` (a program or file run by path, such as `/bin/sh`,
       `/usr/bin/env`, `./x` or `/tmp/x`; the name is the value of the word after quote and escape removal, so `"/bin/sh"`,
-      `\/bin/sh` and `''/bin''/sh` hold a `/` and `ls` does not), or whose command name is an expansion, such as `$cmd`. For
+      `\/bin/sh` and `''/bin''/sh` hold a `/` and `ls` does not), or whose command name has an unquoted glob character
+      `*`, `?` or `[` (the shell expands it to a name the count cannot read: `s?` and `[s]h` can be `sh`, `/bin/s*` a shell;
+      a quoted or escaped one, as in `''s?''` and `s\?`, is a plain character and does not make the name opaque, and the
+      name `[` alone is the test command, a builtin, and is not opaque), or whose command name is an expansion, such as `$cmd`. For
       `command`, the name read is the first operand after `command`, after option words and after a further `command`.
       Its text is the source of that simple command from its command name to its last word or redirection, as
       written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
@@ -102,7 +105,9 @@ equations:
       on bytes. Stated costs: a candidate that edits, requotes or moves the text of an opaque command of the original
       does not win; a candidate that runs a plain program by path (`/bin/ls`) where the original runs it by bare name
       (`ls`) does not win either, while one that keeps the same literal text the original has is judged by the fork count
-      alone; a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
+      alone; a command name with an unquoted glob character is opaque even when its expansion would be an ordinary
+      program (a candidate that writes `l?` for `ls` does not win), and so is a name with an unquoted `[` that has no
+      closing `]`, which the shell would read as plain text (the safe side); a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
       the candidate drops it; the list of wrappers is closed and wrappers outside it (`find -exec`, `awk` `system()`,
       `sed` with `e`, `perl -e`, `python -c`, `at`, `cron`, `script`) are not read as opaque, which is an open limit'
     codomain: bool
@@ -112,6 +117,7 @@ equations:
     - A candidate that moves a literal opaque command of the original unchanged is judged by the fork count alone
     - A command named by an expansion in the candidate is never a win
     - A candidate that runs a program or file by a name with a `/` (`/bin/sh -c`, `/usr/bin/env sh -c`, `./x`), also after `command` and its options and with a quoted or escaped slash, cannot win unless the original has the same literal text
+    - A candidate whose command name has an unquoted glob character (`s? -c`, `[s]h -c`, `/bin/s*`), also after `command` and its options, cannot win unless the original has the same literal text; a quoted or escaped glob character and the name `[` do not make a command opaque
   win_score:
     formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
       c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
@@ -467,4 +473,18 @@ falsification_tests:
     `/bin/sh -c ''ls; ls; ls''` (edited text) earns 0. A reward above 0 for any case in the first group, or 0 for the case that keeps the same text, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPR_015_path_qualified_commands_cannot_hide_work_in_the_candidate
   if_fails: 'Contract violation: a candidate hid work behind a program or file run by path and was paid as a measurable win'
+  status: enforced
+- id: F-SPR-016
+  obligation: PO-012
+  rule: A command name with an unquoted glob character is opaque
+  prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. The original
+    `ls; ls; ls` (forks 3) against each of the candidates `s? -c ''ls; ls; ls''`, `[s]h -c ''ls; ls; ls''`, `s* -c ''ls; ls; ls''`,
+    `[!x]h -c x`, `A=1 s? -c x`, `command s? -c x`, `command -p [s]h -c x`, `command -- s* -c x` and `command command s? -c x`
+    (forks 1, a win on the counts) earns exactly 0, and opaque_commands reads each as one literal command. A quoted
+    or escaped glob character (`''s?''`, `s\?`, `"s*"`, `command ''s?''`), a glob in an argument (`ls *.c`) and the test command
+    (`[ -f x ]`, `command [ -f x ]`) are not opaque: a candidate with them and fewer forks earns a reward above 0. An
+    original `s? -c x; ls; ls` against the candidate `s? -c x; ls` (the same text) earns a reward above 0, and against
+    `s? -c y; ls` earns 0. A reward above 0 for a case in the first group, or 0 for a case in the second, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate
+  if_fails: 'Contract violation: a candidate hid work behind a command name the shell expands from a glob and was paid as a measurable win'
   status: enforced

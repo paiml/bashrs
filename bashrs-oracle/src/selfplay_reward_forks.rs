@@ -66,6 +66,14 @@ fn is_opaque_name(name: &str) -> bool {
     name.contains('/') || OPAQUE_NAMES.contains(&name)
 }
 
+/// Whether a command name is opaque: [`is_opaque_name`] of its value, or an unquoted glob character in
+/// the word (#1313: `s?` and `[s]h` expand to `sh`, `/bin/s*` to a shell, and the count sees one
+/// unknown name). A quoted or escaped glob character is a plain character of the name, and the
+/// builtin `[` (the test command) is a name, not a pattern.
+fn is_opaque_word(word: &Word, name: &str) -> bool {
+    is_opaque_name(name) || (word.glob && name != "[")
+}
+
 /// One opaque command of a script: a simple command that starts other commands the static count
 /// cannot see (see `opaque_win` in `selfplay-reward-v1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,8 +85,8 @@ pub struct OpaqueCommand {
 }
 
 /// The opaque commands of `script` in the order they are read, or `None` when it has no count.
-/// A command is opaque when its name is in [`OPAQUE_NAMES`] or holds a `/` (after `command`, its
-/// options and a further `command`) or is an expansion.
+/// A command is opaque when its name is in [`OPAQUE_NAMES`] or holds a `/` or an unquoted glob
+/// character (after `command`, its options and a further `command`) or is an expansion.
 #[must_use]
 pub fn opaque_commands(script: &str) -> Option<Vec<OpaqueCommand>> {
     parse(script).map(|parser| parser.opaque)
@@ -106,7 +114,7 @@ fn command_runs_opaque(operands: &[Word]) -> bool {
             CommandWord::Option => {}
             CommandWord::Lookup => return false,
             CommandWord::Name if text == "command" => options_done = false,
-            CommandWord::Name => return is_opaque_name(text),
+            CommandWord::Name => return is_opaque_word(first, text),
         }
     }
     false
@@ -177,6 +185,8 @@ struct Word {
     literal: Option<String>,
     assignment: bool,
     quoted: bool,
+    /// Whether an unquoted `*`, `?` or `[` stands in the word: the shell may expand it to a name.
+    glob: bool,
 }
 
 struct Parser {
@@ -678,7 +688,7 @@ impl Parser {
         let opaque = match name.literal.as_deref() {
             None => true,
             Some("command") => command_runs_opaque(operands),
-            Some(l) => is_opaque_name(l),
+            Some(l) => is_opaque_word(name, l),
         };
         if opaque {
             let text: String = self.src[range].iter().collect();
@@ -837,6 +847,7 @@ impl Parser {
         let mut text = String::new();
         let mut dynamic = false;
         let mut quoted = false;
+        let mut glob = false;
         let mut assign = AssignScan::default();
         while let Some(c) = self.peek() {
             if is_delimiter(c) {
@@ -876,6 +887,7 @@ impl Parser {
                 }
                 _ => {
                     self.pos += 1;
+                    glob |= matches!(c, '*' | '?' | '[');
                     assign.plain(c, text.is_empty());
                     text.push(c);
                 }
@@ -888,6 +900,7 @@ impl Parser {
             literal: (!dynamic).then_some(text),
             assignment: assign.found,
             quoted,
+            glob,
         })
     }
 

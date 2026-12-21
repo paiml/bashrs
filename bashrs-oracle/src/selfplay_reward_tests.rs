@@ -1490,3 +1490,62 @@ fn test_SPR_015_a_bare_name_and_a_candidate_with_fewer_forks_still_win() {
         assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
     }
 }
+
+// F-SPR-016 (#1313): the shell expands a command name that holds an unquoted `*`, `?` or `[` to a
+// name the count cannot read (`s?` can be `sh`), so such a name is opaque. A quoted or escaped
+// glob character is a plain character of a literal name and is not.
+
+#[test]
+fn test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate() {
+    let mut hiding: Vec<&'static str> = vec![
+        "s? -c 'ls; ls; ls'",
+        "[s]h -c 'ls; ls; ls'",
+        "s* -c 'ls; ls; ls'",
+        "/bin/s* -c 'ls; ls; ls'",
+        "/bi?/sh -c 'ls; ls; ls'",
+        "[!x]h -c 'ls; ls; ls'",
+        "A=1 s? -c 'ls; ls; ls'",
+        "s?'' -c 'ls; ls; ls'",
+        "comman? -p sh -c 'ls; ls; ls'",
+    ];
+    // After `command`, its options, `--` and a further `command`.
+    hiding.extend([
+        "command s? -c 'ls; ls; ls'",
+        "command -p [s]h -c 'ls; ls; ls'",
+        "command -- s* -c 'ls; ls; ls'",
+        "command command s? -c 'ls; ls; ls'",
+        "command -p -- [s]h -c 'ls; ls; ls'",
+    ]);
+    assert_all_refused("ls; ls; ls", &hiding);
+}
+
+#[test]
+fn test_SPR_016_a_name_with_a_quoted_glob_or_the_test_command_is_not_opaque() {
+    // Quoted, escaped, an argument, or the builtin `[`: no opaque command, so the count decides.
+    for (original, candidate) in [
+        ("ls; ls; ls", "'s?'"),
+        ("ls; ls; ls", "s\\?"),
+        ("ls; ls; ls", "\"s*\""),
+        ("ls; ls; ls", "s'?'"),
+        ("ls; ls; ls", "\\[s]h"),
+        ("ls; ls; ls", "command 's?'"),
+        ("ls; ls; ls", "command -p s\\*"),
+        ("ls; ls; ls", "ls *.c"),
+        ("ls; ls; ls", "echo s?; ls"),
+        ("ls; ls; ls", "[ -f x ] && ls"),
+        ("ls; ls; ls", "[ -f x ]"),
+        ("ls; ls; ls", "command [ -f x ]"),
+        ("ls; ls; ls", "command -v s?"),
+    ] {
+        let won = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(won.gates().win(), "`{original}` -> `{candidate}`: {won:?}");
+        assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
+    }
+    // The same unquoted glob in both: judged by the count alone, like any literal opaque text.
+    let kept = Scenario::passing()
+        .scripts("s? -c x; ls; ls", "s? -c x; ls")
+        .outcome();
+    assert!(kept.gates().win(), "{kept:?}");
+    assert!(kept.reward() > 0.0, "{kept:?}");
+    assert_eq!(refused("s? -c x; ls; ls", "s? -c y; ls"), Ok(()));
+}

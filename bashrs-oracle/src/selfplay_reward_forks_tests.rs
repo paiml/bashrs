@@ -493,3 +493,70 @@ fn test_SPR_015_opaque_long_chain_of_command_words_before_a_path_uses_bounded_st
     assert_eq!(run("-v ./x"), Some(0));
     assert_eq!(run("ls"), Some(0));
 }
+
+// F-SPR-016 (#1313): a command name with an unquoted glob character is opaque; a quoted or
+// escaped one, an argument, and the builtin `[` are not.
+
+#[test]
+fn test_SPR_016_opaque_commands_reads_a_name_with_an_unquoted_glob() {
+    for (script, text) in [
+        ("s? -c 'a;b'", "s? -c 'a;b'"),
+        ("[s]h -c x", "[s]h -c x"),
+        ("s* -c x", "s* -c x"),
+        ("/bin/s* x", "/bin/s* x"),
+        ("[!x]h x", "[!x]h x"),
+        ("s?'' x", "s?'' x"),
+        ("A=1 s? x", "s? x"),
+        ("command s? x", "command s? x"),
+        ("command -p [s]h x", "command -p [s]h x"),
+        ("command -- s* x", "command -- s* x"),
+        ("command command s? x", "command command s? x"),
+    ] {
+        assert_eq!(opaque(script), one(text, true), "`{script}`");
+    }
+}
+
+#[test]
+fn test_SPR_016_opaque_commands_reads_no_quoted_glob_and_no_test_command() {
+    for quiet in [
+        "'s?' x",
+        "s\\? x",
+        "\"s*\" x",
+        "s'?' x",
+        "\\[s]h x",
+        "command 's?' x",
+        "command -p s\\* x",
+        "ls *.c",
+        "echo s? [a] *",
+        "x=s? ls",
+        "[ -f x ]",
+        "[ -f x ] && ls",
+        "command [ -f x ]",
+        "command -v s?",
+        "command -V [s]h",
+    ] {
+        assert_eq!(opaque(quiet), Vec::new(), "`{quiet}` starts nothing opaque");
+    }
+}
+
+// #1304 again, for a glob name after a run of `command` words: still one loop.
+#[test]
+fn test_SPR_016_opaque_long_chain_of_command_words_before_a_glob_uses_bounded_stack() {
+    let run = |tail: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut script = "command ".repeat(100_000);
+                script.push_str(tail);
+                opaque_commands(&script).map(|found| found.len())
+            })
+            .expect("thread starts")
+            .join()
+            .expect("thread ends without a panic")
+    };
+    assert_eq!(run("s? -c x"), Some(1));
+    assert_eq!(run("-p -- [s]h"), Some(1));
+    assert_eq!(run("-v s?"), Some(0));
+    assert_eq!(run("'s?'"), Some(0));
+    assert_eq!(run("["), Some(0));
+}
