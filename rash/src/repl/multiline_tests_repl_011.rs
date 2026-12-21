@@ -387,4 +387,28 @@ fn prop_comments_complete() {
     }
 }
 
+// ===== needs_continuation_block: block keyword at end of line =====
+
+/// `elif`/bare command lines reach only the block-keyword rule, so each
+/// keyword ending is pinned on its own (" then" and " do").
+#[test]
+fn test_REPL_011_block_keyword_at_end_needs_continuation() {
+    assert!(is_incomplete("elif [ -f file ]; then"));
+    assert!(needs_continuation_block("elif [ -f file ]; then"));
+    assert!(needs_continuation_block("x; then"));
+    assert!(needs_continuation_block("foo; do"));
+    assert!(needs_continuation_block("echo then"));
+}
+
+/// One step on each side of the rule: the keyword glued to the previous
+/// word (no space), and words that only resemble it ("undo" ends in "do"
+/// with no separating space; "done" and "hello" do not end in it).
+#[test]
+fn test_REPL_011_block_keyword_needs_separating_space() {
+    assert!(!needs_continuation_block("x;then"));
+    assert!(!needs_continuation_block("echo undo"));
+    assert!(!needs_continuation_block("echo done"));
+    assert!(!needs_continuation_block("echo hello"));
+}
+
 include!("multiline_tests_proptest.rs");
