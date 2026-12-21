@@ -15,9 +15,10 @@
 //!    [`BUILTINS`] and one for each stage that is a compound command other than a subshell;
 //! 5. one for each list ended by `&`, besides the commands inside it.
 //!
-//! `eval`, `exec`, `.`, `trap`, the wrappers of [`OPAQUE_NAMES`] and any command whose name holds a
-//! `/` (a program or file run by path) start commands this count does not see; [`opaque_commands`]
-//! lists them so the reward can refuse a win that hides work behind them.
+//! Default deny (#1319): any simple command whose name is not in [`SAFE_BUILTINS`] or
+//! [`SAFE_LEAF_COMMANDS`] (including `eval`, `exec`, `.`, `trap`, `alias`, shells, `find`, `awk`,
+//! wrappers, paths with `/`, unquoted globs, expansions, and unknown names) is listed by
+//! [`opaque_commands`] so the reward refuses any win that hides work behind it.
 
 /// The closed list of 38 names that dash runs inside the shell process, so a simple command named
 /// by one of them is not a fork by itself.
@@ -48,22 +49,61 @@ fn parse(script: &str) -> Option<Parser> {
     }
 }
 
-/// Command names that start other commands the static count cannot see: the shell's own
-/// `eval`, `exec`, `.`, `source`, `trap` and `builtin`, other shells, and wrappers that run the
-/// command they are given. The list is closed; a wrapper outside it is not read as opaque.
-pub const OPAQUE_NAMES: [&str; 34] = [
-    "eval", "exec", ".", "source", "trap", "builtin", "sh", "bash", "dash", "ash", "zsh", "ksh",
-    "busybox", "env", "xargs", "nohup", "nice", "timeout", "time", "setsid", "sudo", "doas", "su",
-    "chroot", "flock", "ssh", "stdbuf", "ionice", "chrt", "taskset", "unshare", "nsenter",
-    "parallel", "watch",
+/// Closed allowlist of POSIX builtins known to start no other command (#1319 default deny).
+/// Excludes `eval`, `exec`, `.`, `source`, `trap`, `alias`, `unalias`, `command`, and `builtin`.
+pub const SAFE_BUILTINS: [&str; 31] = [
+    ":", "[", "test", "echo", "printf", "true", "false", "cd", "pwd", "read", "export", "readonly",
+    "unset", "set", "shift", "exit", "return", "break", "continue", "wait", "kill", "type",
+    "local", "getopts", "umask", "times", "ulimit", "hash", "jobs", "fg", "bg",
 ];
 
+/// Closed allowlist of leaf coreutils commands known to start no other command (#1319 default deny).
+/// Note: `sort` is checked additionally in `sort_runs_opaque` to refuse `--compress-program` and
+/// dynamic operands.
+pub const SAFE_LEAF_COMMANDS: [&str; 35] = [
+    "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "chmod", "chown", "cut", "tr",
+    "sort", "uniq", "wc", "head", "tail", "grep", "basename", "dirname", "mktemp", "date", "sleep",
+    "seq", "expr", "stat", "readlink", "realpath", "tee", "cmp", "diff", "uname", "id", "whoami",
+];
+
+fn sort_runs_opaque(operands: &[Word]) -> bool {
+    operands.iter().any(|w| {
+        w.literal
+            .as_deref()
+            .is_none_or(|s| s.starts_with("--compress-program"))
+    })
+}
+
+/// Environment variables whose modification can redirect command resolution or inject code into
+/// subsequent allowlisted commands or shells.
+const SENSITIVE_ENV_VARS: [&str; 4] = ["PATH", "ENV", "BASH_ENV", "LD_PRELOAD"];
+
+fn is_sensitive_var_word(word: &str) -> bool {
+    let var = word.split('=').next().unwrap_or(word);
+    SENSITIVE_ENV_VARS.contains(&var)
+}
+
+fn touches_sensitive_env(sensitive_prefix: bool, name: Option<&Word>, operands: &[Word]) -> bool {
+    if sensitive_prefix {
+        return true;
+    }
+    let Some(cmd) = name.and_then(|w| w.literal.as_deref()) else {
+        return false;
+    };
+    if matches!(cmd, "export" | "readonly" | "unset") {
+        return operands
+            .iter()
+            .any(|w| w.literal.as_deref().is_none_or(is_sensitive_var_word));
+    }
+    false
+}
+
 /// Whether a command name, as the value of its word (quotes and escapes already removed), is
-/// opaque: a name in [`OPAQUE_NAMES`], or any name with a `/`, which runs a program or file by path
-/// whose commands the count cannot see (#1313: `/bin/sh -c`, `/usr/bin/env`, `./x`). A name
-/// from an expansion has no value and is read as opaque by the callers.
+/// opaque under default deny (#1319): any name with a `/` or any name not in [`SAFE_BUILTINS`]
+/// and not in [`SAFE_LEAF_COMMANDS`]. A name from an expansion has no value and is read as opaque
+/// by the callers.
 fn is_opaque_name(name: &str) -> bool {
-    name.contains('/') || OPAQUE_NAMES.contains(&name)
+    name.contains('/') || !(SAFE_BUILTINS.contains(&name) || SAFE_LEAF_COMMANDS.contains(&name))
 }
 
 /// Whether a command name is opaque: [`is_opaque_name`] of its value, or an unquoted glob character in
@@ -85,8 +125,10 @@ pub struct OpaqueCommand {
 }
 
 /// The opaque commands of `script` in the order they are read, or `None` when it has no count.
-/// A command is opaque when its name is in [`OPAQUE_NAMES`] or holds a `/` or an unquoted glob
-/// character (after `command`, its options and a further `command`) or is an expansion.
+/// Under default deny (#1319), a command is opaque whenever its name is not in [`SAFE_BUILTINS`]
+/// or [`SAFE_LEAF_COMMANDS`], or holds a `/` or an unquoted glob character (other than `[`), or
+/// is an expansion. Attached here-document bodies and upstream pipeline stages are included in
+/// the opaque command text.
 #[must_use]
 pub fn opaque_commands(script: &str) -> Option<Vec<OpaqueCommand>> {
     parse(script).map(|parser| parser.opaque)
@@ -103,6 +145,9 @@ fn command_runs_opaque(operands: &[Word]) -> bool {
         let Some(text) = first.literal.as_deref() else {
             return true;
         };
+        if first.glob && text != "[" {
+            return true;
+        }
         rest = tail;
         let kind = if options_done {
             CommandWord::Name
@@ -178,6 +223,9 @@ struct Heredoc {
     delimiter: String,
     strip_tabs: bool,
     expands: bool,
+    /// Range in `Parser::opaque` when this here-document is attached to an opaque command or
+    /// compound command containing opaque commands.
+    owner_opaque: Option<std::ops::Range<usize>>,
 }
 
 /// One scanned word: its text when it holds no expansion, and whether it can start an assignment.
@@ -197,6 +245,8 @@ struct Parser {
     pending: Vec<Heredoc>,
     /// The opaque commands read so far, in order.
     opaque: Vec<OpaqueCommand>,
+    /// Function names defined earlier in this script (can shadow builtins/leaf commands).
+    defined_functions: Vec<String>,
     /// Set when the body of a here-document does not parse; it makes the whole text unparsed.
     failed: bool,
 }
@@ -239,6 +289,9 @@ fn runs_in_shell(operands: &[Word]) -> bool {
         let Some(text) = word.literal.as_deref() else {
             return false;
         };
+        if word.glob && text != "[" {
+            return false;
+        }
         match Operand::of(text, options) {
             Operand::EndOfOptions => options = false,
             Operand::Option => {}
@@ -288,6 +341,7 @@ impl Parser {
             depth,
             pending: Vec::new(),
             opaque: Vec::new(),
+            defined_functions: Vec::new(),
             failed: false,
         }
     }
@@ -459,7 +513,9 @@ impl Parser {
             self.pos += 1;
             self.skip_blanks();
         }
+        let pipe_start = self.pos;
         let mut stages = vec![self.command()?];
+        let opaque_after_first = self.opaque.len();
         loop {
             self.skip_blanks();
             if self.peek() == Some('|') && self.peek_at(1) != Some('|') {
@@ -468,6 +524,15 @@ impl Parser {
                 stages.push(self.command()?);
             } else {
                 break;
+            }
+        }
+        let pipe_end = self.pos;
+        if stages.len() >= 2 && self.opaque.len() > opaque_after_first {
+            let pipe_text: String = self.src[pipe_start..pipe_end].iter().collect();
+            let pipe_literal = !pipe_text.contains(['$', '`']);
+            for cmd in &mut self.opaque[opaque_after_first..] {
+                cmd.text = format!("{pipe_text} ||> {}", cmd.text);
+                cmd.literal &= pipe_literal;
             }
         }
         if stages.len() >= 2 {
@@ -502,12 +567,27 @@ impl Parser {
     }
 
     fn subshell(&mut self) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += 1;
         self.forks += 1;
         self.expect_closer(Closer::RParen)?;
         self.pos += 1;
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Subshell)
+    }
+
+    /// Parse trailing redirections of a compound command and bind any attached here-documents
+    /// to opaque commands parsed inside that compound command.
+    fn compound_redirections(&mut self, opaque_before: usize) -> Res<()> {
+        let pending_before = self.pending.len();
+        self.redirections()?;
+        let opaque_after = self.opaque.len();
+        if opaque_after > opaque_before {
+            for doc in &mut self.pending[pending_before..] {
+                doc.owner_opaque = Some(opaque_before..opaque_after);
+            }
+        }
+        Ok(())
     }
 
     /// A non-empty list that must end at `want`; the closer is left for the caller to consume.
@@ -526,13 +606,15 @@ impl Parser {
     }
 
     fn brace_group(&mut self) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += 1;
         self.expect_word_closer("}")?;
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
     fn if_clause(&mut self) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += 2;
         self.expect_word_closer("then")?;
         loop {
@@ -553,19 +635,21 @@ impl Parser {
                 _ => return Err(Unparsed),
             }
         }
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
     fn while_clause(&mut self, keyword: &str) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += keyword.chars().count();
         self.expect_word_closer("do")?;
         self.expect_word_closer("done")?;
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
     fn for_clause(&mut self) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += 3;
         self.skip_blanks();
         let name = self.plain_word_ahead().ok_or(Unparsed)?;
@@ -583,7 +667,7 @@ impl Parser {
         self.skip_separators();
         self.eat_plain("do")?;
         self.expect_word_closer("done")?;
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
@@ -602,6 +686,7 @@ impl Parser {
     }
 
     fn case_clause(&mut self) -> Res<Stage> {
+        let opaque_before = self.opaque.len();
         self.pos += 4;
         self.skip_blanks();
         self.word()?;
@@ -615,7 +700,7 @@ impl Parser {
             }
             self.case_item()?;
         }
-        self.redirections()?;
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
@@ -643,57 +728,69 @@ impl Parser {
     }
 
     fn simple(&mut self) -> Res<Stage> {
-        let mut name: Option<Word> = None;
-        let mut operands: Vec<Word> = Vec::new();
-        let mut items = 0_usize;
-        let (mut name_start, mut last_end) = (self.pos, self.pos);
+        let mut simple = SimpleScan::new(self.pos, self.pending.len());
         loop {
             self.skip_blanks();
+            let item_pos = self.pos;
             if self.redirection()? {
-                items += 1;
-                last_end = self.pos;
+                simple.record_redir(item_pos, self.pos);
                 continue;
             }
             match self.peek() {
                 None | Some('\n' | ';' | '&' | '|' | ')') => break,
-                Some('(') => return self.function_definition(name, items),
+                Some('(') => return self.function_definition(simple.name, simple.items),
                 Some(_) => {}
             }
-            let start = self.pos;
             let word = self.word()?;
-            items += 1;
-            last_end = self.pos;
-            if name.is_none() && !word.assignment {
-                name = Some(word);
-                name_start = start;
-            } else if name.is_some() {
-                operands.push(word);
-            }
+            simple.record_word(item_pos, self.pos, word);
         }
-        if items == 0 {
+        if simple.items == 0 {
             return Err(Unparsed);
         }
-        self.note_opaque(name.as_ref(), &operands, name_start..last_end);
-        Ok(self.classify(name, &operands))
+        let range = simple.opaque_range();
+        self.note_opaque(
+            simple.name.as_ref(),
+            &simple.operands,
+            range,
+            simple.pending_before,
+            simple.sensitive_prefix,
+        );
+        Ok(self.classify(simple.name, &simple.operands))
     }
 
-    /// Record the simple command read from `range` when it is opaque.
+    /// Record the simple command read from `range` when it is opaque, and bind any here-documents
+    /// registered on this command to it.
     fn note_opaque(
         &mut self,
         name: Option<&Word>,
         operands: &[Word],
         range: std::ops::Range<usize>,
+        pending_before: usize,
+        sensitive_prefix: bool,
     ) {
-        let Some(name) = name else { return };
-        let opaque = match name.literal.as_deref() {
-            None => true,
-            Some("command") => command_runs_opaque(operands),
-            Some(l) => is_opaque_word(name, l),
-        };
+        let opaque = touches_sensitive_env(sensitive_prefix, name, operands)
+            || name.is_some_and(|w| self.word_is_opaque(w, operands));
         if opaque {
             let text: String = self.src[range].iter().collect();
             let literal = !text.contains(['$', '`']);
+            let idx = self.opaque.len();
             self.opaque.push(OpaqueCommand { text, literal });
+            for doc in &mut self.pending[pending_before..] {
+                doc.owner_opaque = Some(idx..idx + 1);
+            }
+        }
+    }
+
+    fn word_is_opaque(&self, name: &Word, operands: &[Word]) -> bool {
+        match name.literal.as_deref() {
+            None => true,
+            Some("command") => command_runs_opaque(operands),
+            Some("sort") => {
+                is_opaque_word(name, "sort")
+                    || sort_runs_opaque(operands)
+                    || self.defined_functions.iter().any(|f| f == "sort")
+            }
+            Some(l) => is_opaque_word(name, l) || self.defined_functions.iter().any(|f| f == l),
         }
     }
 
@@ -703,7 +800,7 @@ impl Parser {
         };
         let builtin = match name.literal.as_deref() {
             Some("command") => runs_in_shell(operands),
-            Some(l) => BUILTINS.contains(&l),
+            Some(l) => BUILTINS.contains(&l) && !self.defined_functions.iter().any(|f| f == l),
             None => false,
         };
         if builtin {
@@ -716,14 +813,15 @@ impl Parser {
 
     /// `name ( ) compound-command`: only when the name was the one item before the parenthesis.
     fn function_definition(&mut self, name: Option<Word>, items: usize) -> Res<Stage> {
-        let is_function = items == 1
-            && name
-                .as_ref()
-                .and_then(|w| w.literal.as_deref())
-                .is_some_and(is_name);
-        if !is_function {
+        let fn_name = name
+            .as_ref()
+            .and_then(|w| w.literal.as_deref())
+            .filter(|n| items == 1 && is_name(n))
+            .map(str::to_string);
+        let Some(fn_name) = fn_name else {
             return Err(Unparsed);
-        }
+        };
+        self.defined_functions.push(fn_name);
         self.pos += 1;
         self.skip_blanks();
         if !self.eat(')') {
@@ -791,6 +889,7 @@ impl Parser {
             delimiter,
             strip_tabs,
             expands: !target.quoted,
+            owner_opaque: None,
         });
         Ok(())
     }
@@ -819,8 +918,21 @@ impl Parser {
                 body.push_str(&line);
                 body.push('\n');
             }
+            self.attach_heredoc_to_opaque(doc.owner_opaque, &body);
             if doc.expands {
                 self.scan_heredoc_body(&body);
+            }
+        }
+    }
+
+    fn attach_heredoc_to_opaque(&mut self, range: Option<std::ops::Range<usize>>, body: &str) {
+        let Some(range) = range else { return };
+        let body_literal = !body.contains(['$', '`']);
+        for idx in range {
+            if let Some(cmd) = self.opaque.get_mut(idx) {
+                cmd.text.push_str("\n<<HEREDOC>>\n");
+                cmd.text.push_str(body);
+                cmd.literal &= body_literal;
             }
         }
     }
@@ -878,7 +990,7 @@ impl Parser {
                 }
                 '$' => {
                     assign.break_name();
-                    self.dollar(&mut text, &mut dynamic)?;
+                    self.dollar(&mut text, &mut dynamic, false)?;
                 }
                 '`' => {
                     assign.break_name();
@@ -935,7 +1047,7 @@ impl Parser {
                         text.push(escaped);
                     }
                 }
-                Some('$') => self.dollar(text, dynamic)?,
+                Some('$') => self.dollar(text, dynamic, true)?,
                 Some('`') => {
                     *dynamic = true;
                     self.backquote(close == Some('"'))?;
@@ -949,13 +1061,16 @@ impl Parser {
     }
 
     /// A `$` at the cursor: a substitution (counted), an expansion (skipped) or a literal `$`.
-    fn dollar(&mut self, text: &mut String, dynamic: &mut bool) -> Res<()> {
+    fn dollar(&mut self, text: &mut String, dynamic: &mut bool, in_double_quotes: bool) -> Res<()> {
         self.pos += 1;
         match self.peek() {
             Some('(') if self.peek_at(1) == Some('(') => {
                 self.pos += 2;
                 *dynamic = true;
-                self.arithmetic()
+                self.enter()?;
+                let r = self.arithmetic();
+                self.leave();
+                r
             }
             Some('(') => {
                 self.pos += 1;
@@ -971,7 +1086,7 @@ impl Parser {
                 self.pos += 1;
                 *dynamic = true;
                 self.enter()?;
-                let body = self.parameter_body();
+                let body = self.parameter_body(in_double_quotes);
                 self.leave();
                 body
             }
@@ -999,14 +1114,14 @@ impl Parser {
     /// The text of `$(( ... ))` after the opening, up to the matching `))`.
     fn arithmetic(&mut self) -> Res<()> {
         let mut open = 0_usize;
+        let mut ignored = String::new();
+        let mut dynamic = false;
         loop {
             match self.peek() {
                 None => return Err(Unparsed),
-                Some('$') if self.peek_at(1) == Some('(') && self.peek_at(2) != Some('(') => {
-                    let mut ignored = String::new();
-                    let mut dynamic = false;
-                    self.dollar(&mut ignored, &mut dynamic)?;
-                }
+                Some('\\') => self.pos += 2,
+                Some('$') => self.dollar(&mut ignored, &mut dynamic, true)?,
+                Some('`') => self.backquote(false)?,
                 Some('(') => {
                     open += 1;
                     self.pos += 1;
@@ -1026,7 +1141,7 @@ impl Parser {
     }
 
     /// The inside of `${ ... }` after the opening: up to the first `}` that is not quoted or nested.
-    fn parameter_body(&mut self) -> Res<()> {
+    fn parameter_body(&mut self, in_double_quotes: bool) -> Res<()> {
         let mut ignored = String::new();
         let mut dynamic = false;
         loop {
@@ -1037,7 +1152,7 @@ impl Parser {
                     return Ok(());
                 }
                 Some('\\') => self.pos += 2,
-                Some('\'') => {
+                Some('\'') if !in_double_quotes => {
                     self.pos += 1;
                     self.single_quoted(&mut ignored)?;
                 }
@@ -1045,8 +1160,8 @@ impl Parser {
                     self.pos += 1;
                     self.double_quoted(Some('"'), &mut ignored, &mut dynamic)?;
                 }
-                Some('$') => self.dollar(&mut ignored, &mut dynamic)?,
-                Some('`') => self.backquote(false)?,
+                Some('$') => self.dollar(&mut ignored, &mut dynamic, in_double_quotes)?,
+                Some('`') => self.backquote(in_double_quotes)?,
                 Some(_) => self.pos += 1,
             }
         }
@@ -1080,6 +1195,64 @@ impl Parser {
         self.forks += sub.forks;
         self.opaque.extend(sub.opaque);
         Ok(())
+    }
+}
+
+struct SimpleScan {
+    name: Option<Word>,
+    operands: Vec<Word>,
+    items: usize,
+    first_start: Option<usize>,
+    prefix_redir: bool,
+    sensitive_prefix: bool,
+    name_start: usize,
+    last_end: usize,
+    pending_before: usize,
+}
+
+impl SimpleScan {
+    fn new(pos: usize, pending_before: usize) -> Self {
+        Self {
+            name: None,
+            operands: Vec::new(),
+            items: 0,
+            first_start: None,
+            prefix_redir: false,
+            sensitive_prefix: false,
+            name_start: pos,
+            last_end: pos,
+            pending_before,
+        }
+    }
+
+    fn record_redir(&mut self, start: usize, end: usize) {
+        self.first_start.get_or_insert(start);
+        self.prefix_redir |= self.name.is_none();
+        self.items += 1;
+        self.last_end = end;
+    }
+
+    fn record_word(&mut self, start: usize, end: usize, word: Word) {
+        self.first_start.get_or_insert(start);
+        self.items += 1;
+        self.last_end = end;
+        if self.name.is_none() && !word.assignment {
+            self.name = Some(word);
+            self.name_start = start;
+        } else if self.name.is_some() {
+            self.operands.push(word);
+        } else {
+            self.sensitive_prefix |= word.literal.as_deref().is_none_or(is_sensitive_var_word);
+        }
+    }
+
+    fn opaque_range(&self) -> std::ops::Range<usize> {
+        let start = if self.prefix_redir || self.sensitive_prefix || self.name.is_none() {
+            self.first_start.unwrap_or(self.name_start)
+        } else {
+            self.name_start
+        };
+        start..self.last_end
     }
 }
 

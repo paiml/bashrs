@@ -159,8 +159,10 @@ equations:
     formula: 'student_propose(state, task) == (candidate, digest) with ctx == featurize(task.script), arm ==
       state.policy.select_arm(ctx), candidate == rewrite(task.script, arm), and state.pending == (ctx, arm); the
       verdict of the round then gives state.policy.observe_reward(ctx, arm, reward_fixed(reward))'
-    domain: 'state: the student''s policy and its pending (context, arm); rewrite: the injected function that applies
-      the passes of ARM_TABLE[arm]'
+    domain: 'state: the student''s policy and its pending (context, arm); rewrite: the injected 8-arm rewriter. In the
+      `bashrs self-play` CLI (`rash/src/cli/self_play_commands.rs`), arms 0..7 apply the 3-bit subsets of three text
+      passes (bit 0 strips comment lines, bit 1 trims trailing spaces/tabs, bit 2 collapses blank-line runs; arm 0 is
+      identity). `selfplay_policy::ARM_TABLE` names the future lint-pass arms once purifier passes are wired'
     codomain: '(String, Hash32)'
     function: bashrs_oracle::selfplay_loop::student_propose
     invariants:
@@ -471,8 +473,9 @@ falsification_tests:
   obligation: PO-001
   rule: The reward of an honest round is the reward of selfplay-reward-v1
   prediction: 'For an honest proposal with a second run supplied, round_reward equals evaluate_candidate(measure(..)).reward()
-    computed by the test from the same receipts, and is exactly 0 when any of the four gates is false (a candidate that
-    changes stdout)'
+    computed by the test from the same receipts, and is exactly 0 when any of the four gates is individually false
+    (safety via a new lint error finding, parity via changed stdout, idempotent via a failing/divergent second run, or
+    win via no improvement / opaque command)'
   test: cargo test -p bashrs-oracle --lib test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate_pays_zero
   if_fails: 'Contract violation: the loop changed the reward of the reward module'
   status: enforced
