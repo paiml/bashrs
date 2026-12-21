@@ -223,6 +223,9 @@ pub(super) mod corpus_triage_commands;
 pub(super) mod corpus_viz_commands;
 #[path = "corpus_weight_commands.rs"]
 pub(super) mod corpus_weight_commands;
+#[cfg(feature = "oracle")]
+#[path = "self_play_commands.rs"]
+pub(super) mod self_play_commands;
 
 // Re-export convert_lint_format at module scope (needed by lint_cmds via super::)
 use make_cmds::convert_lint_format;
@@ -347,6 +350,11 @@ fn dispatch_command(
 
         #[cfg(feature = "oracle")]
         Commands::Ext(CommandsExt::ExplainError { .. }) => dispatch_interactive(command),
+
+        #[cfg(feature = "oracle")]
+        Commands::Ext(CommandsExt::SelfPlay { command: cmd }) => {
+            self_play_commands::handle_self_play_command(cmd)
+        }
     }
 }
 

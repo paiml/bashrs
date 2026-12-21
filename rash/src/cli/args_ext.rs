@@ -57,6 +57,13 @@ pub enum CommandsExt {
         no_color: bool,
     },
 
+    /// Two-process self-play loop: a teacher and a student over stdin/stdout (GH-1273)
+    #[cfg(feature = "oracle")]
+    SelfPlay {
+        #[command(subcommand)]
+        command: SelfPlayCommands,
+    },
+
     /// Explain shell error using ML classification (NEW in v6.40.0)
     #[cfg(feature = "oracle")]
     ExplainError {
@@ -202,5 +209,36 @@ pub enum CommandsExt {
         /// Show generation statistics
         #[arg(long)]
         stats: bool,
+    },
+}
+
+/// The modes of `bashrs self-play` (GH-1273). Scripts run only in a container sandbox: the
+/// image is read from `SELFPLAY_IMAGE` and there is no host fallback.
+#[cfg(feature = "oracle")]
+#[derive(Subcommand, Debug, Clone)]
+pub enum SelfPlayCommands {
+    /// Teacher: send tasks, read proposals, run the oracle and send each verdict (stdin/stdout)
+    Teacher {
+        /// Seed of the run; the student must be started with the same seed
+        #[arg(long, default_value = "1")]
+        seed: u64,
+        /// Number of training rounds
+        #[arg(long, default_value = "10")]
+        rounds: usize,
+    },
+    /// Student: read tasks, propose a rewrite and learn from each verdict (stdin/stdout)
+    Student {
+        /// Seed of the starting policy; it must equal the teacher's
+        #[arg(long, default_value = "1")]
+        seed: u64,
+    },
+    /// Start one teacher and one student of this binary and connect them
+    Run {
+        /// Number of training rounds
+        #[arg(long, default_value = "10")]
+        rounds: usize,
+        /// Seed of the run
+        #[arg(long, default_value = "1")]
+        seed: u64,
     },
 }

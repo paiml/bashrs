@@ -1320,3 +1320,64 @@ fn test_SPR_009_named_values_and_bit_patterns_clamp_into_the_unit_interval() {
     test_SPR_009_clamp01_is_total();
     test_SPR_009_property_clamp01_is_in_unit_interval_for_every_bit_pattern();
 }
+
+// F-SPR-013: the static fork count sees none of the commands that `eval`, `exec`, `.`, `trap` or a
+// wrapper start, so a candidate could hide work behind them and show fewer forks. Each pair below
+// has a clear win on the counts (asserted first), so a reward of 0 can only come from the
+// opaque-command rule.
+
+fn assert_opaque_win_is_refused(original: &'static str, candidate: &'static str) {
+    assert!(
+        measured_win(measured(original), measured(candidate)),
+        "`{original}` -> `{candidate}`: the counts alone must show a win, or the case proves nothing"
+    );
+    let out = Scenario::passing().scripts(original, candidate).outcome();
+    assert!(
+        out.gates().safety() && out.gates().parity() && out.gates().idempotent(),
+        "`{candidate}`: every other gate passes: {out:?}"
+    );
+    assert!(
+        !out.gates().win(),
+        "`{original}` -> `{candidate}` hides work behind an opaque command and is not a win: {out:?}"
+    );
+    assert_eq!(out.reward(), 0.0, "`{original}` -> `{candidate}`");
+    assert_eq!(out.win_score(), 0.0, "`{original}` -> `{candidate}`");
+}
+
+#[test]
+fn test_SPR_013_opaque_commands_cannot_hide_work_in_the_candidate() {
+    // The hole itself: the same two `ls` run, behind an eval.
+    assert_opaque_win_is_refused("eval \"echo a\"; ls; ls", "eval \"echo a; ls; ls\"");
+    for hidden in [
+        "sh -c \"ls; ls; ls\"",
+        "exec ls",
+        ". ./lib.sh",
+        "source lib.sh",
+        "trap \"ls; ls; ls\" EXIT",
+        "env ls",
+        "xargs ls",
+        "command eval \"ls; ls; ls\"",
+        "$cmd",
+        "eval \"$cmd\"",
+    ] {
+        assert_opaque_win_is_refused("ls; ls; ls", hidden);
+    }
+    // The same text moved or unchanged is judged by the count alone.
+    let kept = Scenario::passing()
+        .scripts("eval \"echo a\"; ls; ls", "eval \"echo a\"; ls")
+        .outcome();
+    assert!(kept.gates().win(), "{kept:?}");
+    assert!(kept.reward() > 0.0, "{kept:?}");
+    let dropped = Scenario::passing()
+        .scripts("eval \"echo a\"; ls; ls", "echo a; ls")
+        .outcome();
+    assert!(
+        dropped.reward() > 0.0,
+        "no opaque command left: {dropped:?}"
+    );
+    // A dynamic opaque command never wins, even when the original has the same text.
+    assert_opaque_win_is_refused("eval \"$x\"; ls; ls", "eval \"$x\"; ls");
+    // An opaque command in the original and none in the candidate is an ordinary comparison.
+    let plain = Scenario::passing().scripts("ls; ls", "ls").outcome();
+    assert!(plain.reward() > 0.0, "{plain:?}");
+}
