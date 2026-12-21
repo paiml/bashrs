@@ -38,14 +38,32 @@ pub mod categories;
 pub mod classifier;
 pub mod corpus;
 pub mod features;
+pub mod selfplay_policy;
+pub mod selfplay_protocol;
+pub mod selfplay_reward;
+pub mod selfplay_reward_forks;
 pub mod triage;
+pub mod triage_data;
 pub mod triage_labels;
+pub mod triage_metrics;
+pub mod triage_model;
+pub mod triage_scorers;
 pub mod triage_sources;
+pub mod triage_train;
 
 pub use categories::ErrorCategory;
 pub use classifier::ErrorClassifier;
 pub use corpus::{Corpus, TrainingExample};
 pub use features::ErrorFeatures;
+
+// CE-6 (#1237): the lint-triage falsification tests are an integration target, which the required
+// `cargo nextest run --workspace --lib` job does not run. Compiling the same file into the lib test
+// target runs it there too; it still builds as an integration test.
+#[cfg(test)]
+extern crate self as bashrs_oracle;
+#[cfg(test)]
+#[path = "../tests/lint_triage_contract_tests.rs"]
+mod lint_triage_contract_tests;
 
 /// Error types for the oracle.
 #[derive(Debug, thiserror::Error)]

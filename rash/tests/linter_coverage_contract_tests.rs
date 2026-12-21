@@ -292,3 +292,143 @@ fn falsify_LCOV_aggregate_shell_rules_all_fire() {
         missing
     );
 }
+
+// ============================================================================
+// Group entries: one test per entry, each over every rule the entry names.
+// The per-rule tests above stay; these tables are the entry-level claim.
+// ============================================================================
+
+const SEC_SHELL: [(&str, &str); 8] = [
+    ("SEC001", r#"eval "$var""#),
+    ("SEC002", "curl $URL"),
+    ("SEC003", "find /tmp -exec sh -c 'echo {}' \\;"),
+    ("SEC004", "curl --insecure https://example.com"),
+    ("SEC005", r#"API_KEY="sk-1234567890abcdef1234567890abcdef""#),
+    ("SEC006", r#"TMPFILE="/tmp/myapp.$$""#),
+    ("SEC007", "sudo rm -rf $DIR"),
+    ("SEC008", "curl https://example.com | sh"),
+];
+
+const DET_SHELL: [(&str, &str); 4] = [
+    ("DET001", "x=$RANDOM"),
+    ("DET002", "ts=$(date +%s)"),
+    ("DET003", "for f in *.txt; do echo \"$f\"; done"),
+    ("DET004", "mem=$(free -m)"),
+];
+
+const IDEM_SHELL: [(&str, &str); 3] = [
+    ("IDEM001", "mkdir /tmp/testdir"),
+    ("IDEM002", "rm /tmp/oldfile"),
+    ("IDEM003", "ln -s /src /dst"),
+];
+
+const DOCKER_CORE: [(&str, &str); 6] = [
+    ("DOCKER001", "FROM ubuntu:latest\nRUN apt-get update"),
+    ("DOCKER002", "FROM ubuntu:latest\nRUN echo hi"),
+    (
+        "DOCKER003",
+        "FROM ubuntu:22.04\nRUN apt-get update && apt-get install -y curl",
+    ),
+    (
+        "DOCKER004",
+        "FROM ubuntu:22.04 AS builder\nFROM alpine:3.18\nCOPY --from=nonexistent /app /app",
+    ),
+    (
+        "DOCKER005",
+        "FROM ubuntu:22.04\nRUN apt-get install -y curl",
+    ),
+    ("DOCKER006", "FROM ubuntu:22.04\nADD . /app"),
+];
+
+const MAKE_CORE: [(&str, &str); 10] = [
+    ("MAKE001", "SRCS = $(wildcard *.c)"),
+    ("MAKE002", "all:\n\tmkdir /tmp/foo"),
+    ("MAKE003", "clean:\n\trm -rf $BUILD_DIR"),
+    ("MAKE004", "clean:\n\trm -f *.o\n"),
+    ("MAKE005", "VERSION = $(shell git describe)\n"),
+    ("MAKE006", "app:\n\tgcc main.c -o app\n"),
+    ("MAKE007", "all:\n\techo hello\n"),
+    ("MAKE008", "all:\n    echo hi\n"),
+    ("MAKE009", "install:\n\tcp app /usr/local/bin/app\n"),
+    (
+        "MAKE010",
+        "restore:\n\t@if [ -f b ]; then \\\n\t\tcp b a; \\\n\t\trm -f b; \\\n\tfi\n",
+    ),
+];
+
+/// The codes in `table` that `has` does not find in the output for its input.
+fn dead_rules<'a>(table: &[(&'a str, &str)], has: fn(&str, &str) -> bool) -> Vec<&'a str> {
+    table
+        .iter()
+        .filter(|(code, input)| !has(input, code))
+        .map(|(code, _)| *code)
+        .collect()
+}
+
+#[test]
+fn falsify_LCOV_SEC_SHELL_all_eight_core_rules_fire() {
+    let dead = dead_rules(&SEC_SHELL, shell_has);
+    assert!(
+        dead.is_empty(),
+        "F-LCOV-SEC-SHELL: no diagnostic for {dead:?}"
+    );
+}
+
+#[test]
+fn falsify_LCOV_DET_SHELL_all_four_rules_fire() {
+    let dead = dead_rules(&DET_SHELL, shell_has);
+    assert!(
+        dead.is_empty(),
+        "F-LCOV-DET-SHELL: no diagnostic for {dead:?}"
+    );
+}
+
+#[test]
+fn falsify_LCOV_IDEM_SHELL_all_three_rules_fire() {
+    let dead = dead_rules(&IDEM_SHELL, shell_has);
+    assert!(
+        dead.is_empty(),
+        "F-LCOV-IDEM-SHELL: no diagnostic for {dead:?}"
+    );
+}
+
+#[test]
+fn falsify_LCOV_DOCKER_all_six_core_rules_fire() {
+    let dead = dead_rules(&DOCKER_CORE, dockerfile_has);
+    assert!(dead.is_empty(), "F-LCOV-DOCKER: no diagnostic for {dead:?}");
+}
+
+#[test]
+fn falsify_LCOV_MAKE_all_ten_core_rules_fire() {
+    let dead = dead_rules(&MAKE_CORE, makefile_has);
+    assert!(dead.is_empty(), "F-LCOV-MAKE: no diagnostic for {dead:?}");
+}
+
+/// F-LCOV-NO-DEAD over the core rules of all four formats (31 rules). The
+/// union of every table must fire, and each table must name distinct rules,
+/// so one input cannot stand in for two.
+#[test]
+fn falsify_LCOV_NO_DEAD_every_core_rule_of_every_format_fires() {
+    let mut codes: Vec<&str> = SEC_SHELL
+        .iter()
+        .chain(DET_SHELL.iter())
+        .chain(IDEM_SHELL.iter())
+        .chain(DOCKER_CORE.iter())
+        .chain(MAKE_CORE.iter())
+        .map(|(code, _)| *code)
+        .collect();
+    assert_eq!(codes.len(), 31);
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes.len(), 31, "a rule appears in two tables");
+
+    let mut dead = dead_rules(&SEC_SHELL, shell_has);
+    dead.extend(dead_rules(&DET_SHELL, shell_has));
+    dead.extend(dead_rules(&IDEM_SHELL, shell_has));
+    dead.extend(dead_rules(&DOCKER_CORE, dockerfile_has));
+    dead.extend(dead_rules(&MAKE_CORE, makefile_has));
+    assert!(
+        dead.is_empty(),
+        "F-LCOV-NO-DEAD: rules that never fire: {dead:?}"
+    );
+}

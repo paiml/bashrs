@@ -151,9 +151,16 @@ training/shellsafetybench/
 *.pmat_backup*
 .cargo/config.toml
 
+# #1239: per-ticket stubs are archived under docs/archive/contracts-work/; a regenerated
+# contracts/work/ would be walked by `pv lint contracts` and by the census, so it is never committed.
+contracts/work/
+
 # CE-9 (#1240): the Lean tree and the discharge summary `pv proof-status` reads are tracked; the
 # build output and the untracked full discharge log are not.
 !discharge-summary.json
 !lean/lake-manifest.json
 lean/.lake/
 lean/discharge.json
+
+# pv cache, rebuilt on every run
+.pv/

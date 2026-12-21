@@ -359,3 +359,51 @@ fn skip_var_name(chars: &[char], start: usize) -> usize {
 /// Check if $ at position j is an unquoted variable expansion ($VAR, not $( or ${ or $$)
 
 include!("rules_is_unquoted.rs");
+
+#[cfg(test)]
+mod pipe_tls_pinned_tests {
+    use super::*;
+
+    #[test]
+    fn test_is_pipe_to_shell_needs_download_and_shell_pipe() {
+        assert!(is_pipe_to_shell(
+            "curl -fsSL https://example.invalid/install.sh | bash"
+        ));
+        assert!(is_pipe_to_shell(
+            "wget -qO- https://example.invalid/install.sh | sh"
+        ));
+        // Download without a pipe to a shell.
+        assert!(!is_pipe_to_shell(
+            "curl -fsSL https://example.invalid/install.sh -o install.sh"
+        ));
+        // Pipe to a shell without a download.
+        assert!(!is_pipe_to_shell("cat notes.txt | sh"));
+    }
+
+    #[test]
+    fn test_is_pipe_to_shell_accepts_compact_pipe_and_rejects_plain_pipe() {
+        assert!(is_pipe_to_shell("curl https://example.invalid/i.sh |sh"));
+        assert!(is_pipe_to_shell("wget https://example.invalid/i.sh | bash"));
+        assert!(!is_pipe_to_shell(
+            "curl -s https://example.invalid/data | jq ."
+        ));
+    }
+
+    #[test]
+    fn test_is_tls_disabled_flags_insecure_switches() {
+        assert!(is_tls_disabled(
+            "wget --no-check-certificate https://example.invalid/a"
+        ));
+        assert!(is_tls_disabled("curl --insecure https://example.invalid/a"));
+        assert!(is_tls_disabled("curl -k https://example.invalid/a"));
+        assert!(!is_tls_disabled("curl -fsSL https://example.invalid/a"));
+    }
+
+    #[test]
+    fn test_is_tls_disabled_k_must_be_a_whole_word() {
+        // `-k` is only a flag when it is a whole word; `-kfsSL` is not.
+        assert!(!is_tls_disabled("curl -kfsSL https://example.invalid/a"));
+        assert!(!is_tls_disabled("curl -fsSLk https://example.invalid/a"));
+        assert!(is_tls_disabled("curl -s -k https://example.invalid/a"));
+    }
+}

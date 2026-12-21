@@ -70,18 +70,22 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: the corpus-backed path counts every entry of its registry exactly once
   formal: 'forall R: c = generate_training_config_from(R) -> c.data.total_entries = |R| and c.data.safe_count + c.data.unsafe_count = |R|'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: class weights are sqrt-inverse of class frequency with a zero guard
   formal: 'w(k, t) = if k = 0 or t = 0 then 1.0 else sqrt(t / k); class_weights = [w(safe, total), w(unsafe, total)]'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: model and evaluation constants are independent of the counts
   formal: 'forall t1 s1 u1 t2 s2 u2: model(from_counts(t1, s1, u1)) = model(from_counts(t2, s2, u2)) and evaluation(from_counts(t1, s1, u1)) = evaluation(from_counts(t2, s2, u2))'
   applies_to: all
 - type: invariant
+  id: PO-004
   property: the public entry point composes the corpus walk with the pure derivation
   formal: 'generate_training_config() = generate_training_config_from(&CorpusRegistry::load_full())'
   applies_to: all
@@ -103,42 +107,49 @@ kani_harnesses:
   harness: verify_weight_guard
 falsification_tests:
 - id: F-TC-001
+  obligation: PO-001
   rule: the corpus-backed path counts every entry of the registry it is given
   prediction: 'generate_training_config_from(&CorpusRegistry::load_tier1()) reports total_entries = 30 = safe_count + unsafe_count with preamble_stripped = true'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_F_TC_001_counts_match_tier1_registry
+  test: cargo test -p bashrs --lib test_F_TC_001_counts_match_tier1_registry
   if_fails: 'Contract violation: an entry was dropped, double-counted or left unlabelled between the registry and the training counts'
 - id: F-TC-002
+  obligation: PO-002
   rule: class weights are sqrt-inverse of class frequency, unsafe second
   prediction: 'training_config_from_counts(17942, 17794, 148).training.class_weights = [sqrt(17942/17794), sqrt(17942/148)] within 1e-9, and the unsafe weight is the larger'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_F_TC_002_weights_are_sqrt_inverse
+  test: cargo test -p bashrs --lib test_F_TC_002_weights_are_sqrt_inverse
   if_fails: 'Contract violation: the weight formula or the class order changed; a trained classifier would be mis-weighted'
 - id: F-TC-003
+  obligation: PO-002
   rule: an empty class or an empty corpus degrades to weight 1.0
   prediction: 'training_config_from_counts(0, 0, 0) and (10, 10, 0) give finite weights with 1.0 for every empty class'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_F_TC_003_weights_guard_empty_classes
+  test: cargo test -p bashrs --lib test_F_TC_003_weights_guard_empty_classes
   if_fails: 'Contract violation: the zero guard was removed; weights become NaN or infinite'
 - id: F-TC-004
+  obligation: PO-003
   rule: model and evaluation constants do not depend on the counts
   prediction: 'two unrelated count triples give identical model and evaluation sections, equal to (encoder, 2 classes, 768 hidden, 3 epochs, MCC)'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_generate_training_config_structure
+  test: cargo test -p bashrs --lib test_generate_training_config_structure
   if_fails: 'Contract violation: a constant now depends on the corpus, or the SSC spec constants changed without a version bump'
 - id: F-TC-005
   rule: YAML formatting is a function of the config alone
   prediction: 'format_yaml(from_counts(...)) contains "architecture: encoder", "codebert" and "class_weights:" and completes without loading the corpus'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_format_yaml_produces_yaml
+  test: cargo test -p bashrs --lib test_format_yaml_produces_yaml
   if_fails: 'Contract violation: the formatter reads the registry or dropped a section'
 - id: F-TC-006
   rule: JSON formatting is valid JSON
   prediction: 'format_json(from_counts(...)) parses with serde_json and contains "architecture"'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_format_json_produces_json
+  test: cargo test -p bashrs --lib test_format_json_produces_json
   if_fails: 'Contract violation: the serialiser produces invalid JSON'
 - id: F-TC-007
+  obligation: PO-004
   rule: the public entry point is the corpus-backed path over the full registry
   prediction: 'the source of generate_training_config() calls generate_training_config_from(&CorpusRegistry::load_full()) and nothing else; checked by source inspection because executing it costs 8 minutes'
-  test: cargo test -p bashrs --lib corpus::training_config::tests::test_F_TC_007_public_entry_point_is_full_registry_path
+  test: cargo test -p bashrs --lib test_F_TC_007_public_entry_point_is_full_registry_path
   if_fails: 'Contract violation: the public entry point no longer composes the two halves; callers (corpus training-config CLI, ssc-report) would see different numbers from the tested path'
 - id: F-TC-008
   rule: the module tests do not walk the full corpus
   prediction: 'the whole corpus::training_config test module completes in under 60 s wall-clock (previously 477-660 s per test for three tests)'
-  test: cargo test -p bashrs --lib corpus::training_config
+  test: cargo test -p bashrs --lib test_F_TC_008_no_unit_test_walks_the_full_corpus
+  procedure: cargo test -p bashrs --lib corpus::training_config
+  scope: 'The bound test scans the unit-test source of training_config.rs for a call that walks the full corpus; it does not time a test run'
   if_fails: 'Contract violation: a test regressed to calling generate_training_config(); the CI test job loses its margin against the 60-minute limit (run 34368312280)'

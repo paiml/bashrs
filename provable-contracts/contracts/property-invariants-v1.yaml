@@ -23,10 +23,12 @@ equations:
     - Determinism checks detect $RANDOM, $$, date
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Idempotency checks detect missing -p/-f flags
   formal: Idempotency checks detect missing -p/-f flags
   applies_to: all
 - type: invariant
+  id: PO-002
   property: Determinism checks detect $RANDOM, $$, date
   formal: Determinism checks detect $RANDOM, $$, date
   applies_to: all
@@ -40,67 +42,82 @@ falsification_tests:
 - id: P-ESC-001
   rule: '∀ strings: escape_shell_string never returns empty'
   prediction: ∀s. escape(s).len() > 0
-  test: ∀s. escape(s).len() > 0
+  test: cargo test -p bashrs --lib prop_escape_shell_never_empty
+  procedure: ∀s. escape(s).len() > 0
   if_fails: 'Contract violation: ∀ strings: escape_shell_string never returns empty'
 - id: P-ESC-002
   rule: '∀ strings: escaped output is safe-unquoted or single-quoted'
   prediction: ∀s. is_safe(escape(s)) ∨ escape(s).starts_with(quote)
-  test: ∀s. is_safe(escape(s)) ∨ escape(s).starts_with(quote)
+  test: cargo test -p bashrs --lib prop_escape_shell_always_safe
+  procedure: ∀s. is_safe(escape(s)) ∨ escape(s).starts_with(quote)
   if_fails: 'Contract violation: ∀ strings: escaped output is safe-unquoted or single-quoted'
 - id: P-ESC-003
   rule: '∀ strings with metacharacters: output is always quoted'
   prediction: '∀s ∈ {s | s contains $`|;&}: escape(s).starts_with(quote)'
-  test: '∀s ∈ {s | s contains $`|;&}: escape(s).starts_with(quote)'
+  test: cargo test -p bashrs --lib prop_escape_shell_metachars_quoted
+  procedure: '∀s ∈ {s | s contains $`|;&}: escape(s).starts_with(quote)'
   if_fails: 'Contract violation: ∀ strings with metacharacters: output is always quoted'
 - id: P-ESC-004
   rule: '∀ strings: escape is deterministic'
   prediction: ∀s. escape(s) == escape(s)
-  test: ∀s. escape(s) == escape(s)
+  test: cargo test -p bashrs --lib prop_escape_shell_deterministic
+  procedure: ∀s. escape(s) == escape(s)
   if_fails: 'Contract violation: ∀ strings: escape is deterministic'
 - id: P-VAR-001
   rule: '∀ non-empty strings: result is valid POSIX identifier'
   prediction: ∀s. starts_with(letter|_) ∧ all_chars(alnum|_)
-  test: ∀s. starts_with(letter|_) ∧ all_chars(alnum|_)
+  test: cargo test -p bashrs --lib prop_varname_always_valid_identifier
+  procedure: ∀s. starts_with(letter|_) ∧ all_chars(alnum|_)
   if_fails: 'Contract violation: ∀ non-empty strings: result is valid POSIX identifier'
 - id: P-VAR-002
   rule: '∀ strings: variable name escape is idempotent'
   prediction: ∀s. escape(escape(s)) == escape(s)
-  test: ∀s. escape(escape(s)) == escape(s)
+  test: cargo test -p bashrs --lib prop_varname_idempotent
+  procedure: ∀s. escape(escape(s)) == escape(s)
   if_fails: 'Contract violation: ∀ strings: variable name escape is idempotent'
 - id: P-CMD-001
   rule: '∀ non-empty strings: command name escape never empty'
   prediction: ∀s. escape_cmd(s).len() > 0
-  test: ∀s. escape_cmd(s).len() > 0
+  test: cargo test -p bashrs --lib prop_cmdname_never_empty
+  procedure: ∀s. escape_cmd(s).len() > 0
   if_fails: 'Contract violation: ∀ non-empty strings: command name escape never empty'
 - id: P-CMD-002
   rule: '∀ strings with shell operators: command name is quoted'
   prediction: '∀s ∈ {s | s contains ;|&}: escape_cmd(s).starts_with(quote)'
-  test: '∀s ∈ {s | s contains ;|&}: escape_cmd(s).starts_with(quote)'
+  test: cargo test -p bashrs --lib prop_cmdname_semicolon_quoted
+  procedure: '∀s ∈ {s | s contains ;|&}: escape_cmd(s).starts_with(quote)'
   if_fails: 'Contract violation: ∀ strings with shell operators: command name is quoted'
 - id: P-PARSE-001
   rule: '∀ ASCII strings: parser never panics'
   prediction: ∀s ∈ ASCII^100. parse(s) ∈ {Ok(_), Err(_)} (no panic)
-  test: ∀s ∈ ASCII^100. parse(s) ∈ {Ok(_), Err(_)} (no panic)
+  test: cargo test -p bashrs --lib prop_parser_never_panics
+  procedure: ∀s ∈ ASCII^100. parse(s) ∈ {Ok(_), Err(_)} (no panic)
   if_fails: 'Contract violation: ∀ ASCII strings: parser never panics'
 - id: P-PARSE-002
   rule: '∀ valid simple bash: parse is deterministic'
   prediction: ∀cmd,arg. parse(cmd+arg) == parse(cmd+arg)
-  test: ∀cmd,arg. parse(cmd+arg) == parse(cmd+arg)
+  test: cargo test -p bashrs --lib prop_parser_deterministic
+  procedure: ∀cmd,arg. parse(cmd+arg) == parse(cmd+arg)
   if_fails: 'Contract violation: ∀ valid simple bash: parse is deterministic'
 - id: P-PURIFY-001
+  obligation: PO-001
   rule: '∀ valid bash: purification is idempotent'
   prediction: ∀s ∈ valid_bash. purify(purify(s)) == purify(s)
-  test: ∀s ∈ valid_bash. purify(purify(s)) == purify(s)
+  test: cargo test -p bashrs --lib prop_purify_idempotent
+  procedure: ∀s ∈ valid_bash. purify(purify(s)) == purify(s)
   if_fails: 'Contract violation: ∀ valid bash: purification is idempotent'
 - id: P-PURIFY-002
+  obligation: PO-002
   rule: '∀ $RANDOM assignments: purified output has no $RANDOM'
   prediction: ∀var. ¬contains(purify(var=$RANDOM), $RANDOM)
-  test: ∀var. ¬contains(purify(var=$RANDOM), $RANDOM)
+  test: cargo test -p bashrs --lib prop_purify_removes_random
+  procedure: ∀var. ¬contains(purify(var=$RANDOM), $RANDOM)
   if_fails: 'Contract violation: ∀ $RANDOM assignments: purified output has no $RANDOM'
 - id: P-TRANSPILE-001
   rule: '∀ valid let+println programs: transpile is deterministic'
   prediction: ∀var,val. transpile(prog) == transpile(prog)
-  test: ∀var,val. transpile(prog) == transpile(prog)
+  test: cargo test -p bashrs --lib prop_transpile_deterministic
+  procedure: ∀var,val. transpile(prog) == transpile(prog)
   if_fails: 'Contract violation: ∀ valid let+println programs: transpile is deterministic'
 kani_harnesses:
 - id: KANI-PROPERTY_INVARIANTS-003

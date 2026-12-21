@@ -13,7 +13,7 @@ kernel_structure:
   phases:
   - name: Function recognition
     description: is_stdlib_function() checks static match table for known Rust function names (capture, exit, sleep, glob, mkdir, chmod, mv, string_starts_with, string_ends_with)
-    invariant: Known functions always recognized, unknown functions produce clear error
+    invariant: Known functions always recognized, a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294); a method call with no lowering is refused with an error naming the method
   - name: Shell emission
     description: Each matched function has a codegen path emitting the POSIX shell equivalent (capture to $(), exit to exit N, glob to unquoted pattern)
     invariant: Emitted shell commands are behaviorally equivalent to Rust originals
@@ -27,16 +27,18 @@ equations:
     codomain: String (shell command equivalent)
     invariants:
     - All mapped functions produce equivalent behavior
-    - Unmapped functions produce clear error
+    - A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: All mapped functions produce equivalent behavior
   formal: All mapped functions produce equivalent behavior
   tolerance: 0.0
   applies_to: all
 - type: invariant
-  property: Unmapped functions produce clear error
-  formal: Unmapped functions produce clear error
+  id: PO-002
+  property: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
+  formal: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -47,114 +49,168 @@ invariants:
 - mkdir/chmod/mv produce correct POSIX commands
 falsification_tests:
 - id: F-STDLIB-001
+  obligation: PO-001
   rule: capture('whoami') produces $(whoami) in assignment context
   prediction: transpiled output contains 'user="$(whoami)"'
-  test: 'Given input, verify: transpiled output contains ''user="$(whoami)"'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_001_capture_whoami_is_a_command_substitution
+  procedure: 'Given input, verify: transpiled output contains ''user="$(whoami)"'''
   if_fails: 'Contract violation: capture(''whoami'') produces $(whoami) in assignment context'
 - id: F-STDLIB-002
+  obligation: PO-001
   rule: exit(0) produces 'exit 0' as standalone statement
   prediction: transpiled output contains 'exit 0'
-  test: 'Given input, verify: transpiled output contains ''exit 0'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_002_exit_zero_is_a_standalone_statement
+  procedure: 'Given input, verify: transpiled output contains ''exit 0'''
   if_fails: 'Contract violation: exit(0) produces ''exit 0'' as standalone statement'
 - id: F-STDLIB-003
+  obligation: PO-001
   rule: sleep(5) produces 'sleep 5' as standalone statement
   prediction: transpiled output contains 'sleep 5'
-  test: 'Given input, verify: transpiled output contains ''sleep 5'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_003_sleep_is_a_standalone_statement
+  procedure: 'Given input, verify: transpiled output contains ''sleep 5'''
   if_fails: 'Contract violation: sleep(5) produces ''sleep 5'' as standalone statement'
 - id: F-STDLIB-004
+  obligation: PO-001
   rule: capture('date +%Y') splits program from args correctly
   prediction: transpiled output contains '$(date' and program is not single-quoted
-  test: 'Given input, verify: transpiled output contains ''$(date'' and program is not single-quoted'
+  test: cargo test -p bashrs --lib falsify_STDLIB_004_capture_splits_program_from_arguments
+  procedure: 'Given input, verify: transpiled output contains ''$(date'' and program is not single-quoted'
   if_fails: 'Contract violation: capture(''date +%Y'') splits program from args correctly'
 - id: F-STDLIB-005
+  obligation: PO-001
   rule: capture/exit/sleep are recognized as stdlib functions
   prediction: is_stdlib_function('capture') AND is_stdlib_function('exit') AND is_stdlib_function('sleep')
-  test: is_stdlib_function('capture') AND is_stdlib_function('exit') AND is_stdlib_function('sleep')
+  test: cargo test -p bashrs --lib falsify_STDLIB_005_capture_exit_and_sleep_are_stdlib_functions
+  procedure: is_stdlib_function('capture') AND is_stdlib_function('exit') AND is_stdlib_function('sleep')
   if_fails: 'Contract violation: capture/exit/sleep are recognized as stdlib functions'
 - id: F-STDLIB-006
+  obligation: PO-001
   rule: exit(1) produces non-zero exit code
   prediction: transpiled output contains 'exit 1'
-  test: 'Given input, verify: transpiled output contains ''exit 1'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_006_exit_one_is_nonzero
+  procedure: 'Given input, verify: transpiled output contains ''exit 1'''
   if_fails: 'Contract violation: exit(1) produces non-zero exit code'
 - id: F-STDLIB-007
+  obligation: PO-001
   rule: glob('*.txt') in for-in loop produces unquoted shell pattern
   prediction: transpiled output contains 'for' and '*.txt' unquoted (not '*.txt' or "*.txt")
-  test: 'Given input, verify: transpiled output contains ''for'' and ''*.txt'' unquoted (not ''*.txt'' or "*.txt")'
+  test: cargo test -p bashrs --lib falsify_STDLIB_007_glob_in_a_for_loop_is_an_unquoted_pattern
+  procedure: 'Given input, verify: transpiled output contains ''for'' and ''*.txt'' unquoted (not ''*.txt'' or "*.txt")'
   if_fails: 'Contract violation: glob(''*.txt'') in for-in loop produces unquoted shell pattern'
 - id: F-STDLIB-008
+  obligation: PO-001
   rule: glob('/etc/*.conf') preserves directory prefix in pattern
   prediction: transpiled output contains '/etc/*.conf' unquoted
-  test: 'Given input, verify: transpiled output contains ''/etc/*.conf'' unquoted'
+  test: cargo test -p bashrs --lib falsify_STDLIB_008_glob_keeps_its_directory_prefix_unquoted
+  procedure: 'Given input, verify: transpiled output contains ''/etc/*.conf'' unquoted'
   if_fails: 'Contract violation: glob(''/etc/*.conf'') preserves directory prefix in pattern'
 - id: F-STDLIB-009
+  obligation: PO-001
   rule: glob() is recognized as stdlib function
   prediction: is_stdlib_function('glob') returns true
-  test: is_stdlib_function('glob') returns true
+  test: cargo test -p bashrs --lib falsify_STDLIB_009_glob_is_a_stdlib_function
+  procedure: is_stdlib_function('glob') returns true
   if_fails: 'Contract violation: glob() is recognized as stdlib function'
 - id: F-STDLIB-010
+  obligation: PO-001
   rule: mkdir(path) produces 'mkdir -p path' (idempotent)
   prediction: transpiled output contains 'mkdir' and '-p' and '/tmp/mydir'
-  test: 'Given input, verify: transpiled output contains ''mkdir'' and ''-p'' and ''/tmp/mydir'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_010_mkdir_is_idempotent
+  procedure: 'Given input, verify: transpiled output contains ''mkdir'' and ''-p'' and ''/tmp/mydir'''
   if_fails: 'Contract violation: mkdir(path) produces ''mkdir -p path'' (idempotent)'
 - id: F-STDLIB-011
+  obligation: PO-001
   rule: mv(src, dst) produces 'mv src dst
   prediction: transpiled output contains 'mv' and both paths
-  test: 'Given input, verify: transpiled output contains ''mv'' and both paths'
+  test: cargo test -p bashrs --lib falsify_STDLIB_011_mv_keeps_both_paths
+  procedure: 'Given input, verify: transpiled output contains ''mv'' and both paths'
   if_fails: 'Contract violation: mv(src, dst) produces ''mv src dst'
 - id: F-STDLIB-012
+  obligation: PO-001
   rule: chmod(mode, path) produces 'chmod mode path
   prediction: transpiled output contains 'chmod 755 /tmp/script.sh'
-  test: 'Given input, verify: transpiled output contains ''chmod 755 /tmp/script.sh'''
+  test: cargo test -p bashrs --lib falsify_STDLIB_012_chmod_keeps_mode_and_path
+  procedure: 'Given input, verify: transpiled output contains ''chmod 755 /tmp/script.sh'''
   if_fails: 'Contract violation: chmod(mode, path) produces ''chmod mode path'
 - id: F-STDLIB-013
+  obligation: PO-001
   rule: string_starts_with emits POSIX case-based prefix check
   prediction: transpiled output contains rash_string_starts_with runtime function with case pattern
-  test: 'Given input, verify: transpiled output contains rash_string_starts_with runtime function with case pattern'
+  test: cargo test -p bashrs --lib falsify_STDLIB_013_string_starts_with_is_a_case_prefix_check
+  procedure: 'Given input, verify: transpiled output contains rash_string_starts_with runtime function with case pattern'
   if_fails: 'Contract violation: string_starts_with emits POSIX case-based prefix check'
 - id: F-STDLIB-014
+  obligation: PO-001
   rule: string_ends_with emits POSIX case-based suffix check
   prediction: transpiled output contains rash_string_ends_with runtime function with case pattern
-  test: 'Given input, verify: transpiled output contains rash_string_ends_with runtime function with case pattern'
+  test: cargo test -p bashrs --lib falsify_STDLIB_014_string_ends_with_is_a_case_suffix_check
+  procedure: 'Given input, verify: transpiled output contains rash_string_ends_with runtime function with case pattern'
   if_fails: 'Contract violation: string_ends_with emits POSIX case-based suffix check'
 - id: F-STDLIB-015
+  obligation: PO-001
   rule: starts_with/ends_with selectively emitted (dead code elim...
   prediction: output contains rash_string_starts_with but NOT rash_string_ends_with
-  test: 'Given input, verify: output contains rash_string_starts_with but NOT rash_string_ends_with'
+  test: cargo test -p bashrs --lib falsify_STDLIB_015_only_the_used_string_function_is_emitted
+  procedure: 'Given input, verify: output contains rash_string_starts_with but NOT rash_string_ends_with'
   if_fails: 'Contract violation: starts_with/ends_with selectively emitted (dead code elim...'
 - id: F-STDLIB-016
+  obligation: PO-001
   rule: capture() with pipe operator preserves pipeline via sh -c
   prediction: transpiled output contains $(sh ... 'ls /tmp | wc -l') — pipe not escaped
-  test: 'Given input, verify: transpiled output contains $(sh ... ''ls /tmp | wc -l'') — pipe not escaped'
+  test: cargo test -p bashrs --lib falsify_STDLIB_016_capture_with_a_pipe_keeps_the_pipeline
+  procedure: 'Given input, verify: transpiled output contains $(sh ... ''ls /tmp | wc -l'') — pipe not escaped'
   if_fails: 'Contract violation: capture() with pipe operator preserves pipeline via sh -c'
 - id: F-STDLIB-017
+  obligation: PO-001
   rule: capture() without pipes still uses direct command substit...
   prediction: transpiled output contains $(whoami) — no sh -c wrapper
-  test: 'Given input, verify: transpiled output contains $(whoami) — no sh -c wrapper'
+  test: cargo test -p bashrs --lib falsify_STDLIB_017_capture_without_a_pipe_has_no_sh_wrapper
+  procedure: 'Given input, verify: transpiled output contains $(whoami) — no sh -c wrapper'
   if_fails: 'Contract violation: capture() without pipes still uses direct command substit...'
 - id: F-STDLIB-018
+  obligation: PO-001
   rule: capture() with && operator uses sh -c wrapper
   prediction: transpiled output wraps command in sh -c to preserve &&
-  test: 'Given input, verify: transpiled output wraps command in sh -c to preserve &&'
+  test: cargo test -p bashrs --lib falsify_STDLIB_018_capture_with_and_and_uses_an_sh_wrapper
+  procedure: 'Given input, verify: transpiled output wraps command in sh -c to preserve &&'
   if_fails: 'Contract violation: capture() with && operator uses sh -c wrapper'
 - id: F-STDLIB-019
+  obligation: PO-001
   rule: 'GH-293: array_join(items, sep) over a local array literal receives the
     literal''s elements, not the never-assigned "$items" scalar'
   prediction: 'let items = ["a", "b"]; array_join(items, ",") transpiles to a
     script that runs under dash/sh and prints ''a,b'' (not "items: parameter
     not set")'
-  test: 'Given input, verify: transpiled script executes under dash with exit
+  test: cargo test -p bashrs --lib test_PMAT255_gh293_array_join_runs_under_dash
+  procedure: 'Given input, verify: transpiled script executes under dash with exit
     0 and stdout ''a,b'''
   if_fails: 'Contract violation: array_join over a local array literal reads
     an unset scalar variable and aborts under set -u (GH-293)'
 - id: F-STDLIB-020
+  obligation: PO-001
   rule: 'GH-293: array_len(items) over a local array literal receives the
     literal''s elements, not the never-assigned "$items" scalar'
   prediction: 'let items = ["a", "b"]; array_len(items) transpiles to a script
     that runs under dash/sh and prints ''2'''
-  test: 'Given input, verify: transpiled script executes under dash with exit
+  test: cargo test -p bashrs --lib test_PMAT255_gh293_array_len_runs_under_dash
+  procedure: 'Given input, verify: transpiled script executes under dash with exit
     0 and stdout ''2'''
   if_fails: 'Contract violation: array_len over a local array literal reads an
     unset scalar variable and aborts under set -u (GH-293)'
+- id: F-STDLIB-021
+  obligation: PO-002
+  rule: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
+  prediction: a method call with no lowering (exec, frobnicate) fails the transpile with an error naming the method
+  test: cargo test -p bashrs --lib falsify_STDLIB_021_unlowerable_method_is_refused_by_name
+  scope: 'Method calls are refused with an error naming the method. A plain function call that is neither stdlib nor user-defined (no_such_stdlib_fn("x")) is NOT refused: it is emitted as the external command call $(no_such_stdlib_fn x), by design (bashrs#1260). That behaviour is pinned by this test and by test_1260_unknown_plain_function_is_emitted_as_external_command. A call through a path (String::from(x), std::process::exit(0)) reaches the same branch and is also emitted; that is not by design, it is the open defect bashrs#1294, and no test here pins it as correct'
+  if_fails: 'Contract violation: an unlowerable call is emitted as a silent no-op or as unrelated shell; or an unknown plain identifier call is no longer emitted as a call to that command'
+- id: F-STDLIB-022
+  obligation: PO-002
+  rule: A call to an unknown plain identifier is emitted as a call to the external command of that name, with its arguments, in statement position and in let position
+  prediction: frobnicate(1) as a statement emits the line "frobnicate 1"; let x = frobnicate(1) emits x="$(frobnicate 1)"
+  test: cargo test -p bashrs --lib test_1260_unknown_plain_function_is_emitted_as_external_command
+  scope: 'Plain identifier calls only (bashrs#1260). A call through a path (String::from(x)) is not covered; its emission is the open defect bashrs#1294'
+  if_fails: 'Contract violation: an unknown plain identifier call is refused, dropped, or emitted as something other than a call to that command'
 kani_harnesses:
 - id: KANI-TRANSPILER_STDLIB-001
   obligation: 'Slice only: capture() routes metacharacter commands through sh -c (the obligation All mapped functions produce equivalent behavior is NOT proven)'

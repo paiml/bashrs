@@ -72,14 +72,17 @@ equations:
 
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: a generator given a registry reports that registry's counts
   formal: 'generate_model_card_from(&R) contains "Total entries" with |R|; data_pipeline_section_from(&R).metrics has 4 entries'
   applies_to: all
 - type: invariant
+  id: PO-002
   property: the public entry points compose the injected forms with load_full
   formal: 'generate_model_card() = generate_model_card_from(&load_full()) and run_all_contracts() = run_all_contracts_from(&load_full())'
   applies_to: all
 - type: invariant
+  id: PO-003
   property: report structure is independent of the registry contents
   formal: 'forall R != {}: headings(generate_model_card_from(&R)) = headings(generate_model_card_from(&load_full()))'
   applies_to: all
@@ -101,37 +104,49 @@ kani_harnesses:
 
 falsification_tests:
 - id: F-CDG-001
+  obligation: PO-001, PO-003
   rule: model card from tier-1 reports tier-1 counts and the full structure
   prediction: 'generate_model_card_from(&load_tier1()) starts with YAML front matter, contains every required section, and reports Total entries for 30 entries'
-  test: cargo test -p bashrs --lib corpus::model_card
+  test: cargo test -p bashrs --lib test_F_CDG_001_model_card_reports_tier1_counts
+  procedure: cargo test -p bashrs --lib corpus::model_card
   if_fails: 'Contract violation: the model card reads something other than the injected registry, or lost a section'
 - id: F-CDG-002
+  obligation: PO-001, PO-003
   rule: data-pipeline section from tier-1 has its four metrics
   prediction: 'data_pipeline_section_from(&load_tier1()).metrics.len() = 4 with the four named metrics'
-  test: cargo test -p bashrs --lib corpus::ssc_report::tests_extracted::test_data_pipeline_section_structure
+  test: cargo test -p bashrs --lib test_data_pipeline_section_structure
   if_fails: 'Contract violation: the section shape depends on corpus contents, or the injected registry is ignored'
 - id: F-CDG-003
+  obligation: PO-001, PO-003
   rule: baselines section from tier-1 entries has its metrics
   prediction: 'baselines_section_from(&corpus_baseline_entries_from(&load_tier1())) has >= 5 metrics'
-  test: cargo test -p bashrs --lib corpus::ssc_report::tests_extracted::test_baselines_section_has_evaluation_metrics
+  test: cargo test -p bashrs --lib test_baselines_section_has_evaluation_metrics
   if_fails: 'Contract violation: baseline metrics are not produced for a small registry'
 - id: F-CDG-004
+  obligation: PO-003
   rule: the contract report from tier-1 has >= 6 checks and at least one pass
   prediction: 'run_all_contracts_from(&load_tier1()).contracts.len() >= 6 and passed_count > 0'
-  test: cargo test -p bashrs --lib corpus::contract_validation::tests::test_all_contracts_report
+  test: cargo test -p bashrs --lib test_all_contracts_report
   if_fails: 'Contract violation: contract checks depend on the full corpus being present to run at all'
 - id: F-CDG-005
+  obligation: PO-001
   rule: the _from baseline table covers every entry of its registry
   prediction: 'corpus_baseline_entries_from(&load_tier1()).len() = 30 and every label is 0 or 1'
-  test: cargo test -p bashrs --lib corpus::baselines::tests::test_corpus_baseline_entries_from_matches_standalone
+  test: cargo test -p bashrs --lib test_corpus_baseline_entries_from_matches_standalone
   if_fails: 'Contract violation: an entry is dropped or mislabelled between the registry and the baseline table'
 - id: F-CDG-006
+  obligation: PO-002
   rule: the public entry points are exactly the _from forms over load_full
   prediction: 'the source of generate_model_card() and run_all_contracts() is a single call to the _from form over CorpusRegistry::load_full()'
-  test: cargo test -p bashrs --lib F_CDG_006
+  test: cargo test -p bashrs --lib test_F_CDG_006_model_card_entry_point_is_full_registry_path
+  procedure: cargo test -p bashrs --lib F_CDG_006
+  scope: 'The bound test covers generate_model_card(); run_all_contracts() is covered by test_F_CDG_006_run_all_contracts_entry_point_is_full_registry_path'
   if_fails: 'Contract violation: an entry point diverged from the tested path; callers would see numbers the tests never exercised'
 - id: F-CDG-007
+  obligation: PO-002
   rule: the four modules' unit tests do not walk the full corpus
   prediction: 'cargo test -p bashrs --lib corpus::model_card corpus::ssc_report corpus::contract_validation corpus::baselines completes in < 120 s (previously 567-2,243 s per test)'
-  test: cargo test -p bashrs --lib corpus::model_card corpus::ssc_report corpus::contract_validation corpus::baselines
+  test: cargo test -p bashrs --lib test_F_CDG_007_no_unit_test_walks_the_full_corpus
+  procedure: cargo test -p bashrs --lib corpus::model_card corpus::ssc_report corpus::contract_validation corpus::baselines
+  scope: 'The bound test scans the unit-test sources of the four modules for a call that walks the full corpus; it does not time a test run'
   if_fails: 'Contract violation: a test regressed to a no-arg entry point; the CI test job loses its margin against the 60-minute limit'

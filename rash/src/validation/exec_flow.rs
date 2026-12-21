@@ -134,3 +134,54 @@ fn children(expr: &Expr) -> Vec<&Expr> {
 fn by_ref(expr: &Expr) -> &Expr {
     expr
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{transpile, Config};
+
+    fn refusal(src: &str) -> String {
+        match transpile(src, &Config::default()) {
+            Err(e) => e.to_string(),
+            Ok(script) => panic!("expected refusal, got script:\n{script}"),
+        }
+    }
+
+    #[test]
+    fn test_static_format_concat_exec_keeps_literals_relaxed() {
+        // format! over literal parts is static: exec is not dynamic, so a
+        // `$(` literal printed elsewhere is not refused.
+        let src = r#"fn main() { let m = "$(whoami)"; println!("{}", m); exec(format!("echo {}", "ok")); }"#;
+        assert!(transpile(src, &Config::default()).is_ok());
+    }
+
+    #[test]
+    fn test_static_format_concat_exec_with_backtick_literal_keeps_relaxed() {
+        let src = r#"fn main() { let m = "a `whoami` b"; println!("{}", m); exec(format!("{}-{}", "x", "y")); }"#;
+        assert!(transpile(src, &Config::default()).is_ok());
+    }
+
+    #[test]
+    fn test_dynamic_format_concat_exec_refuses_dollar_paren_literal() {
+        // A variable part makes the format! argument dynamic, so the `$(`
+        // literal is refused for substitution.
+        let src = r#"fn main() { let m = "$(whoami)"; let v = "x"; println!("{}", m); exec(format!("echo {}", v)); }"#;
+        let msg = refusal(src);
+        assert!(msg.contains("substitution"), "wrong reason: {msg}");
+    }
+
+    #[test]
+    fn test_dynamic_format_concat_exec_refuses_backtick_literal() {
+        let src = r#"fn main() { let m = "a `whoami` b"; let v = "x"; println!("{}", m); exec(format!("echo {}", v)); }"#;
+        let msg = refusal(src);
+        assert!(msg.contains("acktick"), "wrong reason: {msg}");
+    }
+
+    #[test]
+    fn test_mixed_format_concat_with_one_variable_part_is_dynamic() {
+        // One static part and one variable part: `all` over the parts is false,
+        // so the literal is refused even though half the parts are static.
+        let src = r#"fn main() { let m = "$(whoami)"; let v = "x"; println!("{}", m); exec(format!("{}{}", "ok", v)); }"#;
+        let msg = refusal(src);
+        assert!(msg.contains("substitution"), "wrong reason: {msg}");
+    }
+}

@@ -34,11 +34,13 @@ equations:
     - DET rules do NOT false-positive on deterministic code
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: DET rules detect all non-deterministic constructs
   formal: DET rules detect all non-deterministic constructs
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: DET rules do NOT false-positive on deterministic code
   formal: DET rules do NOT false-positive on deterministic code
   tolerance: 0.05
@@ -50,110 +52,134 @@ invariants:
 - IDEM rules do NOT false-positive on idempotent operations
 falsification_tests:
 - id: F-DET001-SOUND
+  obligation: PO-001
   rule: DET001 detects $RANDOM usage
   prediction: lint result contains DET001
-  test: 'Given input, verify: lint result contains DET001'
+  test: cargo test -p bashrs --lib falsify_DET001_SOUND_random_usage
+  procedure: 'Given input, verify: lint result contains DET001'
   if_fails: 'Contract violation: DET001 detects $RANDOM usage'
 - id: F-DET001-PRECISE
+  obligation: PO-002
   rule: DET001 does NOT flag literal integer assignment
   prediction: lint result does NOT contain DET001
-  test: 'Given input, verify: lint result does NOT contain DET001'
+  test: cargo test -p bashrs --lib falsify_DET001_PRECISE_literal_integer
+  procedure: 'Given input, verify: lint result does NOT contain DET001'
   if_fails: 'Contract violation: DET001 does NOT flag literal integer assignment'
 - id: F-DET002-SOUND
+  obligation: PO-001
   rule: DET002 detects date in command substitution
   prediction: lint result contains DET002 for date command substitution
-  test: 'Given input, verify: lint result contains DET002 for date command substitution'
+  test: cargo test -p bashrs --lib falsify_DET002_SOUND_date_subst
+  procedure: 'Given input, verify: lint result contains DET002 for date command substitution'
   if_fails: 'Contract violation: DET002 detects date in command substitution'
 - id: F-DET002-PRECISE
+  obligation: PO-002
   rule: DET002 does NOT flag static string assignment
   prediction: lint result does NOT contain DET002
-  test: 'Given input, verify: lint result does NOT contain DET002'
+  test: cargo test -p bashrs --lib falsify_DET002_PRECISE_static_string
+  procedure: 'Given input, verify: lint result does NOT contain DET002'
   if_fails: 'Contract violation: DET002 does NOT flag static string assignment'
 - id: F-DET002-SINK
+  obligation: PO-001
   rule: DET002 detects a timestamp that reaches a build artifact path
   prediction: lint result contains DET002 for cp a "b_$(date +%s)"
-  test: 'Given input, verify: lint result contains DET002 for an artifact path'
+  test: cargo test -p bashrs --lib falsify_DET002_SINK_artifact_path
+  procedure: 'Given input, verify: lint result contains DET002 for an artifact path'
   if_fails: 'Contract violation: DET002 detects a timestamp reaching a build artifact path'
 - id: F-DET002-LOG
+  obligation: PO-002
   rule: DET002 does NOT flag a timestamp on an append-only log sink
   prediction: lint result does NOT contain DET002
-  test: 'Given input, verify: lint result does NOT contain DET002'
+  test: cargo test -p bashrs --lib falsify_DET002_PRECISE_log_append
+  procedure: 'Given input, verify: lint result does NOT contain DET002'
   if_fails: 'Contract violation: DET002 does NOT flag a timestamp on an append-only log'
 - id: F-DET002-SDE
+  obligation: PO-002
   rule: DET002 does NOT flag a timestamp derived from SOURCE_DATE_EPOCH
   prediction: lint result does NOT contain DET002
-  test: 'Given input, verify: lint result does NOT contain DET002'
+  test: cargo test -p bashrs --lib falsify_DET002_PRECISE_source_date_epoch
+  procedure: 'Given input, verify: lint result does NOT contain DET002'
   if_fails: 'Contract violation: DET002 must not fire on its own remedy (GH-230)'
 - id: F-DET002-GH263-BARE-DATE-SINKa
+  obligation: PO-001
   rule: DET002 detects a bare `date` command word - not only `date` inside
     `$( )`/backticks - when its value is redirected into a file with `>`
     (GH-263)
   prediction: lint result contains DET002 for `date > VERSION` and `date -u
     +%Y > VERSION`
-  test: cargo test -p bashrs --lib linter::rules::det002::tests_gh263::test_PMAT251_gh263_bare_date_redirected_to_file_is_detected
+  test: cargo test -p bashrs --lib test_PMAT251_gh263_bare_date_redirected_to_file_is_detected
   if_fails: 'Contract violation: DET002 misses a bare `date` command word
     redirected into a file with `>` (GH-263)'
 - id: F-DET002-GH263-BARE-DATE-SINKb
+  obligation: PO-001
   rule: DET002 detects a bare `date` command word - not only `date` inside
     `$( )`/backticks - when its value is appended with `>>` or piped into
     `tee` (GH-263)
   prediction: lint result contains DET002 for `date >> VERSION` and `date |
     tee VERSION`
-  test: cargo test -p bashrs --lib linter::rules::det002::tests_gh263::test_PMAT251_gh263_bare_date_appended_or_teed_is_detected
+  test: cargo test -p bashrs --lib test_PMAT251_gh263_bare_date_appended_or_teed_is_detected
   if_fails: 'Contract violation: DET002 misses a bare `date` command word
     appended or piped into `tee` (GH-263)'
 - id: F-DET002-GH263-DATE-TO-TERMINAL-NOT-REPORTED
+  obligation: PO-002
   rule: DET002 does NOT flag a bare `date` with no redirect or pipe - printing
     to the terminal is `#232`/DET005 territory (time-dependent control flow),
     not a reproducible-output defect
   prediction: lint result does NOT contain DET002 for a bare `date` with no
     sink
-  test: test_PMAT251_gh263_date_to_terminal_is_not_reported
+  test: cargo test -p bashrs --lib test_PMAT251_gh263_date_to_terminal_is_not_reported
+  procedure: test_PMAT251_gh263_date_to_terminal_is_not_reported
   if_fails: 'Contract violation: DET002 flags a bare `date` that has no
     possible reproducible sink'
 - id: F-DET002-GH232-DURATION-NOT-FLAGGED
+  obligation: PO-002
   rule: DET002 does NOT flag a duration - the arithmetic difference of two
     timestamp captures assigned to a variable that is only printed. Measuring
     elapsed time is the point of measuring elapsed time (#232)
   prediction: lint result does NOT contain DET002 for `start=$(date +%s);
     end=$(date +%s); elapsed=$(( end - start )); echo "$elapsed"`
-  test: test_PMAT255_gh232_d5_duration_neither_rule
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d5_duration_neither_rule
+  procedure: test_PMAT255_gh232_d5_duration_neither_rule
   if_fails: 'Contract violation: DET002 flags a duration computed from two
     timestamp captures (#232)'
 - id: F-DET005-SOUNDa
+  obligation: PO-001
   rule: DET005 detects a wall-clock value reaching an `if` branch condition
     rather than a build artifact - time-dependent control flow, split out of
     DET002 (#232)
   prediction: lint result contains DET005 for `if [ "$(date +%H)" -lt 6 ];
     then ... fi`
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 misses a wall-clock value reaching an
     `if` branch condition (#232)'
 - id: F-DET005-SOUNDb
+  obligation: PO-001
   rule: DET005 detects a wall-clock value reaching a `while` branch condition
     rather than a build artifact - time-dependent control flow, split out of
     DET002 (#232)
   prediction: lint result contains DET005 for `while [ "$(date +%s)" -lt
     "$deadline" ]; do ... done`
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 misses a wall-clock value reaching a
     `while` branch condition (#232)'
 - id: F-DET005-SOUNDc
+  obligation: PO-001
   rule: DET005 detects a wall-clock value reaching a `case` selector rather
     than a build artifact - time-dependent control flow, split out of DET002
     (#232)
   prediction: lint result contains DET005 for `case "$(date +%u)" in 6|7)
     ... esac`
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 misses a wall-clock value reaching a
     `case` selector (#232)'
 - id: F-DET005-SOUNDd
+  obligation: PO-001
   rule: DET005 detects a wall-clock value reaching a `[ ]`/`[[ ]]` test used
     as a branch condition rather than a build artifact - time-dependent
     control flow, split out of DET002 (#232)
   prediction: lint result contains DET005 for `[ "$(date +%s)" -gt "$expiry"
     ] && exit 1`
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 misses a wall-clock value reaching a
     `[ ]`/`[[ ]]` test guard (#232)'
 - id: F-DET005-WARNING-SEVERITYa
@@ -163,7 +189,7 @@ falsification_tests:
     rule disabled rather than the code fixed (#232)
   prediction: the DET005 diagnostic for `if [ "$(date +%H)" -lt 6 ]; then
     ... fi` has severity warning
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 fires at a severity other than
     warning for the `if` example (#232)'
 - id: F-DET005-WARNING-SEVERITYb
@@ -171,7 +197,7 @@ falsification_tests:
     example (#232)
   prediction: the DET005 diagnostic for `while [ "$(date +%s)" -lt
     "$deadline" ]; do ... done` has severity warning
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 fires at a severity other than
     warning for the `while` example (#232)'
 - id: F-DET005-WARNING-SEVERITYc
@@ -179,7 +205,7 @@ falsification_tests:
     (#232)
   prediction: the DET005 diagnostic for `case "$(date +%u)" in 6|7) ... esac`
     has severity warning
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 fires at a severity other than
     warning for the `case` example (#232)'
 - id: F-DET005-WARNING-SEVERITYd
@@ -187,7 +213,7 @@ falsification_tests:
     (#232)
   prediction: the DET005 diagnostic for `[ "$(date +%s)" -gt "$expiry" ] &&
     exit 1` has severity warning
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET005 fires at a severity other than
     warning for the expiry-guard example (#232)'
 - id: F-DET005-NO-DOUBLE-REPORTa
@@ -196,7 +222,7 @@ falsification_tests:
     else is Conditional (DET005 only) (#232)
   prediction: for `if [ "$(date +%H)" -lt 6 ]; then ... fi`, lint result does
     NOT also contain DET002
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d1_if_hour_check_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET002 double-reports the `if` example
     alongside DET005 (#232)'
 - id: F-DET005-NO-DOUBLE-REPORTb
@@ -205,7 +231,7 @@ falsification_tests:
     nothing else is Conditional (DET005 only) (#232)
   prediction: for `while [ "$(date +%s)" -lt "$deadline" ]; do ... done`,
     lint result does NOT also contain DET002
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d2_while_deadline_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET002 double-reports the `while` example
     alongside DET005 (#232)'
 - id: F-DET005-NO-DOUBLE-REPORTc
@@ -214,7 +240,7 @@ falsification_tests:
     else is Conditional (DET005 only) (#232)
   prediction: for `case "$(date +%u)" in 6|7) ... esac`, lint result does NOT
     also contain DET002
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d3_case_weekday_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET002 double-reports the `case` example
     alongside DET005 (#232)'
 - id: F-DET005-NO-DOUBLE-REPORTd
@@ -223,7 +249,7 @@ falsification_tests:
     nothing else is Conditional (DET005 only) (#232)
   prediction: for `[ "$(date +%s)" -gt "$expiry" ] && exit 1`, lint result
     does NOT also contain DET002
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d4_expiry_guard_is_det005_warning_not_det002
   if_fails: 'Contract violation: DET002 double-reports the expiry-guard
     example alongside DET005 (#232)'
 - id: F-DET005-NO-DOUBLE-REPORTe
@@ -232,16 +258,18 @@ falsification_tests:
     (#232)
   prediction: for the DET002 artifact example (`echo "$(date)" > VERSION`),
     lint result does NOT also contain DET005
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT255_gh232_d6_det002_still_fires_on_artifact_write
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d6_det002_still_fires_on_artifact_write
   if_fails: 'Contract violation: DET005 double-reports the DET002 artifact
     example (#232)'
 - id: F-DET005-PRECISE-DURATION
+  obligation: PO-002
   rule: DET005 does NOT flag a duration - the same arithmetic-difference
     exemption that applies to DET002 applies here too, since a duration never
     reaches a branch condition (#232)
   prediction: lint result does NOT contain DET005 for `start=$(date +%s);
     end=$(date +%s); elapsed=$(( end - start )); echo "$elapsed"`
-  test: test_PMAT255_gh232_d5_duration_neither_rule
+  test: cargo test -p bashrs --lib test_PMAT255_gh232_d5_duration_neither_rule
+  procedure: test_PMAT255_gh232_d5_duration_neither_rule
   if_fails: 'Contract violation: DET005 flags a duration computed from two
     timestamp captures (#232)'
 - id: F-DET002-GH265-SHELLCHECK-NAMESPACE-REJECTEDa
@@ -253,7 +281,7 @@ falsification_tests:
   prediction: lint result contains DET002 and a BASHRS001 diagnostic naming
     the bashrs directive form when the only suppression present is `#
     shellcheck disable=DET002`
-  test: cargo test -p bashrs --lib linter::suppression::tests_gh265::test_PMAT255_gh265_shellcheck_directive_does_not_honour_bashrs_code
+  test: cargo test -p bashrs --lib test_PMAT255_gh265_shellcheck_directive_does_not_honour_bashrs_code
   if_fails: 'Contract violation: bashrs honours its own codes inside a #
     shellcheck directive, silently disabling shellcheck for the rest of the
     file (GH-265)'
@@ -263,7 +291,7 @@ falsification_tests:
     bashrs-native code (DET002) (GH-265)
   prediction: lint result does NOT contain SC2086 but DOES still contain
     DET002 when the directive is `# shellcheck disable=SC2086,DET002`
-  test: cargo test -p bashrs --lib linter::suppression::tests_gh265::test_PMAT255_gh265_mixed_shellcheck_directive_splits_codes
+  test: cargo test -p bashrs --lib test_PMAT255_gh265_mixed_shellcheck_directive_splits_codes
   if_fails: 'Contract violation: a mixed shellcheck directive either stops
     suppressing SC2086 or wrongly honours the bashrs-native code (GH-265)'
 - id: F-DET002-GH265-DISABLE-LINE-PLACEMENT-REPORTEDa
@@ -273,7 +301,7 @@ falsification_tests:
     ignored, the same failure mode as #240 (GH-265)'
   prediction: lint result contains DET002 AND a BASHRS001 diagnostic naming
     `disable-line` when the directive sits alone on the line above
-  test: cargo test -p bashrs --lib linter::suppression::tests_gh265::test_PMAT255_gh265_disable_line_on_preceding_line_is_reported
+  test: cargo test -p bashrs --lib test_PMAT255_gh265_disable_line_on_preceding_line_is_reported
   if_fails: 'Contract violation: a disable-line directive on the wrong line
     silently does nothing and nothing says why (GH-265)'
 - id: F-DET002-GH265-DISABLE-LINE-PLACEMENT-REPORTEDb
@@ -283,7 +311,7 @@ falsification_tests:
   prediction: lint result does NOT contain DET002 and does NOT contain
     BASHRS001 when `# bashrs disable-line=DET002` sits on the same line as
     the code
-  test: cargo test -p bashrs --lib linter::suppression::tests_gh265::test_PMAT255_gh265_disable_line_same_line_unaffected
+  test: cargo test -p bashrs --lib test_PMAT255_gh265_disable_line_same_line_unaffected
   if_fails: 'Contract violation: a working same-line disable-line directive
     stops suppressing, or gets wrongly reported as inert (GH-265)'
 - id: F-DET002-GH265-DISABLE-LINE-PLACEMENT-REPORTEDc
@@ -292,63 +320,84 @@ falsification_tests:
     (GH-265)'
   prediction: lint result does NOT contain DET002 when `# bashrs
     disable-file=DET002` is present
-  test: cargo test -p bashrs --lib linter::suppression::tests_gh265::test_PMAT255_gh265_disable_file_unaffected
+  test: cargo test -p bashrs --lib test_PMAT255_gh265_disable_file_unaffected
   if_fails: 'Contract violation: the GH-265 disable-line fix regresses
     disable-file suppression (GH-265)'
 - id: F-DET003-SOUND
+  obligation: PO-001
   rule: DET003 detects unordered glob in for-loop
   prediction: lint result contains DET003
-  test: 'Given input, verify: lint result contains DET003'
+  test: cargo test -p bashrs --lib falsify_DET003_SOUND_unordered_glob
+  procedure: 'Given input, verify: lint result contains DET003'
   if_fails: 'Contract violation: DET003 detects unordered glob in for-loop'
 - id: F-DET003-PRECISE
+  obligation: PO-002
   rule: DET003 does NOT flag sorted glob
   prediction: lint result does NOT contain DET003
-  test: 'Given input, verify: lint result does NOT contain DET003'
+  test: cargo test -p bashrs --lib falsify_DET003_PRECISE_sorted_glob
+  procedure: 'Given input, verify: lint result does NOT contain DET003'
   if_fails: 'Contract violation: DET003 does NOT flag sorted glob'
 - id: F-DET004-SOUND
+  obligation: PO-001
   rule: DET004 detects command substitution with system-state com...
   prediction: lint result contains DET004
-  test: 'Given input, verify: lint result contains DET004'
+  test: cargo test -p bashrs --lib falsify_DET004_SOUND_free
+  procedure: 'Given input, verify: lint result contains DET004'
   if_fails: 'Contract violation: DET004 detects command substitution with system-state com...'
 - id: F-DET004-PRECISE
+  obligation: PO-002
   rule: DET004 does NOT flag static command
   prediction: lint result does NOT contain DET004
-  test: 'Given input, verify: lint result does NOT contain DET004'
+  test: cargo test -p bashrs --lib falsify_DET004_PRECISE_echo
+  procedure: 'Given input, verify: lint result does NOT contain DET004'
   if_fails: 'Contract violation: DET004 does NOT flag static command'
 - id: F-IDEM001-SOUND
+  obligation: PO-001
   rule: IDEM001 detects mkdir without -p
   prediction: lint result contains IDEM001
-  test: 'Given input, verify: lint result contains IDEM001'
+  test: cargo test -p bashrs --lib falsify_IDEM001_SOUND_mkdir_bare
+  procedure: 'Given input, verify: lint result contains IDEM001'
   if_fails: 'Contract violation: IDEM001 detects mkdir without -p'
 - id: F-IDEM001-PRECISE
+  obligation: PO-002
   rule: IDEM001 does NOT flag mkdir -p
   prediction: lint result does NOT contain IDEM001
-  test: 'Given input, verify: lint result does NOT contain IDEM001'
+  test: cargo test -p bashrs --lib falsify_IDEM001_PRECISE_mkdir_p
+  procedure: 'Given input, verify: lint result does NOT contain IDEM001'
   if_fails: 'Contract violation: IDEM001 does NOT flag mkdir -p'
 - id: F-IDEM002-SOUND
+  obligation: PO-001
   rule: IDEM002 detects rm without -f
   prediction: lint result contains IDEM002
-  test: 'Given input, verify: lint result contains IDEM002'
+  test: cargo test -p bashrs --lib falsify_IDEM002_SOUND_rm_bare
+  procedure: 'Given input, verify: lint result contains IDEM002'
   if_fails: 'Contract violation: IDEM002 detects rm without -f'
 - id: F-IDEM002-PRECISE
+  obligation: PO-002
   rule: IDEM002 does NOT flag rm -f
   prediction: lint result does NOT contain IDEM002
-  test: 'Given input, verify: lint result does NOT contain IDEM002'
+  test: cargo test -p bashrs --lib falsify_IDEM002_PRECISE_rm_f
+  procedure: 'Given input, verify: lint result does NOT contain IDEM002'
   if_fails: 'Contract violation: IDEM002 does NOT flag rm -f'
 - id: F-IDEM003-SOUND
+  obligation: PO-001
   rule: IDEM003 detects ln -s without force
   prediction: lint result contains IDEM003
-  test: 'Given input, verify: lint result contains IDEM003'
+  test: cargo test -p bashrs --lib falsify_IDEM003_SOUND_ln_s_bare
+  procedure: 'Given input, verify: lint result contains IDEM003'
   if_fails: 'Contract violation: IDEM003 detects ln -s without force'
 - id: F-IDEM003-PRECISE
+  obligation: PO-002
   rule: IDEM003 does NOT flag ln -sf
   prediction: lint result does NOT contain IDEM003
-  test: 'Given input, verify: lint result does NOT contain IDEM003'
+  test: cargo test -p bashrs --lib falsify_IDEM003_PRECISE_ln_sf
+  procedure: 'Given input, verify: lint result does NOT contain IDEM003'
   if_fails: 'Contract violation: IDEM003 does NOT flag ln -sf'
 - id: F-DET-011
+  obligation: PO-001
   rule: one non-deterministic value reaching two sinks produces both diagnostics, DET002 for the artifact sink and DET005 for the condition sink
   prediction: 'a timestamp captured once, written to a file and compared in a condition, reports exactly one DET002 and exactly one DET005'
-  test: cargo test -p bashrs --lib linter::rules::det005::det005_tests::test_PMAT257_gh304_det005_still_reported_when_a_det002_sink_shares_the_value
+  test: cargo test -p bashrs --lib test_PMAT257_gh304_det005_still_reported_when_a_det002_sink_shares_the_value
   if_fails: 'Contract violation: the flow analysis keeps only the strongest sink per value again, so one rule silently masks the other, as in GH-304'
 kani_harnesses:
 - id: KANI-LINTER_DET_IDEM-001

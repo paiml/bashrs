@@ -30,11 +30,13 @@ equations:
     - Roundtrip preserves semantic meaning
 proof_obligations:
 - type: invariant
+  id: PO-001
   property: Valid bash always parses without error
   formal: Valid bash always parses without error
   tolerance: 0.0
   applies_to: all
 - type: invariant
+  id: PO-002
   property: Roundtrip preserves semantic meaning
   formal: Roundtrip preserves semantic meaning
   tolerance: 0.0
@@ -46,65 +48,96 @@ invariants:
 - Semantic analysis detects all used-before-defined variables
 falsification_tests:
 - id: F-PARSE-001
+  obligation: PO-001
   rule: Simple echo command parses successfully
   prediction: BashParser::new(input)?.parse() returns Ok
-  test: 'Given input, verify: BashParser::new(input)?.parse() returns Ok'
+  test: cargo test -p bashrs --lib falsify_PARSE_001_echo_command
+  procedure: 'Given input, verify: BashParser::new(input)?.parse() returns Ok'
   if_fails: 'Contract violation: Simple echo command parses successfully'
 - id: F-PARSE-002
+  obligation: PO-001
   rule: Variable assignment parses to Assignment AST node
   prediction: 'AST contains Assignment { name: ''x'' }'
-  test: 'Given input, verify: AST contains Assignment { name: ''x'' }'
+  test: cargo test -p bashrs --lib falsify_PARSE_002_assignment
+  procedure: 'Given input, verify: AST contains Assignment { name: ''x'' }'
   if_fails: 'Contract violation: Variable assignment parses to Assignment AST node'
 - id: F-PARSE-003
+  obligation: PO-001
   rule: If-then-else parses to If AST node
   prediction: AST contains If node with then_block and else_block
-  test: 'Given input, verify: AST contains If node with then_block and else_block'
+  test: cargo test -p bashrs --lib falsify_PARSE_003_if_else
+  procedure: 'Given input, verify: AST contains If node with then_block and else_block'
   if_fails: 'Contract violation: If-then-else parses to If AST node'
 - id: F-PARSE-004
+  obligation: PO-001
   rule: For loop parses to For AST node
   prediction: 'AST contains For { variable: ''f'' }'
-  test: 'Given input, verify: AST contains For { variable: ''f'' }'
+  test: cargo test -p bashrs --lib falsify_PARSE_004_for_loop
+  procedure: 'Given input, verify: AST contains For { variable: ''f'' }'
   if_fails: 'Contract violation: For loop parses to For AST node'
 - id: F-PARSE-005
+  obligation: PO-001
   rule: Function definition parses to Function AST node
   prediction: 'AST contains Function { name: ''greet'' }'
-  test: 'Given input, verify: AST contains Function { name: ''greet'' }'
+  test: cargo test -p bashrs --lib falsify_PARSE_005_function_def
+  procedure: 'Given input, verify: AST contains Function { name: ''greet'' }'
   if_fails: 'Contract violation: Function definition parses to Function AST node'
 - id: F-PARSE-006
+  obligation: PO-001
   rule: Pipeline parses correctly
   prediction: AST contains Pipeline node
-  test: 'Given input, verify: AST contains Pipeline node'
+  test: cargo test -p bashrs --lib falsify_PARSE_006_pipeline
+  procedure: 'Given input, verify: AST contains Pipeline node'
   if_fails: 'Contract violation: Pipeline parses correctly'
 - id: F-PARSE-007
+  obligation: PO-002
   rule: Parsing is deterministic — same input, same AST
   prediction: parse(input) == parse(input)
-  test: 'Given input, verify: parse(input) == parse(input)'
+  test: cargo test -p bashrs --lib falsify_PARSE_007_determinism_complex
+  procedure: 'Given input, verify: parse(input) == parse(input)'
   if_fails: 'Contract violation: Parsing is deterministic — same input, same AST'
 - id: F-PARSE-008
+  obligation: PO-001
   rule: Empty input parses to empty AST (no crash)
   prediction: parse returns Ok with empty statements
-  test: parse returns Ok with empty statements
+  test: cargo test -p bashrs --lib falsify_PARSE_008_empty_input
+  procedure: parse returns Ok with empty statements
   if_fails: 'Contract violation: Empty input parses to empty AST (no crash)'
 - id: F-PARSE-009
+  obligation: PO-001
   rule: Comment-only input parses successfully
   prediction: parse returns Ok
-  test: 'Given input, verify: parse returns Ok'
+  test: cargo test -p bashrs --lib falsify_PARSE_009_comment_only
+  procedure: 'Given input, verify: parse returns Ok'
   if_fails: 'Contract violation: Comment-only input parses successfully'
 - id: F-PARSE-010
+  obligation: PO-001
   rule: Multi-line script preserves statement count
   prediction: AST has exactly 3 statements
-  test: 'Given input, verify: AST has exactly 3 statements'
+  test: cargo test -p bashrs --lib falsify_PARSE_010_statement_count
+  procedure: 'Given input, verify: AST has exactly 3 statements'
   if_fails: 'Contract violation: Multi-line script preserves statement count'
 - id: F-PARSE-011
+  obligation: PO-001
   rule: While loop parses to While AST node
   prediction: AST contains While node
-  test: 'Given input, verify: AST contains While node'
+  test: cargo test -p bashrs --lib falsify_PARSE_011_while_loop
+  procedure: 'Given input, verify: AST contains While node'
   if_fails: 'Contract violation: While loop parses to While AST node'
 - id: F-PARSE-012
+  obligation: PO-001
   rule: Case statement parses to Case AST node
   prediction: AST contains Case node with 2 arms
-  test: 'Given input, verify: AST contains Case node with 2 arms'
+  test: cargo test -p bashrs --lib falsify_PARSE_012_case_statement
+  procedure: 'Given input, verify: AST contains Case node with 2 arms'
   if_fails: 'Contract violation: Case statement parses to Case AST node'
+- id: F-PARSE-013
+  obligation: PO-002
+  rule: Roundtrip preserves semantic meaning
+  prediction: parse, generate, parse, generate gives the same non-blank lines as the first generate, and the construct marker (fi, done, esac, a function name, a pipe) survives
+  test: cargo test -p bashrs --lib falsify_PARSE_013_roundtrip_reaches_a_fixed_point_and_keeps_constructs
+  scope: 'Eight sample scripts, one per construct; blank lines are ignored because the second generate inserts one after the shebang'
+  if_fails: 'Contract violation: regenerating a parsed script changes or drops a construct'
 kani_harnesses:
 - id: KANI-PARSER_SOUNDNESS-001
   obligation: Valid bash always parses without error

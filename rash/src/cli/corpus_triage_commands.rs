@@ -5,7 +5,7 @@
 //! `bashrs_oracle::triage_labels` and `triage_sources`. This module gathers the
 //! scripts, runs the linter and `shellcheck`, and writes the file.
 
-use crate::cli::args_corpus_analysis_pipeline::ExportTriageArgs;
+use crate::cli::args_corpus_analysis_pipeline::{ExportTriageArgs, TrainTriageArgs};
 use crate::linter::{lint_shell, Severity};
 use crate::models::{Error, Result};
 use bashrs_oracle::triage::FileKind;
@@ -297,5 +297,126 @@ pub(crate) fn corpus_export_triage(args: ExportTriageArgs) -> Result<()> {
         "scripts where shellcheck did not run cleanly: {}",
         collected.shellcheck_unrun
     );
+    Ok(())
+}
+
+/// Time budget of the predictions-per-second measurement of one scorer.
+const SPEED_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes)
+        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+}
+
+/// `path` with its directory resolved, so two spellings of one file compare equal. A file
+/// that does not exist yet is resolved through its directory.
+fn resolved(path: &Path) -> std::path::PathBuf {
+    if let Ok(full) = path.canonicalize() {
+        return full;
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    match (dir.canonicalize(), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Refuse a path that is a symbolic link to a file that does not exist: `resolved` cannot
+/// follow it, so a write through it could land on a file another flag names.
+fn refuse_dangling_link(flag: &str, path: &Path) -> Result<()> {
+    if path.canonicalize().is_ok() {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(invalid(format!(
+            "{flag} {} is a symbolic link to a file that does not exist; name the file itself",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse a run in which two of the input and output paths name one file: an output would
+/// overwrite the input or another output. Hard links to one file are not detected.
+fn distinct_paths(args: &TrainTriageArgs) -> Result<()> {
+    let mut named = vec![
+        ("--input", &args.input),
+        ("--out", &args.out),
+        ("--report", &args.report),
+    ];
+    if let Some(perf) = &args.perf {
+        named.push(("--perf", perf));
+    }
+    for (flag, path) in &named {
+        refuse_dangling_link(flag, path)?;
+    }
+    for (i, (flag_a, path_a)) in named.iter().enumerate() {
+        for (flag_b, path_b) in &named[i + 1..] {
+            if resolved(path_a) == resolved(path_b) {
+                return Err(invalid(format!(
+                    "{flag_a} and {flag_b} name the same file ({})",
+                    path_a.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_model(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(invalid(format!("cannot remove {}: {e}", path.display()))),
+    }
+}
+
+fn render_speed(speeds: &[bashrs_oracle::triage_train::Speed]) -> String {
+    let mut text = String::from("predictions per second on the test rows (machine-dependent):\n");
+    for s in speeds {
+        text.push_str(&format!("  {}: {:.0}\n", s.name, s.predictions_per_second));
+    }
+    text
+}
+
+/// `bashrs corpus train-triage`.
+pub(crate) fn corpus_train_triage(args: TrainTriageArgs) -> Result<()> {
+    distinct_paths(&args)?;
+    let text = std::fs::read_to_string(&args.input)
+        .map_err(|e| invalid(format!("cannot read {}: {e}", args.input.display())))?;
+    use bashrs_oracle::triage_train::{render_summary, run, Outcome, NO_TREE_MODEL};
+    let trained = match run(&text, args.seed).map_err(|e| invalid(e.0))? {
+        Outcome::Trained(trained) => trained,
+        Outcome::NoModel(report) => {
+            // KILL-1 is still written: the report says "triggered" and why
+            // each model failed. No model file is written and the run fails.
+            let json = report.to_json().map_err(|e| invalid(e.0))?;
+            write_file(&args.report, json.as_bytes())?;
+            // A model file left by an earlier run would sit beside a report that says no
+            // model exists, so it is removed.
+            // A failed removal is added to the reason; it does not replace it.
+            let stale = match remove_stale_model(&args.out) {
+                Ok(()) => String::new(),
+                Err(e) => format!("; the old model file is still there: {e}"),
+            };
+            eprint!("{}", render_summary(&report));
+            return Err(invalid(format!(
+                "{NO_TREE_MODEL} ({}){stale}",
+                args.report.display()
+            )));
+        }
+    };
+    let report = trained.report_json().map_err(|e| invalid(e.0))?;
+    write_file(&args.report, report.as_bytes())?;
+    write_file(&args.out, &trained.model_bytes)?;
+    let speed = render_speed(&trained.measure_speed(SPEED_BUDGET));
+    eprint!("{}", render_summary(&trained.report));
+    eprint!("{speed}");
+    if let Some(path) = &args.perf {
+        write_file(path, speed.as_bytes())?;
+    }
     Ok(())
 }

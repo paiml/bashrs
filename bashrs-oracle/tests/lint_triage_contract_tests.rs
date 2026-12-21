@@ -2,6 +2,8 @@
 //!
 //! Only the claims marked `status: enforced` in the contract are tested here.
 //! Pending claims (F-LT-011..014) have no test yet and prove nothing.
+//! GH-1225 adds F-LT-015 (training determinism); its fuller tests are in
+//! `bashrs-oracle/src/triage_train_tests.rs` and `rash/tests/cli_train_triage_1225.rs`.
 #![allow(
     non_snake_case,
     clippy::unwrap_used,
@@ -302,5 +304,51 @@ mod labels {
                 }
             }
         }
+    }
+}
+
+// Training (GH-1225): F-LT-015
+mod training {
+    use bashrs_oracle::triage_labels::{script_hash, split_of_hash};
+    use bashrs_oracle::triage_model::TriageModel;
+    use bashrs_oracle::triage_train::train;
+
+    /// Rows whose label depends on features 0 and 1; our own data.
+    fn rows(n: usize) -> String {
+        let mut state = 99_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        (0..n)
+            .map(|i| {
+                let f: Vec<f64> = (0..32).map(|_| next()).collect();
+                let hash = script_hash(&format!("contract-{i}"));
+                serde_json::json!({
+                    "script_hash": hash, "source": "corpus", "code": "SC2086",
+                    "severity": "warning", "start_line": 1, "start_col": 1,
+                    "end_line": 1, "end_col": 3, "file_kind": "shell",
+                    "label": u8::from(f[0] > 0.6 && f[1] > 0.5), "features": f,
+                    "label_rule": "fixture", "split": split_of_hash(&hash).name(),
+                })
+                .to_string()
+                    + "\n"
+            })
+            .collect()
+    }
+
+    /// F-LT-015: the same rows and seed give the same model bytes, report and
+    /// predictions; the model file reloads and scores as the live model does.
+    #[test]
+    fn test_LT_015_training_is_deterministic() {
+        let text = rows(700);
+        let a = train(&text, 42).unwrap();
+        let b = train(&text, 42).unwrap();
+        assert_eq!(a.model_bytes, b.model_bytes);
+        assert_eq!(a.report_json().unwrap(), b.report_json().unwrap());
+        let model = TriageModel::from_bytes(&a.model_bytes).unwrap();
+        assert_eq!(model.to_bytes(), a.model_bytes);
     }
 }

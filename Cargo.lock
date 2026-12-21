@@ -596,6 +596,7 @@ dependencies = [
  "aprender-core",
  "criterion",
  "proptest",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
@@ -623,9 +624,12 @@ dependencies = [
  "assert_cmd",
  "bashrs",
  "criterion",
+ "proc-macro2",
  "serde-saphyr",
  "serde_json",
+ "syn 3.0.9",
  "tempfile",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
