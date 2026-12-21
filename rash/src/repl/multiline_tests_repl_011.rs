@@ -401,7 +401,8 @@ fn test_REPL_011_block_keyword_at_end_needs_continuation() {
 }
 
 /// One step on each side of the rule: the keyword glued to the previous
-/// word (no space), and a longer word that merely ends in the keyword.
+/// word (no space), and words that only resemble it ("undo" ends in "do"
+/// with no separating space; "done" and "hello" do not end in it).
 #[test]
 fn test_REPL_011_block_keyword_needs_separating_space() {
     assert!(!needs_continuation_block("x;then"));
