@@ -65,6 +65,8 @@ fn test_SPR_010_forks_pipeline_stages() {
     assert_eq!(forks("{ echo a; } | cat"), 2);
     assert_eq!(forks("(echo a) | cat"), 2);
     assert_eq!(forks("x=1 | cat"), 1);
+    // a function definition as a stage counts none itself: only `ls` in its body and `cat`
+    assert_eq!(forks("f() { ls; } | cat"), 2);
     assert_eq!(forks("! ls | wc"), 2);
     assert_eq!(forks("while true; do echo a; done | cat"), 2);
 }
