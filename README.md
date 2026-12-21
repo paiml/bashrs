@@ -2,7 +2,7 @@
 schema_version: "1.0"
 kind: cli
 entrypoints: [rash/src/bin/bashrs.rs]
-contract_count: 120
+contract_count: 19
 ---
 
 <p align="center">
@@ -305,7 +305,7 @@ each to be refused.
 
 ## Contracts
 
-bashrs carries <!-- CONTRACT_COUNT_START -->110<!-- CONTRACT_COUNT_END -->
+bashrs carries <!-- CONTRACT_COUNT_START -->9<!-- CONTRACT_COUNT_END -->
 contract files under [`contracts/`](contracts/). `pv-readme --write` renders
 that number by walking the directory for regular `*.yaml` files; the 10
 symlinked contracts from `provable-contracts` are not followed. The
