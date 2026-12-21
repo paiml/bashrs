@@ -1638,7 +1638,15 @@ mod tests {
         let bundle = hand_built(&[], &bad_hash);
         assert!(verify(&bundle));
         assert_eq!(read_bundle_contents(&bundle), Err(BundleError::Refused));
-        assert_eq!(upload(&bundle, &mut sink()), Err(BundleError::Refused));
+        let mut refused_sink = sink();
+        assert_eq!(
+            upload(&bundle, &mut refused_sink),
+            Err(BundleError::Refused)
+        );
+        assert!(
+            refused_sink.calls.is_empty(),
+            "a refused upload sends nothing"
+        );
 
         // A hand-built bundle with a bad reference row is not read back.
         let bad_row = hand_built(
