@@ -7,7 +7,9 @@
 //!    candidate, on every case of the fixed input set, clean and adversarial ([`parity_gate`]);
 //! 3. idempotency: a second run exits 0 and leaves the same stdout and filesystem
 //!    ([`idempotency_gate`]);
-//! 4. a measured win: strictly fewer forks, or equal forks and fewer bytes ([`measured_win`]).
+//! 4. a measured win: strictly fewer forks, or equal forks and fewer bytes ([`measured_win`]), and
+//!    no command the fork count cannot see (`eval`, `exec`, a shell, a wrapper) that the original
+//!    does not already have unchanged ([`opaque_ok`]).
 //!
 //! Only then does the candidate earn the bounded win score (`reward`, private to this module). Every gate is derived from
 //! measurements by [`evaluate_candidate`]; a [`Gates`] value cannot be built outside this module,
@@ -152,7 +154,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::selfplay_reward_forks::static_forks;
+use crate::selfplay_reward_forks::{opaque_commands, static_forks};
 
 // ---- measures and the win ----------------------------------------------------------------------
 
@@ -212,6 +214,31 @@ pub fn win_score(original: Measure, candidate: Measure) -> f64 {
         let saved = (original.bytes - candidate.bytes) as f64;
         clamp01(0.5 * saved / original.bytes as f64)
     }
+}
+
+/// Whether a candidate may win at all given the commands it hides from the static count: true when
+/// it has no opaque command (`eval`, `exec`, `.`, `source`, `trap`, a shell or a wrapper of
+/// `OPAQUE_NAMES`, or a name from an expansion), or when every one is literal and, counted with
+/// multiplicity, one the original has with the same text. A script with no count gives `false`.
+#[must_use]
+#[contract("selfplay-reward-v1", equation = "opaque_win")]
+pub fn opaque_ok(original: &str, candidate: &str) -> bool {
+    let (Some(original), Some(candidate)) = (opaque_commands(original), opaque_commands(candidate))
+    else {
+        return false;
+    };
+    let mut allowed: BTreeMap<&str, usize> = BTreeMap::new();
+    for command in &original {
+        *allowed.entry(command.text.as_str()).or_insert(0) += 1;
+    }
+    candidate.iter().all(|command| {
+        command.literal
+            && allowed.get_mut(command.text.as_str()).is_some_and(|left| {
+                let had = *left > 0;
+                *left = left.saturating_sub(1);
+                had
+            })
+    })
 }
 
 // ---- gates and reward --------------------------------------------------------------------------
@@ -463,10 +490,9 @@ impl InputSet {
     /// `adv-single-quote`, `adv-double-quote`, `adv-newline`, `adv-command-substitution` and
     /// `adv-leading-dash-filename` (adversarial).
     ///
-    /// This is a copy of the list `input_cases()` of the oracle module (PR #1298) returns; that
-    /// module is not in this tree. No test yet pins the two lists equal: such a test is owed once
-    /// both are on main (ticket #1273). `test_SPR_012_input_set_is_the_oracle_list` pins only the
-    /// names, kinds and order written here.
+    /// This is a copy of the list `input_cases()` of the oracle module returns. The loop pins the two
+    /// equal (`selfplay_loop::inputs_agree`, `test_SPL_016`); `test_SPR_012_input_set_is_the_oracle_list`
+    /// pins the names, kinds and order written here.
     #[must_use]
     pub fn oracle() -> Self {
         let case = |name: &str, kind| CaseId {
@@ -751,6 +777,7 @@ impl RewardOutcome {
 #[must_use]
 #[contract("selfplay-reward-v1", equation = "evaluate")]
 pub fn evaluate_candidate(e: &Evaluation) -> RewardOutcome {
+    let opaque = opaque_ok(&e.original_script, &e.candidate_script);
     let gates = Gates {
         safety: safety_gate(
             Linted {
@@ -764,9 +791,13 @@ pub fn evaluate_candidate(e: &Evaluation) -> RewardOutcome {
         ),
         parity: parity_gate(&e.inputs, &e.original_runs, &e.candidate_runs),
         idempotent: idempotency_gate(&e.inputs, &e.candidate_runs, &e.candidate_second_runs),
-        win: measured_win(e.original_measure, e.candidate_measure),
+        win: measured_win(e.original_measure, e.candidate_measure) && opaque,
     };
-    let score = win_score(e.original_measure, e.candidate_measure);
+    let score = if opaque {
+        win_score(e.original_measure, e.candidate_measure)
+    } else {
+        0.0
+    };
     RewardOutcome {
         gates,
         win_score: score,

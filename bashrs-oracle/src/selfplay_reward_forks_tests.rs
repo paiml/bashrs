@@ -288,3 +288,80 @@ fn test_SPR_010_forks_a_long_chain_of_command_words_uses_bounded_stack() {
     // The chain with nothing after it runs nothing.
     assert_eq!(run(""), Some(0));
 }
+
+// F-SPR-014: the opaque-command reader.
+
+fn opaque(script: &str) -> Vec<(String, bool)> {
+    opaque_commands(script)
+        .unwrap_or_else(|| panic!("`{script}` should parse"))
+        .into_iter()
+        .map(|c| (c.text, c.literal))
+        .collect()
+}
+
+fn one(text: &str, literal: bool) -> Vec<(String, bool)> {
+    vec![(text.to_string(), literal)]
+}
+
+#[test]
+fn test_SPR_014_opaque_commands_reads_every_hiding_form() {
+    assert_eq!(opaque("eval \"echo a\""), one("eval \"echo a\"", true));
+    assert_eq!(opaque("x=1 eval y"), one("eval y", true));
+    assert_eq!(opaque("command eval y"), one("command eval y", true));
+    assert_eq!(
+        opaque("command command exec y"),
+        one("command command exec y", true)
+    );
+    assert_eq!(opaque("command -- eval y"), one("command -- eval y", true));
+    assert_eq!(opaque("command -p eval y"), one("command -p eval y", true));
+    assert_eq!(
+        opaque("FOO=1 env ls >/dev/null"),
+        one("env ls >/dev/null", true)
+    );
+    for name in [
+        "eval", "exec", ".", "source", "trap", "sh", "bash", "dash", "ash", "zsh", "ksh",
+        "busybox", "env", "xargs", "nohup", "nice", "timeout", "time", "setsid", "builtin", "sudo",
+        "doas", "su", "chroot", "flock", "ssh", "stdbuf", "ionice", "chrt", "taskset", "unshare",
+        "nsenter", "parallel", "watch",
+    ] {
+        let script = format!("{name} x");
+        assert_eq!(opaque(&script), one(&script, true), "{name}");
+    }
+    // Inside every nesting the reader goes into.
+    assert_eq!(opaque("echo $(eval y)"), one("eval y", true));
+    assert_eq!(opaque("( . x )"), one(". x", true));
+    assert_eq!(opaque("f() { exec ls; }"), one("exec ls", true));
+    assert_eq!(opaque("echo `eval y`"), one("eval y", true));
+    assert_eq!(opaque("cat <<EOF\n$(eval y)\nEOF\n"), one("eval y", true));
+    assert_eq!(opaque("if true; then eval y; fi"), one("eval y", true));
+    assert_eq!(opaque("ls | eval y"), one("eval y", true));
+    // Words that merely mention a name, and commands that start nothing.
+    for quiet in [
+        "echo eval",
+        "ls eval",
+        "echo \"eval x\"",
+        ": eval",
+        "a=eval",
+        "# eval x",
+        "command -v eval",
+        "command -V exec",
+        "command",
+        "echo a; ls",
+    ] {
+        assert_eq!(opaque(quiet), Vec::new(), "`{quiet}` starts nothing opaque");
+    }
+    // A name or an operand from an expansion is opaque and not literal.
+    assert_eq!(opaque("$cmd x"), one("$cmd x", false));
+    assert_eq!(opaque("${cmd} x"), one("${cmd} x", false));
+    assert_eq!(opaque("eval \"$x\""), one("eval \"$x\"", false));
+    assert_eq!(opaque("eval 'echo $x'"), one("eval 'echo $x'", false));
+    assert_eq!(opaque("command $x"), one("command $x", false));
+    // Order of the text, two commands, and a script with no count.
+    assert_eq!(
+        opaque("eval a; ls; exec b"),
+        vec![("eval a".to_string(), true), ("exec b".to_string(), true)]
+    );
+    assert!(opaque_commands("if").is_none());
+    assert!(opaque_commands("echo $(eval").is_none());
+    assert_eq!(opaque(""), Vec::new());
+}

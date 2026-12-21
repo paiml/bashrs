@@ -87,19 +87,20 @@ equations:
     domain: 'o, c: the script texts of original and candidate. opaque(s) is the list of the opaque commands of s, read
       with the same dash grammar as the fork count (the same parser, so a script with no fork count has no opaque list).
       An opaque command is a simple command that starts other commands the static count cannot see, and it is one whose
-      command name is `eval`, `exec`, `.`, `source`, `trap`, `sh`, `bash`, `dash`, `ash`, `zsh`, `ksh`, `busybox`, `env`,
-      `xargs`, `nohup`, `nice`, `timeout`, `time` or `setsid`, or whose command name is an expansion, such as `$cmd`. For
+      command name is one of these 34 names: `eval`, `exec`, `.`, `source`, `trap`, `builtin`, `sh`, `bash`, `dash`, `ash`,
+      `zsh`, `ksh`, `busybox`, `env`, `xargs`, `nohup`, `nice`, `timeout`, `time`, `setsid`, `sudo`, `doas`, `su`, `chroot`,
+      `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name is an expansion, such as `$cmd`. For
       `command`, the name read is the first operand after `command`, after option words and after a further `command`.
-      Its text is the source of that simple command from its first word to its last, redirections included, with
-      leading and trailing white space removed, as written. An opaque command is literal when no word of it holds an
-      expansion (`$`, backquote or `$( )`), so its text fixes what it runs; a command named by an expansion is never
-      literal. Opaque commands inside command substitutions, subshells, function bodies, here-document bodies and
+      Its text is the source of that simple command from its command name to its last word or redirection, as
+      written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
+      and no backquote, so the text fixes what it runs; this also reads `eval 'echo $x'` as not literal, which is the
+      safe side. A command named by an expansion is never literal. Opaque commands inside command substitutions, subshells, function bodies, here-document bodies and
       backquotes are listed too. This is a rule on the text and is not a measure of what the opaque command starts. The
       win gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or
       on bytes. Stated costs: a candidate that edits, requotes or moves the text of an opaque command of the original
       does not win; a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
       the candidate drops it; the list of wrappers is closed and wrappers outside it (`find -exec`, `awk` `system()`,
-      `sed` with `e`, `perl -e`, `python -c`, `su -c`, `flock`, `ssh`) are not read as opaque, which is an open limit'
+      `sed` with `e`, `perl -e`, `python -c`, `at`, `cron`, `script`) are not read as opaque, which is an open limit'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::opaque_ok
     invariants:

@@ -452,8 +452,10 @@ bindings:
     - 'ret.starts_with("rash_")'
 - contract: selfplay-reward-v1.yaml
   equation: opaque_win
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_reward.rs
+  function: opaque_ok
+  module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-loop-v1.yaml
   equation: task_id
   status: pending
