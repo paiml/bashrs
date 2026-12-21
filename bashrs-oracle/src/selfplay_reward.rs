@@ -774,6 +774,44 @@ pub fn evaluate_candidate(e: &Evaluation) -> RewardOutcome {
     }
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// selfplay-reward-v1 "Reward is zero unless all four hard gates pass": for every one of the sixteen gate
+    /// combinations and every `f64` win score (NaN, both infinities, negatives and -0.0 included), `reward` is
+    /// finite and in [0, 1]; it is exactly 0 whenever any gate is false; when all four pass it is `clamp01(w)`,
+    /// which is 0 for NaN and for a score at or below 0, and 1 for a score at or above 1.
+    #[kani::proof]
+    fn verify_reward_is_zero_unless_all_four_gates_pass_and_is_bounded() {
+        let g = Gates {
+            safety: kani::any(),
+            parity: kani::any(),
+            idempotent: kani::any(),
+            win: kani::any(),
+        };
+        let w: f64 = kani::any();
+        let r = reward(g, w);
+        assert!(r.is_finite());
+        assert!(r >= 0.0);
+        assert!(r <= 1.0);
+        if !(g.safety && g.parity && g.idempotent && g.win) {
+            assert!(r == 0.0);
+        } else {
+            assert!(r == clamp01(w));
+            if w.is_nan() || w <= 0.0 {
+                assert!(r == 0.0);
+            }
+            if w >= 1.0 {
+                assert!(r == 1.0);
+            }
+            if w > 0.0 && w < 1.0 {
+                assert!(r == w);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "selfplay_reward_tests.rs"]
 mod tests;

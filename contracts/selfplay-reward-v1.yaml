@@ -239,9 +239,10 @@ invariants:
 kani_harnesses:
 - id: KANI-SELFPLAY_REWARD-001
   obligation: Reward is zero unless all four hard gates pass
-  property: Reward is zero unless all four hard gates pass
-  bound: 1
+  property: 'forall sixteen gate combinations and every f64 win score (NaN, infinities, negatives and -0.0 included): reward is finite and in [0, 1]; it is exactly 0 when any gate is false; when all four pass it is clamp01(w), so 0 for NaN and w <= 0, 1 for w >= 1 and w itself between. The gates are derived from measurements by evaluate_candidate; that derivation is not proven'
+  bound: 16
   strategy: bounded_int
+  harness: verify_reward_is_zero_unless_all_four_gates_pass_and_is_bounded
 falsification_tests:
 - id: F-SPR-001
   obligation: PO-001

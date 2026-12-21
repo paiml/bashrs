@@ -391,6 +391,36 @@
       "kani_version": "0.67.0",
       "unwind": null,
       "note": "classify_deny (called by cargo_deny_outcome) over probe and check results; broken (unspawnable check read as Clean) -> FAILED"
+    },
+    {
+      "harness": "verify_reward_is_zero_unless_all_four_gates_pass_and_is_bounded",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_reward.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "reward (called by evaluate_candidate) over the sixteen gate combinations and every f64 win score; 8 checks, 0 failed; broken (the win gate dropped from the conjunction) -> VERIFICATION:- FAILED on r == 0.0 (2 s); restored"
+    },
+    {
+      "harness": "verify_chosen_arm_is_valid_and_is_the_lowest_best",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_policy.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 41,
+      "kani_version": "0.67.0",
+      "unwind": 10,
+      "note": "lowest_best_arm (called by choose when it does not explore, extracted from choose without a change of behaviour) over every table of 8 i128 scores, and pick over every u64 seed; the dot products are not modelled: verify_choose_is_a_valid_deterministic_arm (choose with symbolic weights, context and seed, called twice) and a lean variant (choose called once) returned no verdict in 900 s each and are not in the tree; broken (s > best_score changed to s >= best_score, the highest tied arm wins) -> VERIFICATION:- FAILED on scores[other] < scores[arm] (19 s); restored"
+    },
+    {
+      "harness": "verify_promotion_only_on_strict_heldout_improvement",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_protocol.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 4,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "Candidate::new, promote and next_teacher over every pair of model hashes and u32 held-out scores; broken (promote uses >= instead of >) -> VERIFICATION:- FAILED on promoted == (student_score > teacher_score) (4 s); restored"
     }
   ]
 }
