@@ -360,3 +360,75 @@ impl TraceComparison {
 }
 
 include!("golden_trace_goldentracemanager.rs");
+
+#[cfg(test)]
+mod is_equivalent_tests {
+    use super::*;
+
+    fn file_event(path: &str) -> TraceEvent {
+        TraceEvent {
+            sequence: 0,
+            timestamp_ns: 0,
+            event_type: TraceEventType::File {
+                operation: "open".to_string(),
+                path: path.to_string(),
+                flags: None,
+            },
+            step_id: None,
+            result: TraceResult::Success,
+        }
+    }
+
+    #[test]
+    fn test_is_equivalent_empty_lists_are_equivalent() {
+        assert!(TraceComparison::default().is_equivalent());
+    }
+
+    #[test]
+    fn test_is_equivalent_added_alone_is_not_equivalent() {
+        let one = TraceComparison {
+            added: vec![file_event("/etc/a")],
+            ..Default::default()
+        };
+        assert!(!one.is_equivalent());
+
+        let two = TraceComparison {
+            added: vec![file_event("/etc/b"), file_event("/etc/c")],
+            ..Default::default()
+        };
+        assert!(!two.is_equivalent());
+    }
+
+    #[test]
+    fn test_is_equivalent_removed_alone_is_not_equivalent() {
+        let one = TraceComparison {
+            removed: vec![file_event("/etc/d")],
+            ..Default::default()
+        };
+        assert!(!one.is_equivalent());
+
+        let two = TraceComparison {
+            removed: vec![file_event("/etc/e"), file_event("/etc/f")],
+            ..Default::default()
+        };
+        assert!(!two.is_equivalent());
+    }
+
+    #[test]
+    fn test_is_equivalent_changed_alone_is_not_equivalent() {
+        let one = TraceComparison {
+            changed: vec![(file_event("/etc/g"), file_event("/etc/h"))],
+            ..Default::default()
+        };
+        assert!(!one.is_equivalent());
+
+        let two = TraceComparison {
+            changed: vec![
+                (file_event("/etc/i"), file_event("/etc/j")),
+                (file_event("/etc/k"), file_event("/etc/l")),
+            ],
+            ..Default::default()
+        };
+        assert!(!two.is_equivalent());
+    }
+}
