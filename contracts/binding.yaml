@@ -236,6 +236,60 @@ bindings:
   file: bashrs-oracle/src/selfplay_bundle.rs
   function: upload
   module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-protocol-v1.yaml
+  equation: chain
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: chain
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: canonical
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: canonical
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: chain_root
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: hello_chain_root
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: decode
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: decode
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: handshake
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: accept
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: step_seed
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: step_seed
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: promote
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: promote
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: answers
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: answers
+  module_path: bashrs_oracle::selfplay_protocol
+- contract: selfplay-protocol-v1.yaml
+  equation: next_teacher
+  status: implemented
+  file: bashrs-oracle/src/selfplay_protocol.rs
+  function: next_teacher
+  module_path: bashrs_oracle::selfplay_protocol
 - contract: training-config-v1.yaml
   equation: counts
   status: implemented
