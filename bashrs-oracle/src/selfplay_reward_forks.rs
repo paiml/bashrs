@@ -75,34 +75,55 @@ pub fn opaque_commands(script: &str) -> Option<Vec<OpaqueCommand>> {
     parse(script).map(|parser| parser.opaque)
 }
 
-/// Whether `word` names an opaque command; an expansion does, since its value is unknown.
-fn opaque_name(word: &Word, rest: &[Word]) -> bool {
-    match word.literal.as_deref() {
-        None => true,
-        Some("command") => command_runs_opaque(rest.get(1..).unwrap_or_default()),
-        Some(l) => OPAQUE_NAMES.contains(&l),
-    }
-}
-
 /// Whether `command OPERANDS` runs an opaque command; `command -v` and `-V` only look a name up.
+/// An expansion is opaque, since its value is unknown. A run of `command` words is read in one
+/// loop, never one call per word (#1304): the stack use does not grow with the script.
 fn command_runs_opaque(operands: &[Word]) -> bool {
     let mut rest = operands;
+    // After `--` the next word is the name, even when it starts with `-`.
+    let mut options_done = false;
     while let Some((first, tail)) = rest.split_first() {
         let Some(text) = first.literal.as_deref() else {
             return true;
         };
-        if text == "--" {
-            return tail.first().is_some_and(|w| opaque_name(w, tail));
-        }
-        let Some(options) = text.strip_prefix('-').filter(|o| !o.is_empty()) else {
-            return opaque_name(first, rest);
-        };
-        if options.contains(['v', 'V']) {
-            return false;
-        }
         rest = tail;
+        let kind = if options_done {
+            CommandWord::Name
+        } else {
+            command_word(text)
+        };
+        match kind {
+            CommandWord::EndOfOptions => options_done = true,
+            CommandWord::Option => {}
+            CommandWord::Lookup => return false,
+            CommandWord::Name if text == "command" => options_done = false,
+            CommandWord::Name => return OPAQUE_NAMES.contains(&text),
+        }
     }
     false
+}
+
+/// What one literal word after `command` is, before `--` has been read.
+enum CommandWord {
+    /// `--`: the next word is the name.
+    EndOfOptions,
+    /// `-v` or `-V` (alone or in a group): the command only looks a name up.
+    Lookup,
+    /// Any other option group, such as `-p`.
+    Option,
+    /// The name of the command to run.
+    Name,
+}
+
+fn command_word(text: &str) -> CommandWord {
+    if text == "--" {
+        return CommandWord::EndOfOptions;
+    }
+    match text.strip_prefix('-').filter(|o| !o.is_empty()) {
+        Some(options) if options.contains(['v', 'V']) => CommandWord::Lookup,
+        Some(_) => CommandWord::Option,
+        None => CommandWord::Name,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

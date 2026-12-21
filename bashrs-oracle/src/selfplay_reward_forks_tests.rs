@@ -365,3 +365,30 @@ fn test_SPR_014_opaque_commands_reads_every_hiding_form() {
     assert!(opaque_commands("echo $(eval").is_none());
     assert_eq!(opaque(""), Vec::new());
 }
+
+// #1304 again, for the opaque reader: a run of `command` words is read in one loop. The reader
+// runs on a thread with a small stack, so one call per word would overflow it.
+#[test]
+fn test_SPR_014_opaque_long_chain_of_command_words_uses_bounded_stack() {
+    let run = |tail: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut script = "command ".repeat(100_000);
+                script.push_str(tail);
+                opaque_commands(&script).map(|found| found.len())
+            })
+            .expect("thread starts")
+            .join()
+            .expect("thread ends without a panic")
+    };
+    // The last word decides.
+    assert_eq!(run("eval x"), Some(1));
+    assert_eq!(run("-- eval x"), Some(1));
+    assert_eq!(run("-p sh -c x"), Some(1));
+    assert_eq!(run("$x"), Some(1));
+    assert_eq!(run("ls"), Some(0));
+    assert_eq!(run("-- -v"), Some(0));
+    assert_eq!(run("-v eval"), Some(0));
+    assert_eq!(run(""), Some(0));
+}
