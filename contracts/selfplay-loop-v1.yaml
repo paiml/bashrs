@@ -186,10 +186,10 @@ equations:
     - A version or model-hash mismatch is an error of the session, surfaced as such
     - No script is run and no byte is written by the student before the mismatch is refused
   score_heldout:
-    formula: 'score_heldout(policy, env, lint, rewrite) == Candidate(sha256(policy.to_bytes()), heldout_score([round_reward(t) : t in heldout_tasks()]))'
+    formula: 'score_heldout(policy, env, lint, rewrite) == Champion(policy, Candidate(sha256(policy.to_bytes()), heldout_score([round_reward(t) : t in heldout_tasks()])))'
     domain: 'policy: the policy to score; it is cloned and the clone is used, so the policy argument is unchanged.
       The teacher grades: every held-out task is a round of round_reward with the proposal of the clone'
-    codomain: 'Result<Candidate, LoopError>'
+    codomain: 'Result<Champion, LoopError>; a Champion (a policy with its measured score) can only be obtained from here'
     function: bashrs_oracle::selfplay_loop::score_heldout
     invariants:
     - Scoring never updates a policy; the bytes of the scored policy are the same before and after
@@ -378,7 +378,7 @@ falsification_tests:
   rule: A training round on a held-out task is refused
   prediction: 'check_training_spec refuses a held-out task by its id, and the same script text under another name; a
     teacher session whose plan holds a held-out script (under any name) as its third task returns Err(HeldoutLeak) and
-    writes nothing after the hello; a task not on the list is accepted'
+    writes nothing at all (the plan is checked before the hello is sent); a task not on the list is accepted'
   test: cargo test -p bashrs-oracle --lib test_SPL_007_a_training_round_on_a_heldout_task_is_refused
   if_fails: 'Contract violation: a held-out task was used for a policy update'
   status: enforced
@@ -437,7 +437,7 @@ falsification_tests:
   rule: A mismatch is an error and runs nothing
   prediction: 'A student whose hello differs from the teacher''s in protocol, contract or model_hash returns
     Err(Protocol(Mismatch(..))) and the runner has seen zero requests, and no byte was written; so does a teacher session
-    facing such a student'
+    facing such a student, which has written only its own hello'
   test: cargo test -p bashrs-oracle --lib test_SPL_014_a_hello_mismatch_is_an_error_and_runs_nothing
   if_fails: 'Contract violation: a session between two different models ran'
   status: enforced
@@ -460,10 +460,11 @@ falsification_tests:
 - id: F-SPL-017
   obligation: PO-015
   rule: An Observed cannot be built by hand
-  prediction: 'A struct literal of Observed and a call to a constructor from outside the crate do not compile (doc tests
-    with compile_fail on the module), and the allowed path, observe, runs. This is checked by `cargo test -p bashrs-oracle
-    --doc selfplay_loop`, not by `--lib` and not by the `ci / test` job'
-  test: cargo test -p bashrs-oracle --doc selfplay_loop
+  prediction: 'No field of Observed is visible outside the module and no public function of its impl returns an Observed, so
+    the only way to hold one is `observe`, which runs the oracle; the allowed path runs. The compiler-checked form of
+    this is the compile_fail doc test `cargo test -p bashrs-oracle --doc selfplay_loop`, which `ci / test` does not run;
+    the named lib test pins the same facts on the source text and is weaker'
+  test: cargo test -p bashrs-oracle --lib test_SPL_017_an_observed_has_no_public_field_and_no_public_constructor
   if_fails: 'Contract violation: a caller can pay reward for receipts it made up'
   status: enforced
 - id: F-SPL-018

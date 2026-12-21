@@ -93,7 +93,7 @@ equations:
       `command`, the name read is the first operand after `command`, after option words and after a further `command`.
       Its text is the source of that simple command from its command name to its last word or redirection, as
       written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
-      and no backquote, so the text fixes what it runs; this also reads `eval 'echo $x'` as not literal, which is the
+      and no backquote, so the text fixes what it runs; this also reads `eval ''echo $x''` as not literal, which is the
       safe side. A command named by an expansion is never literal. Opaque commands inside command substitutions, subshells, function bodies, here-document bodies and
       backquotes are listed too. This is a rule on the text and is not a measure of what the opaque command starts. The
       win gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or

@@ -458,69 +458,103 @@ bindings:
   module_path: bashrs_oracle::selfplay_reward
 - contract: selfplay-loop-v1.yaml
   equation: task_id
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: task_id_of
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: heldout_list
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: heldout_tasks
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: training_tasks
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: training_tasks
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: isolation
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: check_training_spec
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: round_digest
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: round_digest
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: observe
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: observe
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: convert
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: to_case_receipts
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: stderr_gate
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: stderr_preserved
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: round_reward
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: round_reward
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: reward_fixed
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: reward_fixed
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: student_round
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: student_propose
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: round
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: run_teacher_session
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: refuse_mismatch
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: run_student_session
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: score_heldout
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: score_heldout
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: generation
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: next_generation
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: determinism
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: run_generation
+  module_path: bashrs_oracle::selfplay_loop
 - contract: selfplay-loop-v1.yaml
   equation: input_set_pin
-  status: pending
-  ticket: '#1273'
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: inputs_agree
+  module_path: bashrs_oracle::selfplay_loop
