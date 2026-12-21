@@ -451,6 +451,16 @@
       "kani_version": "0.67.0",
       "unwind": 24,
       "note": "check_timeout (extracted from command without a change of behaviour) over every u64 timeout with the GRACE_SECS sum, and is_positive_digits over the Display digits of every u32 pids limit and u64 memory limit; 873 checks, 0 failed (5 unreachable), 79 s of verification; slice: the string shapes (image, shell, work directory) and the template are not proven, because two shapes of a harness over command and confined with fixed strings and symbolic field corruptions returned no verdict (the first in 900 s, the second stopped by hand at about 3 min in the symbolic execution of the string search); broken (the range widened to 1..=61) -> VERIFICATION:- FAILED on in_range (72 s) and broken (is_positive_digits no longer rejects all zeros) -> VERIFICATION:- FAILED on both digit checks (38 s); both restored"
+    },
+    {
+      "harness": "verify_champion_changes_only_on_strictly_higher_heldout",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_loop.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "pick_champion (extracted from next_generation without a change of behaviour) over every pair of held-out scores in 0..=200: the student pair is carried iff its score is strictly higher, the teacher pair on a tie or a lower score, and the score carried is never below the teacher's; 133 checks, 0 failed (2 unreachable), 1.1 s of verification; slice: the policy a champion carries is a tag here, and the held-out scoring, the oracle and the sessions are not proven; broken (the helper uses >= in place of promote) -> VERIFICATION:- FAILED on the tie assertion (1.0 s); restored"
     }
   ]
 }
