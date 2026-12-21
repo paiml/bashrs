@@ -229,6 +229,13 @@ pub enum Commands {
         /// Recursively purify all .sh files in a directory
         #[arg(long)]
         recursive: bool,
+        /// Use a policy rewrite of the output when it passes every gate in the container oracle
+        /// (opt-in; otherwise the rules-only output is printed and the reason goes to stderr)
+        #[arg(long)]
+        learned: bool,
+        /// Policy file for --learned (default: the untrained policy); ignored without --learned
+        #[arg(long, value_name = "FILE")]
+        policy: Option<PathBuf>,
     },
     /// Combined safety check: lint findings + classification (SSC v11 S8.2)
     SafetyCheck {

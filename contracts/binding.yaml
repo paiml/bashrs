@@ -558,3 +558,27 @@ bindings:
   file: bashrs-oracle/src/selfplay_loop.rs
   function: inputs_agree
   module_path: bashrs_oracle::selfplay_loop
+- contract: selfplay-learned-v1.yaml
+  equation: choose_output
+  status: implemented
+  file: bashrs-oracle/src/selfplay_learned.rs
+  function: choose_output
+  module_path: bashrs_oracle::selfplay_learned
+- contract: selfplay-learned-v1.yaml
+  equation: learned_purify
+  status: implemented
+  file: bashrs-oracle/src/selfplay_learned.rs
+  function: learned_purify
+  module_path: bashrs_oracle::selfplay_learned
+- contract: selfplay-learned-v1.yaml
+  equation: verify_candidate
+  status: implemented
+  file: bashrs-oracle/src/selfplay_learned.rs
+  function: verify_candidate
+  module_path: bashrs_oracle::selfplay_learned
+- contract: selfplay-learned-v1.yaml
+  equation: load_policy
+  status: implemented
+  file: bashrs-oracle/src/selfplay_learned.rs
+  function: load_policy_bytes
+  module_path: bashrs_oracle::selfplay_learned

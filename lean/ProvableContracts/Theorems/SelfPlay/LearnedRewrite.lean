@@ -54,4 +54,69 @@ theorem learned_output_is_rules_or_verified {α : Type} (learned : Bool) (rules 
       | false => exact Or.inl (failed_candidate_is_rules_only true rules rewrite gates hg)
       | true => exact Or.inr ⟨rewrite, gates, rfl, hg, rfl, by simp [select, hg]⟩
 
+
+/-! ### The decision as the Rust code takes it (GH-1275, `contracts/selfplay-learned-v1.yaml`)
+
+`bashrs_oracle::selfplay_learned::choose_output` takes the flag, the four reward gates and the stderr
+gate of the loop as six booleans. `Verdict` and `chooseOutput` are its Lean model. The model says
+nothing about how a gate verdict is measured (the container oracle decides that), and the relation to
+the Rust function is witnessed by tests only: the truth table of its 64 verdicts. -/
+
+/-- The six booleans of `selfplay_learned::Verdict`. -/
+structure Verdict where
+  learned : Bool
+  safety : Bool
+  parity : Bool
+  idempotent : Bool
+  win : Bool
+  stderrOk : Bool
+  deriving DecidableEq
+
+/-- The four reward gates and the stderr gate all hold. -/
+def Verdict.allGates (v : Verdict) : Bool :=
+  v.safety && v.parity && v.idempotent && v.win && v.stderrOk
+
+/-- Mirror of `choose_output`: the candidate only with the flag on and every gate true. -/
+def chooseOutput {α : Type} (rules candidate : α) (v : Verdict) : α :=
+  if v.learned && v.allGates then candidate else rules
+
+/-- The output is the rules-only output or the candidate, and nothing else. -/
+theorem chooseOutput_rules_or_candidate {α : Type} (rules candidate : α) (v : Verdict) :
+    chooseOutput rules candidate v = rules ∨ chooseOutput rules candidate v = candidate := by
+  unfold chooseOutput
+  split
+  · exact Or.inr rfl
+  · exact Or.inl rfl
+
+/-- With the flag off the output is the rules-only output, whatever the gates say. -/
+theorem chooseOutput_flag_off {α : Type} (rules candidate : α) (v : Verdict)
+    (h : v.learned = false) : chooseOutput rules candidate v = rules := by
+  simp [chooseOutput, h]
+
+/-- A failed gate (any one of the five) gives the rules-only output. -/
+theorem chooseOutput_failed_gate {α : Type} (rules candidate : α) (v : Verdict)
+    (h : v.allGates = false) : chooseOutput rules candidate v = rules := by
+  simp [chooseOutput, h]
+
+/-- A candidate that differs from the rules-only output is returned only when the flag is on and
+each of the five gates is true. -/
+theorem chooseOutput_candidate_needs_all_gates {α : Type} (rules candidate : α) (v : Verdict)
+    (hne : candidate ≠ rules) (h : chooseOutput rules candidate v = candidate) :
+    v.learned = true ∧ v.safety = true ∧ v.parity = true ∧ v.idempotent = true ∧
+      v.win = true ∧ v.stderrOk = true := by
+  obtain ⟨l, s, p, i, w, e⟩ := v
+  cases l <;> cases s <;> cases p <;> cases i <;> cases w <;> cases e <;>
+    simp_all [chooseOutput, Verdict.allGates]
+
+/-- The six-boolean decision agrees with `select` when the stderr gate holds. -/
+theorem chooseOutput_eq_select {α : Type} (rules candidate : α) (v : Verdict)
+    (he : v.stderrOk = true) :
+    chooseOutput rules candidate v =
+      select v.learned rules
+        (some (candidate, { safe := v.safety, parity := v.parity,
+                            idempotent := v.idempotent, win := v.win })) := by
+  obtain ⟨l, s, p, i, w, e⟩ := v
+  cases l <;> cases s <;> cases p <;> cases i <;> cases w <;> cases e <;>
+    simp_all [chooseOutput, Verdict.allGates, select, Gates.all]
+
 end ProvableContracts.SelfPlay

@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2253e5cd43650ced8df6fa58f44c8584d0a9b39a",
+  "tree_sha": "ca3507392097f567191c66f6d7e968565a8b63a1",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": null,
   "build_exit": 0,
@@ -51,12 +51,17 @@
     },
     {
       "path": "ProvableContracts/Theorems/SelfPlay/LearnedRewrite.lean",
-      "blake3": "7cdf3ef6c9facba47a75d2c307d2bc62434506daab116ef82857f8d769af0415",
+      "blake3": "1a5be77c5d1782439f2511e578aef053b6cb75d8f8d1881a03422f0142b45fe2",
       "theorems": [
         "ProvableContracts.SelfPlay.flag_off_is_rules_only",
         "ProvableContracts.SelfPlay.no_candidate_is_rules_only",
         "ProvableContracts.SelfPlay.failed_candidate_is_rules_only",
-        "ProvableContracts.SelfPlay.learned_output_is_rules_or_verified"
+        "ProvableContracts.SelfPlay.learned_output_is_rules_or_verified",
+        "ProvableContracts.SelfPlay.chooseOutput_rules_or_candidate",
+        "ProvableContracts.SelfPlay.chooseOutput_flag_off",
+        "ProvableContracts.SelfPlay.chooseOutput_failed_gate",
+        "ProvableContracts.SelfPlay.chooseOutput_candidate_needs_all_gates",
+        "ProvableContracts.SelfPlay.chooseOutput_eq_select"
       ]
     },
     {

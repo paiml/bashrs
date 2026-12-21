@@ -1,0 +1,233 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: 'The opt-in `bashrs purify --learned`. Without the flag the output of `purify` is the rules-only output,
+    byte for byte, and no policy file is read and no container is touched. With the flag the output is EITHER the
+    rules-only output OR one candidate that the bandit policy chose and that passed all four reward gates of
+    selfplay-reward-v1 and the stderr gate of selfplay-loop-v1 in the container oracle, with the rules-only output as the
+    original of every gate. The decision is one pure function over six booleans, choose_output, mirrored by the Lean
+    model in LearnedRewrite.lean. Nothing runs on the host: a missing container runtime, a missing or unpinned image, an
+    unreadable or wrong-version policy file, an oracle error or a timeout gives the rules-only output, the same exit
+    code as without the flag, and one reason line on stderr. Stated limit, not a hidden one: the sandbox has no second
+    run of a candidate in the work directory the first run left (selfplay-loop-v1), so in the production environment the
+    idempotency gate is false and `--learned` cannot accept a candidate through the real container yet; the same code
+    accepts as soon as the environment supplies second runs, which the tests of this contract show with the loop''s
+    in-memory test environment. The first run is never passed off as the second.'
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_learned
+  depends_on:
+  - selfplay-loop-v1
+  - selfplay-policy-v1
+  - selfplay-reward-v1
+  - selfplay-sandbox-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1275: bashrs purify --learned (SP-9)'
+  - 'GH-1309: the sandbox second run that lets the idempotency gate be true in production'
+  - 'lean/ProvableContracts/Theorems/SelfPlay/LearnedRewrite.lean: select, flag_off_is_rules_only, failed_candidate_is_rules_only,
+    learned_output_is_rules_or_verified, chooseOutput, chooseOutput_flag_off, chooseOutput_failed_gate,
+    chooseOutput_candidate_needs_all_gates, chooseOutput_rules_or_candidate (model-level proofs, not extracted from this Rust)'
+kernel_structure:
+  phases:
+  - name: baseline
+    description: The rules-only purifier produces the rules-only output
+    invariant: With the flag off, execution stops here and the output is the rules-only output byte for byte
+  - name: propose
+    description: The policy chooses one arm for the features of the rules-only output, on a clone of the policy, and
+      the passes of the arm rewrite that output
+    invariant: The caller's policy is never changed, and a candidate equal to the rules-only output is never sent to the oracle
+  - name: verify
+    description: The oracle runs the rules-only output and the candidate on the seven input cases, and the four reward
+      gates and the stderr gate are read against the rules-only output
+    invariant: The original of every gate is the rules-only output, never the dirty input
+  - name: choose
+    description: choose_output returns the candidate or the rules-only output
+    invariant: The candidate is returned only when the flag is on and all five gates hold
+equations:
+  choose_output:
+    formula: 'choose_output(r, c, v) == (if v.learned and v.safety and v.parity and v.idempotent and v.win and v.stderr_ok then c else r)'
+    domain: 'r, c: strings; v: a Verdict of six booleans (learned, safety, parity, idempotent, win, stderr_ok). No float'
+    codomain: 'the string r or the string c'
+    function: bashrs_oracle::selfplay_learned::choose_output
+    invariants:
+    - The result is r or c and nothing else
+    - The result is c only when v.learned and all five gates are true; it is r for each of the 63 other verdicts
+  learned_purify:
+    formula: 'learned_purify(false, r, ..).output == r with zero oracle calls; learned_purify(true, r, ..).output == choose_output(r, c, v) where c == rewrite(r, arm), arm is the choice of a clone of the policy for featurize(r), and v is read from the oracle against r; on any refusal or error the output is r'
+    domain: 'r: the rules-only output; a policy; an Environment; a linter; a rewriter'
+    codomain: 'LearnedResult: the output (r or the accepted candidate), whether the candidate was accepted, the verdict and the reason'
+    function: bashrs_oracle::selfplay_learned::learned_purify
+    invariants:
+    - With the flag off nothing is read and no request reaches the runner
+    - Without a container runtime, with an image that is not digest-pinned, or on an oracle error the output is r, the reason says so, and no host run happens
+    - A candidate equal to r is not run
+    - Failing any one of safety, parity, idempotency, win and stderr gives r
+    - The caller's policy is not changed
+    - In an Environment with no second run (the production one) the idempotency gate is false and the output is r
+  verify_candidate:
+    formula: 'verify_candidate(r, c, env, lint) == the Verdict of observe(env, r, c) read by evaluate_candidate(measure(r, c, ..)) and stderr_preserved, with r as the original'
+    domain: 'r: the rules-only output; c: a candidate different from r; an Environment; a linter'
+    codomain: 'a LearnedResult whose verdict holds the four reward gates and the stderr gate'
+    function: bashrs_oracle::selfplay_learned::verify_candidate
+    invariants:
+    - The scripts the oracle runs are r and c and no other
+    - A receipt that cannot be read, a script that does not parse and an oracle error each give r, never an accepted candidate
+  load_policy:
+    formula: 'load_policy_bytes(None) == Ok(BanditPolicy::new(0)); load_policy_bytes(Some(b)) == BanditPolicy::from_bytes(b)'
+    domain: 'bytes: the contents of a policy file, or none'
+    codomain: 'Result<BanditPolicy, PolicyError>'
+    function: bashrs_oracle::selfplay_learned::load_policy_bytes
+    invariants:
+    - Truncated, oversized, wrong-magic and wrong-version bytes are an error, which the caller turns into the rules-only output
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: The output of choose_output is the rules-only output or the candidate, and the candidate only when the flag and all five gates hold
+  formal: 'forall r c v: choose_output(r, c, v) in {r, c} and (choose_output(r, c, v) == c and c != r implies v.learned and all_gates(v))'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: With the flag off the output is the rules-only output and the oracle is never called
+  formal: 'forall r: learned_purify(false, r, ..).output == r and requests(runner) == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: A candidate that fails any one of the five gates is not used
+  formal: 'forall g in {safety, parity, idempotent, win, stderr_ok}: not v.g implies learned_purify(true, r, ..).output == r'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: Without a runtime, with an unpinned image or on an oracle error the output is the rules-only output and nothing runs on the host
+  formal: 'preflight(env) is an error or observe(..) is an error implies learned_purify(true, r, ..).output == r and the reason names the cause'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: A candidate equal to the rules-only output is not sent to the oracle
+  formal: 'rewrite(r, arm) == r implies requests(runner) == 0 and output == r'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: A candidate that passes every gate is the output, and the arm is the choice of the policy
+  formal: 'all gates true implies learned_purify(true, r, ..).output == c and accepted and arm == choice of a clone of the policy for featurize(r); the policy is unchanged'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: The original of every gate is the rules-only output, and the oracle runs those two scripts and no other
+  formal: 'scripts(requests(runner)) == {r, c}; a candidate that wins against the dirty input but not against r is not used'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-008
+  property: The production environment has no second run, so the idempotency gate is false and a candidate is never accepted through it
+  formal: 'second_runs(Environment::new(..), first) == [] implies idempotent == false and output == r'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-009
+  property: No policy bytes means the zero policy; bad bytes are an error
+  formal: 'load_policy_bytes(None) == new(0); truncated, oversized, wrong-magic and wrong-version bytes are Err'
+  tolerance: 0.0
+  applies_to: all
+kani_harnesses:
+- id: KANI-SELFPLAY_LEARNED-001
+  obligation: The candidate is the output only when the flag and all five gates are true
+  property: The candidate is the output only when the flag and all five gates are true
+  bound: 1
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPLN-001
+  obligation: PO-002
+  rule: The flag off is the identity and calls nothing
+  prediction: 'learned_purify(false, ..) returns the rules-only text with the reason FlagOff, the all-false off verdict, and the runner has seen zero requests, even when the runner would fail every call'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_001_flag_off_returns_rules_only_and_calls_nothing
+  if_fails: 'Contract violation: default purify read a policy or called the oracle, or changed its output'
+  status: enforced
+- id: F-SPLN-002
+  obligation: PO-003
+  rule: A candidate that fails the safety gate is not used
+  prediction: 'A candidate with a guarded lint finding the rules-only output does not have, that passes the other four gates, gives the rules-only text with a verdict that is false for safety and true for parity, idempotency, win and stderr'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_002_a_candidate_failing_the_safety_gate_is_not_used
+  if_fails: 'Contract violation: an unsafe rewrite was returned by --learned'
+  status: enforced
+- id: F-SPLN-003
+  obligation: PO-003
+  rule: A candidate that fails the parity gate is not used
+  prediction: 'A candidate whose stdout differs from the rules-only output, and that passes the other four gates, gives the rules-only text with a verdict that is false for parity only'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_003_a_candidate_failing_the_parity_gate_is_not_used
+  if_fails: 'Contract violation: a rewrite that changes behaviour was returned by --learned'
+  status: enforced
+- id: F-SPLN-004
+  obligation: PO-003
+  rule: A candidate that fails the idempotency gate is not used
+  prediction: 'With a second run that differs from the first, and with no second run at all, a candidate that passes the other four gates gives the rules-only text with a verdict that is false for idempotency only'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_004_a_candidate_failing_the_idempotency_gate_is_not_used
+  if_fails: 'Contract violation: a rewrite that is not idempotent was returned by --learned'
+  status: enforced
+- id: F-SPLN-005
+  obligation: PO-003
+  rule: A candidate that is not a measured win is not used
+  prediction: 'A candidate with the same forks and more bytes than the rules-only output, that passes the other four gates, gives the rules-only text with a verdict that is false for win only'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_005_a_candidate_that_is_not_a_win_is_not_used
+  if_fails: 'Contract violation: a rewrite that is not smaller or faster was returned by --learned'
+  status: enforced
+- id: F-SPLN-006
+  obligation: PO-003
+  rule: A candidate that fails the stderr gate is not used
+  prediction: 'A candidate whose stderr under dash differs from the rules-only output, that passes the other four gates, gives the rules-only text with a verdict that is false for stderr only'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_006_a_candidate_failing_the_stderr_gate_is_not_used
+  if_fails: 'Contract violation: a rewrite that changes stderr was returned by --learned'
+  status: enforced
+- id: F-SPLN-007
+  obligation: PO-001
+  rule: The candidate is returned only for the one verdict that has every gate true
+  prediction: 'choose_output over all 64 verdicts returns the candidate for the one with the flag and all five gates, and the rules-only text for the other 63'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_007_choose_output_returns_the_candidate_for_one_verdict_of_64
+  if_fails: 'Contract violation: the selection rule lets a candidate through without a gate, or blocks a verified one'
+  status: enforced
+- id: F-SPLN-008
+  obligation: PO-004
+  rule: No runtime, an unpinned image or an oracle error gives the rules-only output
+  prediction: 'With a lookup that finds no podman and no docker, with an image that is not digest-pinned, and with a runner that fails every call, learned_purify returns the rules-only text with an OracleUnavailable reason, and in the first two cases the runner has seen zero requests and, with no runtime, the rewriter is not called'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_008_no_runtime_unpinned_image_or_oracle_error_gives_rules_only
+  if_fails: 'KILL: --learned failed or ran something on the host without a container runtime'
+  status: enforced
+- id: F-SPLN-009
+  obligation: PO-005
+  rule: A candidate equal to the rules-only output is not run
+  prediction: 'A rewriter that returns its input gives the rules-only text with the reason NoChange and zero runner requests, even when the runner would fail every call'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_009_a_candidate_equal_to_the_rules_only_output_is_not_run
+  if_fails: 'Contract violation: the oracle was called for a rewrite that changes nothing'
+  status: enforced
+- id: F-SPLN-010
+  obligation: PO-006
+  rule: A candidate that passes every gate is used
+  prediction: 'With a second run supplied and a candidate that passes all five gates, the output is the candidate, accepted is true, every field of the verdict is true, the arm is the choice of a clone of the policy, and the policy bytes are unchanged'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_010_a_candidate_passing_every_gate_is_used
+  if_fails: 'Contract violation: a verified winning rewrite was not used, or the policy was changed'
+  status: enforced
+- id: F-SPLN-011
+  obligation: PO-007
+  rule: The gates are read against the rules-only output
+  prediction: 'The runner sees exactly the rules-only text and the candidate text. A candidate that is cheaper than the dirty input but not cheaper than the rules-only output is not used (win false)'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_011_the_original_of_the_gates_is_the_rules_only_output
+  if_fails: 'Contract violation: --learned could return a rewrite that is worse than the default output'
+  status: enforced
+- id: F-SPLN-012
+  obligation: PO-008
+  rule: The production environment cannot accept a candidate yet
+  prediction: 'In an Environment built with Environment::new (no second run), a candidate that passes the other four gates gives the rules-only text with idempotent false and accepted false; with a second run in the same test the same candidate is accepted'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_012_without_a_second_run_nothing_is_accepted_and_with_one_it_is
+  if_fails: 'Contract violation: the first run was passed off as the second, or the stated limit no longer holds'
+  status: enforced
+- id: F-SPLN-013
+  obligation: PO-009
+  rule: Policy bytes are read or refused
+  prediction: 'No bytes gives the zero policy; the bytes of a policy give that policy; an empty file, a truncated file, an oversized file, a wrong magic and a wrong version are each an error'
+  test: cargo test -p bashrs-oracle --lib test_SPLN_013_policy_bytes_are_read_or_refused
+  if_fails: 'Contract violation: a corrupt policy file was used'
+  status: enforced

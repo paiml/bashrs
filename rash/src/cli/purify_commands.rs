@@ -51,6 +51,10 @@ pub(crate) struct PurifyCommandOptions<'a> {
     pub diff: bool,
     pub verify: bool,
     pub recursive: bool,
+    /// GH-1275: print a verified policy rewrite of the rules-only output (opt-in).
+    pub learned: bool,
+    /// GH-1275: policy file of `learned`; the untrained policy when absent.
+    pub policy: Option<&'a Path>,
 }
 
 pub(crate) fn purify_command(opts: PurifyCommandOptions<'_>) -> Result<()> {
@@ -148,7 +152,7 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
     let purify_time = purify_start.elapsed();
 
     let codegen_start = Instant::now();
-    let purified_bash = if opts.emit_guards {
+    let rules_only_bash = if opts.emit_guards {
         if let Some(checker) = purifier.type_checker() {
             generate_purified_bash_with_guards(&purified_ast, checker)
         } else {
@@ -171,6 +175,13 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
             ));
         }
     }
+
+    // GH-1275: opt-in, verified rewrite of the rules-only output; default output is untouched
+    let purified_bash = if opts.learned {
+        super::purify_learned::apply(rules_only_bash, opts.policy)
+    } else {
+        rules_only_bash
+    };
 
     write_or_print_output(opts.output, &purified_bash, opts.diff, opts.input, &source)?;
 
@@ -367,6 +378,8 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
             diff: opts.diff,
             verify: opts.verify,
             recursive: false,
+            learned: opts.learned,
+            policy: opts.policy,
         };
 
         if let Err(e) = purify_single_file(&file_opts) {
@@ -409,6 +422,8 @@ mod pmat257_cov_tests {
             diff: false,
             verify: false,
             recursive: false,
+            learned: false,
+            policy: None,
         }
     }
 

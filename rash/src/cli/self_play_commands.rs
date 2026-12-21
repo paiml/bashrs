@@ -27,7 +27,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// The environment variable that names the image: `<name>@sha256:<64 hex>`.
-const IMAGE_ENV: &str = "SELFPLAY_IMAGE";
+pub(super) const IMAGE_ENV: &str = "SELFPLAY_IMAGE";
 
 fn refuse(message: impl std::fmt::Display) -> Error {
     Error::Validation(format!(
@@ -58,7 +58,7 @@ fn checked_environment<'a>(spec: &'a OracleSpec) -> Result<Environment<'a>> {
 }
 
 /// `bashrs lint` as the loop's findings: the rule code and whether it is an error.
-fn findings(script: &str) -> Vec<LintFinding> {
+pub(super) fn findings(script: &str) -> Vec<LintFinding> {
     lint_shell(script)
         .diagnostics
         .iter()
@@ -110,7 +110,7 @@ fn collapse_blank_lines(script: &str) -> String {
 /// The eight arms of the student: the subsets of three text passes, chosen by the bits of `arm`
 /// (1 strips comment lines, 2 trims trailing blanks, 4 collapses blank-line runs). Arm 0 is the
 /// identity. A pass that changes what a script does is caught by the oracle, not here.
-fn rewrite(script: &str, arm: usize) -> String {
+pub(super) fn rewrite(script: &str, arm: usize) -> String {
     let mut text = script.to_string();
     if arm & 1 != 0 {
         text = strip_comment_lines(&text);

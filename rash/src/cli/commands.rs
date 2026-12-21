@@ -71,6 +71,8 @@ mod mutate_cmds;
 mod playbook_cmds;
 #[path = "purify_commands.rs"]
 mod purify_cmds;
+#[path = "purify_learned.rs"]
+mod purify_learned;
 #[path = "simulate_commands.rs"]
 mod simulate_cmds;
 

@@ -335,6 +335,8 @@ fn test_purify_command_basic() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     let _ = result;
 }
@@ -358,6 +360,8 @@ fn test_purify_command_with_lint() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     let _ = result;
 }

@@ -17,6 +17,8 @@ fn test_purify_command_with_output_and_report() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_ok());
     assert!(output.exists());
@@ -40,6 +42,8 @@ fn test_purify_command_to_stdout() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_ok());
 }
@@ -63,6 +67,8 @@ fn test_purify_command_with_tests() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_ok());
     // Test file should be generated
@@ -89,6 +95,8 @@ fn test_purify_command_with_property_tests() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_ok());
 }
@@ -111,6 +119,8 @@ fn test_purify_command_with_tests_requires_output() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_err()); // --with-tests requires -o flag
 }
@@ -129,6 +139,8 @@ fn test_purify_command_nonexistent_file() {
         diff: false,
         verify: false,
         recursive: false,
+        learned: false,
+        policy: None,
     });
     assert!(result.is_err());
 }

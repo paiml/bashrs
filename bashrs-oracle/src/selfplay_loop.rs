@@ -238,7 +238,7 @@ impl<'a> Environment<'a> {
 
     /// The second-run receipts of a candidate whose first runs are `first`: empty without a
     /// second run, which makes the idempotency gate false.
-    fn second_runs(&self, first: &[CaseReceipt]) -> Vec<CaseReceipt> {
+    pub(crate) fn second_runs(&self, first: &[CaseReceipt]) -> Vec<CaseReceipt> {
         self.second.map_or_else(Vec::new, |second| second(first))
     }
 }
