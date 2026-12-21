@@ -172,4 +172,39 @@ ssh host2 echo $VAR2
         // scp is different from ssh
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    // should_skip_match: an ssh command preceded by an odd number of single
+    // quotes sits inside a quoted string and is skipped; an even count is live.
+
+    #[test]
+    fn test_sc2029_one_quote_before_ssh_skipped() {
+        // One quote before the ssh command: odd, so inside quotes.
+        let code = "echo ' ssh host echo $PATH";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2029_two_quotes_before_ssh_flagged() {
+        // Two quotes before: even, the first quoted string is closed.
+        let code = "echo 'a' ssh host echo $PATH";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn test_sc2029_three_quotes_before_ssh_skipped() {
+        // Three quotes before: odd again, and a different input from the one-quote case.
+        let code = "echo 'a' 'b ssh host echo $X";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2029_four_quotes_before_ssh_flagged() {
+        // Four quotes before: even, one step past the three-quote case.
+        let code = "echo 'a' 'b' ssh host echo $X";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+    }
 }
