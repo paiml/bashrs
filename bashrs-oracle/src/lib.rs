@@ -39,6 +39,7 @@ pub mod classifier;
 pub mod corpus;
 pub mod features;
 pub mod selfplay_oracle;
+pub mod selfplay_protocol;
 pub mod selfplay_sandbox;
 pub mod triage;
 pub mod triage_data;

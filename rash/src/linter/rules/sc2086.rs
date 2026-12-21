@@ -82,6 +82,7 @@ pub fn check(source: &str) -> LintResult {
     let mut cstyle_vars = get_cstyle_for_loop_vars(source);
     cstyle_vars.extend(get_integer_literal_vars(source));
     let body = super::sc2086_heredoc::body_command_substitution_bytes(source);
+    let mut lines = LogicalLines::default();
     for (line_num, line) in source.lines().enumerate() {
         let subst = body.get(&(line_num + 1));
         for e in default_cmdsub_expansions(line) {
@@ -101,7 +102,7 @@ pub fn check(source: &str) -> LintResult {
                 .with_fix(Fix::new(format!("\"{}\"", e.text))),
             );
         }
-        for uv in find_unquoted_vars(line, &pattern, &cstyle_vars) {
+        for uv in lines.unquoted_vars(line, subst.is_some(), &pattern, &cstyle_vars) {
             if subst.is_some_and(|s| !s.contains(&(uv.col - 1))) {
                 continue;
             }
@@ -314,5 +315,508 @@ mod default_cmdsub_oracle_tests_679 {
             "#!/bin/bash\nx=\"\"; y=\"\"\ncase $x in\n  ${y:-$(date)}) echo hi;;\nesac\n"
         )
         .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod continuation_tests_1259 {
+    use super::check;
+
+    // bashrs#1259: the first word of a line that continues an argument list is an argument, not a
+    // command name. shellcheck 0.8.0 reports `$b` at 5:3 for `echo $a \` + `  $b`.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    #[test]
+    fn test_1259_continuation_first_word_is_flagged() {
+        let src = "#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(4, 6), (5, 3)]);
+        let src = "#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b $a\n";
+        assert_eq!(sc2086_at(src), vec![(4, 6), (5, 3), (5, 6)]);
+        let src = "#!/bin/sh\nb=$2\ncp \\\n  ${b} \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(4, 3), (5, 3)]);
+    }
+
+    #[test]
+    fn test_1259_continuation_after_separator_stays_command_name() {
+        for sep in ["|", "&&", "||", ";", "&", "("] {
+            let src = format!("#!/bin/sh\nb=$2\ntrue {sep} \\\n  $b x\n");
+            assert_eq!(sc2086_at(&src), vec![], "separator {sep}");
+        }
+    }
+
+    #[test]
+    fn test_1259_blank_continuation_inherits_position() {
+        let src = "#!/bin/sh\nb=$2\necho x \\\n  \\\n  $b\n";
+        assert_eq!(sc2086_at(src), vec![(5, 3)]);
+        let src = "#!/bin/sh\nb=$2\ntrue | \\\n  \\\n  $b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_comment_or_escaped_backslash_does_not_continue() {
+        let src = "#!/bin/sh\nb=$2\n# note \\\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+        let src = "#!/bin/sh\nb=$2\necho x\\\\\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+        let src = "#!/bin/sh\nb=$2\necho x\n$b x\n";
+        assert_eq!(sc2086_at(src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_joined_and_split_forms_agree() {
+        let joined = check("#!/bin/sh\na=$1\nb=$2\necho $a $b\n");
+        let split = check("#!/bin/sh\na=$1\nb=$2\necho $a \\\n  $b\n");
+        let names = |r: &crate::linter::LintResult| -> Vec<String> {
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code == "SC2086")
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        assert_eq!(names(&joined), names(&split));
+        assert_eq!(names(&split).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod continuation_context_tests_1259 {
+    use super::check;
+
+    // The joined logical line decides the context. Each case was compared with shellcheck 0.8.0.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    const HEAD: &str = "#!/bin/bash\na=$1\nb=$2\n";
+
+    #[test]
+    fn test_1259_continuation_inside_quotes_arithmetic_or_assignment_stays_silent() {
+        for body in [
+            "echo $(( 1 + \\\n  $b ))\n",
+            "x=foo\\\n$b\necho \"$x\"\n",
+            "echo \"one \\\n$b two\"\n",
+            "echo 'one \\\n$b two'\n",
+            "cat <<EOF\nline \\\n$b\nEOF\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_continuation_argument_forms_still_fire() {
+        for body in [
+            "echo x \\\n  ${b}\n",
+            "echo hi > \\\n  $b\n",
+            "[ -n \"$a\" ] && [ x = \\\n  $b ]\n",
+            "x=$(echo \\\n  $b)\necho \"$x\"\n",
+            "env \\\n  $b=1 true\n",
+            "f() { local y=1 \\\n  $b; }\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![(5, 3)], "{body}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod continuation_lexer_tests_1259 {
+    use super::check;
+
+    // Review round 1 of PR #1285: a line is a continuation only where the shell says so.
+    fn sc2086_at(src: &str) -> Vec<(usize, usize)> {
+        check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2086")
+            .map(|d| (d.span.start_line, d.span.start_col))
+            .collect()
+    }
+
+    const HEAD: &str = "#!/bin/bash\na=$1\nb=$2\n";
+
+    #[test]
+    fn test_1259_backslash_inside_a_multi_line_string_is_not_a_command_continuation() {
+        for body in [
+            // A double-quoted string opened on an earlier line.
+            "msg=\"hello\nworld \\\n$b is here\"\necho \"$msg\"\n",
+            // A single-quoted string opened on an earlier line.
+            "echo 'hello\nworld \\\n$b x'\n",
+            // An escaped quote inside $'...' does not close it.
+            "echo $'a\\'b \\\n$b x'\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_backslash_at_the_end_of_a_comment_does_not_continue() {
+        for body in [
+            // A trailing comment: the next line is a new command and `$b` is its name.
+            "echo x # note \\\n$b x\n",
+            // A comment line inside a continuation ends the logical line.
+            "echo x \\\n# note \\\n$b x\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+        // `#` inside a word is not a comment, so this line still continues.
+        let src = format!("{HEAD}echo x#y \\\n  $b\n");
+        assert_eq!(sc2086_at(&src), vec![(5, 3)]);
+    }
+
+    #[test]
+    fn test_1259_a_string_closed_before_the_backslash_still_continues() {
+        for body in [
+            "echo \"one\" \\\n  $b\n",
+            "echo 'one' \\\n  $b\n",
+            "echo $'o\\'ne' \\\n  $b\n",
+            "echo \"a # b\" \\\n  $b\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![(5, 3)], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_a_very_long_continuation_stays_bounded_and_silent_past_the_limit() {
+        // Past the joined-text limit the first word of a continuation line is not judged
+        // (a stated limit); every line before the limit is judged as usual.
+        let mut src = format!("{HEAD}echo x \\\n  $b \\\n");
+        for _ in 0..3_000 {
+            src.push_str("  word \\\n");
+        }
+        src.push_str("  $b\n");
+        assert_eq!(sc2086_at(&src), vec![(5, 3)]);
+    }
+
+    // Review round 2 of PR #1285: after a reserved word or a list operator the first word of a
+    // continuation line is a command name; shellcheck 0.8.0 is silent on each of these.
+    #[test]
+    fn test_1259_command_position_after_a_continuation_stays_silent() {
+        for body in [
+            "if true; then \\\n  $b x\nfi\n",
+            "while true; do \\\n  $b x\ndone\n",
+            "if false; then :; else \\\n  $b x\nfi\n",
+            "{ \\\n  $b x; }\n",
+            "! \\\n  $b x\n",
+            "true && \\\n  $b x\n",
+            "true | \\\n  $b x\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_continuation_inside_a_command_substitution_stays_silent() {
+        for body in [
+            // `$b` is inside the inner double-quoted string.
+            "echo \"$(echo \"a \\\n  $b c\")\"\n",
+            "echo `echo \"a \\\n  $b c\"`\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{body}")), vec![], "{body}");
+        }
+    }
+
+    #[test]
+    fn test_1259_hash_after_a_word_is_not_a_comment_when_the_chain_began_in_a_string() {
+        // Line 5 ends a string, so the chain is not judged and its text is not kept. Line 6
+        // starts with `#` glued to `x`: a word, whose `"` opens a string holding lines 7 and 8.
+        let src = format!("{HEAD}echo \"a\nb\" x\\\n#\"y \\\n$c \\\n  $d\n");
+        assert_eq!(sc2086_at(&src), vec![]);
+    }
+
+    #[test]
+    fn test_1259_argument_after_a_plain_word_still_fires_beside_the_silent_forms() {
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true; then echo \\\n  $b x\nfi\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}cmd -a \"$a\" \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_reserved_word_glued_to_a_separator_is_still_command_position() {
+        // `;then`, `;do`, `&&then`-style gluing and `coproc`: the first word of the next line
+        // is a command name. shellcheck 0.8.0 is silent on each.
+        for opener in [
+            "if true;then \\\n  $b x\nfi\n",
+            "while true;do \\\n  $b x\n  break\ndone\n",
+            "if false;then :;else \\\n  $b x\nfi\n",
+            "true&&if true;then \\\n  $b x\nfi\n",
+            "coproc \\\n  $b x\n",
+            "true|while read -r l;do\t\\\n  $b x\ndone\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{opener}")), vec![], "{opener}");
+        }
+        // Beside them: a word after the glued keyword makes the next line an argument.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true;then echo \\\n  $b x\nfi\n")),
+            vec![(5, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_open_double_bracket_or_arithmetic_is_not_judged() {
+        // Inside `[[ ]]` and `(( ))` there is no word splitting. shellcheck 0.8.0 is silent on
+        // each of these; the closing `]]` or `))` is on a later line, so only the joined text
+        // before the word can tell.
+        for open in [
+            "[[ -n x \\\n  $b \\\n  ]]\n",
+            "(( 1 + \\\n  $b \\\n  ))\n",
+            "if [[ -n x && \\\n  $b == y ]]; then :; fi\n",
+            "true && (( 1 + \\\n  $b ))\n",
+            "[[ a ]] && [[ -n x \\\n  $b ]]\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{open}")), vec![], "{open}");
+        }
+        // Beside them: once the bracket is closed the next word is an argument again, and a
+        // single `[` splits words as any command does.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}[[ -n x ]] && echo \\\n  $b x\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}(( 1 )) && echo \\\n  $b x\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(sc2086_at(&format!("{HEAD}[ -n \\\n  $b ]\n")), vec![(5, 3)]);
+    }
+
+    #[test]
+    fn test_1259_closer_in_a_string_and_open_substitution_are_not_judged() {
+        // A `]]` or `))` inside quotes closes nothing, and nothing is judged while a `$( )`
+        // or backticks opened on an earlier line is still open (its quoting is tracked per
+        // level only to find where it closes). shellcheck 0.8.0 is silent on each of these.
+        for silent in [
+            "[[ \"]]\" == \\\n  $b ]]\n",
+            "[[ ']]' == \\\n  $b ]]\n",
+            "(( \"))\" + \\\n  $b ))\n",
+            "echo \"$(echo \"one\ntwo \\\n$b x\")\"\n",
+            "echo \"`echo \"one\ntwo \\\n$b x\"`\"\n",
+            "x=$(echo \"one\ntwo \\\n$b x\")\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{silent}")), vec![], "{silent}");
+        }
+        // Beside them: once the substitution is closed on its own line, the next logical
+        // line is judged again.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo one\necho two)\necho \\\n  $b x\n")),
+            vec![(7, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=\"$(echo \"one\")\"\necho \\\n  $b x\n")),
+            vec![(6, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_word_after_prefix_assignments_or_exec_is_not_judged() {
+        // After `NAME=value` words alone the next word is the command name, and `exec` takes a
+        // command name. shellcheck 0.8.0 is silent on each of these.
+        for silent in [
+            "x=1 \\\n  $b\n",
+            "x=1 y=2 \\\n  $b\n",
+            "if true; then x=1 \\\n  $b\nfi\n",
+            "true && x=1 y=\"a b\" \\\n  $b\n",
+            // `$b; do` on one line is flagged on main as well (single-line path), so the
+            // word stands alone on its line here.
+            "while x=1 \\\n  $b\ndo :; done\n",
+            "exec \\\n  $b\n",
+        ] {
+            assert_eq!(sc2086_at(&format!("{HEAD}{silent}")), vec![], "{silent}");
+        }
+        // Beside them: an assignment-looking word after a command is an argument, and so is
+        // the word after it; `exec CMD` takes arguments like any command.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}if true; then echo x=1 \\\n  $b\nfi\n")),
+            vec![(5, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}exec ls \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_comment_inside_a_substitution_does_not_leave_it_open() {
+        // A `#` after a blank starts a comment inside `$( )` too, so a `(` or a `'` in that
+        // comment opens nothing and the lines after the closing `)` are judged again.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # (\n)\necho \\\n  $b\n")),
+            vec![(7, 3)]
+        );
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # don't\n)\necho \\\n  $b\n")),
+            vec![(7, 3)]
+        );
+    }
+
+    #[test]
+    fn test_1259_word_after_append_or_subscript_assignment_is_not_judged() {
+        // `x+=1` and `arr[0]=1` are prefix assignments like `x=1`: the word after them is the
+        // command name.
+        for prefix in ["x+=1", "arr[0]=1", "arr[i]+=1", "x=1 y+=2"] {
+            let script = format!("{HEAD}true && {prefix} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{prefix}");
+        }
+        // Must still fire: the same words after a command are arguments, and so is `$b`.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}echo x+=1 \\\n  $b\n")),
+            vec![(5, 3)]
+        );
+        // Not assignments: no name before the `=`, or a subscript that is not closed.
+        for word in ["+=1", "a[0=1", "1x+=2"] {
+            let script = format!("{HEAD}echo a {word} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{word}");
+        }
+    }
+
+    #[test]
+    fn test_1259_word_after_command_builtin_time_p_or_redirection_is_not_judged() {
+        // Each of these leaves the next word in command position.
+        for before in [
+            "command",
+            "builtin",
+            "time -p",
+            ">out.txt",
+            "2>err.txt",
+            "x=1 >out.txt",
+            "> out.txt",
+            "2>> err.txt x=1",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+        // Must still fire: an option or a redirection after a command leaves `$b` an argument.
+        for before in [
+            "command -v",
+            "echo -p",
+            "echo >out.txt",
+            "echo a 2>err.txt",
+            "echo > out.txt",
+            "echo a 2>&1",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+    }
+
+    #[test]
+    fn test_1259_hash_inside_parameter_expansion_is_not_a_comment() {
+        // The `#` in `${y:- #}` follows a blank but starts no comment, so the `)` after it
+        // closes the substitution and the next lines are judged.
+        assert_eq!(
+            sc2086_at(&format!(
+                "{HEAD}x=$(echo \"${{y:- #}}\" ${{y:- #}})\necho x \\\n  $b\n"
+            )),
+            vec![(6, 3)]
+        );
+        // Must still hold: a real comment inside `$( )` hides its `)`.
+        assert_eq!(
+            sc2086_at(&format!("{HEAD}x=$(echo a # )\necho x \\\n  $b\n)\n")),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn test_1259_redirection_with_amp_or_pipe_does_not_end_the_command() {
+        // `&>f`, `>|f` and `<<< x` are redirections: the `&` and `|` in them end no command,
+        // so `$b` on the next line is still an argument of `echo` / `cat`.
+        for before in [
+            "echo &>out.txt",
+            "echo &>>out.txt",
+            "echo &> out.txt",
+            "echo >|out.txt",
+            "echo a >&2",
+            "cat <<< x",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        // Must stay unjudged: with no command before them the next word is the command name,
+        // and a real `&`, `|` or `|&` ends the command.
+        for before in [
+            "&>out.txt",
+            "&> out.txt",
+            ">|out.txt",
+            "echo a &",
+            "echo a |",
+            "echo a |&",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+    }
+
+    #[test]
+    fn test_1259_time_p_is_reserved_only_in_command_position() {
+        // `time` after a command name is that command's argument, so `-p` and `$b` are too.
+        for before in ["foo time -p", "nice time -p", "echo a; foo time -p"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        // Must stay unjudged: `time -p` where `time` is the reserved word.
+        for before in [
+            "time -p",
+            "x=1 time -p",
+            "echo a; time -p",
+            "! time -p",
+            "true && time -p",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before}");
+        }
+    }
+
+    #[test]
+    fn test_1259_time_after_command_or_exec_is_a_command_name() {
+        // shellcheck 0.8.0 reports `$b` after both; after `builtin time -p` it does not.
+        for before in ["command time -p", "exec time -p"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before}");
+        }
+        let script = format!("{HEAD}builtin time -p \\\n  $b\n");
+        assert_eq!(sc2086_at(&script), vec![], "builtin");
+    }
+
+    #[test]
+    fn test_1259_multibyte_character_does_not_panic_and_is_judged() {
+        // U+00A0, U+2003 and U+3000 are more than one byte long; to the shell they
+        // are word characters, so the continuation word here is still an argument.
+        for before in [
+            "echo\u{a0}a",
+            "echo a\u{3000}>f",
+            "\u{3000}echo a",
+            "echo \u{2003}",
+        ] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![(5, 3)], "{before:?}");
+        }
+    }
+
+    #[test]
+    fn test_1259_only_space_and_tab_separate_words() {
+        // bash and dash split words on space and tab only: U+00A0 and U+3000 are
+        // word characters, so `x=1<U+00A0>echo` is one assignment word and the
+        // continuation word is the command name.
+        for before in ["true && x=1\u{a0}echo", "true && x=1\u{3000}echo"] {
+            let script = format!("{HEAD}{before} \\\n  $b\n");
+            assert_eq!(sc2086_at(&script), vec![], "{before:?}");
+        }
+        // A tab does separate words.
+        let script = format!("{HEAD}echo\ta \\\n  $b\n");
+        assert_eq!(sc2086_at(&script), vec![(5, 3)]);
     }
 }

@@ -276,6 +276,43 @@ echo "after heredoc""#;
         );
     }
 
+    #[test]
+    fn test_sc2171_should_exit_heredoc_exact_marker() {
+        // Two different markers, so a check against one literal marker fails one of them.
+        assert!(should_exit_heredoc("EOF", "EOF"));
+        assert!(should_exit_heredoc("END", "END"));
+    }
+
+    #[test]
+    fn test_sc2171_should_exit_heredoc_marker_boundaries() {
+        // One character short and one character long must not terminate.
+        assert!(!should_exit_heredoc("EO", "EOF"));
+        assert!(!should_exit_heredoc("EOFX", "EOF"));
+        assert!(!should_exit_heredoc("EOF", "EOFX"));
+        assert!(!should_exit_heredoc("EOF", "EO"));
+    }
+
+    #[test]
+    fn test_sc2171_should_exit_heredoc_trims_whitespace() {
+        // Tab and space padding on the terminator line is ignored.
+        assert!(should_exit_heredoc("\tEOF", "EOF"));
+        assert!(should_exit_heredoc("  END  ", "END"));
+    }
+
+    #[test]
+    fn test_sc2171_should_exit_heredoc_case_sensitive() {
+        assert!(!should_exit_heredoc("eof", "EOF"));
+        assert!(!should_exit_heredoc("End", "END"));
+    }
+
+    #[test]
+    fn test_sc2171_dash_heredoc_tab_indented_terminator_exits() {
+        // <<- allows a tab-indented terminator; the ] after it is a real error.
+        let code = "cat <<-EOF\n\t]\n\tEOF\n]";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+    }
+
     // Property-based tests
     #[cfg(test)]
     mod property_tests {
