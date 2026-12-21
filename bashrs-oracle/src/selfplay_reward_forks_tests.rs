@@ -65,6 +65,8 @@ fn test_SPR_010_forks_pipeline_stages() {
     assert_eq!(forks("{ echo a; } | cat"), 2);
     assert_eq!(forks("(echo a) | cat"), 2);
     assert_eq!(forks("x=1 | cat"), 1);
+    // a function definition as a stage counts none itself: only `ls` in its body and `cat`
+    assert_eq!(forks("f() { ls; } | cat"), 2);
     assert_eq!(forks("! ls | wc"), 2);
     assert_eq!(forks("while true; do echo a; done | cat"), 2);
 }
@@ -259,4 +261,30 @@ fn test_SPR_010_forks_heredoc_body_errors_have_no_count() {
     ] {
         assert_eq!(static_forks(script), Some(want), "{script}");
     }
+}
+
+// #1304: a run of `command` words must not use one stack frame per word. The count runs on
+// a thread with a small stack, so recursion per word would overflow it and abort the test
+// binary; a loop does not.
+#[test]
+fn test_SPR_010_forks_a_long_chain_of_command_words_uses_bounded_stack() {
+    let run = |tail: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut script = "command ".repeat(100_000);
+                script.push_str(tail);
+                static_forks(&script)
+            })
+            .expect("thread starts")
+            .join()
+            .expect("thread ends without a panic")
+    };
+    // The last word decides: a builtin runs in the shell, anything else is one process.
+    assert_eq!(run("cd /"), Some(0));
+    assert_eq!(run("ls"), Some(1));
+    assert_eq!(run("-- ls"), Some(1));
+    assert_eq!(run("-v ls"), Some(0));
+    // The chain with nothing after it runs nothing.
+    assert_eq!(run(""), Some(0));
 }

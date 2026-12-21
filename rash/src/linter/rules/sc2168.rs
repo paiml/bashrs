@@ -184,3 +184,49 @@ pub fn check(source: &str) -> LintResult {
 #[cfg(test)]
 #[path = "sc2168_tests_prop_sc2168.rs"]
 mod tests_extracted;
+
+#[cfg(test)]
+mod tests_next_line_brace {
+    use super::has_opening_brace_next_line;
+
+    #[test]
+    fn test_next_line_brace_found_on_following_line() {
+        let lines = ["f()", "{"];
+        assert!(has_opening_brace_next_line(&lines, 0));
+    }
+
+    #[test]
+    fn test_next_line_without_brace_is_not_a_match() {
+        let lines = ["f()", "echo hi"];
+        assert!(!has_opening_brace_next_line(&lines, 0));
+    }
+
+    #[test]
+    fn test_brace_on_current_line_does_not_count() {
+        // Only index i + 1 is inspected; the brace on line i is ignored.
+        let lines = ["f() {", "echo hi"];
+        assert!(!has_opening_brace_next_line(&lines, 0));
+    }
+
+    #[test]
+    fn test_last_line_has_no_next_line() {
+        // i is the last index: must return false without indexing past the end.
+        let lines = ["echo a", "f() {"];
+        assert!(!has_opening_brace_next_line(&lines, 1));
+    }
+
+    #[test]
+    fn test_second_to_last_line_checks_last_line_boundary() {
+        // One step inside the boundary: i + 1 is the last valid index.
+        let with_brace = ["echo a", "f()", "{"];
+        assert!(has_opening_brace_next_line(&with_brace, 1));
+        let without_brace = ["echo a", "f()", "echo b"];
+        assert!(!has_opening_brace_next_line(&without_brace, 1));
+    }
+
+    #[test]
+    fn test_empty_slice_has_no_next_line() {
+        let lines: [&str; 0] = [];
+        assert!(!has_opening_brace_next_line(&lines, 0));
+    }
+}

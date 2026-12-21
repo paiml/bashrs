@@ -260,6 +260,54 @@ bindings:
   file: bashrs-oracle/src/selfplay_sandbox.rs
   function: run
   module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-bundle-v1.yaml
+  equation: ledger_valid
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: ledger_valid
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: admit
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: admit
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: verify
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: verify
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: admit_checkpoint
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: admit_checkpoint
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: build
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: build
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-bundle-v1.yaml
+  equation: upload
+  status: implemented
+  file: bashrs-oracle/src/selfplay_bundle.rs
+  function: upload
+  module_path: bashrs_oracle::selfplay_bundle
+- contract: selfplay-policy-v1.yaml
+  equation: choose
+  status: implemented
+  file: bashrs-oracle/src/selfplay_policy.rs
+  function: choose
+  module_path: bashrs_oracle::selfplay_policy
+- contract: selfplay-policy-v1.yaml
+  equation: update
+  status: implemented
+  file: bashrs-oracle/src/selfplay_policy.rs
+  function: update
+  module_path: bashrs_oracle::selfplay_policy
 - contract: selfplay-reward-v1.yaml
   equation: measured_win
   status: implemented
