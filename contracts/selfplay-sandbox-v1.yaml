@@ -136,6 +136,58 @@ equations:
       work directory whose whole content is byte for byte the content the probe read, and its own hash otherwise; a
       file that is absent, a link, a FIFO, a device or a directory is listed as what it is or not at all
     - No selfplay module starts a process except the production runner
+  second_run_same_workdir:
+    formula: 'run_twice(spec, script, input) == Ok(d) implies (d.first == run(spec, script, input) and (second_due(d.first)
+      iff d.second != None) and (d.second == Some(o2) implies o2 is the observation of one container run of the same
+      script, shell and image started in the work directory that the first run left, with command(second_spec(spec))
+      as its arguments)) and (second_due(o) == not (o.timed_out or o.truncated))'
+    domain: 'any valid spec, script and input case with a runtime present. second_spec(spec) is spec with
+      work_dir + `-r2` as its work directory, so command(second_spec(spec)) is command(spec) with exactly two of the
+      17 arguments changed: `--name=selfplay-<base>-r2` and `<work>-r2:/work`; confined holds on it and TEMPLATE is
+      unchanged. The production runner, given the pair of requests (the first and the one for second_spec(spec)),
+      refuses (Refused, nothing started, no work directory created) a pair that is not exactly that: any other
+      argument, the stdin, the runtime path, the timeout or the input case different, or a `<work>-r2` that already
+      exists. Otherwise it runs the first request as `run` does (probe, work directory created and seeded, run, scan),
+      and, only when second_due, renames the work directory to `<work>-r2` (a rename on the same file system, so no
+      file is copied, created, seeded or removed) and runs the second request in it: the same confined container
+      line with the new name and mount, the same script on stdin, no new seeding, and no new probe (the probe is
+      cached per runtime path, image and shell, none of which changed). The second observation is built and
+      sorted like the first. When second_due is false the second request is not started and d.second is None. A
+      second run that reaches its timeout is Some(observation with timed_out true), stopped by the runtime''s
+      `rm -f selfplay-<base>-r2` as for a first run, not an error. Neither `<work>` nor `<work>-r2` exists when the
+      call returns, on success and on every error. A `<work>-r2` that existed before the call is never removed'
+    codomain: 'Result<DoubleObservation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run_twice
+    invariants:
+    - The second run sees exactly the files, directories and links the first run left, including the first run''s
+      changes to them; a file the first run created is there to be read, appended to or refused by the second
+    - Only the work directory name and the container name differ between the two command lines; every other
+      argument, so every confinement flag, the image and the shell, is identical
+    - The only process starts are the runtime''s, with the confined arguments, as in run_is_confined; the second run
+      adds one start of the same kind (plus the same `rm -f` after a timeout) and no other process
+    - A first run that timed out or was cut has no second run, so a second run never starts in a directory that a
+      script of the first run might still be changing
+    - A pair whose second work directory exists is refused before anything is started or created
+    - The call returns within 2 * (spec.timeout + GRACE_SECS) seconds, not counting the version probe of a first call
+      for a shell and the removal of the work directories; this bound is by construction (each run has the bound of
+      timeout_is_enforced) and no test measures it
+  runtime_failure_refused:
+    formula: 'forall o a runner returned inside run or run_twice (the first and the second observation alike):
+      o.exit_code == Some(125) implies the call == Err(RunnerFailed(_)) and returns no observation'
+    domain: 'any spec, script and input case with a runtime present. 125 is the exit code of `podman run` and of
+      `docker run` for an error of their own (a container name in use, a daemon that is down, an image that cannot
+      be used), and the one value the wrapper of a shell never produces for itself. The check is on the exit code of
+      the run alone; 1, 2, 126, 127, 124 and any exit code other than 125, or no exit code, are ordinary observations.
+      Fail closed: a script that itself exits 125 is refused too, so it gets no observation, no receipt and no
+      reward. Without this check a failure that is identical on all three shells would be an observation on which
+      the shells agree'
+    codomain: 'Result<Observation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::refuse_runtime_failure
+    invariants:
+    - An exit code of 125 is never turned into an observation, a receipt or a reward
+    - Only the code 125 is refused; a script that exits 126 or 127 (command not executable or not found) is observed
+      and compared like any other
+    - The refusal covers the second observation of run_twice as well as the first
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -175,6 +227,23 @@ proof_obligations:
   property: A script inside the sandbox cannot reach the network, write outside the work directory or read a host path
   formal: 'forall script input: in a real run(spec, script, input), a connection to any address fails, a write to a
     path outside the work directory fails, and a read of a host path that is not in the image fails'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: A second run starts in the directory the first run left, in the same confined container line, and only
+    after a first run that finished
+  formal: 'forall spec script input: run_twice(spec, script, input) == Ok(d) implies d.first == run(spec, script,
+    input) and (d.second == Some(o2) iff not (d.first.timed_out or d.first.truncated)) and the files of o2 are those the
+    first run left as changed by the second run, and the two command lines differ in exactly the container name and the
+    work directory; neither work directory exists after the call'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: A failure of the container runtime itself is never an observation
+  formal: 'forall call in {run, run_twice}, forall o returned by the runner inside it: o.exit_code == Some(125) implies
+    call == Err(RunnerFailed(_))'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -382,4 +451,64 @@ falsification_tests:
     spec.timeout + GRACE_SECS with timed_out false. A return after the grandchild ends falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_time
   if_fails: 'Contract violation: the runner waited without a bound for the script writer'
+  status: enforced
+- id: F-SPS-014
+  obligation: PO-006
+  rule: The second run starts in the directory the first run left
+  prediction: 'With a stub runtime whose run appends one `x` to `out.txt` in its work directory and exits 0, run_twice
+    returns Ok with a second observation. The stub was started three times, for the probe, the first run and the
+    second run, and the last two argument lists equal command(spec) and command(second_spec(spec)), which differ
+    from each other in exactly the arguments at index 2 (`--name=selfplay-work1` and `--name=selfplay-work1-r2`) and
+    index 11 (`<work>:/work` and `<work>-r2:/work`). The first observation lists `out.txt` with the sha256 of `x`;
+    the second lists it with the sha256 of `xx`, and lists the same other entries (including the seeded `input`), so
+    the second run saw what the first left and re-seeded nothing; the version file is listed with
+    VERSION_FILE_NORMALISED in both. Neither `<work>` nor `<work>-r2` exists after the call. A second run in a fresh
+    directory (`out.txt` of `x`), a third probe, or any other difference between the two lines falsifies'
+  scope: 'The stub runtime stands in for the container in CI; that a real container sees the first run''s files is
+    exercised by the #[ignore]d real-container tests, which CI does not run (paiml/infra#7379)'
+  test: cargo test -p bashrs-oracle --lib test_SPS_014_the_second_run_starts_in_the_directory_the_first_left
+  if_fails: 'Contract violation: the idempotency gate was fed a second run that did not start from the first run''s
+    state, so a non-idempotent script could look idempotent'
+  status: enforced
+- id: F-SPS-015
+  obligation: PO-006
+  rule: A first run that timed out or was cut has no second run
+  prediction: 'With a stub runtime whose first run outlives the timeout, run_twice returns Ok with
+    first.timed_out true and second None, and the stub was started for the probe, the first run and the runtime''s
+    `rm -f selfplay-work1`, and never for `selfplay-work1-r2`. With a stub whose first run prints more than
+    MAX_OUTPUT_BYTES, run_twice returns Ok with first.truncated true and second None, and the stub was started only
+    for the probe and the first run. In both cases neither work directory exists after the call. A second start, or a
+    Some second observation, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_015_a_first_run_that_timed_out_or_was_cut_has_no_second_run
+  if_fails: 'Contract violation: a second run was started in a directory a script of the first run may still change,
+    or the second run of a cut first run was scored'
+  status: enforced
+- id: F-SPS-016
+  obligation: PO-006
+  rule: A refused pair or a failed second run leaves no directory and spares one that existed
+  prediction: 'With a stub runtime, run_twice on a spec whose `<work>-r2` already exists as a directory holding a file
+    returns Err(Refused), starts nothing (no stub invocation, `<work>` never created), and leaves `<work>-r2` and its
+    file untouched. The production runner, given the first request and a second request that differs from
+    command(second_spec(spec)) in any one of: another image, another shell, a missing `-r2` suffix, a different
+    stdin, a different timeout, a different runtime path, a different input case, returns Refused for each, starts
+    nothing and creates no directory. With a stub whose second run (and only the second run, which finds the file the
+    first run left) leaves more than 1024 entries, run_twice returns Err(RunnerFailed), and neither `<work>` nor
+    `<work>-r2` exists afterwards'
+  test: cargo test -p bashrs-oracle --lib test_SPS_016_a_refused_pair_or_a_failed_second_run_leaves_no_directory_and_spares_an_existing_one
+  if_fails: 'Contract violation: a second work directory outlived its call, or a directory the runner did not create was removed'
+  status: enforced
+- id: F-SPS-017
+  obligation: PO-007
+  rule: Exit code 125 is a runtime failure, not an observation
+  prediction: 'With a runner that answers every request with an observation whose exit code is 125, run returns
+    Err(RunnerFailed) and run_twice returns Err(RunnerFailed); with a runner that answers the first request with exit
+    code 0 and the second with 125, run_twice returns Err(RunnerFailed), not an Ok whose second observation has
+    exit code 125. With exit codes 0, 1, 2, 124, 126, 127 and None (killed) run returns Ok with that exit code. With a stub
+    runtime whose version probe succeeds and is kept, and whose run then exits 125, run returns Err(RunnerFailed)
+    on the production runner path too, so an identical failure of all three shells in run_oracle is an Err and no
+    receipt'
+  scope: 'Fail closed: a script that exits 125 by itself is refused too. A real `docker run` or `podman run` failure is
+    not provoked in CI; the stub stands in for it'
+  test: cargo test -p bashrs-oracle --lib test_SPS_017_exit_code_125_is_a_runtime_failure_not_an_observation
+  if_fails: 'Contract violation: a runtime failure that is the same on all three shells was scored as a run on which the shells agree'
   status: enforced

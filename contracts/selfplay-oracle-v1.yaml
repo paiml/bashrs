@@ -77,9 +77,15 @@ equations:
     function: bashrs_oracle::selfplay_oracle::receipt_hash
     invariants:
     - canonical(r) orders shells and paths, so the hash does not depend on run order
-    - canonical(r) holds the input case name and kind and, per shell, its version string, stdout, stderr, exit code,
-      timeout flag and filesystem entries
-    - Two receipts with the same hash have the same observations (up to sha256 collision)
+    - canonical(r) holds the input case name and kind, one byte for whether the receipt is a two-run receipt
+      (`two_run`, true for run_oracle_twice and false for run_oracle) and, per shell, its version string, stdout, stderr, exit code,
+      timeout flag, truncation flag and filesystem entries, then one presence byte (0 for no second observation, 1
+      for one) and, when present, the same fields of the second observation of that shell (a second run, see
+      second_run_receipt)
+    - The domain tag of canonical(r) is `bashrs-selfplay-receipt-v2` and a zero byte; a one-run receipt and a two-run
+      receipt never hash alike, even when no shell of the two-run receipt has a second observation, and neither
+      hashes as the v1 encoding did
+    - Two receipts with the same hash have the same observations, first and second (up to sha256 collision)
   oracle_uses_sandbox:
     formula: '(run_oracle(spec, script, input) == Ok(r) implies exists a one-to-one pairing of r.observations with
       requests(run_oracle(spec, script, input)): each observation o is paired with the one request q that has q.args
@@ -109,6 +115,43 @@ equations:
     invariants:
     - A receipt names the version of each shell that ran
     - Changing one version string changes the receipt hash and leaves parity unchanged
+  second_run_receipt:
+    formula: 'run_oracle_twice(spec, script, input) == Ok(r) implies (forall o in r.observations: o.shell_version != ""
+      and (o.second == Some(s) implies s.shell_version != "")) and the runner received, for each shell of spec, one pair
+      of requests (command(spec with that shell), command(second_spec(spec with that shell))) with q.stdin == script and
+      q.input == input in both, and o.second is the second observation of sandbox run_twice for that shell
+      ((exists a sandbox run_twice in the call that returns Err(e)) implies run_oracle_twice(spec, script, input) ==
+      Err(e))'
+    domain: 'any spec, script and input case; the runtime lookup and the process runner of selfplay-sandbox-v1 are
+      injected. o.second is None exactly when the first run of that shell timed out or was cut (second_due of
+      selfplay-sandbox-v1), and then no second run was started. A run whose runtime failed (exit code 125) is an Err
+      of the sandbox (runtime_failure_refused) and so of this call, for the first and for the second
+      run. run_suite_twice is run_oracle_twice on every case of input_cases(), in order'
+    codomain: 'Result<OracleReceipt, SandboxError>'
+    function: bashrs_oracle::selfplay_oracle::run_oracle_twice
+    invariants:
+    - Every second observation of a receipt was produced by one sandbox second run, in the work directory the first run
+      of the same shell left, and by nothing else
+    - The oracle module starts no process itself; a runner that refuses leaves the oracle with nothing to observe
+    - A receipt of run_oracle_twice has two_run true, also when every second observation is None (a first run cut), so
+      it is not equal to, and does not hash like, a receipt of run_oracle
+  case_receipts:
+    formula: 'case_receipts(R, Run::First) is, per receipt of R in order, the CaseReceipt whose runs are the first
+      observations of the three parity shells, and case_receipts(R, Run::Second) the same for the second observations
+      that exist; each run keeps stdout, exit code and the entries (path, kind, sha256), and has timed_out true when
+      the observation timed out or was truncated'
+    domain: 'R: a list of OracleReceipt, for example run_suite or run_suite_twice. zsh is dropped (it is not part of
+      parity). A second observation that is None gives no run for that shell in the Second list, so the reward''s
+      idempotency gate, which needs all three parity shells in both lists, is false. The entry kinds File, Dir,
+      Symlink and Other map one to one to the reward''s EntryKind; Other (a FIFO, a device, a socket) is kept as its
+      own kind and not turned into a File. The input cases map by name and kind. The mapping reads the receipt and
+      nothing else: it runs nothing'
+    codomain: 'Vec<CaseReceipt> of selfplay-reward-v1'
+    function: bashrs_oracle::selfplay_oracle::case_receipts
+    invariants:
+    - Truncated is treated as timed out, because the reward has no truncation flag and a cut run is not evidence
+    - The reward''s idempotency gate reads exactly what the oracle observed for the two runs
+    - InputSet::oracle() of the reward module lists the cases input_cases() lists, in the same order
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -148,6 +191,22 @@ proof_obligations:
   formal: 'forall spec script input: run_oracle == Ok(r) implies observations of r and runner requests pair one to one,
     each request being command(spec with that shell) with the script on stdin; a sandbox Err gives run_oracle Err and
     no observation'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: A receipt seals the second run too, under its own hash domain, and a runtime failure is no receipt
+  formal: 'forall r from run_oracle_twice, forall shell: the second observation of shell is the sandbox second run in the
+    directory its first run left; receipt_hash is a function of the second observation (present or absent) and its hash
+    domain is not that of a one-run receipt; a sandbox Err, including exit code 125 in either run, gives no receipt'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-008
+  property: The reward reads the oracle's runs without loss
+  formal: 'forall R: case_receipts(R, First) and case_receipts(R, Second) hold the observed stdout, exit code and entries
+    of the first and the second runs of the three parity shells, with a cut or timed-out run marked timed out and an
+    absent second run absent'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -265,4 +324,51 @@ falsification_tests:
     learns the expected version, and what a failed probe does, are F-SPS-010..012 of selfplay-sandbox-v1'
   test: cargo test -p bashrs-oracle --lib test_SPO_010_a_script_that_rewrites_the_version_file_in_one_shell_fails_parity
   if_fails: 'Contract violation: a script can make the shells differ in the version file and still be scored as parity'
+  status: enforced
+- id: F-SPO-010
+  obligation: PO-007
+  rule: The receipt hash covers the second observation under a new domain
+  prediction: 'canonical(r) starts with `bashrs-selfplay-receipt-v2` and a zero byte, not with the v1 tag. For a receipt
+    whose three parity shells have a second observation of None, the hash differs from that of the same receipt in
+    which one shell has a second observation (and so for each of the three shells). The same receipt with two_run
+    true and every second observation None hashes differently from it with two_run false. With a second observation present,
+    changing any one of its stdout, stderr, exit code (a value, then None), timeout flag, truncation flag or shell
+    version, the sha256 of one of its entries, the path of one, the kind of one, or adding or removing an entry,
+    changes the hash. Listing the observations of the receipt in another order, and the entries of the second
+    observation in another order, leaves it unchanged. Equal hashes after any of these changes falsify'
+  test: cargo test -p bashrs-oracle --lib test_SPO_011_the_receipt_hash_covers_the_second_observation_under_a_new_domain
+  if_fails: 'Contract violation: a second run could change without changing the receipt, or a one-run and a two-run receipt hashed alike'
+  status: enforced
+- id: F-SPO-011
+  obligation: PO-007
+  rule: The two-run oracle pairs each shell's runs through the sandbox and refuses a failed run
+  prediction: 'With a recording runner that answers every request with an exit code 0 observation, run_oracle_twice
+    returns Ok(r) whose three observations (dash, bash --posix, busybox ash, in that order) each hold the second
+    observation the runner returned for that shell, and the runner received for each shell exactly one pair of
+    requests, with arguments command(spec with that shell) and command(second_spec of it), the script on stdin and the
+    input case in both. A runner that answers the second request of every shell with None gives observations with second
+    None. With a runner that refuses the second request of busybox ash only, one that answers an empty version in the
+    first, and one that answers an empty version in the second, observation of one shell (each shell in turn), one that
+    answers exit code 125 in the first, and one that answers exit code 125 in the second observation of one shell,
+    run_oracle_twice returns an Err and no receipt (Refused, EmptyShellVersion of that shell, RunnerFailed). run_oracle
+    with every shell answering exit code 125 returns Err(RunnerFailed), not a receipt on which the shells agree.
+    run_suite_twice returns seven receipts, those of input_cases() in order. A receipt after a refusal, an exit code
+    125 inside a receipt, or a request outside the pairs falsifies'
+  scope: 'The recording runner stands in for the sandbox runner; the production runner''s own second run (rename,
+    skip, cleanup) is F-SPS-014..016 of selfplay-sandbox-v1'
+  test: cargo test -p bashrs-oracle --lib test_SPO_012_the_two_run_oracle_pairs_the_runs_and_refuses_a_failed_one
+  if_fails: 'Contract violation: a second run was observed outside the sandbox, or a failed run was sealed in a receipt'
+  status: enforced
+- id: F-SPO-012
+  obligation: PO-008
+  rule: The reward reads the oracle's two runs without loss
+  prediction: 'For the receipts of a suite run twice, case_receipts(First) holds seven CaseReceipts named and kinded as
+    input_cases(), in order, each with three runs (dash, bash --posix, busybox ash; zsh is dropped) carrying the first
+    observation''s stdout, exit code and entries as the reward''s FsEntry (the kinds File, Dir, Symlink and Other map to
+    their own EntryKind, the path and the sha256 are kept), with timed_out true when the observation timed out and
+    when it was truncated and false otherwise; case_receipts(Second) is the same of the second observations; a
+    shell whose second observation is None has no run in the Second list. InputSet::oracle().cases() equals the CaseIds
+    of input_cases(). Any other mapping falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPO_013_case_receipts_carry_the_two_runs_to_the_reward_without_loss
+  if_fails: 'Contract violation: the idempotency gate read something other than what the oracle observed'
   status: enforced

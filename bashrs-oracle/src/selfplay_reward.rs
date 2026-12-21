@@ -463,10 +463,10 @@ impl InputSet {
     /// `adv-single-quote`, `adv-double-quote`, `adv-newline`, `adv-command-substitution` and
     /// `adv-leading-dash-filename` (adversarial).
     ///
-    /// This is a copy of the list `input_cases()` of the oracle module (PR #1298) returns; that
-    /// module is not in this tree. No test yet pins the two lists equal: such a test is owed once
-    /// both are on main (ticket #1273). `test_SPR_012_input_set_is_the_oracle_list` pins only the
-    /// names, kinds and order written here.
+    /// This is a copy of the list `input_cases()` of the oracle module returns.
+    /// `test_SPR_012_input_set_is_the_oracle_list` pins the names, kinds and order written here, and
+    /// `test_SPO_013_case_receipts_carry_the_two_runs_to_the_reward_without_loss` pins the list equal
+    /// to `input_cases()` (F-SPO-012).
     #[must_use]
     pub fn oracle() -> Self {
         let case = |name: &str, kind| CaseId {
@@ -523,6 +523,8 @@ pub enum EntryKind {
     Dir,
     /// Symbolic link.
     Symlink,
+    /// Anything else (a FIFO, a device, a socket).
+    Other,
 }
 
 /// One `(path, kind, sha256)` entry of the work directory after a run.

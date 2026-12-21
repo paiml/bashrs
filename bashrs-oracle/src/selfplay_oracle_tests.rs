@@ -10,8 +10,13 @@
 )]
 
 use super::*;
+use crate::selfplay_reward::{
+    evaluate_candidate, measure, CaseId, CaseKind, CaseReceipt, EntryKind, Linted, ParityShell,
+    RewardOutcome, Runs, ShellRun,
+};
 use crate::selfplay_sandbox::{self as sb, FsKind, Request, Runtime};
 use proptest::prelude::*;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 
 const DIGEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -45,6 +50,7 @@ fn obs(shell: Shell, out: &str) -> ShellObservation {
         timed_out: false,
         truncated: false,
         fs_entries: vec![entry("a", 1), entry("b", 2)],
+        second: None,
     }
 }
 
@@ -53,6 +59,7 @@ fn receipt_of(observations: Vec<ShellObservation>) -> OracleReceipt {
         input_name: "clean-plain".to_string(),
         input_kind: InputKind::Clean,
         observations,
+        two_run: false,
     }
 }
 
@@ -174,6 +181,7 @@ fn arb_observation(shell: Shell) -> impl Strategy<Value = ShellObservation> {
                 timed_out,
                 truncated: false,
                 fs_entries: files.iter().map(|(p, b)| entry(p, *b)).collect(),
+                second: None,
             },
         )
 }
@@ -408,6 +416,21 @@ impl Runner for Recording {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
         self.seen.borrow_mut().push(request.clone());
         (self.answer)(request)
+    }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<sb::DoubleObservation, SandboxError> {
+        self.seen.borrow_mut().push(first.clone());
+        let one = (self.answer)(first)?;
+        self.seen.borrow_mut().push(second.clone());
+        let two = (self.answer)(second)?;
+        Ok(sb::DoubleObservation {
+            first: one,
+            second: Some(two),
+        })
     }
 }
 
@@ -719,4 +742,571 @@ fn test_SPO_009_a_truncated_observation_is_not_parity() {
     assert!(suite_parity(&cut_suite));
     cut_suite[3].observations[1].truncated = true;
     assert!(!suite_parity(&cut_suite));
+}
+
+// ------------------------------------------------------- the second run (GH-1309)
+
+fn with_second(r: &OracleReceipt, shell: Shell, f: impl Fn(&mut Observation)) -> OracleReceipt {
+    change(r, shell, |o| {
+        let mut second = o.first();
+        f(&mut second);
+        o.second = Some(second);
+    })
+}
+
+#[test]
+fn test_SPO_011_the_receipt_hash_covers_the_second_observation_under_a_new_domain() {
+    let one_run = agreeing();
+    assert!(canonical(&one_run).starts_with(b"bashrs-selfplay-receipt-v2\0"));
+    assert!(!canonical(&one_run).starts_with(b"bashrs-selfplay-receipt-v1"));
+    let base = with_second(&one_run, Shell::Dash, |_| {});
+    // The two-run flag alone changes the hash.
+    let mut flagged = one_run.clone();
+    flagged.two_run = true;
+    assert_ne!(receipt_hash(&flagged), receipt_hash(&one_run));
+    // A second run, even one equal to the first, is not the same receipt as no second run.
+    for shell in Shell::PARITY {
+        let twice = with_second(&one_run, shell, |_| {});
+        assert_ne!(receipt_hash(&twice), receipt_hash(&one_run), "{shell:?}");
+    }
+    // Each field of the second observation is in the hash.
+    type Mutation = Box<dyn Fn(&mut Observation)>;
+    let mutations: Vec<(&str, Mutation)> = vec![
+        ("stdout", Box::new(|o| o.stdout.push(b'x'))),
+        ("stderr", Box::new(|o| o.stderr.push(b'x'))),
+        ("exit value", Box::new(|o| o.exit_code = Some(1))),
+        ("exit none", Box::new(|o| o.exit_code = None)),
+        ("timed_out", Box::new(|o| o.timed_out = true)),
+        ("truncated", Box::new(|o| o.truncated = true)),
+        ("version", Box::new(|o| o.shell_version.push('x'))),
+        ("entry sha", Box::new(|o| o.fs_entries[0].sha256 = [9; 32])),
+        ("entry path", Box::new(|o| o.fs_entries[0].path.push('x'))),
+        (
+            "entry kind",
+            Box::new(|o| o.fs_entries[0].kind = FsKind::Dir),
+        ),
+        (
+            "entry added",
+            Box::new(|o| o.fs_entries.push(entry("c", 3))),
+        ),
+        ("entry removed", Box::new(|o| drop(o.fs_entries.pop()))),
+    ];
+    for shell in Shell::PARITY {
+        let plain = receipt_hash(&with_second(&one_run, shell, |_| {}));
+        for (what, f) in &mutations {
+            let changed = receipt_hash(&with_second(&one_run, shell, f));
+            assert_ne!(changed, plain, "{shell:?}: {what}");
+        }
+    }
+    // The order of the observations, and of the second run's entries, is not in the hash.
+    let mut reordered = base.clone();
+    reordered.observations.reverse();
+    assert_eq!(receipt_hash(&reordered), receipt_hash(&base));
+    let mut flipped = base.clone();
+    for o in &mut flipped.observations {
+        if let Some(second) = &mut o.second {
+            second.fs_entries.reverse();
+        }
+    }
+    assert_eq!(receipt_hash(&flipped), receipt_hash(&base));
+}
+
+/// Answers a request of the first run with `first` and of the second run (container name ending
+/// in `-r2`) with `second`.
+fn per_run(
+    first: impl Fn(Shell) -> Observation + 'static,
+    second: impl Fn(Shell) -> Observation + 'static,
+) -> Recording {
+    Recording::new(move |req| {
+        let shell = shell_of(req);
+        Ok(if req.args[2].ends_with("-r2") {
+            second(shell)
+        } else {
+            first(shell)
+        })
+    })
+}
+
+fn canned_for(shell: Shell) -> Observation {
+    canned(&Request {
+        runtime: Runtime::Podman,
+        runtime_path: String::new(),
+        args: {
+            let mut args = vec![String::new(); 17];
+            args[15] = shell.image_path().to_string();
+            args
+        },
+        stdin: String::new(),
+        input: clean(),
+        timeout_secs: 1,
+    })
+    .unwrap()
+}
+
+/// A runner whose second run is never started: the first run only, no second observation.
+struct FirstOnly;
+
+impl sb::sealed::Sealed for FirstOnly {}
+
+impl Runner for FirstOnly {
+    fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
+        canned(request)
+    }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        _second: &Request,
+    ) -> Result<sb::DoubleObservation, SandboxError> {
+        Ok(sb::DoubleObservation {
+            first: canned(first)?,
+            second: None,
+        })
+    }
+}
+
+fn case_two_run_receipt_pairs_the_runs() {
+    let runner = per_run(canned_for, |shell| Observation {
+        stdout: b"second\n".to_vec(),
+        ..canned_for(shell)
+    });
+    let r = run_oracle_twice(&spec(), "echo hi", &clean(), &Found, &runner).unwrap();
+    let shells: Vec<Shell> = r.observations.iter().map(|o| o.shell).collect();
+    assert_eq!(shells, Shell::PARITY.to_vec());
+    for o in &r.observations {
+        assert_eq!(o.stdout, b"hi\n");
+        assert_eq!(o.second.as_ref().unwrap().stdout, b"second\n");
+    }
+    // One pair of requests per shell, first then second, with the script and the input in both.
+    let seen = runner.seen.borrow();
+    assert_eq!(seen.len(), 6);
+    for (i, shell) in Shell::PARITY.into_iter().enumerate() {
+        let sandbox_spec = spec().sandbox_spec(shell);
+        assert_eq!(seen[2 * i].args, sb::command(&sandbox_spec).unwrap());
+        assert_eq!(
+            seen[2 * i + 1].args,
+            sb::command(&sb::second_spec(&sandbox_spec)).unwrap()
+        );
+        for q in [&seen[2 * i], &seen[2 * i + 1]] {
+            assert_eq!(q.stdin, "echo hi");
+            assert_eq!(q.input, clean());
+        }
+    }
+    drop(seen);
+    // A first run with no second run gives a receipt with no second observation.
+    let r = run_oracle_twice(&spec(), "echo hi", &clean(), &Found, &FirstOnly).unwrap();
+    assert!(r.observations.iter().all(|o| o.second.is_none()));
+    assert!(r.two_run);
+    let one_run = run_oracle(&spec(), "echo hi", &clean(), &Found, &FirstOnly).unwrap();
+    assert!(!one_run.two_run);
+    assert_ne!(receipt_hash(&r), receipt_hash(&one_run));
+}
+
+fn case_two_run_receipt_refuses() {
+    // The second run of busybox ash is refused: Err, not a receipt of two shells.
+    let partial = Recording::new(|req| {
+        if shell_of(req) == Shell::BusyboxAsh && req.args[2].ends_with("-r2") {
+            Err(SandboxError::RunnerFailed("ash".into()))
+        } else {
+            canned(req)
+        }
+    });
+    let got = run_oracle_twice(&spec(), "s", &clean(), &Found, &partial);
+    assert_eq!(got, Err(SandboxError::RunnerFailed("ash".into())));
+    // An empty version, in the first run or in the second, of any shell.
+    for shell in Shell::PARITY {
+        for in_second in [false, true] {
+            let runner = Recording::new(move |req| {
+                let mut o = canned(req)?;
+                if shell_of(req) == shell && req.args[2].ends_with("-r2") == in_second {
+                    o.shell_version = " ".to_string();
+                }
+                Ok(o)
+            });
+            let got = run_oracle_twice(&spec(), "s", &clean(), &Found, &runner);
+            assert_eq!(
+                got,
+                Err(SandboxError::EmptyShellVersion(shell.name().to_string())),
+                "{shell:?} second={in_second}"
+            );
+        }
+    }
+    // The container runtime failing (exit 125), in the first run or in the second.
+    for in_second in [false, true] {
+        let runner = Recording::new(move |req| {
+            let mut o = canned(req)?;
+            if shell_of(req) == Shell::Dash && req.args[2].ends_with("-r2") == in_second {
+                o.exit_code = Some(125);
+            }
+            Ok(o)
+        });
+        let got = run_oracle_twice(&spec(), "s", &clean(), &Found, &runner);
+        assert!(matches!(got, Err(SandboxError::RunnerFailed(_))), "{got:?}");
+    }
+    // All three shells failing the same way is no receipt either, for one run and for two.
+    let all = |_: &Request| {
+        let mut o = canned_for(Shell::Dash);
+        o.exit_code = Some(125);
+        Ok(o)
+    };
+    let got = run_oracle(&spec(), "s", &clean(), &Found, &Recording::new(all));
+    assert!(matches!(got, Err(SandboxError::RunnerFailed(_))), "{got:?}");
+    let got = run_oracle_twice(&spec(), "s", &clean(), &Found, &Recording::new(all));
+    assert!(matches!(got, Err(SandboxError::RunnerFailed(_))), "{got:?}");
+    // No runtime: nothing is started.
+    let idle = Recording::new(canned);
+    let got = run_oracle_twice(&spec(), "s", &clean(), &Nothing, &idle);
+    assert_eq!(got, Err(SandboxError::NoRuntime));
+    assert!(idle.seen.borrow().is_empty());
+}
+
+#[test]
+fn test_SPO_012_the_two_run_oracle_pairs_the_runs_and_refuses_a_failed_one() {
+    case_two_run_receipt_pairs_the_runs();
+    case_two_run_receipt_refuses();
+    let runner = per_run(canned_for, canned_for);
+    let suite = run_suite_twice(&spec(), "echo hi", &Found, &runner).unwrap();
+    let names: Vec<&str> = suite.iter().map(|r| r.input_name.as_str()).collect();
+    let wanted: Vec<String> = input_cases().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, wanted.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(suite.len(), 7);
+    assert!(suite
+        .iter()
+        .all(|r| r.observations.iter().all(|o| o.second.is_some())));
+}
+
+fn sha(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// An observation of `shell` with the given stdout and entries (one file of each kind).
+fn mapped(shell: Shell, out: &str, sha_byte: u8) -> Observation {
+    Observation {
+        stdout: out.as_bytes().to_vec(),
+        exit_code: Some(3),
+        fs_entries: vec![
+            FsEntry {
+                path: "f".into(),
+                kind: FsKind::File,
+                sha256: [sha_byte; 32],
+            },
+            FsEntry {
+                path: "d".into(),
+                kind: FsKind::Dir,
+                sha256: [sha_byte + 1; 32],
+            },
+            FsEntry {
+                path: "l".into(),
+                kind: FsKind::Symlink,
+                sha256: [sha_byte + 2; 32],
+            },
+            FsEntry {
+                path: "o".into(),
+                kind: FsKind::Other,
+                sha256: [sha_byte + 3; 32],
+            },
+        ],
+        ..canned_for(shell)
+    }
+}
+
+fn run_of(r: &CaseReceipt, shell: ParityShell) -> &ShellRun {
+    r.runs.iter().find(|x| x.shell == shell).expect("a run")
+}
+
+fn case_ids(receipts: &[CaseReceipt]) -> Vec<CaseId> {
+    receipts.iter().map(|r| r.case.clone()).collect()
+}
+
+#[test]
+fn test_SPO_013_case_receipts_carry_the_two_runs_to_the_reward_without_loss() {
+    let inputs_in_order: Vec<CaseId> = input_cases()
+        .iter()
+        .map(|c| CaseId {
+            name: c.name.clone(),
+            kind: match c.kind {
+                InputKind::Clean => CaseKind::Clean,
+                InputKind::Adversarial => CaseKind::Adversarial,
+            },
+        })
+        .collect();
+    // The reward's fixed set is the oracle's, in order.
+    assert_eq!(
+        crate::selfplay_reward::InputSet::oracle().cases(),
+        inputs_in_order
+    );
+    // zsh is run too; it must not reach the reward.
+    let mut with_zsh = spec();
+    with_zsh.include_zsh = true;
+    let runner = per_run(
+        |shell| mapped(shell, &format!("one-{}", shell.name()), 10),
+        |shell| mapped(shell, &format!("two-{}", shell.name()), 20),
+    );
+    let suite = run_suite_twice(&with_zsh, "s", &Found, &runner).unwrap();
+    let first = case_receipts(&suite, Run::First);
+    let second = case_receipts(&suite, Run::Second);
+    assert_eq!(case_ids(&first), inputs_in_order);
+    assert_eq!(case_ids(&second), inputs_in_order);
+    for (list, word, byte) in [(&first, "one", 10_u8), (&second, "two", 20_u8)] {
+        for r in list {
+            let order: Vec<ParityShell> = r.runs.iter().map(|x| x.shell).collect();
+            assert_eq!(
+                order,
+                vec![
+                    ParityShell::Dash,
+                    ParityShell::BashPosix,
+                    ParityShell::BusyboxAsh
+                ]
+            );
+            for (shell, name) in [
+                (ParityShell::Dash, "dash"),
+                (ParityShell::BashPosix, "bash-posix"),
+                (ParityShell::BusyboxAsh, "busybox-ash"),
+            ] {
+                let run = run_of(r, shell);
+                assert!(!run.timed_out);
+                assert_eq!(run.behaviour.stdout, format!("{word}-{name}").into_bytes());
+                assert_eq!(run.behaviour.exit_code, Some(3));
+                let kinds: Vec<(&str, EntryKind, [u8; 32])> = run
+                    .behaviour
+                    .fs
+                    .iter()
+                    .map(|e| (e.path.as_str(), e.kind, e.sha256))
+                    .collect();
+                // The sandbox sorts entries by path; the mapping keeps that order.
+                assert_eq!(
+                    kinds,
+                    vec![
+                        ("d", EntryKind::Dir, [byte + 1; 32]),
+                        ("f", EntryKind::File, [byte; 32]),
+                        ("l", EntryKind::Symlink, [byte + 2; 32]),
+                        ("o", EntryKind::Other, [byte + 3; 32]),
+                    ]
+                );
+            }
+        }
+    }
+    // A timed-out and a truncated observation are both marked timed out; a whole one is not.
+    let mut marked = suite.clone();
+    let obs = &mut marked[0].observations;
+    obs[0].timed_out = true;
+    obs[1].truncated = true;
+    obs[2].second.as_mut().unwrap().truncated = true;
+    obs[0].second.as_mut().unwrap().timed_out = true;
+    let first = case_receipts(&marked, Run::First);
+    assert_eq!(
+        first[0]
+            .runs
+            .iter()
+            .map(|r| r.timed_out)
+            .collect::<Vec<_>>(),
+        vec![true, true, false]
+    );
+    let second = case_receipts(&marked, Run::Second);
+    assert_eq!(
+        second[0]
+            .runs
+            .iter()
+            .map(|r| r.timed_out)
+            .collect::<Vec<_>>(),
+        vec![true, false, true]
+    );
+    // A shell with no second observation has no run in the Second list, and keeps its first run.
+    let mut absent = suite.clone();
+    absent[1].observations[1].second = None;
+    let (first, second) = (
+        case_receipts(&absent, Run::First),
+        case_receipts(&absent, Run::Second),
+    );
+    assert_eq!(first[1].runs.len(), 3);
+    let left: Vec<ParityShell> = second[1].runs.iter().map(|r| r.shell).collect();
+    assert_eq!(left, vec![ParityShell::Dash, ParityShell::BusyboxAsh]);
+    assert_eq!(second[0].runs.len(), 3);
+    // The conversion reads a receipt and runs nothing.
+    assert!(case_receipts(&[], Run::First).is_empty());
+}
+
+/// A simulated container: it plays what a handful of scripts do to the files of a work directory
+/// (the script is the key; the work directory is not kept). The first run of a script and its
+/// second run differ where the script is not idempotent. It stands in for the production runner,
+/// which starts no second run after a first one that timed out.
+fn simulated(script: &str, second: bool, shell: Shell) -> Observation {
+    let dir = FsEntry {
+        path: "d".into(),
+        kind: FsKind::Dir,
+        sha256: [0; 32],
+    };
+    let log = |text: &[u8]| FsEntry {
+        path: "log".into(),
+        kind: FsKind::File,
+        sha256: sha(text),
+    };
+    let (stdout, exit_code, fs_entries, timed_out): (&[u8], i32, Vec<FsEntry>, bool) = match script
+    {
+        "mkdir -p d; ls >/dev/null" | "mkdir -p d" => (b"", 0, vec![dir], false),
+        "mkdir d" => (b"", i32::from(second), vec![dir], false),
+        "echo x >> log; ls >/dev/null" | "echo x >> log" => (
+            b"",
+            0,
+            vec![log(if second { b"x\nx\n" } else { b"x\n" })],
+            false,
+        ),
+        "mkdir -p d; : first-times-out" => (b"", 0, vec![dir], !second),
+        "mkdir -p d; : second-times-out" => (b"", 0, vec![dir], second),
+        other => panic!("not simulated: {other}"),
+    };
+    Observation {
+        stdout: stdout.to_vec(),
+        exit_code: Some(exit_code),
+        timed_out,
+        fs_entries,
+        ..canned_for(shell)
+    }
+}
+
+struct Simulated;
+
+impl sb::sealed::Sealed for Simulated {}
+
+impl Runner for Simulated {
+    fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
+        let second = request.args[2].ends_with("-r2");
+        Ok(simulated(&request.stdin, second, shell_of(request)))
+    }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<sb::DoubleObservation, SandboxError> {
+        let one = self.execute(first)?;
+        let two = (!one.timed_out).then(|| self.execute(second)).transpose()?;
+        Ok(sb::DoubleObservation {
+            first: one,
+            second: two,
+        })
+    }
+}
+
+/// The reward of `candidate` against `original`: the original once, the candidate twice, both
+/// through the oracle and `case_receipts`, with no lint findings.
+fn reward_of(original: &str, candidate: &str) -> RewardOutcome {
+    let inputs = crate::selfplay_reward::InputSet::oracle();
+    let once = run_suite(&spec(), original, &Found, &Simulated).unwrap();
+    let twice = run_suite_twice(&spec(), candidate, &Found, &Simulated).unwrap();
+    let (o, c1, c2) = (
+        case_receipts(&once, Run::First),
+        case_receipts(&twice, Run::First),
+        case_receipts(&twice, Run::Second),
+    );
+    let e = measure(
+        Linted {
+            script: original,
+            findings: &[],
+        },
+        Linted {
+            script: candidate,
+            findings: &[],
+        },
+        Runs {
+            inputs: &inputs,
+            original: &o,
+            candidate: &c1,
+            candidate_second: &c2,
+        },
+    )
+    .expect("both scripts parse");
+    evaluate_candidate(&e)
+}
+
+#[test]
+fn test_SPR_013_two_run_receipts_decide_the_idempotency_gate() {
+    let original = "mkdir -p d; ls >/dev/null";
+    let paid = reward_of(original, "mkdir -p d");
+    assert!(paid.gates().safety(), "{paid:?}");
+    assert!(paid.gates().parity(), "{paid:?}");
+    assert!(paid.gates().idempotent(), "{paid:?}");
+    assert!(paid.gates().win(), "{paid:?}");
+    assert!(paid.reward() > 0.0, "{paid:?}");
+    // Not idempotent: a second run that exits 1, one that appends, a first run that timed out
+    // (so no second run), a second run that timed out.
+    let log_original = "echo x >> log; ls >/dev/null";
+    let cases = [
+        (original, "mkdir d"),
+        (log_original, "echo x >> log"),
+        (original, "mkdir -p d; : first-times-out"),
+        (original, "mkdir -p d; : second-times-out"),
+    ];
+    for (orig, candidate) in cases {
+        let out = reward_of(orig, candidate);
+        assert!(!out.gates().idempotent(), "{candidate}: {out:?}");
+        assert_eq!(out.reward(), 0.0, "{candidate}: {out:?}");
+    }
+    // The first two fail only the idempotency gate: parity, safety and the win hold.
+    for (orig, candidate) in &cases[..2] {
+        let g = reward_of(orig, candidate).gates();
+        assert!(g.safety() && g.parity() && g.win(), "{candidate}");
+    }
+    // The second-run timeout fails only idempotency too.
+    let g = reward_of(original, "mkdir -p d; : second-times-out").gates();
+    assert!(g.safety() && g.parity() && g.win());
+}
+
+/// The reward of `candidate` against `original`, both run in a real container on all three shells
+/// and all seven cases; the lint findings are supplied empty (the one part that is not real).
+fn real_reward_of(original: &str, candidate: &str) -> RewardOutcome {
+    let image = std::env::var("SELFPLAY_IMAGE").expect("SELFPLAY_IMAGE=<name>@sha256:<digest>");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = spec();
+    s.image = image;
+    s.work_dir = dir.path().join("w1").to_str().unwrap().to_string();
+    s.timeout_secs = 10;
+    let inputs = crate::selfplay_reward::InputSet::oracle();
+    let once = run_suite(&s, original, &sb::SystemLookup, &sb::ProductionRunner).unwrap();
+    let twice = run_suite_twice(&s, candidate, &sb::SystemLookup, &sb::ProductionRunner).unwrap();
+    assert!(
+        suite_parity(&twice),
+        "{candidate}: the shells agree on every case"
+    );
+    let (o, c1, c2) = (
+        case_receipts(&once, Run::First),
+        case_receipts(&twice, Run::First),
+        case_receipts(&twice, Run::Second),
+    );
+    let e = measure(
+        Linted {
+            script: original,
+            findings: &[],
+        },
+        Linted {
+            script: candidate,
+            findings: &[],
+        },
+        Runs {
+            inputs: &inputs,
+            original: &o,
+            candidate: &c1,
+            candidate_second: &c2,
+        },
+    )
+    .expect("both scripts parse");
+    evaluate_candidate(&e)
+}
+
+// F-SPR-013, the part that needs the real image: real double receipts into the reward.
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPR_014_real_container_the_idempotency_gate_reads_real_double_receipts() {
+    let original = "mkdir -p d; ls >/dev/null";
+    let paid = real_reward_of(original, "mkdir -p d");
+    assert!(paid.gates().all_pass(), "{paid:?}");
+    assert!(paid.reward() > 0.0, "{paid:?}");
+    let mkdir = real_reward_of(original, "mkdir d");
+    assert!(mkdir.gates().safety() && mkdir.gates().parity() && mkdir.gates().win());
+    assert!(!mkdir.gates().idempotent(), "{mkdir:?}");
+    assert_eq!(mkdir.reward(), 0.0);
+    let append = real_reward_of("echo x >> log; ls >/dev/null", "echo x >> log");
+    assert!(append.gates().safety() && append.gates().parity() && append.gates().win());
+    assert!(!append.gates().idempotent(), "{append:?}");
+    assert_eq!(append.reward(), 0.0);
 }

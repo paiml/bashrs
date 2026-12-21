@@ -450,3 +450,27 @@ bindings:
   module_path: bashrs::stdlib
   ensures:
     - 'ret.starts_with("rash_")'
+- contract: selfplay-sandbox-v1.yaml
+  equation: second_run_same_workdir
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: run_twice
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-sandbox-v1.yaml
+  equation: runtime_failure_refused
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: refuse_runtime_failure
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-oracle-v1.yaml
+  equation: second_run_receipt
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: run_oracle_twice
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: case_receipts
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: case_receipts
+  module_path: bashrs_oracle::selfplay_oracle

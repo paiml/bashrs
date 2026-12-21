@@ -132,6 +132,9 @@ equations:
       case and the same shell, started in the work directory the first run of that case and shell left, with nothing
       removed or added in between. The filesystem part of behaviour is the full sorted list of (path, kind, sha256) in
       the work directory after the run, for R1 and for R2 alike, so a file that grows on the second run differs.
+      The oracle produces R1 and R2 with run_suite_twice of selfplay-oracle-v1 (its second run is the sandbox
+      run_twice, in the work directory the first run left) and case_receipts converts them; a shell without a second
+      run, and a cut or timed-out run, is a run that fails shells_agree, so the gate is false.
       cases, INPUTS, parity, ref and behaviour as in parity_gate'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::idempotency_gate
@@ -388,8 +391,25 @@ falsification_tests:
     outside the crate can build another InputSet. That is checked by one `compile_fail` doc test on the module (a call of
     `InputSet::new(vec![..])` from outside the crate gives E0599, because the constructor exists only under cfg(test)),
     run by `cargo test -p bashrs-oracle --doc selfplay_reward` and not by the bound test nor by the `ci / test` job.
-    Not checked either: that this list equals the list `input_cases()` of selfplay-oracle-v1 returns. The oracle
-    module is not in this change; a test that pins the two equal is owed once both are on main, under ticket #1273'
+    That this list equals the list `input_cases()` of selfplay-oracle-v1 returns is checked by F-SPO-012 of selfplay-oracle-v1'
   test: cargo test -p bashrs-oracle --lib test_SPR_012_input_set_is_the_oracle_list
   if_fails: 'Contract violation: the gates may be measured on a list of cases that is not the oracle list'
+  status: enforced
+- id: F-SPR-013
+  obligation: PO-005
+  rule: A candidate that is idempotent on real two-run receipts can be paid, one that is not cannot
+  prediction: 'With a simulated container runner (a runner of the sandbox that plays a script''s effect on files in a
+    work directory), the original script `mkdir -p d; ls >/dev/null` run once per shell and case through run_suite, and a
+    candidate run twice per shell and case through run_suite_twice, with receipts converted by case_receipts of
+    selfplay-oracle-v1 and no lint findings: for the candidate `mkdir -p d` (one fork against two) the safety, parity,
+    idempotency and win gates all pass and the reward is above 0. For the candidate `mkdir d` (its second run exits 1,
+    `d` exists), for `echo x >> log` (the file `log` differs after the second run), for a candidate whose first run
+    times out (no second run) and for one whose second run times out, the idempotency gate is false and the reward is
+    exactly 0. A reward above 0 for any of the four, or a reward of 0 for `mkdir -p d`, falsifies'
+  scope: 'The runner is a simulation, not a container, and the lint findings are supplied as empty: the chain from an
+    oracle receipt to the reward is exercised, the realism of the run is not. The same chain on a real container is
+    the #[ignore]d test test_SPR_014_real_container_the_idempotency_gate_reads_real_double_receipts, which CI does not
+    run (paiml/infra#7379)'
+  test: cargo test -p bashrs-oracle --lib test_SPR_013_two_run_receipts_decide_the_idempotency_gate
+  if_fails: 'Contract violation: no real run could score above 0, or a non-idempotent script was paid'
   status: enforced

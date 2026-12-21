@@ -18,8 +18,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::selfplay_reward::{
+    Behaviour, CaseId, CaseKind, CaseReceipt, EntryKind, FsEntry as RewardFsEntry, ParityShell,
+    ShellRun,
+};
 use crate::selfplay_sandbox::{
-    self as sandbox, FsEntry, Observation, Runner, RuntimeLookup, SandboxError, SandboxSpec,
+    self as sandbox, FsEntry, FsKind, Observation, Runner, RuntimeLookup, SandboxError, SandboxSpec,
 };
 pub use crate::selfplay_sandbox::{InputCase, InputKind};
 
@@ -127,10 +131,20 @@ pub struct ShellObservation {
     pub truncated: bool,
     /// What the run left in the work directory.
     pub fs_entries: Vec<FsEntry>,
+    /// The second run of the same script in the work directory the first run left, when there
+    /// was one ([`run_oracle_twice`]); `None` for a one-run receipt, and for a first run that timed
+    /// out or was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Observation>,
 }
 
 impl ShellObservation {
     fn new(shell: Shell, obs: Observation) -> Self {
+        Self::new_pair(shell, obs, None)
+    }
+
+    /// The observation of `shell` for a first run and, when there was one, its second run.
+    fn new_pair(shell: Shell, obs: Observation, second: Option<Observation>) -> Self {
         Self {
             shell,
             shell_version: obs.shell_version,
@@ -140,6 +154,20 @@ impl ShellObservation {
             timed_out: obs.timed_out,
             truncated: obs.truncated,
             fs_entries: obs.fs_entries,
+            second,
+        }
+    }
+
+    /// The first run as the sandbox reported it.
+    fn first(&self) -> Observation {
+        Observation {
+            shell_version: self.shell_version.clone(),
+            stdout: self.stdout.clone(),
+            stderr: self.stderr.clone(),
+            exit_code: self.exit_code,
+            timed_out: self.timed_out,
+            truncated: self.truncated,
+            fs_entries: self.fs_entries.clone(),
         }
     }
 }
@@ -151,6 +179,11 @@ pub struct OracleReceipt {
     pub input_name: String,
     /// Kind of the input case.
     pub input_kind: InputKind,
+    /// Whether this receipt is that of [`run_oracle_twice`] (a second run was asked for), also when no
+    /// shell has a second observation. It is in the hash, so a one-run and a two-run receipt never
+    /// hash alike.
+    #[serde(default)]
+    pub two_run: bool,
     /// One observation per shell that ran.
     pub observations: Vec<ShellObservation>,
 }
@@ -287,10 +320,10 @@ fn put(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(bytes);
 }
 
-fn encode(obs: &ShellObservation) -> Vec<u8> {
-    let mut buf = Vec::new();
-    put(&mut buf, obs.shell.name().as_bytes());
-    put(&mut buf, obs.shell_version.as_bytes());
+/// One run, field by field: the version, exit code, both flags, stdout, stderr and the sorted
+/// entries.
+fn encode_run(buf: &mut Vec<u8>, obs: &Observation) {
+    put(buf, obs.shell_version.as_bytes());
     match obs.exit_code {
         Some(code) => {
             buf.push(1);
@@ -300,26 +333,41 @@ fn encode(obs: &ShellObservation) -> Vec<u8> {
     }
     buf.push(u8::from(obs.timed_out));
     buf.push(u8::from(obs.truncated));
-    put(&mut buf, &obs.stdout);
-    put(&mut buf, &obs.stderr);
+    put(buf, &obs.stdout);
+    put(buf, &obs.stderr);
     let mut fs: Vec<&FsEntry> = obs.fs_entries.iter().collect();
     fs.sort();
     buf.extend_from_slice(&(fs.len() as u64).to_le_bytes());
     for entry in fs {
-        put(&mut buf, entry.path.as_bytes());
+        put(buf, entry.path.as_bytes());
         buf.push(entry.kind.tag());
         buf.extend_from_slice(&entry.sha256);
+    }
+}
+
+fn encode(obs: &ShellObservation) -> Vec<u8> {
+    let mut buf = Vec::new();
+    put(&mut buf, obs.shell.name().as_bytes());
+    encode_run(&mut buf, &obs.first());
+    match &obs.second {
+        Some(second) => {
+            buf.push(1);
+            encode_run(&mut buf, second);
+        }
+        None => buf.push(0),
     }
     buf
 }
 
-/// `canonical(r)`: the input case name and kind, then the observations in byte order, each
-/// holding the shell, version, exit code, timeout flag, output flag, stdout, stderr and the
-/// sorted filesystem entries. Every field is length-prefixed.
+/// `canonical(r)`: the domain tag `bashrs-selfplay-receipt-v2`, the input case name and kind, the
+/// two-run flag, then the observations in byte order, each holding the shell, then its first run (version, exit
+/// code, timeout flag, output flag, stdout, stderr, sorted filesystem entries), then a presence
+/// byte and, when it is 1, the second run in the same form. Every field is length-prefixed.
 #[must_use]
 pub fn canonical(receipt: &OracleReceipt) -> Vec<u8> {
-    let mut buf = b"bashrs-selfplay-receipt-v1\0".to_vec();
+    let mut buf = b"bashrs-selfplay-receipt-v2\0".to_vec();
     buf.push(receipt.input_kind.tag());
+    buf.push(u8::from(receipt.two_run));
     put(&mut buf, receipt.input_name.as_bytes());
     let mut observations: Vec<Vec<u8>> = receipt.observations.iter().map(encode).collect();
     observations.sort();
@@ -355,16 +403,152 @@ pub fn run_oracle(
     let mut observations = Vec::new();
     for shell in spec.shells() {
         let obs = sandbox::run(&spec.sandbox_spec(shell), script, input, lookup, runner)?;
-        if obs.shell_version.trim().is_empty() {
-            return Err(SandboxError::EmptyShellVersion(shell.name().to_string()));
-        }
+        nonempty_version(shell, &obs)?;
         observations.push(ShellObservation::new(shell, obs));
     }
     Ok(OracleReceipt {
         input_name: input.name.clone(),
         input_kind: input.kind,
+        two_run: false,
         observations,
     })
+}
+
+/// A version no reader can learn is no evidence of which shell ran: no receipt.
+fn nonempty_version(shell: Shell, obs: &Observation) -> Result<(), SandboxError> {
+    if obs.shell_version.trim().is_empty() {
+        return Err(SandboxError::EmptyShellVersion(shell.name().to_string()));
+    }
+    Ok(())
+}
+
+/// Like [`run_oracle`], with a second run of the script per shell in the work directory its first
+/// run left ([`sandbox::run_twice`]). A shell whose first run timed out or was cut has no second
+/// observation. A container runtime failure (exit 125) of any run, or an empty shell version in
+/// either run, is the error of the call: no receipt exists.
+///
+/// # Errors
+/// The first [`SandboxError`] of a run, or [`SandboxError::EmptyShellVersion`].
+#[contract("selfplay-oracle-v1", equation = "second_run_receipt")]
+pub fn run_oracle_twice(
+    spec: &OracleSpec,
+    script: &str,
+    input: &InputCase,
+    lookup: &dyn RuntimeLookup,
+    runner: &dyn Runner,
+) -> Result<OracleReceipt, SandboxError> {
+    let mut observations = Vec::new();
+    for shell in spec.shells() {
+        let both = sandbox::run_twice(&spec.sandbox_spec(shell), script, input, lookup, runner)?;
+        nonempty_version(shell, &both.first)?;
+        if let Some(second) = &both.second {
+            nonempty_version(shell, second)?;
+        }
+        observations.push(ShellObservation::new_pair(shell, both.first, both.second));
+    }
+    Ok(OracleReceipt {
+        input_name: input.name.clone(),
+        input_kind: input.kind,
+        two_run: true,
+        observations,
+    })
+}
+
+/// [`run_oracle_twice`] on every case of [`input_cases`], in order.
+///
+/// # Errors
+/// The first error of [`run_oracle_twice`].
+pub fn run_suite_twice(
+    spec: &OracleSpec,
+    script: &str,
+    lookup: &dyn RuntimeLookup,
+    runner: &dyn Runner,
+) -> Result<Vec<OracleReceipt>, SandboxError> {
+    input_cases()
+        .iter()
+        .map(|input| run_oracle_twice(spec, script, input, lookup, runner))
+        .collect()
+}
+
+/// Which run of a shell a conversion reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// The first run, in a fresh work directory.
+    First,
+    /// The second run, in the work directory the first run left.
+    Second,
+}
+
+fn reward_shell(shell: Shell) -> Option<ParityShell> {
+    match shell {
+        Shell::Dash => Some(ParityShell::Dash),
+        Shell::BashPosix => Some(ParityShell::BashPosix),
+        Shell::BusyboxAsh => Some(ParityShell::BusyboxAsh),
+        Shell::Zsh => None,
+    }
+}
+
+fn reward_kind(kind: FsKind) -> EntryKind {
+    match kind {
+        FsKind::File => EntryKind::File,
+        FsKind::Dir => EntryKind::Dir,
+        FsKind::Symlink => EntryKind::Symlink,
+        FsKind::Other => EntryKind::Other,
+    }
+}
+
+/// One run of one shell as the reward reads it. A cut run is marked timed out: the reward has no
+/// truncation flag, and a cut run is not evidence of what the shell does.
+fn shell_run(shell: ParityShell, obs: &Observation) -> ShellRun {
+    ShellRun {
+        shell,
+        timed_out: obs.timed_out || obs.truncated,
+        behaviour: Behaviour {
+            stdout: obs.stdout.clone(),
+            exit_code: obs.exit_code,
+            fs: obs
+                .fs_entries
+                .iter()
+                .map(|e| RewardFsEntry {
+                    path: e.path.clone(),
+                    kind: reward_kind(e.kind),
+                    sha256: e.sha256,
+                })
+                .collect(),
+        },
+    }
+}
+
+/// The receipts as the reward reads them: per receipt, the `run` of each parity shell. `zsh` is
+/// dropped. A shell that has no such run (no observation, two observations, or a missing second
+/// run) has no entry, so the reward, which needs all three parity shells, reads the case as
+/// failed.
+#[must_use]
+#[contract("selfplay-oracle-v1", equation = "case_receipts")]
+pub fn case_receipts(receipts: &[OracleReceipt], run: Run) -> Vec<CaseReceipt> {
+    receipts
+        .iter()
+        .map(|receipt| CaseReceipt {
+            case: CaseId {
+                name: receipt.input_name.clone(),
+                kind: match receipt.input_kind {
+                    InputKind::Clean => CaseKind::Clean,
+                    InputKind::Adversarial => CaseKind::Adversarial,
+                },
+            },
+            runs: Shell::PARITY
+                .iter()
+                .filter_map(|&shell| {
+                    let seen = only(receipt, shell)?;
+                    let obs = match run {
+                        Run::First => seen.first(),
+                        Run::Second => seen.second.clone()?,
+                    };
+                    Some(shell_run(reward_shell(shell)?, &obs))
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// [`run_oracle`] on every case of [`input_cases`], in order.

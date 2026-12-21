@@ -357,6 +357,18 @@ pub trait Runner: sealed::Sealed {
     /// # Errors
     /// A refusal or a failure to run; it carries no observation.
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError>;
+
+    /// Run `first`, and, when that run finished whole, run `second` in the work directory the
+    /// first run left (see [`run_twice`]). There is deliberately no default that calls
+    /// [`Self::execute`] twice: that would give the second run a fresh work directory.
+    ///
+    /// # Errors
+    /// A refusal or a failure of either run; it carries no observation.
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<DoubleObservation, SandboxError>;
 }
 
 // ------------------------------------------------------------------ shapes
@@ -538,20 +550,106 @@ pub fn run(
     runner: &dyn Runner,
 ) -> Result<Observation, SandboxError> {
     let (runtime, runtime_path) = select_runtime(lookup)?;
-    let args = command(spec)?;
-    let request = Request {
+    let request = request_for(spec, script, input, runtime, &runtime_path)?;
+    finish_observation(runner.execute(&request)?)
+}
+
+/// The request for one run of `script` in the container for `spec`.
+fn request_for(
+    spec: &SandboxSpec,
+    script: &str,
+    input: &InputCase,
+    runtime: Runtime,
+    runtime_path: &str,
+) -> Result<Request, SandboxError> {
+    Ok(Request {
         runtime,
-        runtime_path,
-        args,
+        runtime_path: runtime_path.to_string(),
+        args: command(spec)?,
         stdin: script.to_string(),
         input: input.clone(),
         timeout_secs: spec.timeout_secs,
-    };
-    let mut obs = runner.execute(&request)?;
+    })
+}
+
+/// What [`run`] and [`run_twice`] do to each observation a runner returns: cap its output, sort
+/// its entries, and refuse a runtime failure ([`refuse_runtime_failure`]).
+fn finish_observation(mut obs: Observation) -> Result<Observation, SandboxError> {
     obs.truncated |= cap_output(&mut obs.stdout);
     obs.truncated |= cap_output(&mut obs.stderr);
     obs.fs_entries.sort();
+    refuse_runtime_failure(obs)
+}
+
+/// What [`run_twice`] returns: a first run in a fresh work directory and, when that run finished
+/// whole, a second run of the same script in the directory the first one left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoubleObservation {
+    /// The observation of the first run, as [`run`] returns it.
+    pub first: Observation,
+    /// The second run; `None` when the first run timed out or was cut (no second run was started).
+    pub second: Option<Observation>,
+}
+
+/// Suffix of the work directory and the container name of the second run.
+pub const SECOND_RUN_SUFFIX: &str = "-r2";
+
+/// `spec` with the work directory of the second run: `<work>-r2`. Only the container name and the
+/// mount of [`command`] differ from those of `spec`.
+#[must_use]
+pub fn second_spec(spec: &SandboxSpec) -> SandboxSpec {
+    SandboxSpec {
+        work_dir: format!("{}{SECOND_RUN_SUFFIX}", spec.work_dir),
+        ..spec.clone()
+    }
+}
+
+/// Exit code of a container runtime's own failure (podman and docker): a name already in use, a
+/// daemon that is down, a refused option. The script did not run.
+const RUNTIME_FAILURE_EXIT: i32 = 125;
+
+/// Refuse an observation that is the container runtime's own failure and not the script's run.
+/// Such a run is identical on all three shells, so it would score as parity. A script that itself
+/// exits 125 is refused too: the code cannot tell the two apart, and refusing is the safe side.
+///
+/// # Errors
+/// [`SandboxError::RunnerFailed`] when the exit code is 125.
+#[contract("selfplay-sandbox-v1", equation = "runtime_failure_refused")]
+fn refuse_runtime_failure(obs: Observation) -> Result<Observation, SandboxError> {
+    if obs.exit_code == Some(RUNTIME_FAILURE_EXIT) {
+        return Err(SandboxError::RunnerFailed(format!(
+            "the container runtime failed (exit {RUNTIME_FAILURE_EXIT}); no observation"
+        )));
+    }
     Ok(obs)
+}
+
+/// Run `script` twice in the confined container for `spec` and `input`: the first run in a fresh
+/// work directory, and, when it finished whole, the second run in the directory the first one
+/// left. Nothing is seeded again between the two runs, so a script that is not idempotent shows it.
+///
+/// The runner receives one pair of requests: [`command`] of `spec` and [`command`] of
+/// [`second_spec`] of `spec`. Without a container runtime this returns
+/// [`SandboxError::NoRuntime`] and starts nothing.
+///
+/// # Errors
+/// As [`run`], for either run; a second run that fails is an error, not a missing observation.
+#[contract("selfplay-sandbox-v1", equation = "second_run_same_workdir")]
+pub fn run_twice(
+    spec: &SandboxSpec,
+    script: &str,
+    input: &InputCase,
+    lookup: &dyn RuntimeLookup,
+    runner: &dyn Runner,
+) -> Result<DoubleObservation, SandboxError> {
+    let (runtime, runtime_path) = select_runtime(lookup)?;
+    let first = request_for(spec, script, input, runtime, &runtime_path)?;
+    let second = request_for(&second_spec(spec), script, input, runtime, &runtime_path)?;
+    let both = runner.execute_twice(&first, &second)?;
+    Ok(DoubleObservation {
+        first: finish_observation(both.first)?,
+        second: both.second.map(finish_observation).transpose()?,
+    })
 }
 
 // ------------------------------------------------------------------ production runner
@@ -565,6 +663,14 @@ impl sealed::Sealed for ProductionRunner {}
 impl Runner for ProductionRunner {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
         execute_with(request, &SYSTEM_DIRS)
+    }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<DoubleObservation, SandboxError> {
+        execute_twice_with(first, second, &SYSTEM_DIRS)
     }
 }
 
@@ -581,13 +687,25 @@ fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation,
     let probe = probe_of(request, &plan)?;
     let started = Instant::now();
     let work = WorkDir::create(&plan.work, &request.input)?;
-    let finished = launch(request, &plan)?;
+    run_in(request, &plan, &work, &probe, started)
+}
+
+/// One run of `request` in the already prepared `work` directory, observed. `started` is when
+/// the call it belongs to began: the scan deadline counts from it.
+fn run_in(
+    request: &Request,
+    plan: &Plan,
+    work: &WorkDir,
+    probe: &Probe,
+    started: Instant,
+) -> Result<Observation, SandboxError> {
+    let finished = launch(request, plan)?;
     let scan_by = started
         + Duration::from_secs(request.timeout_secs + GRACE_SECS)
             .saturating_sub(Duration::from_secs(SCAN_MARGIN_SECS));
     let scanned = work.entries(scan_by, MAX_SCAN_BYTES, Some(probe.file_hash))?;
     Ok(Observation {
-        shell_version: probe.version,
+        shell_version: probe.version.clone(),
         stdout: finished.stdout,
         stderr: finished.stderr,
         exit_code: finished.exit_code,
@@ -595,6 +713,76 @@ fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation,
         truncated: finished.truncated || scanned.cut,
         fs_entries: scanned.entries,
     })
+}
+
+/// Whether the first run of a pair left a work directory a second run can follow: it finished in
+/// time and nothing of it was cut.
+fn second_due(first: &Observation) -> bool {
+    !(first.timed_out || first.truncated)
+}
+
+/// Two runs of one script in one work directory, for [`Runner::execute_twice`]. `second` must be
+/// exactly [`second_spec`] of the spec of `first` ([`check_pair`]). The first run is
+/// [`execute_with`]'s; the work directory is then renamed to the second run's path, not copied
+/// and not seeded again, and the same script runs in it. The version probe is the first run's
+/// (cached); the second run has its own `timeout + GRACE_SECS`.
+fn execute_twice_with(
+    first: &Request,
+    second: &Request,
+    runtime_dirs: &[&str],
+) -> Result<DoubleObservation, SandboxError> {
+    let plan = Plan::check(first, runtime_dirs)?;
+    let plan2 = Plan::check(second, runtime_dirs)?;
+    check_pair(first, second, &plan, &plan2)?;
+    check_input(&first.input)?;
+    let probe = probe_of(first, &plan)?;
+    let started = Instant::now();
+    let mut work = WorkDir::create(&plan.work, &first.input)?;
+    let one = run_in(first, &plan, &work, &probe, started)?;
+    if !second_due(&one) {
+        return Ok(DoubleObservation {
+            first: one,
+            second: None,
+        });
+    }
+    work.rename_to(&plan2.work)?;
+    let two = run_in(second, &plan2, &work, &probe, Instant::now())?;
+    Ok(DoubleObservation {
+        first: one,
+        second: Some(two),
+    })
+}
+
+/// `second` is the request of [`second_spec`] for `first`: the same everything except the work
+/// directory (`<work>-r2`) and the container name (`selfplay-<base>-r2`) of the template, and the
+/// second work directory is not there yet. Checked before anything is created, so a refused
+/// pair leaves nothing behind and never touches a directory that is already there.
+fn check_pair(
+    first: &Request,
+    second: &Request,
+    plan: &Plan,
+    plan2: &Plan,
+) -> Result<(), SandboxError> {
+    let same_but_the_two = first.args.len() == second.args.len()
+        && (0..first.args.len()).all(|i| i == 2 || i == 11 || first.args[i] == second.args[i]);
+    let derived = plan2.work.to_str()
+        == Some(&format!("{}{SECOND_RUN_SUFFIX}", plan.work.display()))
+        && plan2.name == format!("{}{SECOND_RUN_SUFFIX}", plan.name);
+    let same_request = first.runtime == second.runtime
+        && first.runtime_path == second.runtime_path
+        && first.stdin == second.stdin
+        && first.input == second.input
+        && first.timeout_secs == second.timeout_secs;
+    if !(same_but_the_two && derived && same_request) {
+        return Err(SandboxError::Refused(second.args.join(" ")));
+    }
+    match std::fs::symlink_metadata(&plan2.work) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(SandboxError::Refused(format!(
+            "{} exists",
+            plan2.work.display()
+        ))),
+    }
 }
 
 /// The script of the version probe: it does nothing, so the version file its run leaves is the
@@ -757,6 +945,20 @@ impl WorkDir {
         set_mode(path, 0o777)?;
         dir.seed(input)?;
         Ok(dir)
+    }
+
+    /// Move the directory to `to`, which must not exist (`rename` would replace an existing empty
+    /// directory, so this looks first). The directory is then the one at `to`, which `Drop`
+    /// removes. On an error it stays where it was and `Drop` removes it there; `to` is never
+    /// touched.
+    fn rename_to(&mut self, to: &Path) -> Result<(), SandboxError> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(SandboxError::Refused(format!("{} exists", to.display())));
+        }
+        std::fs::rename(&self.path, to)
+            .map_err(|e| SandboxError::RunnerFailed(format!("second work directory: {e}")))?;
+        self.path = to.to_path_buf();
+        Ok(())
     }
 
     fn seed(&self, input: &InputCase) -> Result<(), SandboxError> {

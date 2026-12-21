@@ -135,6 +135,21 @@ impl Runner for Recording {
         self.seen.borrow_mut().push(request.clone());
         (self.answer)(request)
     }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<DoubleObservation, SandboxError> {
+        self.seen.borrow_mut().push(first.clone());
+        let one = (self.answer)(first)?;
+        self.seen.borrow_mut().push(second.clone());
+        let two = (self.answer)(second)?;
+        Ok(DoubleObservation {
+            first: one,
+            second: Some(two),
+        })
+    }
 }
 
 // ----------------------------------------------------------------- F-SPS-001
@@ -627,6 +642,14 @@ impl sealed::Sealed for Stub {}
 impl Runner for Stub {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
         execute_with(request, &[self.dir.path().to_str().unwrap()])
+    }
+
+    fn execute_twice(
+        &self,
+        first: &Request,
+        second: &Request,
+    ) -> Result<DoubleObservation, SandboxError> {
+        execute_twice_with(first, second, &[self.dir.path().to_str().unwrap()])
     }
 }
 
@@ -1602,4 +1625,362 @@ fn test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_ti
         started.elapsed()
     );
     assert!(!obs.timed_out);
+}
+
+// ------------------------------------------------------- the second run (GH-1309)
+
+/// A stub whose `run` appends one `x` to `out.txt`: a script that is not idempotent. Every
+/// invocation is recorded.
+const STUB_APPEND: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+printf x >> "$w/out.txt"
+exit 0
+"#;
+
+/// Like `STUB_LOUD`, with every invocation recorded.
+const STUB_LOUD_LOGGED: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+head -c 70000 /dev/zero
+exit 0
+"#;
+
+/// A stub whose first run writes `out.txt` and whose second run, which finds that file, leaves
+/// more than 1024 entries.
+const STUB_FLOOD_ON_SECOND: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+if [ -e "$w/out.txt" ]; then
+  i=0
+  while [ "$i" -lt 1030 ]; do : > "$w/f$i"; i=$((i + 1)); done
+else
+  printf x > "$w/out.txt"
+fi
+exit 0
+"#;
+
+/// A stub whose probe succeeds and whose run fails the way the container runtime does.
+const STUB_RUNTIME_FAILS: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+exit 125
+"#;
+
+fn find_entry<'a>(obs: &'a Observation, path: &str) -> &'a FsEntry {
+    obs.fs_entries
+        .iter()
+        .find(|e| e.path == path)
+        .unwrap_or_else(|| panic!("no entry {path}: {:?}", obs.fs_entries))
+}
+
+#[test]
+fn test_SPS_014_the_second_run_starts_in_the_directory_the_first_left() {
+    let stub = Stub::new(STUB_APPEND);
+    let s = spec_in(&stub.work());
+    let d = run_twice(&s, "echo x", &input(), &stub, &stub).unwrap();
+    let second = d.second.as_ref().expect("a second run");
+    // Started three times: the probe, the first run, the second run; the probe once.
+    let records = stub.argv_records();
+    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(records[0], command(&s).unwrap(), "the probe");
+    assert_eq!(records[1], command(&s).unwrap(), "the first run");
+    assert_eq!(
+        records[2],
+        command(&second_spec(&s)).unwrap(),
+        "the second run"
+    );
+    // The two lines differ in exactly the container name (2) and the mount (11).
+    let differ: Vec<usize> = (0..TEMPLATE_LEN)
+        .filter(|i| records[1][*i] != records[2][*i])
+        .collect();
+    assert_eq!(differ, vec![2, 11]);
+    assert_eq!(records[1][2], "--name=selfplay-work1");
+    assert_eq!(records[2][2], "--name=selfplay-work1-r2");
+    assert_eq!(records[1][11], format!("{}:/work", s.work_dir));
+    assert_eq!(records[2][11], format!("{}-r2:/work", s.work_dir));
+    // The second run saw what the first one left: one `x` more.
+    assert_eq!(find_entry(&d.first, "out.txt").sha256, sha256_of(b"x"));
+    assert_eq!(find_entry(second, "out.txt").sha256, sha256_of(b"xx"));
+    // Nothing else changed: the seeded files were not seeded again, the version file is normalised.
+    let others = |o: &Observation| -> Vec<FsEntry> {
+        o.fs_entries
+            .iter()
+            .filter(|e| e.path != "out.txt")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(others(&d.first), others(second));
+    assert!(others(second).iter().any(|e| e.path == "input"));
+    assert_eq!(
+        find_entry(&d.first, VERSION_FILE).sha256,
+        VERSION_FILE_NORMALISED
+    );
+    assert_eq!(
+        find_entry(second, VERSION_FILE).sha256,
+        VERSION_FILE_NORMALISED
+    );
+    assert_eq!(second.shell_version, d.first.shell_version);
+    // Neither work directory is left.
+    assert!(!Path::new(&s.work_dir).exists());
+    assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
+}
+
+fn case_first_run_timed_out() {
+    let stub = Stub::new(STUB_SLEEP);
+    let mut s = spec_in(&stub.work());
+    s.timeout_secs = 1;
+    let d = run_twice(&s, "sleep 30", &input(), &stub, &stub).unwrap();
+    assert!(d.first.timed_out);
+    assert_eq!(d.second, None);
+    let records = stub.argv_records();
+    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(records[0], command(&s).unwrap(), "the probe");
+    assert_eq!(records[1], command(&s).unwrap(), "the run");
+    assert_eq!(records[2], strings(&["rm", "-f", "selfplay-work1"]));
+    assert!(!Path::new(&s.work_dir).exists());
+    assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
+}
+
+fn case_first_run_cut() {
+    let stub = Stub::new(STUB_LOUD_LOGGED);
+    let s = spec_in(&stub.work());
+    let d = run_twice(&s, "true", &input(), &stub, &stub).unwrap();
+    assert!(d.first.truncated);
+    assert_eq!(d.second, None);
+    let records = stub.argv_records();
+    assert_eq!(records, vec![command(&s).unwrap(), command(&s).unwrap()]);
+    assert!(!Path::new(&s.work_dir).exists());
+    assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
+}
+
+#[test]
+fn test_SPS_015_a_first_run_that_timed_out_or_was_cut_has_no_second_run() {
+    case_first_run_timed_out();
+    case_first_run_cut();
+}
+
+fn case_second_work_dir_exists() {
+    let stub = Stub::new(STUB_APPEND);
+    let s = spec_in(&stub.work());
+    let existing = PathBuf::from(format!("{}-r2", s.work_dir));
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::write(existing.join("keep"), "mine").unwrap();
+    let got = run_twice(&s, "echo x", &input(), &stub, &stub);
+    assert!(matches!(got, Err(SandboxError::Refused(_))), "{got:?}");
+    assert!(stub.argv_records().is_empty(), "nothing was started");
+    assert!(
+        !Path::new(&s.work_dir).exists(),
+        "the first directory was never made"
+    );
+    assert_eq!(
+        std::fs::read_to_string(existing.join("keep")).unwrap(),
+        "mine"
+    );
+}
+
+fn case_pairs_that_are_not_the_second_spec() {
+    let stub = Stub::new(STUB_APPEND);
+    let s = spec_in(&stub.work());
+    let first = request(&stub.path, command(&s).unwrap());
+    let good = request(&stub.path, command(&second_spec(&s)).unwrap());
+    let other_digest = "b".repeat(64);
+    let mut variants: Vec<(&str, Request)> = Vec::new();
+    let with_arg = |index: usize, value: String| {
+        let mut r = good.clone();
+        r.args[index] = value;
+        r
+    };
+    variants.push((
+        "image",
+        with_arg(14, format!("ghcr.io/paiml/shells@sha256:{other_digest}")),
+    ));
+    variants.push(("shell", with_arg(15, "/bin/sh".to_string())));
+    variants.push(("memory", with_arg(9, "--memory=512m".to_string())));
+    variants.push(("no suffix", first.clone()));
+    let mut r = good.clone();
+    r.stdin = "other script".to_string();
+    variants.push(("stdin", r));
+    let mut r = good.clone();
+    r.timeout_secs += 1;
+    variants.push(("timeout", r));
+    let mut r = good.clone();
+    r.runtime = Runtime::Docker;
+    r.runtime_path = format!("{}/docker", stub.dir.path().display());
+    variants.push(("runtime", r));
+    let mut r = good.clone();
+    r.input.payload = "another".to_string();
+    variants.push(("input", r));
+    for (what, second) in variants {
+        let got = stub.execute_twice(&first, &second);
+        assert!(
+            matches!(got, Err(SandboxError::Refused(_))),
+            "{what}: {got:?}"
+        );
+    }
+    assert!(stub.argv_records().is_empty(), "nothing was started");
+    assert!(!Path::new(&s.work_dir).exists());
+    assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
+}
+
+fn case_second_run_fails() {
+    let stub = Stub::new(STUB_FLOOD_ON_SECOND);
+    let s = spec_in(&stub.work());
+    let got = run_twice(&s, "echo x", &input(), &stub, &stub);
+    assert!(matches!(got, Err(SandboxError::RunnerFailed(_))), "{got:?}");
+    assert_eq!(stub.argv_records().len(), 3, "probe, first run, second run");
+    assert!(!Path::new(&s.work_dir).exists());
+    assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
+}
+
+#[test]
+fn test_SPS_016_a_refused_pair_or_a_failed_second_run_leaves_no_directory_and_spares_an_existing_one(
+) {
+    case_second_work_dir_exists();
+    case_pairs_that_are_not_the_second_spec();
+    case_second_run_fails();
+}
+
+#[test]
+fn test_SPS_016_rename_to_refuses_an_existing_target_and_keeps_the_directory_to_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("w1");
+    let to = dir.path().join("w1-r2");
+    let mut work = WorkDir::create(&from, &input()).unwrap();
+    std::fs::create_dir(&to).unwrap();
+    assert!(work.rename_to(&to).is_err());
+    assert!(from.exists(), "the first directory is still where it was");
+    drop(work);
+    assert!(!from.exists(), "and is removed with its owner");
+    assert!(to.exists(), "a directory it did not create is left alone");
+    // Onto a free name it moves, and the owner then removes the new place.
+    let mut work = WorkDir::create(&from, &input()).unwrap();
+    let free = dir.path().join("w1-free");
+    work.rename_to(&free).unwrap();
+    assert!(!from.exists() && free.join("input").exists());
+    drop(work);
+    assert!(!free.exists());
+}
+
+fn exit_with(code: Option<i32>) -> Recording {
+    Recording::new(move |_| {
+        let mut o = observation("1");
+        o.exit_code = code;
+        Ok(o)
+    })
+}
+
+fn failed(got: &Result<impl std::fmt::Debug, SandboxError>) -> bool {
+    matches!(got, Err(SandboxError::RunnerFailed(_)))
+}
+
+#[test]
+fn test_SPS_017_exit_code_125_is_a_runtime_failure_not_an_observation() {
+    let podman = Found("/usr/bin/podman");
+    // 125 on every request: run and run_twice are errors.
+    let runner = exit_with(Some(125));
+    let got = run(&spec(), "s", &input(), &podman, &runner);
+    assert!(failed(&got), "{got:?}");
+    let got = run_twice(&spec(), "s", &input(), &podman, &exit_with(Some(125)));
+    assert!(failed(&got), "{got:?}");
+    // 0 for the first request and 125 for the second: an error, not an Ok with a failed second run.
+    let second_fails = Recording::new(|req| {
+        let mut o = observation("1");
+        o.exit_code = Some(if req.args[2].ends_with("-r2") { 125 } else { 0 });
+        Ok(o)
+    });
+    let got = run_twice(&spec(), "s", &input(), &podman, &second_fails);
+    assert!(failed(&got), "{got:?}");
+    // Any other exit code is an observation.
+    for code in [
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(124),
+        Some(126),
+        Some(127),
+        None,
+    ] {
+        let got = run(&spec(), "s", &input(), &podman, &exit_with(code)).unwrap();
+        assert_eq!(got.exit_code, code);
+        let both = run_twice(&spec(), "s", &input(), &podman, &exit_with(code)).unwrap();
+        assert_eq!(both.first.exit_code, code);
+        assert_eq!(both.second.map(|o| o.exit_code), Some(code));
+    }
+    // An identical failure of all three shells is no receipt.
+    let oracle = oracle_spec_in("/tmp/selfplay-w1");
+    let all_shells = exit_with(Some(125));
+    let got = crate::selfplay_oracle::run_oracle(&oracle, "s", &input(), &podman, &all_shells);
+    assert!(failed(&got), "{got:?}");
+    // The production runner path: the probe succeeds and is kept, then the run exits 125.
+    let stub = Stub::new(STUB_RUNTIME_FAILS);
+    let s = spec_in(&stub.work());
+    let got = run(&s, "true", &input(), &stub, &stub);
+    assert!(failed(&got), "{got:?}");
+    let got = run(&s, "true", &input(), &stub, &stub);
+    assert!(failed(&got), "{got:?}");
+    assert_eq!(stub.argv_records().len(), 3, "one probe, two runs");
+    assert!(!Path::new(&s.work_dir).exists());
+}
+
+/// Real second runs: an idempotent script leaves the same behaviour, one that is not shows it.
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPS_018_real_container_the_second_run_shows_whether_a_script_is_idempotent() {
+    let work = tempfile::tempdir().unwrap();
+    let twice = |name: &str, script: &str| {
+        let s = real_spec(work.path().join(name).to_str().unwrap());
+        run_twice(&s, script, &input(), &SystemLookup, &ProductionRunner).unwrap()
+    };
+    // Idempotent: the second observation equals the first, and exits 0.
+    let idem = twice("w-idem", "mkdir -p d; printf x > out.txt");
+    let second = idem.second.as_ref().expect("a second run");
+    assert_eq!(second, &idem.first);
+    assert_eq!(second.exit_code, Some(0));
+    assert_eq!(find_entry(second, "out.txt").sha256, sha256_of(b"x"));
+    // Not idempotent: `mkdir d` fails the second time.
+    let mkdir = twice("w-mkdir", "mkdir d");
+    assert_eq!(mkdir.first.exit_code, Some(0));
+    let second = mkdir.second.as_ref().expect("a second run");
+    assert_eq!(second.exit_code, Some(1));
+    assert_ne!(second, &mkdir.first);
+    assert!(!second.stderr.is_empty(), "mkdir said why");
+    // Not idempotent: an append leaves different bytes.
+    let append = twice("w-append", "printf x >> log");
+    let second = append.second.as_ref().expect("a second run");
+    assert_eq!(second.exit_code, Some(0));
+    assert_eq!(find_entry(&append.first, "log").sha256, sha256_of(b"x"));
+    assert_eq!(find_entry(second, "log").sha256, sha256_of(b"xx"));
+    // A first run that timed out has no second run.
+    let mut s = real_spec(work.path().join("w-slow").to_str().unwrap());
+    s.timeout_secs = 1;
+    let slow = run_twice(&s, "sleep 30", &input(), &SystemLookup, &ProductionRunner).unwrap();
+    assert!(slow.first.timed_out);
+    assert_eq!(slow.second, None);
+    // Nothing is left behind.
+    assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 0);
 }
