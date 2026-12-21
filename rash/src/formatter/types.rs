@@ -313,6 +313,37 @@ mod tests {
     }
 
     #[test]
+    fn test_span_overlaps_touching_spans_share_no_byte() {
+        // Spans are half-open: [10, 20) and [20, 30) touch but do not overlap.
+        let left = Span::new(BytePos(10), BytePos(20));
+        let touching = Span::new(BytePos(20), BytePos(30));
+        assert!(!left.overlaps(&touching));
+        assert!(!touching.overlaps(&left));
+    }
+
+    #[test]
+    fn test_span_overlaps_one_shared_byte_is_enough() {
+        // [10, 21) shares byte 20 with [20, 30): one step past the touching case.
+        let left = Span::new(BytePos(10), BytePos(21));
+        let right = Span::new(BytePos(20), BytePos(30));
+        assert!(left.overlaps(&right));
+        assert!(right.overlaps(&left));
+    }
+
+    #[test]
+    fn test_span_overlaps_containment_and_gap() {
+        let outer = Span::new(BytePos(0), BytePos(100));
+        let inner = Span::new(BytePos(40), BytePos(50));
+        assert!(outer.overlaps(&inner));
+        assert!(inner.overlaps(&outer));
+        // A one-byte gap between [5, 10) and [11, 15) is not an overlap.
+        let before_gap = Span::new(BytePos(5), BytePos(10));
+        let after_gap = Span::new(BytePos(11), BytePos(15));
+        assert!(!before_gap.overlaps(&after_gap));
+        assert!(!after_gap.overlaps(&before_gap));
+    }
+
+    #[test]
     fn test_char_pos_byte_pos() {
         let char_pos = CharPos::new(42);
         assert_eq!(char_pos.offset(), 42);
