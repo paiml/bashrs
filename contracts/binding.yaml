@@ -200,6 +200,66 @@ bindings:
   status: implemented
   file: tests/readme-shape-falsifier.sh
   notes: the script is the implementation and fails when a README claim does not resolve
+- contract: selfplay-oracle-v1.yaml
+  equation: parity
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: parity
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: receipt_hash
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: receipt_hash
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: input_set
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: input_cases
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: suite_parity
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: suite_parity
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: shell_versions
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: run_oracle
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-oracle-v1.yaml
+  equation: oracle_uses_sandbox
+  status: implemented
+  file: bashrs-oracle/src/selfplay_oracle.rs
+  function: run_oracle
+  module_path: bashrs_oracle::selfplay_oracle
+- contract: selfplay-sandbox-v1.yaml
+  equation: command_is_confined
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: command
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-sandbox-v1.yaml
+  equation: no_host_fallback
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: run
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-sandbox-v1.yaml
+  equation: run_is_confined
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: run
+  module_path: bashrs_oracle::selfplay_sandbox
+- contract: selfplay-sandbox-v1.yaml
+  equation: timeout_is_enforced
+  status: implemented
+  file: bashrs-oracle/src/selfplay_sandbox.rs
+  function: run
+  module_path: bashrs_oracle::selfplay_sandbox
 - contract: selfplay-bundle-v1.yaml
   equation: ledger_valid
   status: implemented

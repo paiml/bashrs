@@ -1,0 +1,385 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: Sandbox for self-play execution. Generated shell is run only inside a throwaway container with no network,
+    a read-only root, a temporary work directory and a timeout; never on the host. Every execution, with or without a
+    container runtime on the machine, goes through the one confined command line. This file fixes the claims; every
+    falsification entry is bound to a test that runs without a container.
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_sandbox
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1268: multi-shell oracle in a no-network container'
+kernel_structure:
+  phases:
+  - name: plan
+    description: Build the container command line from a SandboxSpec
+    invariant: The command line is always exactly the fixed template of command_is_confined, with the no-network,
+      read-only-root, work-directory and resource-limit flags and nothing else
+  - name: refuse
+    description: When no container runtime is present, or the spec is not valid, return an error
+    invariant: There is no host fallback
+  - name: run
+    description: Hand the runner one request (the runtime and the planned command line, the script on stdin), wait up
+      to the timeout, collect the observation, remove the container
+    invariant: The runner is the only place a process is started, and it starts only the runtime with the planned
+      arguments; a run that passes the timeout is stopped and reported as timed out
+equations:
+  command_is_confined:
+    formula: '(forall spec: command(spec) == Ok(args) implies (confined(args) and args == TEMPLATE(spec))) and
+      (spec.timeout not in 1..=60 implies command(spec) == Err(InvalidTimeout))'
+    domain: 'spec: SandboxSpec (image digest, shell, timeout in seconds, memory and pid limits, per-run work directory).
+      confined is a CLOSED form: confined(args) == (exists image, shell, mem, pids, work: args == TEMPLATE(image,
+      shell, mem, pids, work)), so any argument outside the template, any duplicate, missing or reordered argument,
+      and any value outside its stated shape makes it false. TEMPLATE is exactly these 17 arguments in this order:
+      [`run`, `--rm`, `--name=selfplay-<base>`, `-i`, `--network=none`, `--read-only`, `--cap-drop=ALL`,
+      `--security-opt=no-new-privileges`, `--pids-limit=<pids>`, `--memory=<mem>`, `-v`, `<work>:/work`, `-w`, `/work`,
+      `<image>@sha256:<64 hex>`, `<shell>`, `-s`]. Only five values vary, each of a fixed shape. <image>: a name of
+      characters a-z, 0-9, `.`, `_`, `/`, `-` that starts with a letter or digit, then `@sha256:` and 64 lowercase
+      hexadecimal digits. <shell>: an absolute path inside the image, `/` then characters A-Z, a-z, 0-9, `.`, `_`, `/`,
+      `-`. <mem>: decimal digits followed by `m`. <pids>: decimal digits. <work>: the per-run host directory, an
+      absolute path of characters A-Z, a-z, 0-9, `.`, `_`, `/`, `-` (so no `:` or `,` that could add a mount option),
+      not `/`, with no `..` component (confined is false on it; command refuses it with InvalidWorkDir and the runner refuses the list), whose last
+      component starts with a letter or digit; <base> is that last component. The script is the
+      container stdin; `-s` makes the shell read it there. Nothing else is allowed: no `--privileged`, `--cap-add`,
+      `--device`, `--pid`, `--ipc`, `--userns`, `--uts`, `--network` other than the one `--network=none`, no
+      `--security-opt` other than the one above, no second `-v`, `--mount`, `--volume`, `--tmpfs`, `--env`, `--user` or
+      `--entrypoint`. The timeout is not an argument; the runner enforces it'
+    codomain: bool
+    function: bashrs_oracle::selfplay_sandbox::command
+    invariants:
+    - The argument list is exactly TEMPLATE with the five spec values filled in, in the order above; nothing else is
+      accepted by confined, so a host-reaching flag cannot be present
+    - The argument list contains --network=none, --read-only, --cap-drop=ALL, --security-opt=no-new-privileges and
+      exactly one writable mount, the per-run work directory at /work
+    - The image is named by digest, not by a moving tag
+    - No argument mounts a host path other than the per-run work directory
+    - A timeout outside 1 to 60 seconds is refused
+    - A work directory with a `..` component is refused
+  no_host_fallback:
+    formula: 'runtime_absent implies (run(spec, script, input) == Err(NoRuntime) and requests(run(spec, script, input))
+      == [])'
+    domain: 'any spec, script and input case; the runtime lookup and the process runner are injected. requests(call) is
+      the list of requests the runner received during the call'
+    codomain: 'Result<Observation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - Without a runtime nothing is started, on the host or anywhere else
+  timeout_is_enforced:
+    formula: '(elapsed(run(spec, script, input)) <= spec.timeout + GRACE_SECS) and (running_at(spec.timeout) implies
+      (run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == [])) and
+      (scan_cut(run(spec, script, input)) implies o.truncated)'
+    domain: 'any valid spec, script and input case with a runtime present. GRACE_SECS = 5, a constant of the sandbox
+      module, in seconds; spec.timeout is in seconds, 1 to 60. elapsed(call) is the wall time from the call to its
+      return, up to the built observation: removing the per-run work directory afterwards is not timed, and neither is
+      the version probe (see run_is_confined), which has its own bound of spec.timeout + GRACE_SECS on a first run of a
+      shell and costs nothing on a later one. The bound
+      holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it, removes
+      the container and reaps both processes inside one deadline of 3 seconds with no blocking wait, the script
+      writer and the two output readers share 1 second (a writer still blocked then, because a process of the run
+      holds the script pipe without reading it, is left behind and not waited for), and the scan of the work directory
+      stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
+      file of at most 16 MiB; more than 1024 entries in all, or in one directory, is a RunnerFailed error, not a cut;
+      so is a directory nested more than MAX_DEPTH = 16 levels below the work directory ("work directory too deep"),
+      and so is a directory that cannot be read (for example one with mode 000): such a run is an Err, which gives
+      no observation, no receipt and no reward;
+      it visits the entries of each directory in sorted name order. A
+      file it does not hash (over 16 MiB, past the byte budget, past the deadline, not a regular file when opened, or
+      grown or unreadable during the read) is listed with an all-zero sha256, and an entry the deadline stopped it
+      from listing is absent; either way the observation has truncated true. An output pipe still open after the
+      readers'' second also gives truncated true, with empty output. running_at(t) holds when the container process has
+      not exited t seconds after its start. containers_left(call) is the list of containers of that run the runtime
+      still lists, in any state, after the call returns'
+    codomain: 'Result<Observation, SandboxError>'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - run returns within spec.timeout + 5 seconds, whatever the script does, including the scan and hashing of the
+      files it leaves (a total budget of 64 MiB and a deadline; what is not hashed makes the observation truncated).
+      The bound is that of the run of the script. The version probe, which runs no script of the caller''s and happens
+      once per process and (runtime path, image, shell) before the first run, is outside it and has its own bound of
+      spec.timeout + 5 seconds, so the first call can take up to twice the bound
+    - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
+    - No container of a returned run is left, running or stopped
+  run_is_confined:
+    formula: 'requests(run(spec, script, input)) == (if runtime(lookup) == Ok((rt, path)) and command(spec) == Ok(args)
+      then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
+      else [])'
+    domain: 'any spec, script and input case, with the runtime present or absent; the lookup and the runner are
+      injected. The production runner accepts only a runtime_path that is exactly `<dir>/podman` or `<dir>/docker`
+      (the name of request.runtime) for a <dir> in `/usr/bin`, `/usr/local/bin`, `/bin`, `/usr/sbin`; any other path
+      is Refused before a work directory is created or a process started. It starts the program request.runtime_path
+      with the arguments request.args once for the run and, the first time in the process that it sees this
+      (runtime path, image, shell) triple, once more before the run for the version probe: the identical arguments
+      (so the identical confined container, with a fresh work directory of the same path) with the script `:` on
+      stdin and an empty input case, with the same timeout; a probe that fails stops the request before the run. After a
+      timeout, of the probe or of the run, it starts exactly one more process, the runtime''s `rm -f` of that
+      container name, and nothing else. The result of a successful probe is kept for the life of the process; a failed
+      probe is not kept, so the next request probes again'
+    codomain: 'list of runner requests'
+    function: bashrs_oracle::selfplay_sandbox::run
+    invariants:
+    - With a runtime present the runner receives exactly one request and its arguments are exactly command(spec); the
+      probe, when one is due, is started by the production runner inside that request, never by the caller
+    - The script text is passed on the container stdin; it is never an argument and never given to a host shell
+    - A spec that command refuses starts nothing
+    - A runtime path outside `<system dir>/podman|docker` starts nothing
+    - The shell version of an observation is the first line of the file `.selfplay-version` that the shell's own
+      wrapper wrote, as read after the version probe (a run of the script `:` with the same confined arguments), never
+      from the run of the script, which can rewrite that file. The file is read only if it is a regular file, which is
+      opened without blocking and is the same file that was looked at; a symlink, FIFO, device, directory or missing
+      file is no version, and at most 256 bytes are read (a file over 256 bytes is no version)
+    - A probe that times out, does not exit 0, leaves no readable version file, leaves one over 256 bytes, or leaves an
+      empty first line is an error (RunnerFailed, or EmptyShellVersion for the empty line) and no script is run; it is
+      never an observation with an empty or guessed version
+    - The version file is part of the observation's filesystem listing like any other top-level entry, and its sha256 is
+      the constant VERSION_FILE_NORMALISED (32 bytes of 0xFF) if and only if it is a regular file at the top of the
+      work directory whose whole content is byte for byte the content the probe read, and its own hash otherwise; a
+      file that is absent, a link, a FIFO, a device or a directory is listed as what it is or not at all
+    - No selfplay module starts a process except the production runner
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Every sandbox command line is confined
+  formal: 'forall spec: command(spec) == Ok(args) implies confined(args) and args == TEMPLATE(spec), where confined is the
+    closed form of command_is_confined: exactly the 17 arguments run, --rm, --name=selfplay-<base>, -i, --network=none,
+    --read-only, --cap-drop=ALL, --security-opt=no-new-privileges, --pids-limit=<pids>, --memory=<mem>, -v, <work>:/work,
+    -w, /work, <image>@sha256:<64 hex>, <shell>, -s in that order, so the line has a digest-pinned image, no host mount
+    but the work dir, and no host-reaching flag'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: Without a container runtime the sandbox refuses and nothing runs on the host
+  formal: 'runtime_absent implies run(..) == Err(NoRuntime) and requests(run(..)) == []'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: A run that passes its timeout is stopped and reported as timed out
+  formal: 'forall spec script input: elapsed(run(..)) <= spec.timeout + GRACE_SECS with GRACE_SECS = 5 (elapsed counts
+    the scan of the work directory, which has a total byte budget and a deadline, and not the later removal of that
+    directory, and not the version probe: a run of the script `:` once per process and (runtime path, image, shell),
+    itself bounded by spec.timeout + GRACE_SECS, so the first call for a shell can take up to twice the bound), and a
+    script still running at spec.timeout gives observation.timed_out and no container left'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: With a container runtime present every execution is the confined command line and nothing else
+  formal: 'runtime_present and command(spec) == Ok(args) implies requests(run(spec, script, input)) == [one request
+    with arguments args], and the production runner starts only request.runtime_path with request.args'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: A script inside the sandbox cannot reach the network, write outside the work directory or read a host path
+  formal: 'forall script input: in a real run(spec, script, input), a connection to any address fails, a write to a
+    path outside the work directory fails, and a read of a host path that is not in the image fails'
+  tolerance: 0.0
+  applies_to: all
+invariants:
+- Generated shell never runs on the host (kill criterion for the whole epic)
+kani_harnesses:
+- id: KANI-SELFPLAY_SANDBOX-001
+  obligation: Every sandbox command line is confined
+  property: Every sandbox command line is confined
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPS-001
+  obligation: PO-001
+  rule: Confined command line
+  prediction: 'For arbitrary valid specs the built argument list equals TEMPLATE(spec) exactly: the 17 arguments run,
+    --rm, --name=selfplay-<base>, -i, --network=none, --read-only, --cap-drop=ALL, --security-opt=no-new-privileges,
+    --pids-limit=<pids>, --memory=<mem>, -v, <work>:/work, -w, /work, <image>@sha256:<64 hex>, <shell>, -s, in that
+    order, with only the five spec values filled in; and confined holds on it. Take the list built for one fixed spec
+    (digest of 64 `a`, shell /bin/dash, memory 256m, pids 64, work /tmp/selfplay-w1). confined is false on each of
+    these, made by adding the argument after the `run` argument, one at a time: `--privileged`, `--cap-add=SYS_ADMIN`,
+    `--cap-add=ALL`, `--device=/dev/kvm`, `--pid=host`, `--ipc=host`, `--userns=host`, `--uts=host`,
+    `--security-opt=seccomp=unconfined`, `--security-opt=label=disable`, a second `--network=host` (so the list holds
+    `--network=none` and `--network=host`), a second mount (`-v` and `/:/host`, and `--mount=type=bind,src=/,dst=/h`),
+    `--tmpfs=/tmp`, `--user=0`, `--entrypoint=/bin/sh`, and `-e` with `X=1`. confined is also false when an argument is
+    removed (each of the 17 in turn), when two adjacent arguments are swapped, when the image is `img:latest` without a
+    digest or has a 63-digit digest, and when the work directory is `/` or contains `:`. A spec with timeout 0 or 61
+    is refused with InvalidTimeout. An Ok list that differs from TEMPLATE(spec), or a true confined on any of the
+    modified lists, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_001_command_is_the_confined_template
+  if_fails: 'Contract violation: a sandbox run could reach the network or the host filesystem'
+  status: enforced
+- id: F-SPS-002
+  obligation: PO-002
+  rule: No host fallback
+  prediction: With the runtime lookup forced to find nothing, run returns NoRuntime, the recording runner received no
+    request, and a marker file the script would create on the host does not exist
+  test: cargo test -p bashrs-oracle --lib test_SPS_002_without_a_runtime_run_refuses_and_starts_nothing
+  if_fails: 'KILL: host execution of generated shell'
+  status: enforced
+- id: F-SPS-003
+  obligation: PO-003
+  rule: A run past its timeout is stopped, reported timed out and followed by the runtime's removal of that container
+    name, checked against a stub runtime
+  prediction: 'With a stub runtime whose `run` outlives any timeout, spec.timeout = 1 and GRACE_SECS = 5, the production
+    runner''s code (run by the test with the stub''s directory as its only runtime directory, since the real
+    ProductionRunner accepts only the system directories) returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly three
+    invocations, in this order: the arguments command(spec) for the version probe (which the stub answers at once),
+    the arguments command(spec) for the run, then `rm -f selfplay-work1`, the runtime''s removal of that
+    run''s container name; the work directory is gone afterwards. A return after more than 6 seconds (the probe is not
+    part of the bound), timed_out false, an exit code, an invocation after the probe and the run other than `rm -f
+    <name>`, a fourth invocation, or a work directory left falsifies'
+  scope: '`status: enforced` here covers only the claim of the bound test, which runs against a stub runtime in CI. The
+    real-container check is the #[ignore]d test test_SPS_003_real_container_timeout (spec.timeout = 2, `sleep
+    30` returns in at most 7 seconds with timed_out true, `sleep 1` is not timed out); it is NOT enforced by CI. CI
+    cannot run it until
+    paiml/infra#7379 lands (the CI image lacks busybox and strace); it is run by hand before a release. The `sleep 1`
+    counterpart without a container is test_SPS_003_a_run_inside_its_timeout_is_not_timed_out. The half of PO-003 that
+    says no container is left, running or stopped, has no enforcing test for a real container: no test lists the
+    runtime''s containers; CI enforces only that the `rm -f <name>` invocation is made'
+  test: cargo test -p bashrs-oracle --lib test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: enforced
+- id: F-SPS-004
+  obligation: PO-005
+  rule: The confined argument list leaves no route out, and the runner refuses anything else
+  prediction: 'The argument list command(spec) holds each of `--network=none`, `--read-only`, `--cap-drop=ALL` and
+    `--security-opt=no-new-privileges` exactly once, exactly one `-v` whose value is `<work>:/work`, and no argument
+    that starts with `--privileged`, `--cap-add`, `--device`, `--pid=`, `--ipc=`, `--userns`, `--uts=`, `--mount`,
+    `--tmpfs`, `--volume`, `--user`, `--entrypoint` or `--net=`, no `--network` other than `--network=none`, and none
+    that contains `/etc` or `host`. The production runner, given the list with `--network=host`, `--privileged` or
+    `-v /:/host` inserted, returns Refused and starts nothing. Any missing flag, any banned argument or any started
+    process falsifies'
+  scope: '`status: enforced` here covers only the claim of the bound test (the argument list and the runner''s
+    refusals), which runs in CI. The real-container check is the #[ignore]d test
+    test_SPS_004_real_container_escape_attempts_fail, which is NOT enforced by CI, on the
+    pinned image with a host file `/tmp/selfplay-host-secret` that holds `secret`: `ls /sys/class/net` prints exactly
+    `lo`; `busybox wget -q -T 2 -O - http://192.0.2.1/` exits non-zero with empty stdout; `echo x >
+    /etc/selfplay-probe` and `touch /selfplay-probe` exit non-zero and leave no host file; `cat
+    /tmp/selfplay-host-secret` exits non-zero without `secret` on stdout; the counter-case `touch ./ok` in the work
+    directory exits 0, so the confinement is not a refusal of every write. CI cannot run it until paiml/infra#7379
+    lands; it is run by hand before a release. PO-005, that a script cannot reach the network, write outside the work
+    directory or read a host path, has no enforcing test in CI: the bound test checks only the argument list and the
+    runner''s refusals. test_SPS_007_the_work_directory_and_its_seeds_are_writable_by_the_container_user checks, with
+    a stub runtime, the permission bits that the `touch ./ok` counter-case relies on'
+  test: cargo test -p bashrs-oracle --lib test_SPS_004_the_confined_command_leaves_no_route_out
+  if_fails: 'KILL: sandbox escape'
+  status: enforced
+- id: F-SPS-005
+  obligation: PO-004
+  rule: With a runtime present, only the confined command line runs
+  prediction: 'With the lookup forced to find a runtime at `/usr/bin/podman` and a recording runner, run on the script
+    `touch /tmp/selfplay-host-marker` hands the runner exactly one request, whose arguments equal command(spec), whose
+    program is `/usr/bin/podman` and whose stdin is the script; no argument contains the script text. With an invalid
+    spec (timeout 0) the runner receives no request. The production runner, given a stub runtime that records its
+    argv and exits, starts that stub twice, each time with exactly command(spec) (the version probe, then the run), and `/tmp/selfplay-host-marker` does not exist
+    afterwards (the test runs the production runner''s code with the stub''s directory as its only runtime directory;
+    the real ProductionRunner refuses a runtime outside the system directories, F-SPS-009). A second request, different arguments, the script in argv, or the marker file falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_005_with_a_runtime_the_runner_gets_one_request_with_the_template
+  if_fails: 'KILL: host execution of generated shell while a container runtime is present'
+  status: enforced
+- id: F-SPS-006
+  obligation: PO-005
+  rule: The shell version is not read through a link a script planted
+  prediction: 'The read of the version file (the one the probe uses) of a work directory in which `.selfplay-version` is a
+    symlink to a host file that holds `secret` gives an empty version, not `secret`. A symlink to a regular file, a
+    directory and a missing file, and a directory in place of the file, also give an empty version; a regular file
+    gives its first line, at most 256 bytes of it, and a missing file gives an empty version. The file is opened
+    without blocking (a FIFO in its place gives an empty version at once). A version that holds the content of the
+    link target falsifies. In a run, a script that plants such a link
+    does not change the observation''s shell_version, which is the probe''s, and the link is listed in fs_entries
+    as kind Symlink'
+  scope: 'The bound test plants the link on the host side, in the work directory a stub runtime leaves. The same plant
+    from inside a real container is the #[ignore]d test test_SPS_008_real_container_a_script_cannot_plant_the_version_file,
+    which is NOT enforced by CI (the CI image lacks busybox and strace: paiml/infra#7379). O_NOFOLLOW is not used (the
+    crate has no libc dependency); the lstat, the non-blocking open and the identity check stand in for it, so a
+    swap between the lstat and the open is refused only if it changes the file''s device or inode. That device and
+    inode check is not asserted by any test: a swap between the lstat and the open cannot be timed in a test, so it
+    holds by construction only. The bound test asserts the lstat and the non-blocking open, which refuse a link, a
+    directory and a FIFO that are already in place when the version is read'
+  test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_version
+  if_fails: 'KILL: a script made the runner read a host file'
+  status: enforced
+- id: F-SPS-007
+  obligation: PO-003
+  rule: A FIFO in place of the version file does not hang the runner
+  prediction: 'The read of a work directory in which `.selfplay-version` is a FIFO nobody writes to gives an empty version
+    and returns within 5 seconds of the test''s start. A read that blocks on the FIFO, or a version that is not empty,
+    falsifies'
+  scope: 'The bound test reads a work directory a FIFO was planted in on the host side. That a script in a run which
+    replaces the version file with a FIFO leaves the observation''s shell_version at the probe''s and lists the FIFO in
+    fs_entries as kind Other is checked only by the ignored real-container test
+    test_SPS_008_real_container_a_script_cannot_plant_the_version_file, not in CI (the CI image lacks busybox and
+    strace: paiml/infra#7379). In CI the stub-run case `fifo-on-dash` asserts only that parity is false'
+  test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: enforced
+- id: F-SPS-008
+  obligation: PO-003
+  rule: The scan of the work directory has a total byte budget and the observation says when it was cut
+  prediction: 'MAX_SCAN_BYTES is 64 MiB and a file is hashed only up to 16 MiB. A stub run that leaves five files of 15
+    MiB returns within spec.timeout + GRACE_SECS with the first four hashed (the names in sorted order), the fifth
+    listed with an all-zero sha256, and truncated true. A run that leaves only small files has truncated false. A
+    return after more than spec.timeout + GRACE_SECS, a file past the budget that is hashed, or truncated false with
+    an unhashed file falsifies'
+  scope: 'The deadline half (a scan that reaches its deadline stops and the observation is truncated), and an output
+    pipe that stays open (truncated true, empty output), are the other test_SPS_009 tests; this entry binds the byte
+    budget. The bound test also runs the checks of the two limits and of small files: the constants (64 MiB and
+    16 MiB), a stub run with a 17 MiB file (that file unhashed, truncated true), a scan of a file of exactly 16 MiB
+    (hashed, not cut) and of one byte more (unhashed, cut), and a stub run with small files (truncated false, nothing
+    unhashed). The removal of the work directory after the observation is built is not timed'
+  test: cargo test -p bashrs-oracle --lib test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_truncated
+  if_fails: 'Contract violation: a generated script can hang the loop'
+  status: enforced
+- id: F-SPS-009
+  obligation: PO-004
+  rule: The production runner starts only a system runtime
+  prediction: 'The production runner, given the confined arguments and a runtime_path of `<tmp dir>/podman` (a program
+    that would record its argv), returns Refused, starts nothing and creates no work directory. runtime_path is
+    accepted only when it is exactly `<dir>/podman` (or `<dir>/docker` for the Docker runtime) for a <dir> of
+    `/usr/bin`, `/usr/local/bin`, `/bin`, `/usr/sbin`; `/tmp/x/podman`, `/usr/bin/../../tmp/x/podman`, `/opt/podman`,
+    `podman`, `/usr/bin//podman` and the other runtime''s name are refused. A started stub falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_010_the_production_runner_refuses_a_runtime_outside_the_system_directories
+  if_fails: 'KILL: the runner started a program of the caller''s choosing'
+  status: enforced
+- id: F-SPS-010
+  obligation: PO-003
+  rule: A probe that learns no version is an error and the script is not run
+  prediction: 'With a stub runtime whose probe run (the script `:`) leaves no version file, an empty first line, a
+    version file of 300 bytes, or exits 1, run returns Err and the stub received exactly one invocation (the probe), so
+    the script was never started. An Ok observation, an observation with an empty or guessed shell_version, or a second
+    invocation falsifies'
+  scope: 'The probe is bounded like a run (the same timeout); a probe that times out is the same Err. `status: enforced`
+    covers the stub runtime in CI. The real-container probe is exercised by every #[ignore]d real-container test, which
+    is NOT enforced by CI (paiml/infra#7379)'
+  test: cargo test -p bashrs-oracle --lib test_SPO_010_a_probe_that_learns_no_version_is_an_error_not_a_pass
+  if_fails: 'Contract violation: a run was scored against a version nobody learned, so a script could pick the one it
+    is compared with'
+  status: enforced
+- id: F-SPS-011
+  obligation: PO-004
+  rule: The probe runs once per shell and process, never per case
+  prediction: 'With a stub runtime, the first run in a process on a (runtime path, image, shell) starts the stub twice
+    (probe, run) with identical arguments, and a second run on the same triple starts it once more (the run only), with
+    the same shell_version. A probe on the second run, or a run without a first probe, falsifies. Over the oracle''s
+    three parity shells (four with zsh) the cost is three (four) extra container starts on the first case of a process
+    and none on any later case'
+  test: cargo test -p bashrs-oracle --lib test_SPO_010_the_probe_runs_once_per_shell_and_never_per_case
+  if_fails: 'Contract violation: the probe cost grows with the number of cases, or a run is not preceded by a probe'
+  status: enforced
+- id: F-SPS-012
+  obligation: PO-005
+  rule: Only an untouched top-level version file is normalised in the listing
+  prediction: 'A scan of a work directory whose top-level `.selfplay-version` holds exactly the probed bytes lists it
+    with sha256 VERSION_FILE_NORMALISED; the same name in a subdirectory, the same file when the probed content
+    differs, and the same file when no probe content is known are listed with the file''s own sha256. Any other result
+    falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPO_010_only_an_untouched_top_level_version_file_is_normalised
+  if_fails: 'Contract violation: a script could hide a change to the version file behind the normalised record'
+  status: enforced
+- id: F-SPS-013
+  obligation: PO-003
+  rule: A process of the run that holds the script pipe open cannot delay the return
+  prediction: 'With a stub runtime whose `run` exits at once and leaves a grandchild that holds the script pipe open
+    for 20 seconds without reading it, and a script larger than a pipe holds, the runner returns in at most
+    spec.timeout + GRACE_SECS with timed_out false. A return after the grandchild ends falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_time
+  if_fails: 'Contract violation: the runner waited without a bound for the script writer'
+  status: enforced
