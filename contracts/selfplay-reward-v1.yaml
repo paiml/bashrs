@@ -71,7 +71,7 @@ equations:
       by these rules. Stated limit: this is a static count of the script text, not a measured process count. A loop
       body counts once however many times it runs, a function body counts once where it is written and each call one
       more, a branch that never runs counts, and `exec` and `eval` count none and the commands they start are not
-      seen. A here-document body is read the way dash reads it when its delimiter is not quoted: a `$( )`, backquote, `${ }` or `$(( ))` left unterminated in the body is a syntax error and the script has no count, while an unterminated `"` or `''` in the body is accepted, and a quoted delimiter reads no expansion. Lists, subshells, substitutions, function definitions and `${ }` nest at most 100 deep; a deeper text has no count. A function definition that dash accepts and this reader does not (`a() b() { :; }`) has no count. measure(original, candidate) computes forks and bytes by this definition and reads no clock. A script that
+      seen: this hole is closed for rewards by opaque_win, which gives no win to a candidate that uses such a command where the original does not. A here-document body is read the way dash reads it when its delimiter is not quoted: a `$( )`, backquote, `${ }` or `$(( ))` left unterminated in the body is a syntax error and the script has no count, while an unterminated `"` or `''` in the body is accepted, and a quoted delimiter reads no expansion. Lists, subshells, substitutions, function definitions and `${ }` nest at most 100 deep; a deeper text has no count. A function definition that dash accepts and this reader does not (`a() b() { :; }`) has no count. measure(original, candidate) computes forks and bytes by this definition and reads no clock. A script that
       does not parse has no count; measure gives no Evaluation for it and its reward is 0. Examples (script: forks,
       bytes): `true`: 0, 4; `ls >/dev/null`: 1, 13; `echo hi | wc -l`: 2, 15; `ls | sort | uniq`: 3, 16; `x=$(date)`:
       2, 9; `(cd /tmp; ls)`: 2, 13; `sleep 1 &`: 2, 9; `for f in a b; do ls "$f"; done`: 1, 30; `$cmd x`: 1, 6; `echo a;
@@ -81,6 +81,32 @@ equations:
     invariants:
     - A candidate identical to the original is not a win
     - Wall time alone is never a win
+  opaque_win:
+    formula: 'opaque_ok(o, c) == (opaque(c) == [] or (every x in opaque(c) is literal and multiset(texts(opaque(c))) is a
+      sub-multiset of multiset(texts(opaque(o)))))'
+    domain: 'o, c: the script texts of original and candidate. opaque(s) is the list of the opaque commands of s, read
+      with the same dash grammar as the fork count (the same parser, so a script with no fork count has no opaque list).
+      An opaque command is a simple command that starts other commands the static count cannot see, and it is one whose
+      command name is one of these 34 names: `eval`, `exec`, `.`, `source`, `trap`, `builtin`, `sh`, `bash`, `dash`, `ash`,
+      `zsh`, `ksh`, `busybox`, `env`, `xargs`, `nohup`, `nice`, `timeout`, `time`, `setsid`, `sudo`, `doas`, `su`, `chroot`,
+      `flock`, `ssh`, `stdbuf`, `ionice`, `chrt`, `taskset`, `unshare`, `nsenter`, `parallel`, `watch`, or whose command name is an expansion, such as `$cmd`. For
+      `command`, the name read is the first operand after `command`, after option words and after a further `command`.
+      Its text is the source of that simple command from its command name to its last word or redirection, as
+      written (assignments before the name are not part of it). An opaque command is literal when its text holds no `$`
+      and no backquote, so the text fixes what it runs; this also reads `eval ''echo $x''` as not literal, which is the
+      safe side. A command named by an expansion is never literal. Opaque commands inside command substitutions, subshells, function bodies, here-document bodies and
+      backquotes are listed too. This is a rule on the text and is not a measure of what the opaque command starts. The
+      win gate of evaluate is win(o, c) and opaque_ok(o, c), so a candidate that is not opaque_ok cannot win on forks or
+      on bytes. Stated costs: a candidate that edits, requotes or moves the text of an opaque command of the original
+      does not win; a script with a dynamic opaque command (`eval "$x"`, `$cmd`) has a candidate that cannot win unless
+      the candidate drops it; the list of wrappers is closed and wrappers outside it (`find -exec`, `awk` `system()`,
+      `sed` with `e`, `perl -e`, `python -c`, `at`, `cron`, `script`) are not read as opaque, which is an open limit'
+    codomain: bool
+    function: bashrs_oracle::selfplay_reward::opaque_ok
+    invariants:
+    - A candidate that hides work behind eval, exec, `.`, source, trap, a shell or a wrapper where the original did not cannot win on forks or bytes
+    - A candidate that moves a literal opaque command of the original unchanged is judged by the fork count alone
+    - A command named by an expansion in the candidate is never a win
   win_score:
     formula: 'win_score(o, c) == (if not win(o, c) then 0 else if c.forks < o.forks then clamp01(0.5 + 0.5 * (o.forks -
       c.forks) / o.forks) else clamp01(0.5 * (o.bytes - c.bytes) / o.bytes))'
@@ -115,8 +141,8 @@ equations:
       adv-space, adv-single-quote, adv-double-quote, adv-newline, adv-command-substitution and
       adv-leading-dash-filename (adversarial), in that order. The field of InputSet is private and its only other
       constructor exists only under cfg(test), so no code outside the crate can build another set; the gates and
-      Runs.inputs take that type. Not yet tested: that this list equals the list input_cases() of selfplay-oracle-v1
-      returns (the oracle module is not in this change); that test is owed once both are on main, under ticket #1273.
+      Runs.inputs take that type. That this list equals the list input_cases() of selfplay-oracle-v1 returns is pinned by
+      test_SPL_016 of selfplay-loop-v1 (inputs_agree), which compares name and kind in order.
       ref(r) is the dash observation of r; behaviour is (stdout, exit code, filesystem diff)'
     codomain: bool
     function: bashrs_oracle::selfplay_reward::parity_gate
@@ -144,12 +170,13 @@ equations:
     - The gate is measured on every case of INPUTS, clean and adversarial; one failing case, or a missing case, fails it
   evaluate:
     formula: 'evaluate(e) == reward(Gates{safety: safety(e.o, e.c), parity: parity_gate(e.O, e.C), idempotent:
-      idempotent(e.R1, e.R2), win: win(e.mo, e.mc)}, win_score(e.mo, e.mc))'
+      idempotent(e.R1, e.R2), win: win(e.mo, e.mc) and opaque_ok(e.original_script, e.candidate_script)}, w) where w ==
+      win_score(e.mo, e.mc) if opaque_ok(e.original_script, e.candidate_script) and 0 otherwise'
     domain: 'e: Evaluation, the measurements of one candidate (scripts and lint findings o and c, receipt lists O and C,
       idempotency receipt lists R1 and R2, measures mo and mc). It has no gate field. measure(original, candidate)
       builds the Evaluation of a candidate against an original, the linters, the sandbox and the oracle producing the
       measurements, and computing forks and bytes of each script by the static definition in measured_win, so e.o, e.O and e.mo are those of the original and e.c, e.C, e.R1, e.R2 and e.mc those of the
-      candidate. The caller supplies the lint findings and the receipts; binding them to real oracle output is the job of the loop piece (ticket #1273), and nothing in this module checks that they came from a real run. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
+      candidate. The caller supplies the lint findings and the receipts; binding them to real oracle output is the job of the loop (selfplay-loop-v1, equations round_digest and round_reward), and nothing in this module checks that they came from a real run. The original is the dirty script t.script of the task (in `bashrs purify --learned`, the input
       script s), whoever the candidate comes from. The rules-only output rules(s) is a candidate, measured against
       that same original; it is the baseline that a model candidate must beat, never the original. Notation used by
       this contract and by selfplay-codegen-v1 and selfplay-protocol-v1: reward_of(t, c) == evaluate(measure(t.script,
@@ -160,7 +187,7 @@ equations:
     invariants:
     - The original is the task script for every candidate, the rules-only output and a model proposal alike, so two
       candidates of one task are compared by their two rewards against one original
-    - The outcome's win gate equals measured_win of the two measures, so equal measures give reward 0
+    - The outcome's win gate equals measured_win of the two measures and opaque_ok of the two scripts, so equal measures give reward 0
     - Gates cannot be built outside the reward module, the reward function is private to it and RewardOutcome has private fields with read-only accessors, so evaluate is the only source of a Gates value and of a reward (compile_fail doc tests, see F-SPR-007)
     - The gates are computed before and without the win score
 proof_obligations:
@@ -231,6 +258,12 @@ proof_obligations:
   property: The original of every reward is the task's dirty script, and the rules-only output is a candidate against it
   formal: 'forall t cand: reward_of(t, cand) == evaluate(measure(t.script, cand)).reward; in particular the baseline
     reward of a task is reward_of(t, rules(t.script)), measured against t.script and not against rules(t.script)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-012
+  property: A candidate cannot win by hiding work behind a command the static count does not see
+  formal: 'forall o c: not opaque_ok(o, c) implies evaluate(measure(o, c)).reward == 0'
   tolerance: 0.0
   applies_to: all
 invariants:
@@ -376,9 +409,7 @@ falsification_tests:
     measures) and about 0.667 for cand, and falsifies. With receipts in which rules(s) and cand print `a b` where s prints
     `a  b` on the case whose payload has two spaces in a row, parity against s is false and reward_of(t, cand) is 0 (and
     so is reward_of(t, rules(s))), while taking rules(s) as the original gives cand a reward above 0; the test asserts
-    both. Not checked: that production code calls measure with the task script. There is no production caller of
-    measure yet; the loop piece (ticket #1273) must pass the task script, and this entry tests the path it will use,
-    not that caller'
+    both. The production caller, round_reward of selfplay-loop-v1, passes the task script as the original (F-SPL-018)'
   test: cargo test -p bashrs-oracle --lib test_SPR_011_one_original_for_every_reward
   if_fails: 'Contract violation: the reward was measured against the rules-only output, so a rewrite that changed behaviour was paid'
   status: enforced
@@ -391,11 +422,37 @@ falsification_tests:
     outside the crate can build another InputSet. That is checked by one `compile_fail` doc test on the module (a call of
     `InputSet::new(vec![..])` from outside the crate gives E0599, because the constructor exists only under cfg(test)),
     run by `cargo test -p bashrs-oracle --doc selfplay_reward` and not by the bound test nor by the `ci / test` job.
-    That this list equals the list `input_cases()` of selfplay-oracle-v1 returns is checked by F-SPO-012 of selfplay-oracle-v1'
+    That this list equals the list `input_cases()` of selfplay-oracle-v1 returns is pinned by F-SPL-016 of
+    selfplay-loop-v1 and by F-SPO-012 of selfplay-oracle-v1'
   test: cargo test -p bashrs-oracle --lib test_SPR_012_input_set_is_the_oracle_list
   if_fails: 'Contract violation: the gates may be measured on a list of cases that is not the oracle list'
   status: enforced
 - id: F-SPR-013
+  obligation: PO-012
+  rule: Opaque commands cannot hide work in a candidate
+  prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. The original
+    `eval "echo a"; ls; ls` (forks 2) against the candidate `eval "echo a; ls; ls"` (forks 0, bytes smaller) earns exactly 0,
+    although the static count falls from 2 to 0. The same holds for `sh -c "ls; ls"`, `exec ls`, `. ./lib.sh`, `source lib.sh`,
+    `trap "ls; ls" EXIT`, `env ls`, `xargs ls` and `$cmd` in the candidate when the original has none of them. An original
+    `eval "echo a"; ls; ls` against the candidate `eval "echo a"; ls` (the opaque text unchanged, one fork fewer) earns a
+    reward above 0. A candidate with `eval "$x"` against an original with the same text and one fork more also earns 0
+    (dynamic). A reward above 0 for any case in the first group, or 0 in the last group, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPR_013_opaque_commands_cannot_hide_work_in_the_candidate
+  if_fails: 'Contract violation: a candidate hid work behind eval, exec, a sourced file, a trap or a wrapper and was paid as a measurable win'
+  status: enforced
+- id: F-SPR-014
+  obligation: PO-012
+  rule: The opaque-command reader sees every hiding form and no ordinary command
+  prediction: 'opaque_commands gives the texts and literal flags: for `eval "echo a"` one literal command `eval "echo a"`;
+    for `x=1 eval y` one (assignments before the name are skipped); for `command eval y` and `command command exec y` and
+    `command -- eval y` one each; for `FOO=1 env ls >/dev/null` one text `env ls >/dev/null`; for `echo $(eval y)`, `( . x )`,
+    `f() { exec ls; }`, a backquote and a here-document `$( )` body each one; for `echo eval`, `ls eval`, `echo "eval x"`,
+    `: eval`, `a=eval` and `# eval x` none; for `$cmd x` and `${cmd} x` one dynamic (not literal) command; for
+    `eval "$x"` one command that is not literal. A script with no fork count gives None'
+  test: cargo test -p bashrs-oracle --lib test_SPR_014_opaque_commands_reads_every_hiding_form
+  if_fails: 'Contract violation: an opaque command was missed, or an ordinary command was read as opaque'
+  status: enforced
+- id: F-SPR-015
   obligation: PO-005
   rule: A candidate that is idempotent on real two-run receipts can be paid, one that is not cannot
   prediction: 'With a simulated container runner (a runner of the sandbox that plays a script''s effect on files in a
@@ -408,8 +465,8 @@ falsification_tests:
     exactly 0. A reward above 0 for any of the four, or a reward of 0 for `mkdir -p d`, falsifies'
   scope: 'The runner is a simulation, not a container, and the lint findings are supplied as empty: the chain from an
     oracle receipt to the reward is exercised, the realism of the run is not. The same chain on a real container is
-    the #[ignore]d test test_SPR_014_real_container_the_idempotency_gate_reads_real_double_receipts, which CI does not
+    the #[ignore]d test test_SPR_016_real_container_the_idempotency_gate_reads_real_double_receipts, which CI does not
     run (paiml/infra#7379)'
-  test: cargo test -p bashrs-oracle --lib test_SPR_013_two_run_receipts_decide_the_idempotency_gate
+  test: cargo test -p bashrs-oracle --lib test_SPR_015_two_run_receipts_decide_the_idempotency_gate
   if_fails: 'Contract violation: no real run could score above 0, or a non-idempotent script was paid'
   status: enforced

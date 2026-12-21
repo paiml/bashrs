@@ -1220,7 +1220,7 @@ fn reward_of(original: &str, candidate: &str) -> RewardOutcome {
 }
 
 #[test]
-fn test_SPR_013_two_run_receipts_decide_the_idempotency_gate() {
+fn test_SPR_015_two_run_receipts_decide_the_idempotency_gate() {
     let original = "mkdir -p d; ls >/dev/null";
     let paid = reward_of(original, "mkdir -p d");
     assert!(paid.gates().safety(), "{paid:?}");
@@ -1293,10 +1293,10 @@ fn real_reward_of(original: &str, candidate: &str) -> RewardOutcome {
     evaluate_candidate(&e)
 }
 
-// F-SPR-013, the part that needs the real image: real double receipts into the reward.
+// F-SPR-015, the part that needs the real image: real double receipts into the reward.
 #[test]
 #[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
-fn test_SPR_014_real_container_the_idempotency_gate_reads_real_double_receipts() {
+fn test_SPR_016_real_container_the_idempotency_gate_reads_real_double_receipts() {
     let original = "mkdir -p d; ls >/dev/null";
     let paid = real_reward_of(original, "mkdir -p d");
     assert!(paid.gates().all_pass(), "{paid:?}");
