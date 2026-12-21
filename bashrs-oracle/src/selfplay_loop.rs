@@ -42,13 +42,11 @@
 //! The digest of a round binds the round, the task id, both scripts and every observed byte
 //! ([`round_digest`]); the teacher recomputes it from its own observation.
 //!
-//! # Stated limit: no second run in production
+//! # Idempotency via second sandbox run (#1309)
 //!
-//! `selfplay-reward-v1` has an idempotency gate that reads a second run of the candidate in the
-//! work directory the first run left. The sandbox cannot start a second invocation in that
-//! directory, so [`Environment::new`] has no second run, the gate is false, and every reward of
-//! the production environment is 0 until the sandbox gains such a primitive. The first run is
-//! never passed off as the second.
+//! `selfplay-reward-v1` evaluates idempotency by running the candidate a second time in the same
+//! kept work directory via [`crate::selfplay_oracle::run_oracle_twice`] (`sandbox::run_twice`).
+//! The first run is never passed off as the second.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -59,7 +57,7 @@ use std::os::unix::net::UnixStream;
 use sha2::{Digest, Sha256};
 
 use crate::selfplay_oracle::{
-    input_cases, receipt_hash, run_oracle, OracleReceipt, OracleSpec, Shell,
+    input_cases, receipt_hash, run_oracle, run_oracle_twice, OracleReceipt, OracleSpec, Shell,
 };
 use crate::selfplay_policy::{featurize, BanditPolicy, Context, FixedReward};
 use crate::selfplay_protocol::{
@@ -212,7 +210,8 @@ pub struct Environment<'a> {
 }
 
 impl<'a> Environment<'a> {
-    /// An environment with no second run: every reward is 0.
+    /// Production environment: candidates are run twice in the same kept work directory via
+    /// `run_oracle_twice` (`sandbox::run_twice`, #1309).
     #[must_use]
     pub fn new(
         spec: &'a OracleSpec,
@@ -227,19 +226,13 @@ impl<'a> Environment<'a> {
         }
     }
 
-    /// Test stand-in for a sandbox second-run primitive: the second runs of a candidate are a
-    /// function of its first runs. It does not exist in a build without `cfg(test)`.
+    /// Test-only override for the second-run receipts (e.g., to force an empty or failing second
+    /// run when using an in-memory stub runner).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_second(mut self, second: SecondRunFn) -> Self {
         self.second = Some(second);
         self
-    }
-
-    /// The second-run receipts of a candidate whose first runs are `first`: empty without a
-    /// second run, which makes the idempotency gate false.
-    fn second_runs(&self, first: &[CaseReceipt]) -> Vec<CaseReceipt> {
-        self.second.map_or_else(Vec::new, |second| second(first))
     }
 }
 
@@ -263,6 +256,7 @@ pub fn preflight(env: &Environment<'_>) -> Result<(), LoopError> {
 pub struct Observed {
     original: Vec<OracleReceipt>,
     candidate: Vec<OracleReceipt>,
+    candidate_second: Vec<OracleReceipt>,
     digest: [u8; 32],
 }
 
@@ -279,10 +273,16 @@ impl Observed {
         &self.original
     }
 
-    /// The receipts of the candidate script, one per input case.
+    /// The receipts of the candidate script (first run), one per input case.
     #[must_use]
     pub fn candidate(&self) -> &[OracleReceipt] {
         &self.candidate
+    }
+
+    /// The receipts of the candidate script's second run in the same work directory (#1309).
+    #[must_use]
+    pub fn candidate_second(&self) -> &[OracleReceipt] {
+        &self.candidate_second
     }
 }
 
@@ -336,9 +336,26 @@ fn suite(env: &Environment<'_>, script: &str) -> Result<Vec<OracleReceipt>, Loop
         .collect()
 }
 
-/// Run the original and the candidate on the seven input cases through the oracle and seal what
-/// was seen with its [`round_digest`]. The first error of `run_oracle` (no runtime included) is
-/// the error of the call and no later case is run.
+/// Run `script` twice on every input case through `run_oracle_twice` (#1309).
+fn suite_twice(
+    env: &Environment<'_>,
+    script: &str,
+) -> Result<(Vec<OracleReceipt>, Vec<OracleReceipt>), LoopError> {
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for input in &input_cases() {
+        let (r1, r2) = run_oracle_twice(env.spec, script, input, env.lookup, env.runner)
+            .map_err(LoopError::from)?;
+        first.push(r1);
+        second.push(r2);
+    }
+    Ok((first, second))
+}
+
+/// Run the original and the candidate (twice, in the same work directory per shell) on the seven
+/// input cases through the oracle and seal what was seen with its [`round_digest`]. The first
+/// error of `run_oracle`/`run_oracle_twice` (no runtime included) is the error of the call and no
+/// later case is run.
 ///
 /// # Errors
 /// The first [`SandboxError`] of the oracle.
@@ -351,7 +368,7 @@ pub fn observe(
     candidate: &str,
 ) -> Result<Observed, LoopError> {
     let original_receipts = suite(env, original)?;
-    let candidate_receipts = suite(env, candidate)?;
+    let (candidate_receipts, candidate_second) = suite_twice(env, candidate)?;
     let digest = round_digest(
         round,
         task_id,
@@ -363,6 +380,7 @@ pub fn observe(
     Ok(Observed {
         original: original_receipts,
         candidate: candidate_receipts,
+        candidate_second,
         digest,
     })
 }
@@ -496,7 +514,14 @@ fn grade(
     if !stderr_preserved(&observed.original, &observed.candidate) {
         return 0.0;
     }
-    let second_runs = env.second_runs(&candidate_runs);
+    let second_runs = if let Some(override_second) = env.second {
+        override_second(&candidate_runs)
+    } else {
+        let Ok(real_second) = to_case_receipts(&observed.candidate_second) else {
+            return 0.0;
+        };
+        real_second
+    };
     let inputs = InputSet::oracle();
     let (original_findings, candidate_findings) = (lint(&task.script), lint(candidate));
     measure(

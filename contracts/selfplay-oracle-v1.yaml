@@ -109,6 +109,15 @@ equations:
     invariants:
     - A receipt names the version of each shell that ran
     - Changing one version string changes the receipt hash and leaves parity unchanged
+  oracle_second_run:
+    formula: 'run_oracle_twice(spec, script, input) == Ok((r1, r2)) implies (r1.observations.len() == spec.shells().len() and r2.observations.len() == spec.shells().len())'
+    domain: 'any spec, script and input case (#1309). Calls sandbox::run_twice for each shell in spec.shells() and seals
+      the first-run observations into r1 and second-run observations into r2'
+    codomain: 'Result<(OracleReceipt, OracleReceipt), SandboxError>'
+    function: bashrs_oracle::selfplay_oracle::run_oracle_twice
+    invariants:
+    - Every shell runs twice in its own shared work directory via sandbox::run_twice
+    - A sandbox error or empty shell version on either run ends the call with Err and produces no receipts
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -265,4 +274,13 @@ falsification_tests:
     learns the expected version, and what a failed probe does, are F-SPS-010..012 of selfplay-sandbox-v1'
   test: cargo test -p bashrs-oracle --lib test_SPO_010_a_script_that_rewrites_the_version_file_in_one_shell_fails_parity
   if_fails: 'Contract violation: a script can make the shells differ in the version file and still be scored as parity'
+  status: enforced
+- id: F-SPO-010
+  obligation: PO-005
+  rule: run_oracle_twice collects first and second run receipts per shell via sandbox::run_twice (#1309)
+  prediction: 'Through run_oracle_twice with a stub runner, both r1 and r2 carry one observation per shell with
+    non-empty shell_version; an appending script produces different fs_entries in r2 vs r1 while `mkdir -p d` produces
+    identical fs_entries and exit_code 0 in both'
+  test: cargo test -p bashrs-oracle --lib test_SPO_011_run_oracle_twice_collects_both_runs_per_shell
+  if_fails: 'Contract violation: oracle second-run receipts were missing, reused run 1, or bypassed sandbox::run_twice'
   status: enforced

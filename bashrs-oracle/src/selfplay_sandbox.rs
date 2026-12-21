@@ -357,6 +357,19 @@ pub trait Runner: sealed::Sealed {
     /// # Errors
     /// A refusal or a failure to run; it carries no observation.
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError>;
+
+    /// Run `request` twice in the same kept work directory, returning `(first, second)` (#1309).
+    ///
+    /// Default calls `execute` twice (for in-memory test stubs that have no host work directory);
+    /// [`ProductionRunner`] overrides this to keep the same host `WorkDir` across both runs.
+    ///
+    /// # Errors
+    /// A refusal or a failure of either run; it carries no observation.
+    fn execute_twice(&self, request: &Request) -> Result<(Observation, Observation), SandboxError> {
+        let first = self.execute(request)?;
+        let second = self.execute(request)?;
+        Ok((first, second))
+    }
 }
 
 // ------------------------------------------------------------------ shapes
@@ -548,10 +561,48 @@ pub fn run(
         timeout_secs: spec.timeout_secs,
     };
     let mut obs = runner.execute(&request)?;
+    normalize_observation(&mut obs);
+    Ok(obs)
+}
+
+fn normalize_observation(obs: &mut Observation) {
     obs.truncated |= cap_output(&mut obs.stdout);
     obs.truncated |= cap_output(&mut obs.stderr);
     obs.fs_entries.sort();
-    Ok(obs)
+}
+
+/// Run `script` twice inside the confined container for `spec` and `input`, sharing the same
+/// kept host work directory across both runs (#1309).
+///
+/// The second run sees the filesystem state left by the first run, with a fresh `timeout_secs`
+/// deadline and identical confinement. The host work directory is always removed on return or
+/// error.
+///
+/// # Errors
+/// No runtime, a spec that [`command`] refuses (nothing is started), or a refusal or failure of
+/// either run.
+#[contract("selfplay-sandbox-v1", equation = "second_run_same_workdir")]
+pub fn run_twice(
+    spec: &SandboxSpec,
+    script: &str,
+    input: &InputCase,
+    lookup: &dyn RuntimeLookup,
+    runner: &dyn Runner,
+) -> Result<(Observation, Observation), SandboxError> {
+    let (runtime, runtime_path) = select_runtime(lookup)?;
+    let args = command(spec)?;
+    let request = Request {
+        runtime,
+        runtime_path,
+        args,
+        stdin: script.to_string(),
+        input: input.clone(),
+        timeout_secs: spec.timeout_secs,
+    };
+    let (mut first, mut second) = runner.execute_twice(&request)?;
+    normalize_observation(&mut first);
+    normalize_observation(&mut second);
+    Ok((first, second))
 }
 
 // ------------------------------------------------------------------ production runner
@@ -566,6 +617,10 @@ impl Runner for ProductionRunner {
     fn execute(&self, request: &Request) -> Result<Observation, SandboxError> {
         execute_with(request, &SYSTEM_DIRS)
     }
+
+    fn execute_twice(&self, request: &Request) -> Result<(Observation, Observation), SandboxError> {
+        execute_twice_with(request, &SYSTEM_DIRS)
+    }
 }
 
 /// The production runner with the directories its runtime may be in. [`ProductionRunner`] passes
@@ -579,15 +634,39 @@ fn execute_with(request: &Request, runtime_dirs: &[&str]) -> Result<Observation,
     let plan = Plan::check(request, runtime_dirs)?;
     check_input(&request.input)?;
     let probe = probe_of(request, &plan)?;
-    let started = Instant::now();
     let work = WorkDir::create(&plan.work, &request.input)?;
-    let finished = launch(request, &plan)?;
+    run_once_in_work(request, &plan, &work, &probe)
+}
+
+/// Execute `request` twice in the same kept `WorkDir` (#1309). `WorkDir`'s `Drop` guarantees
+/// cleanup on return, timeout, or error.
+fn execute_twice_with(
+    request: &Request,
+    runtime_dirs: &[&str],
+) -> Result<(Observation, Observation), SandboxError> {
+    let plan = Plan::check(request, runtime_dirs)?;
+    check_input(&request.input)?;
+    let probe = probe_of(request, &plan)?;
+    let work = WorkDir::create(&plan.work, &request.input)?;
+    let first = run_once_in_work(request, &plan, &work, &probe)?;
+    let second = run_once_in_work(request, &plan, &work, &probe)?;
+    Ok((first, second))
+}
+
+fn run_once_in_work(
+    request: &Request,
+    plan: &Plan,
+    work: &WorkDir,
+    probe: &Probe,
+) -> Result<Observation, SandboxError> {
+    let started = Instant::now();
+    let finished = launch(request, plan)?;
     let scan_by = started
         + Duration::from_secs(request.timeout_secs + GRACE_SECS)
             .saturating_sub(Duration::from_secs(SCAN_MARGIN_SECS));
     let scanned = work.entries(scan_by, MAX_SCAN_BYTES, Some(probe.file_hash))?;
     Ok(Observation {
-        shell_version: probe.version,
+        shell_version: probe.version.clone(),
         stdout: finished.stdout,
         stderr: finished.stderr,
         exit_code: finished.exit_code,
