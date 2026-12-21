@@ -1,0 +1,963 @@
+//! Static fork count of a shell script text (GH-1269, `selfplay-reward-v1` `measured_win`).
+//!
+//! The count is a pure function of the text: nothing is run, no clock is read, and the result
+//! is the same on every machine. The script is read with a recursive-descent reader of the
+//! POSIX (dash) command grammar; a text that does not parse has no count.
+//!
+//! `forks(s)` is the sum of five terms:
+//! 1. one for each simple command whose name is not in [`BUILTINS`] (an expansion as the name
+//!    counts one; a call to a function of the script counts one; a command with no name counts none;
+//!    `command` counts by what it runs: none for `command`, `command -v x`, `command -V x` and
+//!    `command BUILTIN`, one for `command EXTERNAL`, as measured with dash);
+//! 2. one for each command substitution, `$( )` or backquotes, besides the commands inside it;
+//! 3. one for each subshell `( )`, besides the commands inside it;
+//! 4. in a pipeline of two or more stages, one for each stage that is a simple command named in
+//!    [`BUILTINS`] and one for each stage that is a compound command other than a subshell;
+//! 5. one for each list ended by `&`, besides the commands inside it.
+
+/// The closed list of 38 names that dash runs inside the shell process, so a simple command named
+/// by one of them is not a fork by itself.
+pub const BUILTINS: [&str; 38] = [
+    ":", ".", "[", "test", "echo", "printf", "true", "false", "cd", "pwd", "read", "export",
+    "readonly", "unset", "set", "shift", "exit", "return", "break", "continue", "eval", "exec",
+    "trap", "wait", "kill", "command", "type", "local", "alias", "unalias", "getopts", "umask",
+    "times", "ulimit", "hash", "jobs", "fg", "bg",
+];
+
+/// Words that close a compound list when they stand where a command could start.
+const CLOSERS: [&str; 8] = ["then", "else", "elif", "fi", "do", "done", "esac", "}"];
+
+/// Deepest nesting of lists, subshells and substitutions read; a deeper text has no count.
+const MAX_DEPTH: usize = 100;
+
+/// Count the forks of `script` by the static definition, or `None` when it does not parse.
+#[must_use]
+pub fn static_forks(script: &str) -> Option<u64> {
+    let mut parser = Parser::new(script.chars().collect(), 0);
+    match parser.list(true) {
+        Ok(Closer::Eof) => Some(parser.forks),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Unparsed;
+
+type Res<T> = Result<T, Unparsed>;
+
+/// What ended a compound list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Closer {
+    Eof,
+    RParen,
+    DoubleSemi,
+    Word(&'static str),
+}
+
+/// What one command of a pipeline is, for term (4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// An assignment or a bare redirection.
+    Nameless,
+    /// A simple command named in [`BUILTINS`].
+    Builtin,
+    /// Any other simple command, counted already under term (1).
+    External,
+    /// `( list )`, counted already under term (3).
+    Subshell,
+    /// A brace group, loop, `if` or `case`.
+    Compound,
+    /// A function definition.
+    Function,
+}
+
+struct Heredoc {
+    delimiter: String,
+    strip_tabs: bool,
+    expands: bool,
+}
+
+/// One scanned word: its text when it holds no expansion, and whether it can start an assignment.
+struct Word {
+    literal: Option<String>,
+    assignment: bool,
+    quoted: bool,
+}
+
+struct Parser {
+    src: Vec<char>,
+    pos: usize,
+    forks: u64,
+    depth: usize,
+    pending: Vec<Heredoc>,
+    /// Set when the body of a here-document does not parse; it makes the whole text unparsed.
+    failed: bool,
+}
+
+fn is_delimiter(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '|' | '&' | ';' | '<' | '>' | '(' | ')'
+    )
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(is_name_char)
+}
+
+fn closer_word(word: &str) -> Option<&'static str> {
+    CLOSERS.iter().copied().find(|c| *c == word)
+}
+
+/// Whether `command OPERANDS` starts no process. Dash (measured with strace): `command -v x` and
+/// `command -V x` look a name up and start nothing; `command` with no operand starts nothing;
+/// `command NAME` runs the builtin `NAME` inside the shell, skips functions, and forks for an
+/// external name; `command command NAME` is `command NAME`. Options are the words made of `p`, `v`
+/// and `V` after a `-`, up to `--`. An operand or option that is an expansion has an unknown value
+/// and counts as an external name.
+fn runs_in_shell(operands: &[Word]) -> bool {
+    let mut rest = operands;
+    while let Some((first, tail)) = rest.split_first() {
+        let Some(text) = first.literal.as_deref() else {
+            return false;
+        };
+        if text == "--" {
+            return tail.first().is_none_or(|w| names_a_builtin(w, tail));
+        }
+        let options = text.strip_prefix('-').filter(|o| !o.is_empty());
+        let Some(options) = options else {
+            return names_a_builtin(first, rest);
+        };
+        if options.contains(['v', 'V']) {
+            return true;
+        }
+        rest = tail;
+    }
+    true
+}
+
+/// `word` is the operand that `command` would run, `rest` the operands from it on.
+fn names_a_builtin(word: &Word, rest: &[Word]) -> bool {
+    match word.literal.as_deref() {
+        Some("command") => runs_in_shell(rest.get(1..).unwrap_or_default()),
+        Some(l) => BUILTINS.contains(&l),
+        None => false,
+    }
+}
+
+impl Parser {
+    fn new(src: Vec<char>, depth: usize) -> Self {
+        Self {
+            src,
+            pos: 0,
+            forks: 0,
+            depth,
+            pending: Vec::new(),
+            failed: false,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.src.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, ahead: usize) -> Option<char> {
+        self.src.get(self.pos + ahead).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek();
+        if c.is_some() {
+            self.pos += 1;
+        }
+        c
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        let found = self.peek() == Some(c);
+        if found {
+            self.pos += 1;
+        }
+        found
+    }
+
+    fn enter(&mut self) -> Res<()> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Unparsed);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    // ---- layout ------------------------------------------------------------------------------
+
+    /// Blanks, line continuations and comments (a `#` seen here starts a token, so it is a comment).
+    fn skip_blanks(&mut self) {
+        loop {
+            match self.peek() {
+                Some(' ' | '\t') => self.pos += 1,
+                Some('\\') if self.peek_at(1) == Some('\n') => self.pos += 2,
+                Some('#') => {
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.pos += 1;
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// Blanks and newlines; a newline also reads the bodies of the here-documents waiting for it.
+    fn skip_separators(&mut self) {
+        loop {
+            self.skip_blanks();
+            if self.peek() == Some('\n') {
+                self.pos += 1;
+                self.read_heredocs();
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// The word at the cursor when it is written without quotes, escapes or expansions.
+    fn plain_word_ahead(&self) -> Option<String> {
+        let mut text = String::new();
+        let mut at = self.pos;
+        while let Some(&c) = self.src.get(at) {
+            if is_delimiter(c) {
+                break;
+            }
+            if matches!(c, '\'' | '"' | '\\' | '$' | '`') {
+                return None;
+            }
+            text.push(c);
+            at += 1;
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn eat_plain(&mut self, want: &str) -> Res<()> {
+        if self.plain_word_ahead().as_deref() == Some(want) {
+            self.pos += want.chars().count();
+            Ok(())
+        } else {
+            Err(Unparsed)
+        }
+    }
+
+    // ---- lists -------------------------------------------------------------------------------
+
+    /// What stands at the cursor after the separators, if it closes a list.
+    fn closer_ahead(&self) -> Option<Closer> {
+        match self.peek() {
+            None => Some(Closer::Eof),
+            Some(')') => Some(Closer::RParen),
+            Some(';') if self.peek_at(1) == Some(';') => Some(Closer::DoubleSemi),
+            _ => self
+                .plain_word_ahead()
+                .and_then(|w| closer_word(&w))
+                .map(Closer::Word),
+        }
+    }
+
+    /// A compound list; stops, without consuming it, at what closes it and returns that.
+    fn list(&mut self, allow_empty: bool) -> Res<Closer> {
+        self.enter()?;
+        let result = self.list_body(allow_empty);
+        self.leave();
+        if self.failed {
+            return Err(Unparsed);
+        }
+        result
+    }
+
+    fn list_body(&mut self, allow_empty: bool) -> Res<Closer> {
+        let mut commands = 0_usize;
+        loop {
+            self.skip_separators();
+            if let Some(closer) = self.closer_ahead() {
+                return if commands == 0 && !allow_empty {
+                    Err(Unparsed)
+                } else {
+                    Ok(closer)
+                };
+            }
+            self.and_or()?;
+            commands += 1;
+            self.skip_blanks();
+            match self.peek() {
+                Some('&') => {
+                    self.pos += 1;
+                    self.forks += 1;
+                }
+                Some(';') if self.peek_at(1) != Some(';') => self.pos += 1,
+                Some('\n' | ';' | ')') | None => {}
+                Some(_) => return Err(Unparsed),
+            }
+        }
+    }
+
+    fn and_or(&mut self) -> Res<()> {
+        self.pipeline()?;
+        loop {
+            self.skip_blanks();
+            let both = matches!(
+                (self.peek(), self.peek_at(1)),
+                (Some('&'), Some('&')) | (Some('|'), Some('|'))
+            );
+            if !both {
+                return Ok(());
+            }
+            self.pos += 2;
+            self.skip_separators();
+            self.pipeline()?;
+        }
+    }
+
+    fn pipeline(&mut self) -> Res<()> {
+        if self.plain_word_ahead().as_deref() == Some("!") {
+            self.pos += 1;
+            self.skip_blanks();
+        }
+        let mut stages = vec![self.command()?];
+        loop {
+            self.skip_blanks();
+            if self.peek() == Some('|') && self.peek_at(1) != Some('|') {
+                self.pos += 1;
+                self.skip_separators();
+                stages.push(self.command()?);
+            } else {
+                break;
+            }
+        }
+        if stages.len() >= 2 {
+            let counted = stages
+                .iter()
+                .filter(|s| matches!(s, Stage::Builtin | Stage::Compound))
+                .count();
+            self.forks += u64::try_from(counted).unwrap_or(u64::MAX);
+        }
+        Ok(())
+    }
+
+    // ---- commands ----------------------------------------------------------------------------
+
+    fn command(&mut self) -> Res<Stage> {
+        self.skip_blanks();
+        if self.peek() == Some('(') {
+            return self.subshell();
+        }
+        let Some(word) = self.plain_word_ahead() else {
+            return self.simple();
+        };
+        match word.as_str() {
+            "{" => self.brace_group(),
+            "if" => self.if_clause(),
+            "while" | "until" => self.while_clause(&word),
+            "for" => self.for_clause(),
+            "case" => self.case_clause(),
+            w if closer_word(w).is_some() => Err(Unparsed),
+            _ => self.simple(),
+        }
+    }
+
+    fn subshell(&mut self) -> Res<Stage> {
+        self.pos += 1;
+        self.forks += 1;
+        self.expect_closer(Closer::RParen)?;
+        self.pos += 1;
+        self.redirections()?;
+        Ok(Stage::Subshell)
+    }
+
+    /// A non-empty list that must end at `want`; the closer is left for the caller to consume.
+    fn expect_closer(&mut self, want: Closer) -> Res<()> {
+        if self.list(false)? == want {
+            Ok(())
+        } else {
+            Err(Unparsed)
+        }
+    }
+
+    fn expect_word_closer(&mut self, want: &'static str) -> Res<()> {
+        self.expect_closer(Closer::Word(want))?;
+        self.pos += want.chars().count();
+        Ok(())
+    }
+
+    fn brace_group(&mut self) -> Res<Stage> {
+        self.pos += 1;
+        self.expect_word_closer("}")?;
+        self.redirections()?;
+        Ok(Stage::Compound)
+    }
+
+    fn if_clause(&mut self) -> Res<Stage> {
+        self.pos += 2;
+        self.expect_word_closer("then")?;
+        loop {
+            match self.list(false)? {
+                Closer::Word("elif") => {
+                    self.pos += 4;
+                    self.expect_word_closer("then")?;
+                }
+                Closer::Word("else") => {
+                    self.pos += 4;
+                    self.expect_word_closer("fi")?;
+                    break;
+                }
+                Closer::Word("fi") => {
+                    self.pos += 2;
+                    break;
+                }
+                _ => return Err(Unparsed),
+            }
+        }
+        self.redirections()?;
+        Ok(Stage::Compound)
+    }
+
+    fn while_clause(&mut self, keyword: &str) -> Res<Stage> {
+        self.pos += keyword.chars().count();
+        self.expect_word_closer("do")?;
+        self.expect_word_closer("done")?;
+        self.redirections()?;
+        Ok(Stage::Compound)
+    }
+
+    fn for_clause(&mut self) -> Res<Stage> {
+        self.pos += 3;
+        self.skip_blanks();
+        let name = self.plain_word_ahead().ok_or(Unparsed)?;
+        if !is_name(&name) {
+            return Err(Unparsed);
+        }
+        self.pos += name.chars().count();
+        self.skip_separators();
+        if self.plain_word_ahead().as_deref() == Some("in") {
+            self.pos += 2;
+            self.for_words()?;
+        }
+        self.skip_blanks();
+        self.eat(';');
+        self.skip_separators();
+        self.eat_plain("do")?;
+        self.expect_word_closer("done")?;
+        self.redirections()?;
+        Ok(Stage::Compound)
+    }
+
+    /// The words after `in`, up to the `;` or newline that ends them.
+    fn for_words(&mut self) -> Res<()> {
+        loop {
+            self.skip_blanks();
+            match self.peek() {
+                Some(';' | '\n') => return Ok(()),
+                None => return Err(Unparsed),
+                Some(_) => {
+                    self.word()?;
+                }
+            }
+        }
+    }
+
+    fn case_clause(&mut self) -> Res<Stage> {
+        self.pos += 4;
+        self.skip_blanks();
+        self.word()?;
+        self.skip_separators();
+        self.eat_plain("in")?;
+        loop {
+            self.skip_separators();
+            if self.plain_word_ahead().as_deref() == Some("esac") {
+                self.pos += 4;
+                break;
+            }
+            self.case_item()?;
+        }
+        self.redirections()?;
+        Ok(Stage::Compound)
+    }
+
+    fn case_item(&mut self) -> Res<()> {
+        self.eat('(');
+        loop {
+            self.skip_blanks();
+            self.word()?;
+            self.skip_blanks();
+            if !self.eat('|') {
+                break;
+            }
+        }
+        if !self.eat(')') {
+            return Err(Unparsed);
+        }
+        match self.list(true)? {
+            Closer::DoubleSemi => {
+                self.pos += 2;
+                Ok(())
+            }
+            Closer::Word("esac") => Ok(()),
+            _ => Err(Unparsed),
+        }
+    }
+
+    fn simple(&mut self) -> Res<Stage> {
+        let mut name: Option<Word> = None;
+        let mut operands: Vec<Word> = Vec::new();
+        let mut items = 0_usize;
+        loop {
+            self.skip_blanks();
+            if self.redirection()? {
+                items += 1;
+                continue;
+            }
+            match self.peek() {
+                None | Some('\n' | ';' | '&' | '|' | ')') => break,
+                Some('(') => return self.function_definition(name, items),
+                Some(_) => {}
+            }
+            let word = self.word()?;
+            items += 1;
+            if name.is_none() && !word.assignment {
+                name = Some(word);
+            } else if name.is_some() {
+                operands.push(word);
+            }
+        }
+        if items == 0 {
+            return Err(Unparsed);
+        }
+        Ok(self.classify(name, &operands))
+    }
+
+    fn classify(&mut self, name: Option<Word>, operands: &[Word]) -> Stage {
+        let Some(name) = name else {
+            return Stage::Nameless;
+        };
+        let builtin = match name.literal.as_deref() {
+            Some("command") => runs_in_shell(operands),
+            Some(l) => BUILTINS.contains(&l),
+            None => false,
+        };
+        if builtin {
+            Stage::Builtin
+        } else {
+            self.forks += 1;
+            Stage::External
+        }
+    }
+
+    /// `name ( ) compound-command`: only when the name was the one item before the parenthesis.
+    fn function_definition(&mut self, name: Option<Word>, items: usize) -> Res<Stage> {
+        let is_function = items == 1
+            && name
+                .as_ref()
+                .and_then(|w| w.literal.as_deref())
+                .is_some_and(is_name);
+        if !is_function {
+            return Err(Unparsed);
+        }
+        self.pos += 1;
+        self.skip_blanks();
+        if !self.eat(')') {
+            return Err(Unparsed);
+        }
+        self.skip_separators();
+        self.enter()?;
+        let body = self.command();
+        self.leave();
+        match body? {
+            Stage::Compound | Stage::Subshell => Ok(Stage::Function),
+            _ => Err(Unparsed),
+        }
+    }
+
+    // ---- redirections ------------------------------------------------------------------------
+
+    fn redirections(&mut self) -> Res<()> {
+        loop {
+            self.skip_blanks();
+            if !self.redirection()? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// One redirection (with its optional file descriptor number) at the cursor, if there is one.
+    fn redirection(&mut self) -> Res<bool> {
+        let mut at = self.pos;
+        while self.src.get(at).is_some_and(char::is_ascii_digit) {
+            at += 1;
+        }
+        let Some(&op) = self.src.get(at) else {
+            return Ok(false);
+        };
+        if op != '<' && op != '>' {
+            return Ok(false);
+        }
+        self.pos = at + 1;
+        let next = self.peek();
+        let heredoc = op == '<' && next == Some('<');
+        let strip_tabs = heredoc && self.peek_at(1) == Some('-');
+        if heredoc {
+            self.pos += if strip_tabs { 2 } else { 1 };
+        } else if matches!(
+            (op, next),
+            ('<', Some('&' | '>')) | ('>', Some('>' | '&' | '|'))
+        ) {
+            self.pos += 1;
+        }
+        self.skip_blanks();
+        if self.peek().is_none_or(is_delimiter) {
+            return Err(Unparsed);
+        }
+        let target = self.word()?;
+        if heredoc {
+            self.register_heredoc(target, strip_tabs)?;
+        }
+        Ok(true)
+    }
+
+    fn register_heredoc(&mut self, target: Word, strip_tabs: bool) -> Res<()> {
+        let delimiter = target.literal.ok_or(Unparsed)?;
+        self.pending.push(Heredoc {
+            delimiter,
+            strip_tabs,
+            expands: !target.quoted,
+        });
+        Ok(())
+    }
+
+    /// Read the bodies of the waiting here-documents, which start on the line after the command.
+    /// A body with no delimiter line runs to the end of the text, as dash accepts it.
+    fn read_heredocs(&mut self) {
+        let waiting = std::mem::take(&mut self.pending);
+        for doc in waiting {
+            let mut body = String::new();
+            while self.pos < self.src.len() {
+                let start = self.pos;
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.pos += 1;
+                }
+                let line: String = self.src[start..self.pos].iter().collect();
+                self.eat('\n');
+                let shown = if doc.strip_tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line.as_str()
+                };
+                if shown == doc.delimiter {
+                    break;
+                }
+                body.push_str(&line);
+                body.push('\n');
+            }
+            if doc.expands {
+                self.scan_heredoc_body(&body);
+            }
+        }
+    }
+
+    /// Substitutions inside an unquoted here-document body count like those inside double quotes;
+    /// a body that does not read cleanly (dash: a syntax error) leaves the text without a count.
+    fn scan_heredoc_body(&mut self, body: &str) {
+        let mut sub = Parser::new(body.chars().collect(), self.depth);
+        let mut text = String::new();
+        let mut dynamic = false;
+        if sub.double_quoted(None, &mut text, &mut dynamic).is_ok() && !sub.failed {
+            self.forks += sub.forks;
+        } else {
+            self.failed = true;
+        }
+    }
+
+    // ---- words -------------------------------------------------------------------------------
+
+    /// One word, with every substitution inside it counted.
+    fn word(&mut self) -> Res<Word> {
+        let start = self.pos;
+        let mut text = String::new();
+        let mut dynamic = false;
+        let mut quoted = false;
+        let mut assign = AssignScan::default();
+        while let Some(c) = self.peek() {
+            if is_delimiter(c) {
+                break;
+            }
+            match c {
+                '\\' => {
+                    self.pos += 1;
+                    quoted = true;
+                    assign.break_name();
+                    match self.bump() {
+                        Some('\n') => {}
+                        Some(escaped) => text.push(escaped),
+                        None => text.push('\\'),
+                    }
+                }
+                '\'' => {
+                    self.pos += 1;
+                    quoted = true;
+                    assign.break_name();
+                    self.single_quoted(&mut text)?;
+                }
+                '"' => {
+                    self.pos += 1;
+                    quoted = true;
+                    assign.break_name();
+                    self.double_quoted(Some('"'), &mut text, &mut dynamic)?;
+                }
+                '$' => {
+                    assign.break_name();
+                    self.dollar(&mut text, &mut dynamic)?;
+                }
+                '`' => {
+                    assign.break_name();
+                    dynamic = true;
+                    self.backquote(false)?;
+                }
+                _ => {
+                    self.pos += 1;
+                    assign.plain(c, text.is_empty());
+                    text.push(c);
+                }
+            }
+        }
+        if self.pos == start {
+            return Err(Unparsed);
+        }
+        Ok(Word {
+            literal: (!dynamic).then_some(text),
+            assignment: assign.found,
+            quoted,
+        })
+    }
+
+    fn single_quoted(&mut self, text: &mut String) -> Res<()> {
+        loop {
+            match self.bump() {
+                Some('\'') => return Ok(()),
+                Some(c) => text.push(c),
+                None => return Err(Unparsed),
+            }
+        }
+    }
+
+    /// The inside of a double-quoted string, up to `close` (or the end of the text when `None`).
+    fn double_quoted(
+        &mut self,
+        close: Option<char>,
+        text: &mut String,
+        dynamic: &mut bool,
+    ) -> Res<()> {
+        loop {
+            match self.peek() {
+                None if close.is_none() => return Ok(()),
+                None => return Err(Unparsed),
+                Some(c) if Some(c) == close => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                Some('\\') => {
+                    self.pos += 1;
+                    if let Some(escaped) = self.bump() {
+                        text.push(escaped);
+                    }
+                }
+                Some('$') => self.dollar(text, dynamic)?,
+                Some('`') => {
+                    *dynamic = true;
+                    self.backquote(close == Some('"'))?;
+                }
+                Some(c) => {
+                    self.pos += 1;
+                    text.push(c);
+                }
+            }
+        }
+    }
+
+    /// A `$` at the cursor: a substitution (counted), an expansion (skipped) or a literal `$`.
+    fn dollar(&mut self, text: &mut String, dynamic: &mut bool) -> Res<()> {
+        self.pos += 1;
+        match self.peek() {
+            Some('(') if self.peek_at(1) == Some('(') => {
+                self.pos += 2;
+                *dynamic = true;
+                self.arithmetic()
+            }
+            Some('(') => {
+                self.pos += 1;
+                *dynamic = true;
+                self.forks += 1;
+                if self.list(true)? != Closer::RParen {
+                    return Err(Unparsed);
+                }
+                self.pos += 1;
+                Ok(())
+            }
+            Some('{') => {
+                self.pos += 1;
+                *dynamic = true;
+                self.enter()?;
+                let body = self.parameter_body();
+                self.leave();
+                body
+            }
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                *dynamic = true;
+                while self.peek().is_some_and(is_name_char) {
+                    self.pos += 1;
+                }
+                Ok(())
+            }
+            Some(c)
+                if c.is_ascii_digit() || matches!(c, '@' | '*' | '#' | '?' | '-' | '$' | '!') =>
+            {
+                *dynamic = true;
+                self.pos += 1;
+                Ok(())
+            }
+            _ => {
+                text.push('$');
+                Ok(())
+            }
+        }
+    }
+
+    /// The text of `$(( ... ))` after the opening, up to the matching `))`.
+    fn arithmetic(&mut self) -> Res<()> {
+        let mut open = 0_usize;
+        loop {
+            match self.peek() {
+                None => return Err(Unparsed),
+                Some('$') if self.peek_at(1) == Some('(') && self.peek_at(2) != Some('(') => {
+                    let mut ignored = String::new();
+                    let mut dynamic = false;
+                    self.dollar(&mut ignored, &mut dynamic)?;
+                }
+                Some('(') => {
+                    open += 1;
+                    self.pos += 1;
+                }
+                Some(')') if open > 0 => {
+                    open -= 1;
+                    self.pos += 1;
+                }
+                Some(')') if self.peek_at(1) == Some(')') => {
+                    self.pos += 2;
+                    return Ok(());
+                }
+                Some(')') => return Err(Unparsed),
+                Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    /// The inside of `${ ... }` after the opening: up to the first `}` that is not quoted or nested.
+    fn parameter_body(&mut self) -> Res<()> {
+        let mut ignored = String::new();
+        let mut dynamic = false;
+        loop {
+            match self.peek() {
+                None => return Err(Unparsed),
+                Some('}') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                Some('\\') => self.pos += 2,
+                Some('\'') => {
+                    self.pos += 1;
+                    self.single_quoted(&mut ignored)?;
+                }
+                Some('"') => {
+                    self.pos += 1;
+                    self.double_quoted(Some('"'), &mut ignored, &mut dynamic)?;
+                }
+                Some('$') => self.dollar(&mut ignored, &mut dynamic)?,
+                Some('`') => self.backquote(false)?,
+                Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    /// A backquoted substitution at the cursor: one fork, besides the commands inside it.
+    fn backquote(&mut self, in_double_quotes: bool) -> Res<()> {
+        self.pos += 1;
+        let mut inner = Vec::new();
+        loop {
+            match self.bump() {
+                None => return Err(Unparsed),
+                Some('`') => break,
+                Some('\\') => match self.bump() {
+                    Some(c @ ('`' | '\\' | '$')) => inner.push(c),
+                    Some('"') if in_double_quotes => inner.push('"'),
+                    Some(c) => {
+                        inner.push('\\');
+                        inner.push(c);
+                    }
+                    None => return Err(Unparsed),
+                },
+                Some(c) => inner.push(c),
+            }
+        }
+        self.forks += 1;
+        let mut sub = Parser::new(inner, self.depth);
+        if sub.list(true)? != Closer::Eof {
+            return Err(Unparsed);
+        }
+        self.forks += sub.forks;
+        Ok(())
+    }
+}
+
+/// Whether the unquoted start of a word is `NAME=`, which makes it an assignment.
+struct AssignScan {
+    name_ok: bool,
+    found: bool,
+}
+
+impl Default for AssignScan {
+    fn default() -> Self {
+        Self {
+            name_ok: true,
+            found: false,
+        }
+    }
+}
+
+impl AssignScan {
+    fn break_name(&mut self) {
+        self.name_ok = false;
+    }
+
+    fn plain(&mut self, c: char, at_start: bool) {
+        if !self.name_ok {
+            return;
+        }
+        if c == '=' && !at_start {
+            self.found = true;
+            self.name_ok = false;
+        } else if !is_name_char(c) || (at_start && c.is_ascii_digit()) {
+            self.name_ok = false;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "selfplay_reward_forks_tests.rs"]
+mod tests;
