@@ -208,3 +208,47 @@ impl BashParser {
 }
 
 include!("parser_expr_methods_more.rs");
+
+#[cfg(test)]
+mod command_condition_start_pins {
+    use super::*;
+
+    /// Parse `input` and ask whether its first token starts a bare command condition.
+    fn starts_command_condition(input: &str) -> bool {
+        BashParser::new(input)
+            .expect("input must tokenize")
+            .is_command_condition_start()
+    }
+
+    #[test]
+    fn test_is_command_condition_start_plain_identifier_is_command() {
+        assert!(starts_command_condition("ls -l"));
+        assert!(starts_command_condition("check_pid"));
+    }
+
+    #[test]
+    fn test_is_command_condition_start_variable_is_command() {
+        assert!(starts_command_condition("$runner"));
+    }
+
+    #[test]
+    fn test_is_command_condition_start_leading_dash_identifier_is_not_command() {
+        assert!(!starts_command_condition("-a"));
+        assert!(!starts_command_condition("-verbose"));
+    }
+
+    #[test]
+    fn test_is_command_condition_start_dash_only_at_the_front_matters() {
+        // One character apart on each side of the `-` guard: a dash in the
+        // middle of a name does not block, a dash at the front does.
+        assert!(starts_command_condition("a-b"));
+        assert!(!starts_command_condition("-b"));
+    }
+
+    #[test]
+    fn test_is_command_condition_start_other_tokens_are_not_command() {
+        assert!(!starts_command_condition("then"));
+        assert!(!starts_command_condition("("));
+        assert!(!starts_command_condition(""));
+    }
+}
