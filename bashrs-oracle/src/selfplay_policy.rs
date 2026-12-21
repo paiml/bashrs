@@ -844,6 +844,21 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../rash/src/linter/rules")
     }
 
+    /// `source` with every `/* ... */` comment removed; an unclosed one runs to the end.
+    fn without_block_comments(source: &str) -> String {
+        let mut kept = String::new();
+        let mut rest = source;
+        while let Some(start) = rest.find("/*") {
+            kept.push_str(&rest[..start]);
+            rest = match rest[start + 2..].find("*/") {
+                Some(end) => &rest[start + 2 + end + 2..],
+                None => "",
+            };
+        }
+        kept.push_str(rest);
+        kept
+    }
+
     /// Whether the lint rule `code` exists in the rules directory `dir`: its module
     /// is declared there and its source builds at least one automatic fix.
     fn rule_offers_fix(dir: &Path, code: &str) -> bool {
@@ -861,10 +876,11 @@ mod tests {
             }
         }
         let source = fs::read_to_string(dir.join(format!("{module}.rs"))).unwrap_or_default();
-        // Only rule code counts: stop at the test module, drop `//` comments.
-        let builds_fix = source
+        // Only rule code counts: drop block comments, stop at the first line that
+        // starts a `#[cfg(test)]` item, drop `//` comments.
+        let builds_fix = without_block_comments(&source)
             .lines()
-            .take_while(|l| l.trim() != "#[cfg(test)]")
+            .take_while(|l| !l.trim_start().starts_with("#[cfg(test)]"))
             .any(|l| {
                 l.split("//")
                     .next()
@@ -929,6 +945,33 @@ mod tests {
         assert!(
             !rule_offers_fix(planted.path(), "X1"),
             "a fix built only in test code is not a fix"
+        );
+        fs::write(
+            planted.path().join("x1.rs"),
+            "fn check() {}\n/* d.with_fix(f); */\n/*\n d.with_fix(f);\n*/\n",
+        )
+        .expect("write");
+        assert!(
+            !rule_offers_fix(planted.path(), "X1"),
+            "a fix named only in a block comment is not a fix"
+        );
+        fs::write(
+            planted.path().join("x1.rs"),
+            "fn check() {}\n#[cfg(test)] mod tests { fn t() { d.with_fix(f); } }\n",
+        )
+        .expect("write");
+        assert!(
+            !rule_offers_fix(planted.path(), "X1"),
+            "a test module opened on the attribute line is still test code"
+        );
+        fs::write(
+            planted.path().join("x1.rs"),
+            "/* note */ d.with_fix(f); /* note */\n",
+        )
+        .expect("write");
+        assert!(
+            rule_offers_fix(planted.path(), "X1"),
+            "code between two block comments still counts"
         );
         fs::write(planted.path().join("x1.rs"), "d.with_fix(f);\n").expect("write");
         assert!(rule_offers_fix(planted.path(), "X1"));
