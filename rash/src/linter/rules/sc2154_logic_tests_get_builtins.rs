@@ -226,6 +226,44 @@ fn test_extract_read_variables_with_delimiter_flag() {
     assert_eq!(vars, vec!["foo"]);
 }
 
+#[test]
+fn test_extract_read_variables_digit_leading_word_stops_scan() {
+    // A name must start with a letter or '_': "2fa" ends the scan, so nothing after it counts.
+    assert!(extract_read_variables("read 2fa x").is_empty());
+    assert_eq!(extract_read_variables("read a 2fa x"), vec!["a"]);
+}
+
+#[test]
+fn test_extract_read_variables_digit_trailing_and_underscore_names_accepted() {
+    // Digits after the first character and '_' anywhere are valid name characters.
+    assert_eq!(
+        extract_read_variables("read v2 total_sum"),
+        vec!["v2", "total_sum"]
+    );
+    assert_eq!(extract_read_variables("read _x9 y_"), vec!["_x9", "y_"]);
+}
+
+#[test]
+fn test_extract_read_variables_hyphen_and_dot_break_name() {
+    // '-' and '.' are not name characters, so those words are rejected entirely.
+    assert!(extract_read_variables("read foo-bar baz").is_empty());
+    assert!(extract_read_variables("read a.b c").is_empty());
+    assert_eq!(
+        extract_read_variables("read foo_bar baz"),
+        vec!["foo_bar", "baz"]
+    );
+}
+
+#[test]
+fn test_extract_read_variables_semicolon_suffix_trimmed() {
+    // A trailing ';' ends the command, so it is trimmed before the name check.
+    assert_eq!(
+        extract_read_variables("read alpha; beta;"),
+        vec!["alpha", "beta"]
+    );
+    assert_eq!(extract_read_variables("read gamma;"), vec!["gamma"]);
+}
+
 // ===== HAS SOURCE COMMANDS EDGE CASES =====
 
 #[test]
