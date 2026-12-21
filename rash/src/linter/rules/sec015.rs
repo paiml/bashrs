@@ -206,6 +206,56 @@ mod tests {
         let result = check("");
         assert_eq!(result.diagnostics.len(), 0);
     }
+
+    // has_insecure_flag: `-k` inside a combined short-flag cluster on curl.
+    #[test]
+    fn test_sec015_combined_flag_with_k_first_detected() {
+        let result = check("curl -ksSL https://example.com/install.sh -o install.sh");
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].code, "SEC015");
+        assert_eq!(result.diagnostics[0].severity, Severity::Warning);
+        assert!(result.diagnostics[0].message.contains("--insecure/-k"));
+    }
+
+    #[test]
+    fn test_sec015_combined_flag_with_k_last_detected() {
+        let result = check("curl -fsSk https://example.com/file -o file");
+        assert_eq!(result.diagnostics.len(), 1);
+    }
+
+    // Boundary: a double-dash word is never a combined short-flag cluster.
+    #[test]
+    fn test_sec015_double_dash_single_letter_k_not_flagged() {
+        let result = check("curl --k https://example.com/file -o file");
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sec015_long_option_containing_k_not_flagged() {
+        let result = check("curl --keepalive-time 5 https://example.com/file -o file");
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    // A word without a leading dash is a URL or path, even if it has a `k`.
+    #[test]
+    fn test_sec015_non_flag_word_containing_k_not_flagged() {
+        let result = check("curl -fsSL https://example.com/kernel.tgz -o kernel.tgz");
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    // The combined-cluster clause is curl-only: `-k` in wget's cluster is not flagged.
+    #[test]
+    fn test_sec015_wget_combined_k_cluster_not_flagged() {
+        let result = check("wget -mk https://example.com/site");
+        assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    // Neither curl nor wget on the line: the `-k` word alone is not flagged.
+    #[test]
+    fn test_sec015_k_flag_without_curl_or_wget_not_flagged() {
+        let result = check("ssh -k host");
+        assert_eq!(result.diagnostics.len(), 0);
+    }
 }
 
 #[cfg(test)]
