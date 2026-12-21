@@ -174,6 +174,16 @@ fn test_SPS_001_command_is_the_confined_template() {
         .iter()
         .any(|a| a.starts_with("--network") && a != "--network=none"));
     assert!(args.contains(&"--read-only".to_string()));
+    // The contract entry binds this one test, so it asserts the whole prediction: the siblings
+    // below are ordinary functions and also run as tests of their own.
+    // Template equality for arbitrary valid specs, and the timeout range.
+    prop_SPS_001_valid_spec_gives_exactly_the_template();
+    prop_SPS_001_timeout_is_valid_exactly_in_one_to_sixty();
+    // `confined` is false on every modified list: added flags, removed and swapped arguments.
+    test_SPS_001_confined_is_false_on_every_modified_list();
+    prop_SPS_001_one_changed_or_inserted_argument_is_not_confined();
+    // ... on bad images and work directories, and `command` refuses timeouts 0 and 61.
+    test_SPS_001_confined_refuses_bad_values_and_command_refuses_the_spec();
 }
 
 #[test]
@@ -431,6 +441,9 @@ fn test_SPS_005_with_a_runtime_the_runner_gets_one_request_with_the_template() {
     let got = run(&bad, &script, &input(), &Found("/usr/bin/podman"), &runner);
     assert_eq!(got, Err(SandboxError::InvalidTimeout(0)));
     assert_eq!(runner.seen.borrow().len(), 1, "no second request");
+    // The production-runner half of the prediction: a stub runtime started twice (probe, run)
+    // with exactly command(spec), the script on its stdin, and no host marker.
+    test_SPS_005_production_runner_starts_only_the_runtime_with_the_template();
 }
 
 #[test]
@@ -942,6 +955,37 @@ fn test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_v
     std::fs::remove_file(&planted).unwrap();
     std::os::unix::fs::symlink(&host_file, &planted).unwrap();
     assert_eq!(version_within_five_seconds(work), Some(String::new()));
+    // The rest of the prediction, asserted by this bound test. A symlink to a regular file, to a
+    // directory and to a missing file, and a directory in place of the file, all give no version.
+    let host_dir = root.path().join("host-dir");
+    std::fs::create_dir(&host_dir).unwrap();
+    let missing = root.path().join("no-such-file");
+    for (name, target) in [
+        ("w-link-file", Some(&host_file)),
+        ("w-link-dir", Some(&host_dir)),
+        ("w-link-missing", Some(&missing)),
+        ("w-dir", None),
+    ] {
+        let dir = root.path().join(name);
+        let work = WorkDir::create(&dir, &input()).unwrap();
+        let planted = dir.join(VERSION_FILE);
+        std::fs::write(&planted, "1.2.3\n").unwrap();
+        std::fs::remove_file(&planted).unwrap();
+        match target {
+            Some(target) => std::os::unix::fs::symlink(target, &planted).unwrap(),
+            None => std::fs::create_dir(&planted).unwrap(),
+        }
+        assert_eq!(
+            version_within_five_seconds(work),
+            Some(String::new()),
+            "{name}"
+        );
+    }
+    // A regular file gives its first line, at most 256 bytes of it; the open does not block
+    // (a FIFO in its place gives an empty version at once) and refuses a link or a directory.
+    test_SPS_008_a_regular_version_file_is_read_first_line_and_at_most_256_bytes();
+    test_SPS_008_the_version_open_is_non_blocking_and_a_swapped_in_link_is_refused();
+    test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version();
 }
 
 #[test]
@@ -1027,6 +1071,46 @@ fn test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_tru
     // Which file is left unhashed does not depend on the order the directory lists them: the
     // scan visits names in sorted order, so it is the last one.
     assert_eq!(unhashed(&obs), vec!["f5"]);
+    // A `Stub` holds the process-wide stub lock until it is dropped, and each sibling below makes
+    // its own: release this one first, or the test waits on itself.
+    drop(stub);
+    // The rest of the prediction, asserted by this bound test: the two limits are 64 MiB and
+    // 16 MiB, a file hashes up to exactly 16 MiB and not past it, and a run that leaves only
+    // small files is not truncated.
+    test_SPS_009_the_scan_byte_budget_is_64_mib_and_a_file_is_at_most_16_mib();
+    test_SPS_009_a_file_of_exactly_16_mib_is_hashed_and_one_byte_more_is_not();
+    test_SPS_009_a_file_over_the_per_file_cap_is_recorded_unhashed_and_the_run_is_truncated();
+    test_SPS_009_a_run_that_leaves_small_files_is_not_truncated();
+}
+
+/// The per-file cap on the scan itself, with a budget that is not the limit: a file of exactly
+/// `MAX_FILE_BYTES` is hashed and the scan is not cut; one byte more is left unhashed and cuts it.
+#[test]
+fn test_SPS_009_a_file_of_exactly_16_mib_is_hashed_and_one_byte_more_is_not() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("big");
+    let handle = std::fs::File::create(&file).unwrap();
+    handle.set_len(MAX_FILE_BYTES).unwrap();
+    let at_cap = scan_of(
+        root.path(),
+        Instant::now() + Duration::from_secs(30),
+        MAX_SCAN_BYTES,
+    );
+    assert!(!at_cap.cut);
+    assert_eq!(at_cap.entries.len(), 1);
+    assert_ne!(at_cap.entries[0].sha256, [0; 32], "16 MiB is hashed");
+    handle.set_len(MAX_FILE_BYTES + 1).unwrap();
+    let past_cap = scan_of(
+        root.path(),
+        Instant::now() + Duration::from_secs(30),
+        MAX_SCAN_BYTES,
+    );
+    assert!(past_cap.cut);
+    assert_eq!(past_cap.entries.len(), 1);
+    assert_eq!(
+        past_cap.entries[0].sha256, [0; 32],
+        "16 MiB + 1 is not hashed"
+    );
 }
 
 #[test]

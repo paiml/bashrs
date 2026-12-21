@@ -80,6 +80,9 @@ equations:
       holds the script pipe without reading it, is left behind and not waited for), and the scan of the work directory
       stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
       file of at most 16 MiB; more than 1024 entries in all, or in one directory, is a RunnerFailed error, not a cut;
+      so is a directory nested more than MAX_DEPTH = 16 levels below the work directory ("work directory too deep"),
+      and so is a directory that cannot be read (for example one with mode 000): such a run is an Err, which gives
+      no observation, no receipt and no reward;
       it visits the entries of each directory in sorted name order. A
       file it does not hash (over 16 MiB, past the byte budget, past the deadline, not a regular file when opened, or
       grown or unreadable during the read) is listed with an all-zero sha256, and an entry the deadline stopped it
@@ -277,16 +280,20 @@ falsification_tests:
   rule: The shell version is not read through a link a script planted
   prediction: 'The read of the version file (the one the probe uses) of a work directory in which `.selfplay-version` is a
     symlink to a host file that holds `secret` gives an empty version, not `secret`. A symlink to a regular file, a
-    directory and a missing file also give an empty version; a regular file gives its first line, at most 256 bytes of
-    it. The file is opened without blocking and must be the same file (device and inode) that the lstat showed as
-    regular. A version that holds the content of the link target falsifies. In a run, a script that plants such a link
+    directory and a missing file, and a directory in place of the file, also give an empty version; a regular file
+    gives its first line, at most 256 bytes of it, and a missing file gives an empty version. The file is opened
+    without blocking (a FIFO in its place gives an empty version at once). A version that holds the content of the
+    link target falsifies. In a run, a script that plants such a link
     does not change the observation''s shell_version, which is the probe''s, and the link is listed in fs_entries
     as kind Symlink'
   scope: 'The bound test plants the link on the host side, in the work directory a stub runtime leaves. The same plant
     from inside a real container is the #[ignore]d test test_SPS_008_real_container_a_script_cannot_plant_the_version_file,
     which is NOT enforced by CI (the CI image lacks busybox and strace: paiml/infra#7379). O_NOFOLLOW is not used (the
     crate has no libc dependency); the lstat, the non-blocking open and the identity check stand in for it, so a
-    swap between the lstat and the open is refused only if it changes the file''s device or inode'
+    swap between the lstat and the open is refused only if it changes the file''s device or inode. That device and
+    inode check is not asserted by any test: a swap between the lstat and the open cannot be timed in a test, so it
+    holds by construction only. The bound test asserts the lstat and the non-blocking open, which refuse a link, a
+    directory and a FIFO that are already in place when the version is read'
   test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_version
   if_fails: 'KILL: a script made the runner read a host file'
   status: enforced
@@ -295,8 +302,12 @@ falsification_tests:
   rule: A FIFO in place of the version file does not hang the runner
   prediction: 'The read of a work directory in which `.selfplay-version` is a FIFO nobody writes to gives an empty version
     and returns within 5 seconds of the test''s start. A read that blocks on the FIFO, or a version that is not empty,
-    falsifies. In a run, a script that replaces the file with a FIFO leaves the observation''s shell_version at the
-    probe''s and lists the FIFO in fs_entries as kind Other'
+    falsifies'
+  scope: 'The bound test reads a work directory a FIFO was planted in on the host side. That a script in a run which
+    replaces the version file with a FIFO leaves the observation''s shell_version at the probe''s and lists the FIFO in
+    fs_entries as kind Other is checked only by the ignored real-container test
+    test_SPS_008_real_container_a_script_cannot_plant_the_version_file, not in CI (the CI image lacks busybox and
+    strace: paiml/infra#7379). In CI the stub-run case `fifo-on-dash` asserts only that parity is false'
   test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version
   if_fails: 'Contract violation: a generated script can hang the loop'
   status: enforced
@@ -310,7 +321,10 @@ falsification_tests:
     an unhashed file falsifies'
   scope: 'The deadline half (a scan that reaches its deadline stops and the observation is truncated), and an output
     pipe that stays open (truncated true, empty output), are the other test_SPS_009 tests; this entry binds the byte
-    budget. The removal of the work directory after the observation is built is not timed'
+    budget. The bound test also runs the checks of the two limits and of small files: the constants (64 MiB and
+    16 MiB), a stub run with a 17 MiB file (that file unhashed, truncated true), a scan of a file of exactly 16 MiB
+    (hashed, not cut) and of one byte more (unhashed, cut), and a stub run with small files (truncated false, nothing
+    unhashed). The removal of the work directory after the observation is built is not timed'
   test: cargo test -p bashrs-oracle --lib test_SPS_009_files_past_the_total_byte_budget_are_unhashed_and_the_run_is_truncated
   if_fails: 'Contract violation: a generated script can hang the loop'
   status: enforced

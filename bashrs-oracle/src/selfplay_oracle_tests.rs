@@ -131,6 +131,9 @@ fn test_SPO_001_parity_needs_all_three_shells_to_agree() {
         assert!(!parity(&twice), "present twice {shell:?}");
     }
     assert!(!parity(&receipt_of(Vec::new())));
+    // The last clause of the prediction, asserted by this bound test: a zsh observation, even a
+    // different or timed-out one, leaves parity true, and so do stderr, versions and file order.
+    test_SPO_001_parity_ignores_stderr_versions_file_order_and_zsh();
 }
 
 #[test]
