@@ -39,13 +39,29 @@ fn is_bare_assignment_word(line: &str) -> bool {
 
 /// True if `w` starts with `NAME=`.
 fn is_assign_word(w: &str) -> bool {
-    let Some(p) = w.find('=').filter(|&p| p > 0) else {
-        return false;
-    };
-    let mut cs = w[..p].chars();
+    w.find('=').is_some_and(|p| is_name(&w[..p]))
+}
+
+/// True for a shell variable name.
+fn is_name(name: &str) -> bool {
+    let mut cs = name.chars();
     cs.next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// True if `w` starts with `NAME=`, `NAME+=`, `NAME[sub]=` or `NAME[sub]+=`. Wider than
+/// `is_assign_word`, which the per-line rule keeps as it was; this one only decides whether
+/// the first word of a continuation line is in command position.
+fn is_prefix_assign_word(w: &str) -> bool {
+    let Some(p) = w.find('=') else {
+        return false;
+    };
+    let target = w[..p].strip_suffix('+').unwrap_or(&w[..p]);
+    match target.split_once('[') {
+        Some((name, sub)) => sub.ends_with(']') && is_name(name),
+        None => is_name(target),
+    }
 }
 
 /// True for `local|export|readonly|declare [-flags] NAME=value` lines.
@@ -355,6 +371,55 @@ fn case_subject_range(line: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
+/// True if the 1-based column `col` starts the first word of `line`.
+fn is_first_word(line: &str, col: usize) -> bool {
+    line.get(..col.saturating_sub(1))
+        .is_some_and(|before| before.trim_matches(is_blank).is_empty())
+}
+
+/// Quoting at a point in the script, carried from one physical line to the next.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Quote {
+    #[default]
+    None,
+    Single,
+    Double,
+    AnsiC,
+}
+
+/// Scan one physical line that starts in `state`, where `prev` is the byte before it in the
+/// logical line (a space when the line starts a new one).
+///
+/// Returns the quoting at the end of the line and whether the line ends in a backslash-newline
+/// that joins the next line. A backslash is literal in `'...'`, and one in a comment or at the
+/// end of `$'...'` joins nothing.
+fn scan_line(line: &str, mut state: Quote, mut prev: u8) -> (Quote, bool) {
+    let mut bytes = line.bytes();
+    while let Some(b) = bytes.next() {
+        match (state, b) {
+            (Quote::Single | Quote::AnsiC, b'\'') | (Quote::Double, b'"') => state = Quote::None,
+            (Quote::Single, _) => {}
+            (Quote::AnsiC, b'\\') => {
+                bytes.next();
+            }
+            (_, b'\\') => {
+                if bytes.next().is_none() {
+                    return (state, true);
+                }
+            }
+            (Quote::None, b'\'') if prev == b'$' => state = Quote::AnsiC,
+            (Quote::None, b'\'') => state = Quote::Single,
+            (Quote::None, b'"') => state = Quote::Double,
+            (Quote::None, b'#') if matches!(prev, b' ' | b'\t' | b';' | b'&' | b'|' | b'(') => {
+                return (Quote::None, false);
+            }
+            _ => {}
+        }
+        prev = b;
+    }
+    (state, false)
+}
+
 /// Find unquoted variables in a line
 pub fn find_unquoted_vars(
     line: &str,
@@ -407,3 +472,365 @@ pub fn find_unquoted_vars(
 #[cfg(test)]
 #[path = "sc2086_logic_tests.rs"]
 mod tests;
+
+/// Words after which the next word is a command name, not an argument.
+const COMMAND_STARTERS: [&str; 13] = [
+    "then", "do", "else", "elif", "if", "while", "until", "time", "in", "coproc", "exec",
+    "command", "builtin",
+];
+
+/// Command starters after which `time` is an ordinary command name (shellcheck judges the word
+/// after `command time -p` and `exec time -p`; it does not after `builtin time -p`).
+const TIME_IS_A_COMMAND_AFTER: [&str; 2] = ["command", "exec"];
+
+/// Bytes that end a command or open a group, so the word after one is a command name.
+const COMMAND_BREAKS: [char; 7] = [';', '&', '|', '(', ')', '{', '!'];
+
+/// `text` without what stands inside `'...'` and `"..."`; a string left open drops the rest.
+fn without_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, _) => out.push(c),
+        }
+    }
+    out
+}
+
+/// The last `open` in `text` has no `close` after it: a `[[ ]]` or `(( ))` is still open, and
+/// inside one there is no word splitting. The caller passes text without its strings, so a
+/// `]]` inside quotes closes nothing.
+fn is_open(text: &str, open: &str, close: &str) -> bool {
+    text.rfind(open)
+        .is_some_and(|at| !text[at + open.len()..].contains(close))
+}
+
+/// Command substitutions open at a point in the script, with the quoting inside them, carried
+/// from line to line. A `"` inside `$( )` starts a new string, so each level keeps its own
+/// quoting; nothing is judged while a substitution is open.
+#[derive(Clone, Copy, Default)]
+struct Nest {
+    /// Open `$(` and, inside one, plain `(`.
+    depth: u32,
+    /// Bit `n` is the double-quote state that level `n` was opened in.
+    outer_double: u64,
+    /// Open `${`: a `#` inside one is an operator or a word, never a comment.
+    brace: u32,
+    backtick: bool,
+    single: bool,
+    double: bool,
+}
+
+impl Nest {
+    /// Levels past this are not told apart: their quoting is not remembered, and the
+    /// substitution stays open until the depth comes back down.
+    ///
+    /// Limit: `$'a\'b'` is read as a plain single-quoted string, so the quote state is wrong
+    /// from there until a later line brings the count of `'` back to even, which may be many
+    /// lines on. That can hide findings; no case is known where it adds one.
+    const MAX_DEPTH: u32 = 63;
+
+    fn is_open(self) -> bool {
+        self.depth > 0 || self.backtick
+    }
+
+    fn open(&mut self) {
+        if self.depth < Self::MAX_DEPTH {
+            self.outer_double |= u64::from(self.double) << self.depth;
+            self.double = false;
+        }
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    fn close(&mut self) {
+        self.depth -= 1;
+        if self.depth < Self::MAX_DEPTH {
+            self.double = self.outer_double >> self.depth & 1 == 1;
+            self.outer_double &= !(1 << self.depth);
+        }
+    }
+
+    /// The state after `line`.
+    fn after(mut self, line: &str) -> Self {
+        let mut prev = b' ';
+        let mut bytes = line.bytes();
+        while let Some(b) = bytes.next() {
+            if b == b'\\' && !self.single {
+                bytes.next();
+            } else if self.starts_comment(b, prev) {
+                break;
+            } else {
+                self.step(b, prev);
+            }
+            prev = b;
+        }
+        self
+    }
+
+    /// A comment starts after a blank inside `$( )` too, but not inside a quote or `${ }`.
+    fn starts_comment(self, b: u8, prev: u8) -> bool {
+        b == b'#' && !self.single && !self.double && self.brace == 0 && matches!(prev, b' ' | b'\t')
+    }
+
+    /// One byte that is neither a backslash escape nor the start of a comment.
+    fn step(&mut self, b: u8, prev: u8) {
+        match b {
+            b'\'' if !self.double => self.single = !self.single,
+            _ if self.single => {}
+            b'"' => self.double = !self.double,
+            b'`' => self.backtick = !self.backtick,
+            _ => self.nest(b, prev),
+        }
+    }
+
+    /// One byte outside single quotes that may open or close `${ }` or `$( )`.
+    fn nest(&mut self, b: u8, prev: u8) {
+        match b {
+            b'{' if prev == b'$' => self.brace = self.brace.saturating_add(1),
+            b'}' if self.brace > 0 => self.brace -= 1,
+            b'(' if prev == b'$' || (self.depth > 0 && !self.double) => self.open(),
+            b')' if self.depth > 0 && !self.double => self.close(),
+            _ => {}
+        }
+    }
+}
+
+/// The characters that separate words: bash and dash split on space and tab
+/// (newline ends the command). U+00A0, U+3000 and the like are word characters.
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
+
+fn trim_blank_end(text: &str) -> &str {
+    text.trim_end_matches(is_blank)
+}
+
+/// The word after `joined` (the logical line so far) can be judged as an argument.
+///
+/// False where it may be a command name (after `;`, `&`, `|`, `(`, `)`, `{`, `!` or a reserved
+/// word, glued to one of those bytes or not: `;then` is `; then`) and where a command
+/// substitution is open or was used, because quoting inside `$( )` and backticks is not
+/// tracked here. False means no finding is added.
+fn is_argument_position(joined: &str) -> bool {
+    let before = trim_blank_end(joined);
+    if before.is_empty() || before.contains("$(") || before.contains('`') {
+        return false;
+    }
+    let bare = without_strings(before);
+    if before.ends_with(COMMAND_BREAKS) || is_open(&bare, "[[", "]]") || is_open(&bare, "((", "))")
+    {
+        return false;
+    }
+    // `NAME=value` words alone are prefix assignments: the word after them is the command
+    // name, as it would be without them.
+    let command = without_prefix_assignments(&bare);
+    if command.is_empty() || command.ends_with(COMMAND_BREAKS) {
+        return false;
+    }
+    !COMMAND_STARTERS.contains(&last_word(command))
+}
+
+/// The last word of `text`, split on blanks and command breaks.
+fn last_word(text: &str) -> &str {
+    text.rsplit(|c: char| is_blank(c) || COMMAND_BREAKS.contains(&c))
+        .next()
+        .unwrap_or(text)
+}
+
+/// True for a redirection with its target attached: `>f`, `>>f`, `<f`, `2>f`.
+fn is_redirection_word(w: &str) -> bool {
+    let op = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    let target = op.trim_start_matches(['<', '>']);
+    target.len() < op.len() && !target.is_empty()
+}
+
+/// `text` without the `NAME=value` words and `>file` redirections it ends with, and without a
+/// `-p` that follows `time`: the word after any of these is still the command name.
+fn without_prefix_assignments(text: &str) -> &str {
+    let mut rest = trim_blank_end(text);
+    if let Some(timed) = through_reserved_time(rest) {
+        return timed;
+    }
+    loop {
+        if let Some(shorter) = without_last_redirection(rest) {
+            rest = shorter;
+            continue;
+        }
+        let word = last_word(rest);
+        let before = trim_blank_end(&rest[..rest.len() - word.len()]);
+        let operator = last_word(before);
+        if is_redirection_operator(operator) && !word.is_empty() {
+            // `> file`: the operator and its target are two words.
+            rest = trim_blank_end(&before[..before.len() - operator.len()]);
+        } else if is_prefix_assign_word(word) || is_redirection_word(word) {
+            rest = before;
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// `text` up to and including `time` if it ends in `time -p` and that `time` is the reserved
+/// word, which it is only in command position: in `nice time -p` it is an argument of `nice`.
+fn through_reserved_time(text: &str) -> Option<&str> {
+    let timed = trim_blank_end(text.strip_suffix(" -p")?);
+    let head = timed.strip_suffix("time")?;
+    if last_word(timed) != "time" {
+        return None;
+    }
+    let command = without_prefix_assignments(head);
+    // After `command` and `exec` the word `time` is looked up as a command, not reserved.
+    let starter = last_word(command);
+    let reserved = command.is_empty()
+        || command.ends_with(COMMAND_BREAKS)
+        || (COMMAND_STARTERS.contains(&starter) && !TIME_IS_A_COMMAND_AFTER.contains(&starter));
+    reserved.then_some(timed)
+}
+
+/// `text` without the redirection it ends with, if its last blank-separated word is one
+/// (`>f`, `2>&1`, `&>f`, `>|f`, `<<<x`) or is the target of one (`> f`, `&> f`). The `&` and
+/// `|` in these belong to the operator and do not end the command.
+fn without_last_redirection(text: &str) -> Option<&str> {
+    let (before, word) = split_last_blank_word(text);
+    if redirection_target(word).is_some_and(|t| !t.is_empty()) {
+        return Some(before);
+    }
+    let (earlier, operator) = split_last_blank_word(before);
+    (!word.is_empty() && redirection_target(operator) == Some("")).then_some(earlier)
+}
+
+/// `text` split before its last blank-separated word; the first part has no trailing blanks.
+fn split_last_blank_word(text: &str) -> (&str, &str) {
+    // Blanks are one byte each (see `is_blank`), so `at` is always a character boundary.
+    let at = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| is_blank(*c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    (trim_blank_end(&text[..at]), &text[at..])
+}
+
+/// What follows the operator if `w` starts with a redirection operator: optional fd digits or
+/// `&`, one or more of `<` `>`, then an optional `|`. `None` if `w` is not a redirection.
+fn redirection_target(w: &str) -> Option<&str> {
+    let op = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    let op = op.strip_prefix('&').unwrap_or(op);
+    let target = op.trim_start_matches(['<', '>']);
+    (target.len() < op.len()).then(|| target.strip_prefix('|').unwrap_or(target))
+}
+
+/// True for a redirection operator that stands alone: `>`, `>>`, `<`, `2>`.
+fn is_redirection_operator(w: &str) -> bool {
+    let op = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    !op.is_empty() && op.chars().all(|c| c == '<' || c == '>')
+}
+
+/// Longest joined logical line that is kept. Past it the first word of a continuation line is
+/// not judged, so a file of nothing but continuation lines costs linear time.
+const MAX_JOINED: usize = 4096;
+
+/// Physical lines joined by backslash-newline, so the first word of a continuation line is
+/// judged in its logical line (bashrs#1259).
+#[derive(Default)]
+pub struct LogicalLines {
+    /// The logical line so far, without the continuation backslashes.
+    joined: String,
+    /// Quoting at the end of the previous physical line.
+    quote: Quote,
+    /// The previous physical line joins this one.
+    continued: bool,
+    /// The logical line began inside a string or touches an open command substitution, or
+    /// outgrew `MAX_JOINED`: its text is not kept.
+    unjudged: bool,
+    /// Command substitutions open at the end of the previous physical line.
+    nest: Nest,
+    /// Last byte of the previous physical line of this logical line, kept even when its
+    /// text is not: it decides whether a leading `#` starts a comment.
+    last: u8,
+}
+
+impl LogicalLines {
+    /// Unquoted variables of the next physical `line`, with columns on that line.
+    ///
+    /// Read alone, the first word of a continuation line looks like a command name. Where the
+    /// line starts outside any string, the joined text says whether that word is an argument;
+    /// if it is, the finding is added. Findings of the line read alone are never removed.
+    /// A heredoc body line (`heredoc_body`) is text: it joins nothing and changes no quoting.
+    pub fn unquoted_vars(
+        &mut self,
+        line: &str,
+        heredoc_body: bool,
+        pattern: &Regex,
+        cstyle_vars: &HashSet<String>,
+    ) -> Vec<UnquotedVar> {
+        let mut found = find_unquoted_vars(line, pattern, cstyle_vars);
+        if heredoc_body {
+            return found;
+        }
+        let start = self.quote;
+        let judged = self.continued
+            && !self.unjudged
+            && start == Quote::None
+            && is_argument_position(&self.joined);
+        if judged && !found.iter().any(|uv| is_first_word(line, uv.col)) {
+            found.splice(0..0, self.first_word(line, pattern, cstyle_vars));
+        }
+        self.advance(line, start);
+        found
+    }
+
+    /// The first word of `line` as an unquoted variable of the joined logical line, if it is one.
+    fn first_word(
+        &self,
+        line: &str,
+        pattern: &Regex,
+        cstyle_vars: &HashSet<String>,
+    ) -> Option<UnquotedVar> {
+        if !line.trim_start_matches(is_blank).starts_with('$') {
+            return None;
+        }
+        let offset = self.joined.len();
+        let logical = format!("{}{line}", self.joined);
+        let mut uv = find_unquoted_vars(&logical, pattern, cstyle_vars)
+            .into_iter()
+            .find(|uv| uv.col > offset && is_first_word(line, uv.col - offset))?;
+        uv.col -= offset;
+        uv.end_col -= offset;
+        Some(uv)
+    }
+
+    /// Take `line`, which started in `start`, into the state for the next line.
+    fn advance(&mut self, line: &str, start: Quote) {
+        let prev = if self.continued { self.last } else { b' ' };
+        let (end, continues) = scan_line(line, start, prev);
+        let nested = self.nest.is_open();
+        self.nest = self.nest.after(line);
+        self.quote = end;
+        if !continues {
+            self.joined.clear();
+            self.continued = false;
+            self.unjudged = false;
+            return;
+        }
+        let body = line.strip_suffix('\\').unwrap_or(line);
+        self.last = body.as_bytes().last().copied().unwrap_or(prev);
+        self.unjudged |= !self.continued && start != Quote::None;
+        self.unjudged |= nested || self.nest.is_open();
+        self.unjudged |= self.joined.len() + body.len() > MAX_JOINED;
+        if self.unjudged {
+            self.joined.clear();
+        } else {
+            self.joined.push_str(body);
+        }
+        self.continued = true;
+    }
+}
