@@ -6,10 +6,10 @@ metadata:
     teacher owns the reward and the held-out list; the student owns the policy. A receipt earns reward only when the
     teacher''s own observation of the proposal hashes to the receipt the student sent. The student replaces the teacher
     only on a strictly higher held-out score. Every falsification entry is bound to a test that runs without a
-    container: the oracle runner in those tests is an in-crate recording stub. Not covered, stated as limits in the
-    equations below: the sandbox cannot run a second invocation in the work directory the first left (R2 of
-    selfplay-reward-v1), so with the production environment the idempotency gate is false and every reward is 0; the
-    student''s policy is updated from the verdict of a round before the next proposal, never earlier.'
+    container: the oracle runner in those tests is an in-crate recording stub. The candidate is run twice per shell and case, the
+    second time in the work directory the first run left (selfplay-sandbox-v1 run_twice), and the idempotency gate of
+    selfplay-reward-v1 reads those second observations: a reward is 0 unless the second-run receipts show the
+    candidate idempotent. The student''s policy is updated from the verdict of a round before the next proposal, never earlier.'
   verification_command: cargo test -p bashrs-oracle --lib selfplay_loop
   depends_on:
   - selfplay-protocol-v1
@@ -98,15 +98,17 @@ equations:
     - A digest computed in one round is not the digest of the same proposal in another round
   observe:
     formula: 'observe(env, round, task_id, original, candidate) == Ok(Observed{O, C, digest}) where O[i] ==
-      run_oracle(spec, original, input_cases()[i]), C[i] == run_oracle(spec, candidate, input_cases()[i]) and digest
-      == round_digest(round, task_id, original, candidate, O, C)'
+      run_oracle(spec, original, input_cases()[i]), C[i] == run_oracle_twice(spec, candidate, input_cases()[i]) (the
+      candidate is run twice per shell, the second time in the work directory the first run left) and digest ==
+      round_digest(round, task_id, original, candidate, O, C)'
     domain: 'env: the oracle environment (spec, runtime lookup, sealed Runner). Observed has private fields and observe
       is the only function that builds one, so every Observed holds receipts that run_oracle returned in this call'
     codomain: 'Result<Observed, LoopError>'
     function: bashrs_oracle::selfplay_loop::observe
     invariants:
-    - The first error of run_oracle (no runtime included) is the error of observe and no later case is run
-    - Every run goes through run_oracle and so through the container sandbox; the loop starts no process and never runs a script on the host
+    - The first error of run_oracle or run_oracle_twice (no runtime included) is the error of observe and no later case is run
+    - Every receipt of C is a two-run receipt (two_run == true), and its second observations are inside the digest through receipt_hash, so a receipt forged in a second observation has another digest
+    - Every run goes through run_oracle or run_oracle_twice and so through the container sandbox; the loop starts no process and never runs a script on the host
     - A receipt list built by hand cannot be turned into an Observed (a compile_fail doc test)
   convert:
     formula: 'to_case_receipts(R) == Ok(list of CaseReceipt) iff every observation has an fs entry of kind File, Dir
@@ -119,6 +121,14 @@ equations:
     - A truncated observation is not read as complete evidence; it can only make a gate false
     - A filesystem entry of kind Other is refused, not read as a file
     - zsh is information only and never reaches a gate
+  second_runs:
+    formula: 'second_runs_of(C) == case_receipts(C, Run::Second): per case, the second run of each parity shell that has one; zsh is dropped; a shell whose first run timed out or was cut has no second observation and no entry'
+    domain: 'C: the oracle receipts of the candidate from observe (two-run receipts)'
+    codomain: 'list of CaseReceipt'
+    function: bashrs_oracle::selfplay_loop::second_runs_of
+    invariants:
+    - The second run is read from the second observation of the receipt and never copied from the first run
+    - A receipt with no second observation yields a case with fewer than three runs, which the idempotency gate reads as not covered
   stderr_gate:
     formula: 'stderr_preserved(O, C) == forall i, forall s in {dash, bash-posix, busybox-ash}: stderr(O[i][s]) == stderr(C[i][s])'
     domain: 'O and C: the oracle receipts of original and candidate. Per shell, not across shells: error messages carry
@@ -132,19 +142,20 @@ equations:
   round_reward:
     formula: 'round_reward(env, lint, round, task, proposal) == 0 if observe fails, or round_digest(own) != proposal.receipt,
       or to_case_receipts fails, or not stderr_preserved, or the candidate does not parse; else
-      evaluate_candidate(measure(task.script, proposal.candidate_script, runs)).reward() with R2 == second_runs(env)'
+      evaluate_candidate(measure(task.script, proposal.candidate_script, runs)).reward() with R1 == to_case_receipts(C)
+      and R2 == second_runs(C) == case_receipts(C, Run::Second)'
     domain: 'task: the Task the teacher sent; proposal: the Proposal that answers it; lint: the linter, an injected
-      function from script text to findings. The original of the reward is task.script. second_runs(env) is the list of
-      second-run receipts, empty when the environment has no second run: the sandbox does not support a second invocation
-      in the work directory the first left, so the production environment has none, idempotency_gate is false and the
-      reward is 0. This is a stated limit of this contract, closed by a later sandbox change, never by passing the first
-      run as the second'
+      function from script text to findings. The original of the reward is task.script. second_runs(C) is the list of
+      second-run receipts of the teacher''s own observation C of the candidate: a shell with no second observation (its
+      first run timed out or was cut) has no entry, so idempotency_gate is false and the reward is 0. The first run is
+      never passed off as the second, and the loop has no way to supply a second run from outside the oracle'
     codomain: 'f64 in [0, 1]'
     function: bashrs_oracle::selfplay_loop::round_reward
     invariants:
     - A proposal whose receipt is not the digest of the teacher's own observation of that proposal in that round earns 0
     - A receipt replayed from another round or another proposal earns 0
-    - With no second run the reward is 0 for every proposal
+    - 'The reward is 0 unless the second-run receipts show the candidate idempotent: a second observation that is missing, differs from the first (stdout, exit code or files), exits non-zero or timed out gives 0'
+    - A candidate whose second run behaves as its first, with every other gate passing, earns a reward above 0 through the production environment (Environment::new); nothing but the oracle supplies the second run
     - The reward is the reward of evaluate_candidate unchanged when every loop check holds; the loop adds no bonus
     - An oracle error is not a reward of 0 for the proposal; the session reports it as its error
   reward_fixed:
@@ -247,8 +258,8 @@ proof_obligations:
   applies_to: all
 - type: invariant
   id: PO-005
-  property: Without a second run no reward is paid
-  formal: 'second_runs(env) == [] implies round_reward == 0'
+  property: Unless the second-run receipts show the candidate idempotent, no reward is paid
+  formal: 'not idempotency_gate(inputs, to_case_receipts(C), case_receipts(C, Run::Second)) implies round_reward == 0'
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -322,7 +333,7 @@ falsification_tests:
   obligation: PO-001
   rule: Only the teacher's own observation earns reward
   prediction: 'With a recording stub runner and a rewrite that wins, an honest proposal (receipt == the digest of the
-    teacher''s observation) earns a reward above 0 when the environment has a second run. A proposal with a hand-built
+    teacher''s observation) earns a reward above 0 through the production environment. A proposal with a hand-built
     receipt (the digest of receipts the test made up), a zero receipt, a receipt replayed from another round, and a
     receipt of the same candidate against another original each earn exactly 0. A reward above 0 in any of the four
     forged cases falsifies'
@@ -333,7 +344,7 @@ falsification_tests:
   obligation: PO-002
   rule: The round digest binds every field
   prediction: 'Changing the round, the task id, one byte of the original, one byte of the candidate, or one byte of
-    stdout, stderr, one exit code or one file hash of any receipt of either list gives another digest. Equal inputs give
+    stdout, stderr, one exit code or one file hash of any receipt of either list, or of the second observation of a candidate receipt (F-SPL-020), gives another digest. Equal inputs give
     the same digest'
   test: cargo test -p bashrs-oracle --lib test_SPL_002_round_digest_changes_with_every_bound_field
   if_fails: 'Contract violation: a receipt can be reused for a round or a script it did not observe'
@@ -358,12 +369,18 @@ falsification_tests:
   status: enforced
 - id: F-SPL-005
   obligation: PO-005
-  rule: No second run, no reward
-  prediction: 'With the production-shaped environment (no second run) an otherwise perfect winning proposal earns exactly
-    0 and the idempotency gate is false; the same proposal in a test environment that supplies a second run earns a
-    reward above 0'
-  test: cargo test -p bashrs-oracle --lib test_SPL_005_without_a_second_run_nothing_is_rewarded
-  if_fails: 'Contract violation: the first run was passed off as the second, or the idempotency gate was skipped'
+  rule: The second-run receipts decide the idempotency gate; no idempotent second run, no reward
+  prediction: 'With a stub runner whose second observations equal the first, through Environment::new (the production
+    path: no injected second run), an otherwise perfect winning proposal earns a reward above 0 and the idempotency gate
+    of the reward is true. With second observations that differ in stdout, that add a file, that exit non-zero, or
+    that are missing (the runner returns second: None), the same proposal earns exactly 0 and only the idempotency gate
+    is false (safety, parity and win hold). Reading the first run as the second would pay the differing cases
+    and falsifies'
+  scope: 'The runner is a stub, not a container. The same chain through a real container is the #[ignore]d test
+    test_SPL_021_real_container_the_loop_pays_an_idempotent_candidate_and_not_a_non_idempotent_one, which CI does not
+    run (paiml/infra#7379)'
+  test: cargo test -p bashrs-oracle --lib test_SPL_005_the_second_run_decides_the_idempotency_gate
+  if_fails: 'Contract violation: the first run was passed off as the second, the idempotency gate was skipped, or a real second run could not earn reward'
   status: enforced
 - id: F-SPL-006
   obligation: PO-006
@@ -470,7 +487,7 @@ falsification_tests:
 - id: F-SPL-018
   obligation: PO-001
   rule: The reward of an honest round is the reward of selfplay-reward-v1
-  prediction: 'For an honest proposal with a second run supplied, round_reward equals evaluate_candidate(measure(..)).reward()
+  prediction: 'For an honest proposal with second runs equal to the first, round_reward equals evaluate_candidate(measure(..)).reward()
     computed by the test from the same receipts, and is exactly 0 when any of the four gates is false (a candidate that
     changes stdout)'
   test: cargo test -p bashrs-oracle --lib test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate_pays_zero
@@ -483,4 +500,16 @@ falsification_tests:
     result is within 0..=1000000 for random f64 bit patterns'
   test: cargo test -p bashrs-oracle --lib test_SPL_019_reward_fixed_maps_every_f64_into_the_integer_range
   if_fails: 'Contract violation: a non-finite reward reached the policy'
+  status: enforced
+- id: F-SPL-020
+  obligation: PO-001
+  rule: A receipt forged in its second observation earns 0
+  prediction: 'The student observes the candidate with a runner whose second runs differ from the teacher''s (the second
+    run prints another line), and sends the digest of that observation. The teacher, whose own second runs are the
+    honest ones, computes another digest and pays exactly 0, while the same proposal observed by the student with the
+    teacher''s runner pays above 0. A receipt that differs from the honest one in one byte of one second observation
+    of one case and one shell (stdout, exit code, file hash, or the observation being absent) has another round_digest
+    in every one of those fields. A reward above 0 for the forged receipt, or an equal digest, falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPL_020_a_receipt_forged_in_its_second_observation_earns_zero
+  if_fails: 'Contract violation: the second observations are outside the digest, so a forged second run could be paid'
   status: enforced

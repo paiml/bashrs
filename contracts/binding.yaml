@@ -582,3 +582,9 @@ bindings:
   file: bashrs-oracle/src/selfplay_loop.rs
   function: inputs_agree
   module_path: bashrs_oracle::selfplay_loop
+- contract: selfplay-loop-v1.yaml
+  equation: second_runs
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: second_runs_of
+  module_path: bashrs_oracle::selfplay_loop

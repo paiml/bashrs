@@ -59,6 +59,8 @@ type Answer = fn(&Request) -> Result<Observation, SandboxError>;
 struct Stub {
     seen: Mutex<Vec<Request>>,
     answer: Answer,
+    /// The runner never starts the second run: `execute_twice` returns `second: None`.
+    first_only: bool,
 }
 
 impl Stub {
@@ -66,6 +68,15 @@ impl Stub {
         Self {
             seen: Mutex::new(Vec::new()),
             answer,
+            first_only: false,
+        }
+    }
+
+    /// A runner that never starts a second run (a first run that timed out would look so).
+    fn first_only(answer: Answer) -> Self {
+        Self {
+            first_only: true,
+            ..Self::new(answer)
         }
     }
 
@@ -81,17 +92,22 @@ impl Runner for Stub {
         self.seen.lock().unwrap().push(request.clone());
         (self.answer)(request)
     }
-
-    /// The merge-time stub has no second run: the first observation only, so nothing here is
-    /// paid through a second run.
     fn execute_twice(
         &self,
         first: &Request,
-        _second: &Request,
+        second: &Request,
     ) -> Result<sb::DoubleObservation, SandboxError> {
+        let one = self.execute(first)?;
+        if self.first_only {
+            return Ok(sb::DoubleObservation {
+                first: one,
+                second: None,
+            });
+        }
+        let two = self.execute(second)?;
         Ok(sb::DoubleObservation {
-            first: self.execute(first)?,
-            second: None,
+            first: one,
+            second: Some(two),
         })
     }
 }
@@ -151,17 +167,53 @@ fn stderr_depends_on_script(request: &Request) -> Result<Observation, SandboxErr
     ))
 }
 
+/// Whether a request is the second run of a pair: its container and work directory carry the
+/// suffix of [`sb::second_spec`].
+fn is_second(request: &Request) -> bool {
+    request
+        .args
+        .iter()
+        .any(|arg| arg.contains(sb::SECOND_RUN_SUFFIX))
+}
+
+/// The second run of the candidate prints another line than its first.
+fn second_prints_more(request: &Request) -> Result<Observation, SandboxError> {
+    let out = if is_second(request) {
+        "hi\nagain\n"
+    } else {
+        "hi\n"
+    };
+    Ok(observation(request, out, ""))
+}
+
+/// The second run leaves a file the first run did not.
+fn second_adds_a_file(request: &Request) -> Result<Observation, SandboxError> {
+    let mut obs = observation(request, "hi\n", "");
+    if is_second(request) {
+        obs.fs_entries.push(FsEntry {
+            path: "extra".to_string(),
+            kind: FsKind::File,
+            sha256: [9; 32],
+        });
+    }
+    Ok(obs)
+}
+
+/// The second run exits 1 (`mkdir d` on a directory that exists).
+fn second_exits_nonzero(request: &Request) -> Result<Observation, SandboxError> {
+    let mut obs = observation(request, "hi\n", "");
+    if is_second(request) {
+        obs.exit_code = Some(1);
+    }
+    Ok(obs)
+}
+
 fn failing(_request: &Request) -> Result<Observation, SandboxError> {
     Err(SandboxError::Refused("the stub refuses".to_string()))
 }
 
 fn no_findings(_script: &str) -> Vec<LintFinding> {
     Vec::new()
-}
-
-/// The stand-in for a sandbox second run: the candidate behaves the same the second time.
-fn same_again(first: &[CaseReceipt]) -> Vec<CaseReceipt> {
-    first.to_vec()
 }
 
 /// Arms below 4 rewrite to the cheapest script; the others keep the script as it is.
@@ -216,8 +268,7 @@ fn runner() -> TestRunner {
 // ----------------------------------------------------------------- hand-built receipts
 
 fn shell_obs(shell: Shell, stdout: &str) -> ShellObservation {
-    ShellObservation {
-        shell,
+    let first = Observation {
         shell_version: format!("v-{}", shell.name()),
         stdout: stdout.as_bytes().to_vec(),
         stderr: b"warn\n".to_vec(),
@@ -229,7 +280,17 @@ fn shell_obs(shell: Shell, stdout: &str) -> ShellObservation {
             kind: FsKind::File,
             sha256: [1; 32],
         }],
-        second: None,
+    };
+    ShellObservation {
+        shell,
+        shell_version: first.shell_version.clone(),
+        stdout: first.stdout.clone(),
+        stderr: first.stderr.clone(),
+        exit_code: first.exit_code,
+        timed_out: false,
+        truncated: false,
+        fs_entries: first.fs_entries.clone(),
+        second: Some(first),
     }
 }
 
@@ -248,7 +309,7 @@ fn made_up(with_zsh: bool) -> Vec<OracleReceipt> {
             OracleReceipt {
                 input_name: case.name.clone(),
                 input_kind: case.kind,
-                two_run: false,
+                two_run: true,
                 observations,
             }
         })
@@ -260,7 +321,7 @@ fn made_up(with_zsh: bool) -> Vec<OracleReceipt> {
 #[test]
 fn test_SPL_001_a_forged_or_replayed_receipt_earns_zero_and_an_honest_one_pays() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let task = task_of(1, ORIGINAL);
     let pay = |p: &Proposal| round_reward(&env, &no_findings, &task, p).unwrap();
 
@@ -302,6 +363,12 @@ fn test_SPL_001_a_forged_or_replayed_receipt_earns_zero_and_an_honest_one_pays()
     assert!(stub.calls() > 0);
 }
 
+fn second_of(obs: &mut ShellObservation) -> &mut Observation {
+    obs.second
+        .as_mut()
+        .expect("a made-up observation has a second run")
+}
+
 // ----------------------------------------------------------------- F-SPL-002
 
 #[test]
@@ -323,13 +390,19 @@ fn test_SPL_002_round_digest_changes_with_every_bound_field() {
     );
 
     type Mutation = fn(&mut ShellObservation);
-    let mutations: [(&str, Mutation); 6] = [
+    let mutations: [(&str, Mutation); 10] = [
         ("stdout", |s| s.stdout.push(b'x')),
         ("stderr", |s| s.stderr.push(b'x')),
         ("exit code", |s| s.exit_code = Some(3)),
         ("file hash", |s| s.fs_entries[0].sha256[31] ^= 1),
         ("file path", |s| s.fs_entries[0].path.push('b')),
         ("timed out", |s| s.timed_out = true),
+        ("second stdout", |s| second_of(s).stdout.push(b'x')),
+        ("second exit code", |s| second_of(s).exit_code = Some(3)),
+        ("second file hash", |s| {
+            second_of(s).fs_entries[0].sha256[31] ^= 1
+        }),
+        ("second absent", |s| s.second = None),
     ];
     for (what, mutate) in mutations {
         for case in 0..o.len() {
@@ -406,7 +479,7 @@ fn test_SPL_004_a_candidate_that_changes_stderr_earns_zero() {
     let task = task_of(1, ORIGINAL);
 
     let reward_of = |stub: &Stub, candidate: &str| {
-        let env = Environment::new(&spec, &Found, stub).with_second(same_again);
+        let env = Environment::new(&spec, &Found, stub);
         let receipt = honest_receipt(&env, &task, candidate);
         round_reward(
             &env,
@@ -445,26 +518,64 @@ fn test_SPL_004_a_candidate_that_changes_stderr_earns_zero() {
 // ----------------------------------------------------------------- F-SPL-005
 
 #[test]
-fn test_SPL_005_without_a_second_run_nothing_is_rewarded() {
-    let (spec, stub) = (spec(), Stub::new(same_for_all));
+fn test_SPL_005_the_second_run_decides_the_idempotency_gate() {
+    let spec = spec();
     let task = task_of(1, ORIGINAL);
-    let production = Environment::new(&spec, &Found, &stub);
-    let proposal = proposal_of(&task, WINNER, honest_receipt(&production, &task, WINNER));
-    assert_eq!(
-        round_reward(&production, &no_findings, &task, &proposal).unwrap(),
-        0.0
+    // What a winning candidate earns through the production environment (`Environment::new`, with
+    // no injected second run) when `stub` is the runner: the gates of the reward module and the
+    // reward of the teacher's round, both from the second runs the stub's `execute_twice` returned.
+    let outcome = |stub: &Stub| {
+        let env = Environment::new(&spec, &Found, stub);
+        let (evaluation, observed) = evaluation_of(&env, &task, WINNER);
+        let proposal = proposal_of(&task, WINNER, observed.digest());
+        let reward = round_reward(&env, &no_findings, &task, &proposal).unwrap();
+        (evaluate_candidate(&evaluation), reward)
+    };
+
+    // second runs that equal the first: every gate passes and the proposal is paid
+    let same = Stub::new(same_for_all);
+    let (paid, reward) = outcome(&same);
+    assert!(paid.gates().all_pass(), "{paid:?}");
+    assert!(reward > 0.0, "an idempotent winner is paid: {reward}");
+    assert_eq!(reward, paid.reward());
+    assert!(
+        same.seen.lock().unwrap().iter().any(is_second),
+        "the second run was really asked of the runner"
     );
 
-    // the gate that makes it so: no second run does not cover the cases
-    let observed = observe(&production, 1, &task.task_id, ORIGINAL, WINNER).unwrap();
+    // second runs that differ, or that never happened: only the idempotency gate fails, reward 0
+    let differing: [(&str, Stub); 4] = [
+        ("stdout differs", Stub::new(second_prints_more)),
+        ("a file appears", Stub::new(second_adds_a_file)),
+        ("exit code is not 0", Stub::new(second_exits_nonzero)),
+        ("no second run", Stub::first_only(same_for_all)),
+    ];
+    for (what, stub) in &differing {
+        let (outcome, reward) = outcome(stub);
+        let gates = outcome.gates();
+        assert!(!gates.idempotent(), "{what}: {outcome:?}");
+        assert!(
+            gates.safety() && gates.parity() && gates.win(),
+            "{what}: only the idempotency gate fails: {outcome:?}"
+        );
+        assert_eq!(reward, 0.0, "{what}");
+    }
+    // the first run is never passed off as the second: it would be idempotent by construction
+    let observed = observe(
+        &Environment::new(&spec, &Found, &differing[0].1),
+        1,
+        &task.task_id,
+        ORIGINAL,
+        WINNER,
+    )
+    .unwrap();
     let first = runs_of(observed.candidate());
-    assert!(production.second_runs(&first).is_empty());
-    assert!(!idempotency_gate(&InputSet::oracle(), &first, &[]));
-    // the first run is never passed off as the second by the production environment
     assert!(idempotency_gate(&InputSet::oracle(), &first, &first));
-
-    let tested = production.with_second(same_again);
-    assert!(round_reward(&tested, &no_findings, &task, &proposal).unwrap() > 0.0);
+    assert!(!idempotency_gate(
+        &InputSet::oracle(),
+        &first,
+        &second_runs_of(observed.candidate())
+    ));
 }
 
 // ----------------------------------------------------------------- F-SPL-006
@@ -719,7 +830,7 @@ fn test_SPL_009_the_student_learns_the_verdict_of_each_round_before_the_next() {
 #[test]
 fn test_SPL_010_scoring_the_heldout_list_leaves_the_policy_unchanged() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let policy = BanditPolicy::new(21);
     let before = policy.to_bytes();
 
@@ -762,8 +873,9 @@ fn test_SPL_010_scoring_the_heldout_list_leaves_the_policy_unchanged() {
     );
     assert_eq!(policy.to_bytes(), before);
 
-    // without a second run (production shape) every held-out reward is 0
-    let production = Environment::new(&spec, &Found, &stub);
+    // a runner that never starts the second run: every held-out reward is 0
+    let first_only = Stub::first_only(same_for_all);
+    let production = Environment::new(&spec, &Found, &first_only);
     assert_eq!(
         score_heldout(&policy, &production, &no_findings, &always_wins)
             .unwrap()
@@ -835,7 +947,7 @@ fn test_SPL_012_the_teacher_heldout_score_never_goes_down_across_generations() {
 #[test]
 fn test_SPL_013_same_seed_same_teacher_same_tasks_give_identical_runs() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let teacher = score_heldout(&BanditPolicy::new(31), &env, &no_findings, &arm_rewrite).unwrap();
     let tasks = training_tasks(9, 4);
     let run = |seed: u64| {
@@ -868,7 +980,7 @@ fn test_SPL_013_same_seed_same_teacher_same_tasks_give_identical_runs() {
 #[test]
 fn test_SPL_013_generations_in_a_row_keep_the_teacher_score_and_replay() {
     let (spec, stub) = (spec(), Stub::new(same_for_all));
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let initial = score_heldout(&BanditPolicy::new(41), &env, &no_findings, &arm_rewrite).unwrap();
     let start = initial.heldout();
     let reports =
@@ -1014,7 +1126,7 @@ fn test_SPL_015_without_a_runtime_the_session_is_refused_before_any_round() {
 #[test]
 fn test_SPL_015_an_oracle_failure_is_an_error_and_never_a_reward() {
     let (spec, stub) = (spec(), Stub::new(failing));
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let tasks = training_tasks(5, 3);
     // the student fails first, on its own observation; the error is the error of the session
     let result = run_generation(&env, &no_findings, &arm_rewrite, 5, &champion(1, 0), &tasks);
@@ -1055,7 +1167,7 @@ fn test_SPL_016_reward_input_set_equals_oracle_input_cases() {
 fn evaluation_of(env: &Environment<'_>, task: &Task, candidate: &str) -> (Evaluation, Observed) {
     let observed = observe(env, task.round, &task.task_id, &task.script, candidate).unwrap();
     let (o, c) = (runs_of(observed.original()), runs_of(observed.candidate()));
-    let second = env.second_runs(&c);
+    let second = second_runs_of(observed.candidate());
     let inputs = InputSet::oracle();
     let evaluation = measure(
         Linted {
@@ -1081,7 +1193,7 @@ fn evaluation_of(env: &Environment<'_>, task: &Task, candidate: &str) -> (Evalua
 fn test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate_pays_zero() {
     let spec = spec();
     let stub = Stub::new(stdout_depends_on_script);
-    let env = Environment::new(&spec, &Found, &stub).with_second(same_again);
+    let env = Environment::new(&spec, &Found, &stub);
     let task = task_of(1, ORIGINAL);
 
     let (evaluation, observed) = evaluation_of(&env, &task, WINNER);
@@ -1195,4 +1307,81 @@ fn test_SPL_017_an_observed_has_no_public_field_and_no_public_constructor() {
     let env = Environment::new(&spec, &Found, &stub);
     let observed = observe(&env, 1, "t", ORIGINAL, WINNER).unwrap();
     assert_eq!(observed.original().len(), observed.candidate().len());
+}
+
+// ----------------------------------------------------------------- F-SPL-020
+
+#[test]
+fn test_SPL_020_a_receipt_forged_in_its_second_observation_earns_zero() {
+    let spec = spec();
+    let task = task_of(1, ORIGINAL);
+    let honest_runner = Stub::new(same_for_all);
+    let forging_runner = Stub::new(second_prints_more);
+    let teacher = Environment::new(&spec, &Found, &honest_runner);
+    let forging = Environment::new(&spec, &Found, &forging_runner);
+
+    // the teacher's own observation pays the honest receipt
+    let honest = honest_receipt(&teacher, &task, WINNER);
+    let pay = |receipt: [u8; 32]| {
+        round_reward(
+            &teacher,
+            &no_findings,
+            &task,
+            &proposal_of(&task, WINNER, receipt),
+        )
+        .unwrap()
+    };
+    assert!(pay(honest) > 0.0, "the honest receipt pays");
+
+    // a receipt whose second observations are not the ones the teacher saw is another digest
+    // although every first run is equal, and earns exactly 0
+    let forged = honest_receipt(&forging, &task, WINNER);
+    assert_ne!(forged, honest);
+    assert_eq!(pay(forged), 0.0, "forged in the second observation");
+
+    // the digest reads the second observation and the two-run mark of every candidate receipt
+    let (o, c) = (made_up(false), made_up(false));
+    let base = round_digest(1, "task", "orig", "cand", &o, &c);
+    let mut one_run = c.clone();
+    one_run[3].two_run = false;
+    assert_ne!(base, round_digest(1, "task", "orig", "cand", &o, &one_run));
+    let mut dropped = c.clone();
+    dropped[3].observations[1].second = None;
+    assert_ne!(base, round_digest(1, "task", "orig", "cand", &o, &dropped));
+}
+
+// ----------------------------------------------------------------- F-SPL-021
+
+/// A real container, the real production runner and the loop's own `round_reward`: an honest
+/// idempotent candidate is paid and a candidate that is not idempotent earns 0.
+#[test]
+#[ignore = "starts a real container; the CI image lacks busybox/strace: paiml/infra#7379"]
+fn test_SPL_021_real_container_the_loop_pays_an_idempotent_candidate_and_not_a_non_idempotent_one()
+{
+    let image = std::env::var("SELFPLAY_IMAGE").expect("SELFPLAY_IMAGE=<name>@sha256:<digest>");
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec();
+    spec.image = image;
+    spec.work_dir = dir.path().join("w1").to_str().unwrap().to_string();
+    spec.timeout_secs = 10;
+    let env = Environment::new(&spec, &sb::SystemLookup, &sb::ProductionRunner);
+    let reward_of = |original: &str, candidate: &str| {
+        let task = task_of(1, original);
+        let receipt = honest_receipt(&env, &task, candidate);
+        round_reward(
+            &env,
+            &no_findings,
+            &task,
+            &proposal_of(&task, candidate, receipt),
+        )
+        .unwrap()
+    };
+    let original = "mkdir -p d; ls >/dev/null";
+    assert!(reward_of(original, "mkdir -p d") > 0.0, "idempotent: paid");
+    assert_eq!(reward_of(original, "mkdir d"), 0.0, "mkdir d fails twice");
+    assert_eq!(
+        reward_of("echo x >> log; ls >/dev/null", "echo x >> log"),
+        0.0,
+        "an append changes the files"
+    );
 }
