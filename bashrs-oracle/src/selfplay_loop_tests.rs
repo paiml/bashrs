@@ -677,7 +677,7 @@ fn test_SPL_009_the_student_learns_the_verdict_of_each_round_before_the_next() {
     };
     let mut held = StudentState::new(start.clone());
     student_propose(&env, &arm_rewrite, &mut held, &task).unwrap();
-    let (context, arm) = held.pending.clone().unwrap();
+    let (context, arm) = held.pending.unwrap();
     let other = featurize("x=$(date); echo \"$x\" | cat | cat");
     for other_arm in 0..ARMS {
         held.policy
