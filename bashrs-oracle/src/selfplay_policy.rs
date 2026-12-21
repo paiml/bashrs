@@ -783,7 +783,7 @@ mod tests {
     /// F-SPP-002 (PO-002): local, finite update, equal to the formula, at the bound too.
     #[test]
     fn test_SPP_002_local_finite_update() {
-        // w[0] sits at the bound and the formula pushes it higher: it must stay.
+        // w[3][0] sits at the bound and the formula pushes it higher: it must stay.
         let mut w: Weights = [[0; CONTEXT_DIM]; ARMS];
         w[3][0] = WEIGHT_BOUND;
         w[3][1] = -WEIGHT_BOUND;
@@ -801,13 +801,26 @@ mod tests {
         for b in (0..ARMS).filter(|&b| b != 3) {
             assert_eq!(w2[b], w[b], "arm {b} must be bit-identical");
         }
-        // the bottom bound: a weight at -WEIGHT_BOUND pushed lower stays there
+        // a weight at the bottom bound that the formula moves up leaves the bound
         let mut low: Weights = [[0; CONTEXT_DIM]; ARMS];
         low[0][0] = -WEIGHT_BOUND;
         let y: Context = [-1, 0, 0, 0, 0, 0, 0, 0];
         // score = WEIGHT_BOUND, clamp = FP_ONE, r = 0: step = -1000000 * -1 / 8 = +125000
         let moved = update(&low, &y, 0, FixedReward::ZERO);
         assert_eq!(moved[0][0], -WEIGHT_BOUND + 125_000);
+        // the bottom bound: a weight at -WEIGHT_BOUND pushed lower stays there
+        let mut floor: Weights = [[0; CONTEXT_DIM]; ARMS];
+        floor[0][0] = -WEIGHT_BOUND;
+        floor[0][1] = WEIGHT_BOUND;
+        let z: Context = [1, 2, 0, 0, 0, 0, 0, 0];
+        // score = WEIGHT_BOUND, clamp = FP_ONE, r = 0, sum of squares 5: step_0 = -1000000 / 40 = -25000
+        assert_eq!(ref_update(&floor, &z, 0, 0)[0][0], -WEIGHT_BOUND);
+        let held = update(&floor, &z, 0, FixedReward::ZERO);
+        assert_eq!(
+            held[0][0], -WEIGHT_BOUND,
+            "pushed below the bound, stays at it"
+        );
+        assert_eq!(held[0][1], WEIGHT_BOUND - 50_000);
         // an arm outside the domain changes nothing
         assert_eq!(update(&w, &x, ARMS, FixedReward::ONE), w);
 
