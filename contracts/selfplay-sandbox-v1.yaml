@@ -74,8 +74,10 @@ equations:
       return, up to the built observation: removing the per-run work directory afterwards is not timed, and neither is
       the version probe (see run_is_confined), which has its own bound of spec.timeout + GRACE_SECS on a first run of a
       shell and costs nothing on a later one. The bound
-      holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it and removes
-      the container in at most 3 seconds, the two output readers share 1 second, and the scan of the work directory
+      holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it, removes
+      the container and reaps both processes inside one deadline of 3 seconds with no blocking wait, the script
+      writer and the two output readers share 1 second (a writer still blocked then, because a process of the run
+      holds the script pipe without reading it, is left behind and not waited for), and the scan of the work directory
       stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
       file of at most 16 MiB; more than 1024 entries in all, or in one directory, is a RunnerFailed error, not a cut;
       it visits the entries of each directory in sorted name order. A
@@ -357,4 +359,13 @@ falsification_tests:
     falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPO_010_only_an_untouched_top_level_version_file_is_normalised
   if_fails: 'Contract violation: a script could hide a change to the version file behind the normalised record'
+  status: enforced
+- id: F-SPS-013
+  obligation: PO-003
+  rule: A process of the run that holds the script pipe open cannot delay the return
+  prediction: 'With a stub runtime whose `run` exits at once and leaves a grandchild that holds the script pipe open
+    for 20 seconds without reading it, and a script larger than a pipe holds, the runner returns in at most
+    spec.timeout + GRACE_SECS with timed_out false. A return after the grandchild ends falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_time
+  if_fails: 'Contract violation: the runner waited without a bound for the script writer'
   status: enforced

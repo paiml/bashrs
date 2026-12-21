@@ -1031,12 +1031,16 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
     let (status, timed_out) = wait_until(&mut child, Duration::from_secs(request.timeout_secs))?;
     if timed_out {
         let _ = child.kill();
-        remove_container(&request.runtime_path, &plan.name);
-        let _ = child.wait();
+        // One deadline for removing the container and reaping the killed process.
+        let cleanup_by = Instant::now() + Duration::from_secs(CLEANUP_SECS);
+        remove_container(&request.runtime_path, &plan.name, cleanup_by);
+        reap_by(&mut child, cleanup_by);
     }
-    let _ = writer.join();
-    // One deadline for both readers, so that waiting for them costs DRAIN_SECS in all.
+    // One deadline for the script writer and both readers, so that waiting for them costs
+    // DRAIN_SECS in all. A writer still blocked then (a process of the run holds the pipe
+    // without reading it) is left behind; it ends when that pipe closes.
     let drain_by = Instant::now() + Duration::from_secs(DRAIN_SECS);
+    let _ = writer.recv_timeout(drain_by.saturating_duration_since(Instant::now()));
     let (stdout, out_cut) = collect(&out, drain_by);
     let (stderr, err_cut) = collect(&err, drain_by);
     Ok(Finished {
@@ -1048,13 +1052,25 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
     })
 }
 
-fn feed(stdin: Option<std::process::ChildStdin>, script: String) -> thread::JoinHandle<()> {
+/// Writes the script to the run on its own thread; the receiver gets one message when the
+/// write has ended, so the caller can wait for it with a bound.
+fn feed(stdin: Option<std::process::ChildStdin>, script: String) -> Receiver<()> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         if let Some(mut pipe) = stdin {
             // A run that exits early closes the pipe; the write error is the expected outcome.
             let _ = pipe.write_all(script.as_bytes());
         }
-    })
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// Polls for the exit of a killed process until `deadline`, never blocking past it.
+fn reap_by(child: &mut Child, deadline: Instant) {
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
 }
 
 fn drain<R: Read + Send + 'static>(reader: Option<R>) -> Receiver<(Vec<u8>, bool)> {
@@ -1101,7 +1117,11 @@ fn wait_until(
 }
 
 /// `<runtime> rm -f <name>`: the runtime's own command, never a script.
-fn remove_container(runtime_path: &str, name: &str) {
+///
+/// Waits for it until `deadline` and no longer. One still running then is killed and checked
+/// once without blocking; if the kill has not taken effect yet, its process entry stays until
+/// this process ends.
+fn remove_container(runtime_path: &str, name: &str, deadline: Instant) {
     let spawned = Command::new(runtime_path)
         .args(["rm", "-f", name])
         .stdin(Stdio::null())
@@ -1111,15 +1131,11 @@ fn remove_container(runtime_path: &str, name: &str) {
     let Ok(mut rm) = spawned else {
         return;
     };
-    let deadline = Instant::now() + Duration::from_secs(CLEANUP_SECS);
-    while Instant::now() < deadline {
-        if !matches!(rm.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(POLL);
+    reap_by(&mut rm, deadline);
+    if matches!(rm.try_wait(), Ok(None)) {
+        let _ = rm.kill();
+        let _ = rm.try_wait();
     }
-    let _ = rm.kill();
-    let _ = rm.wait();
 }
 
 #[cfg(test)]

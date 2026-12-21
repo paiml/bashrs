@@ -1491,3 +1491,31 @@ fn test_SPO_010_only_an_untouched_top_level_version_file_is_normalised() {
         assert_eq!(hash_of(&scan, VERSION_FILE), sha256_of(content));
     }
 }
+
+/// A stub whose `run` leaves a grandchild holding the script pipe open without reading it.
+const STUB_HOLDS_STDIN: &str = r#"#!/bin/sh
+if [ "$1" = rm ]; then exit 0; fi
+for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
+IFS= read -r first
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$first" = : ]; then exit 0; fi
+exec 3<&0
+sleep 20 <&3 >/dev/null 2>&1 &
+exit 0
+"#;
+
+#[test]
+fn test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_time() {
+    let stub = Stub::new(STUB_HOLDS_STDIN);
+    let s = spec_in(&stub.work());
+    // Larger than a pipe holds, so the writer is still blocked when the run has exited.
+    let script = format!("true\n{}", "# padding\n".repeat(200_000));
+    let started = Instant::now();
+    let obs = run(&s, &script, &input(), &stub, &stub).unwrap();
+    assert!(
+        started.elapsed() <= Duration::from_secs(s.timeout_secs + GRACE_SECS),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!obs.timed_out);
+}
