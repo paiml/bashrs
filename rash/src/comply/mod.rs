@@ -19,6 +19,10 @@ mod tests;
 mod discovery_tests;
 
 #[cfg(test)]
+#[path = "discovery_workflow_tests.rs"]
+mod discovery_workflow_tests;
+
+#[cfg(test)]
 #[path = "runner_tests.rs"]
 mod comply_runner_tests;
 
