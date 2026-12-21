@@ -226,6 +226,25 @@ SEC010:scripts/install.sh:30
     assert!(!ignore.should_ignore_rule_at("SEC010", Path::new("scripts/install.sh"), 15));
 }
 
+#[test]
+fn test_issue_85_has_ignored_rules_tracks_rule_codes() {
+    // No rule codes at all: nothing ignored by rule
+    assert!(!IgnoreFile::empty().has_ignored_rules());
+
+    // File patterns alone are not rule codes
+    let patterns_only = IgnoreFile::parse("vendor/*.sh").expect("valid pattern");
+    assert!(!patterns_only.has_ignored_rules());
+
+    // One rule code is the smallest non-empty set
+    let one = IgnoreFile::parse("SEC010").expect("valid rule code");
+    assert!(one.has_ignored_rules());
+
+    // Several rule codes, mixed with a file pattern, are still non-empty
+    let many = IgnoreFile::parse("SC2031\nSC2046\nvendor/*.sh").expect("valid patterns");
+    assert!(many.has_ignored_rules());
+    assert_eq!(many.ignored_rules().len(), 2);
+}
+
 // ============================================================
 // Original tests
 // ============================================================
