@@ -248,3 +248,39 @@ fn test_TRACING_020_attribute_value_json() {
     assert_eq!(AttributeValue::float(2.5).to_json(), "2.5");
     assert_eq!(AttributeValue::bool(true).to_json(), "true");
 }
+
+#[test]
+fn test_TRACING_021_span_duration_is_end_minus_start() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let base = UNIX_EPOCH + Duration::from_secs(1_000);
+    let mut span = Span::new("timed", "trace-dur");
+    span.start_time = base;
+    span.end_time = Some(base + Duration::from_millis(2_500));
+    assert_eq!(span.duration(), Some(Duration::from_millis(2_500)));
+
+    span.start_time = base + Duration::from_secs(7);
+    span.end_time = Some(base + Duration::from_millis(7_750));
+    assert_eq!(span.duration(), Some(Duration::from_millis(750)));
+}
+
+#[test]
+fn test_TRACING_022_span_duration_boundaries() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let base = UNIX_EPOCH + Duration::from_secs(1_000);
+    let mut span = Span::new("edge", "trace-edge");
+    span.start_time = base;
+
+    // One nanosecond after start: smallest positive duration.
+    span.end_time = Some(base + Duration::from_nanos(1));
+    assert_eq!(span.duration(), Some(Duration::from_nanos(1)));
+
+    // Equal to start: zero.
+    span.end_time = Some(base);
+    assert_eq!(span.duration(), Some(Duration::ZERO));
+
+    // One nanosecond before start (clock skew): clamped to zero.
+    span.end_time = Some(base - Duration::from_nanos(1));
+    assert_eq!(span.duration(), Some(Duration::ZERO));
+}
