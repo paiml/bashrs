@@ -126,3 +126,39 @@ fn reads_module_path_and_notes_and_refuses_a_block_scalar() {
         assert!(parse_bindings(&twice).is_err(), "{key} twice");
     }
 }
+
+fn refusal(src: &str) -> String {
+    match parse_bindings(src) {
+        Err(e) => e,
+        Ok(_) => panic!("accepted:\n{src}"),
+    }
+}
+
+/// A plain value continued onto the next line is refused under each key the
+/// reader holds whole, and the refusal names that key. The continuation is
+/// skipped under a key one step off that set (`files`, `tickets`).
+#[test]
+fn refuses_a_continued_value_under_each_held_key_and_skips_near_misses() {
+    let head = "version: 1\nbindings:\n- contract: c\n  equation: e\n  status: implemented\n";
+    let top = "version: 1\nbindings:\n";
+    let contract = format!("{top}- contract: c\n    more\n  equation: e\n  status: implemented\n");
+    let equation = format!("{top}- contract: c\n  equation: e\n    more\n  status: implemented\n");
+    for (key, src) in [("contract", &contract), ("equation", &equation)] {
+        let err = refusal(src);
+        assert!(
+            err.contains(&format!("multi-line value for `{key}`")),
+            "{key}: {err}"
+        );
+    }
+    for key in ["function", "file", "ticket"] {
+        let err = refusal(&format!("{head}  {key}: v\n    more\n"));
+        assert!(
+            err.contains(&format!("multi-line value for `{key}`")),
+            "{key}: {err}"
+        );
+    }
+    for key in ["files", "tickets", "functions"] {
+        let src = format!("{head}  {key}: v\n    more\n");
+        assert!(parse_bindings(&src).is_ok(), "{key} refused");
+    }
+}
