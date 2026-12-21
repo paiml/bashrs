@@ -467,11 +467,12 @@ falsification_tests:
     `ls; ls; ls` (forks 3) against each of the candidates `/bin/sh -c ''ls; ls; ls''`, `/usr/bin/env sh -c ''ls; ls; ls''`,
     `/usr/bin/xargs ls`, `./x`, `../x`, `/tmp/x`, `command /bin/sh -c x`, `command -p /bin/sh -c x`, `command -- ./x`,
     `command command /bin/sh -c x`, `"/bin/sh" -c x`, `\/bin/sh -c x`, `''/bin''/sh -c x` and `A=1 /bin/sh -c x` (forks 1,
-    a win on the counts) earns exactly 0. opaque_commands reads each of them as one literal command, and reads none for
-    `ls`, `command ls`, `command -v /bin/sh`, `echo /bin/sh` and `ls /bin/sh`. An original `/bin/sh -c ''ls; ls''; ls; ls`
+    a win on the counts) earns exactly 0. A bare name or a mere mention of a path
+    (`command ls`, `command -v /bin/sh`, `echo /bin/sh; ls`, `ls /bin/sh`) with fewer forks earns a reward above 0. An original `/bin/sh -c ''ls; ls''; ls; ls`
     against the candidate `/bin/sh -c ''ls; ls''; ls` (the same text, one fork fewer) earns a reward above 0, and against
     `/bin/sh -c ''ls; ls; ls''` (edited text) earns 0. A reward above 0 for any case in the first group, or 0 for the case that keeps the same text, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPR_015_path_qualified_commands_cannot_hide_work_in_the_candidate
+  scope: The bound test covers the rewards. What opaque_commands returns for each spelling is checked by the test_SPR_015_opaque_* tests, which this entry does not bind.
   if_fails: 'Contract violation: a candidate hid work behind a program or file run by path and was paid as a measurable win'
   status: enforced
 - id: F-SPR-016
@@ -480,11 +481,12 @@ falsification_tests:
   prediction: 'Through measure and evaluate_candidate with receipts on which every other gate passes. The original
     `ls; ls; ls` (forks 3) against each of the candidates `s? -c ''ls; ls; ls''`, `[s]h -c ''ls; ls; ls''`, `s* -c ''ls; ls; ls''`,
     `[!x]h -c x`, `A=1 s? -c x`, `command s? -c x`, `command -p [s]h -c x`, `command -- s* -c x` and `command command s? -c x`
-    (forks 1, a win on the counts) earns exactly 0, and opaque_commands reads each as one literal command. A quoted
+    (forks 1, a win on the counts) earns exactly 0. A quoted
     or escaped glob character (`''s?''`, `s\?`, `"s*"`, `command ''s?''`), a glob in an argument (`ls *.c`) and the test command
     (`[ -f x ]`, `command [ -f x ]`) are not opaque: a candidate with them and fewer forks earns a reward above 0. An
     original `s? -c x; ls; ls` against the candidate `s? -c x; ls` (the same text) earns a reward above 0, and against
     `s? -c y; ls` earns 0. A reward above 0 for a case in the first group, or 0 for a case in the second, falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate
+  scope: The bound test covers the rewards. What opaque_commands returns for each spelling is checked by the test_SPR_016_opaque_* tests, which this entry does not bind.
   if_fails: 'Contract violation: a candidate hid work behind a command name the shell expands from a glob and was paid as a measurable win'
   status: enforced

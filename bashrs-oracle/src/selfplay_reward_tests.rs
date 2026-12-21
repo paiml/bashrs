@@ -1449,6 +1449,9 @@ fn test_SPR_015_path_qualified_commands_cannot_hide_work_in_the_candidate() {
     // An assignment before the name changes nothing.
     hiding.push("A=1 /bin/sh -c 'ls; ls; ls'");
     assert_all_refused("ls; ls; ls", &hiding);
+    // The other half of the entry: the rule must not refuse everything it could.
+    test_SPR_015_a_path_qualified_command_the_original_has_is_judged_by_the_count();
+    test_SPR_015_a_bare_name_and_a_candidate_with_fewer_forks_still_win();
 }
 
 #[test]
@@ -1517,6 +1520,8 @@ fn test_SPR_016_a_name_with_an_unquoted_glob_cannot_hide_work_in_the_candidate()
         "command -p -- [s]h -c 'ls; ls; ls'",
     ]);
     assert_all_refused("ls; ls; ls", &hiding);
+    // The other half of the entry: the rule must not refuse everything it could.
+    test_SPR_016_a_name_with_a_quoted_glob_or_the_test_command_is_not_opaque();
 }
 
 #[test]
