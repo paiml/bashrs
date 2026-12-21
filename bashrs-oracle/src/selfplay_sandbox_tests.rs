@@ -256,6 +256,21 @@ fn test_SPS_001_confined_refuses_bad_values_and_command_refuses_the_spec() {
         s.work_dir = bad.to_string();
         assert!(command(&s).is_err(), "{bad}");
     }
+    // A `..` component is refused by `confined` itself, even when the name still matches the
+    // last component (so only the `..` rule can make these false).
+    for bad in [
+        "/tmp/../tmp/selfplay-w1",
+        "/../selfplay-w1",
+        "/tmp/x/../selfplay-w1",
+    ] {
+        let mut args = base.clone();
+        args[work_slot] = format!("{bad}:/work");
+        assert_eq!(args[2], "--name=selfplay-selfplay-w1");
+        assert!(!confined(&args), "{bad}");
+        let mut s = spec();
+        s.work_dir = bad.to_string();
+        assert!(command(&s).is_err(), "{bad}");
+    }
     // The name must be the last component of the work directory.
     let mut args = base.clone();
     args[2] = "--name=selfplay-other".to_string();
@@ -745,16 +760,14 @@ fn test_SPS_005_production_runner_refuses_what_is_not_the_confined_request() {
     dotted.work_dir = format!("{}/x/../work2", stub.dir.path().display());
     assert!(
         matches!(command(&dotted), Err(SandboxError::InvalidWorkDir(_))),
-        "command refuses `..` as the runner does"
+        "command refuses `..`; the runner refuses the list"
     );
     let mut by_hand = command(&s).unwrap();
     by_hand[11] = format!("{}:/work", dotted.work_dir);
     by_hand[2] = "--name=selfplay-work2".to_string();
+    // `confined` is false on it, so the runner refuses the list before it looks further.
     let got = stub.execute(&request(&stub.path, by_hand));
-    assert!(
-        matches!(got, Err(SandboxError::InvalidWorkDir(_))),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(SandboxError::Refused(_))), "{got:?}");
     // Input files that are not plain names.
     for bad in ["a/b", "..", ".", "", "input", VERSION_FILE] {
         let mut bad_input = input();

@@ -487,6 +487,7 @@ pub fn confined(args: &[String]) -> bool {
 fn confined_values(args: &[String]) -> bool {
     let work_ok = args[11]
         .strip_suffix(":/work")
+        .filter(|work| !has_dotdot(work))
         .and_then(work_base)
         .is_some_and(|base| args[2].strip_prefix("--name=selfplay-") == Some(base));
     work_ok
@@ -717,6 +718,7 @@ impl Plan {
         }
         let work = request.args[11]
             .strip_suffix(":/work")
+            // Defence in depth: `confined` above already refuses a `..` component.
             .filter(|w| !has_dotdot(w))
             .ok_or_else(|| SandboxError::InvalidWorkDir(request.args[11].clone()))?;
         let name = request.args[2]

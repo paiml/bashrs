@@ -39,7 +39,7 @@ equations:
       hexadecimal digits. <shell>: an absolute path inside the image, `/` then characters A-Z, a-z, 0-9, `.`, `_`, `/`,
       `-`. <mem>: decimal digits followed by `m`. <pids>: decimal digits. <work>: the per-run host directory, an
       absolute path of characters A-Z, a-z, 0-9, `.`, `_`, `/`, `-` (so no `:` or `,` that could add a mount option),
-      not `/`, with no `..` component (command refuses it with InvalidWorkDir, as the runner does), whose last
+      not `/`, with no `..` component (confined is false on it; command refuses it with InvalidWorkDir and the runner refuses the list), whose last
       component starts with a letter or digit; <base> is that last component. The script is the
       container stdin; `-s` makes the shell read it there. Nothing else is allowed: no `--privileged`, `--cap-add`,
       `--device`, `--pid`, `--ipc`, `--userns`, `--uts`, `--network` other than the one `--network=none`, no
