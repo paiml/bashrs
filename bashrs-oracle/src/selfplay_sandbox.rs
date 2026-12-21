@@ -1035,8 +1035,14 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
         let _ = child.kill();
         // One deadline for removing the container and reaping the killed process.
         let cleanup_by = Instant::now() + Duration::from_secs(CLEANUP_SECS);
-        remove_container(&request.runtime_path, &plan.name, cleanup_by);
+        let rm_res = remove_container(
+            request.runtime,
+            &request.runtime_path,
+            &plan.name,
+            cleanup_by,
+        );
         reap_by(&mut child, cleanup_by);
+        rm_res?;
     }
     let (status, timed_out) = waited?;
     // One deadline for the script writer and both readers, so that waiting for them costs
@@ -1119,25 +1125,45 @@ fn wait_until(
     }
 }
 
-/// `<runtime> rm -f <name>`: the runtime's own command, never a script.
+/// `<runtime> rm -f [-t 0] <name>`: the runtime's own command, never a script.
 ///
-/// Waits for it until `deadline` and no longer. One still running then is killed and checked
-/// once without blocking; if the kill has not taken effect yet, its process entry stays until
-/// this process ends.
-fn remove_container(runtime_path: &str, name: &str, deadline: Instant) {
-    let spawned = Command::new(runtime_path)
-        .args(["rm", "-f", name])
+/// Podman gets `-t 0` so its stop timeout never exceeds `CLEANUP_SECS` (Docker's `rm -f` sends
+/// SIGKILL immediately). Waits until `deadline` and no longer; a failed spawn, non-zero exit, or
+/// timeout is returned as `Err(SandboxError::RunnerFailed)` so a surviving container is never
+/// hidden behind a normal timed-out observation (#1318).
+fn remove_container(
+    runtime: Runtime,
+    runtime_path: &str,
+    name: &str,
+    deadline: Instant,
+) -> Result<(), SandboxError> {
+    let args: &[&str] = match runtime {
+        Runtime::Podman => &["rm", "-f", "-t", "0", name],
+        Runtime::Docker => &["rm", "-f", name],
+    };
+    let mut rm = Command::new(runtime_path)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut rm) = spawned else {
-        return;
-    };
+        .spawn()
+        .map_err(|e| SandboxError::RunnerFailed(format!("remove container spawn: {e}")))?;
     reap_by(&mut rm, deadline);
-    if matches!(rm.try_wait(), Ok(None)) {
-        let _ = rm.kill();
-        let _ = rm.try_wait();
+    match rm.try_wait() {
+        Ok(Some(status)) if status.success() => Ok(()),
+        Ok(Some(status)) => Err(SandboxError::RunnerFailed(format!(
+            "remove container {name} failed: {status}"
+        ))),
+        Ok(None) => {
+            let _ = rm.kill();
+            let _ = rm.try_wait();
+            Err(SandboxError::RunnerFailed(format!(
+                "remove container {name} timed out"
+            )))
+        }
+        Err(e) => Err(SandboxError::RunnerFailed(format!(
+            "remove container wait: {e}"
+        ))),
     }
 }
 

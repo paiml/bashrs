@@ -75,7 +75,11 @@ equations:
       the version probe (see run_is_confined), which has its own bound of spec.timeout + GRACE_SECS on a first run of a
       shell and costs nothing on a later one. The bound
       holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it, removes
-      the container and reaps both processes inside one deadline of 3 seconds with no blocking wait, the script
+      the container (`podman rm -f -t 0 <name>` or `docker rm -f <name>`, so the runtime''s stop timeout never exceeds
+      CLEANUP_SECS = 3) and reaps both processes inside one deadline of 3 seconds with no blocking wait; if `rm` fails
+      to spawn, exits non-zero, or does not finish within CLEANUP_SECS, `rm` is killed and `run` returns
+      `Err(RunnerFailed)` instead of a normal timed-out observation so a surviving container is never hidden (#1318);
+      the script
       writer and the two output readers share 1 second (a writer still blocked then, because a process of the run
       holds the script pipe without reading it, is left behind and not waited for), and the scan of the work directory
       stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
@@ -98,8 +102,9 @@ equations:
       The bound is that of the run of the script. The version probe, which runs no script of the caller''s and happens
       once per process and (runtime path, image, shell) before the first run, is outside it and has its own bound of
       spec.timeout + 5 seconds, so the first call can take up to twice the bound
-    - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
-    - No container of a returned run is left, running or stopped
+    - A run stopped at the timeout whose container removal succeeds is an observation with timed_out true; a failed or
+      timed-out container removal returns Err(RunnerFailed) rather than hiding a surviving container (#1318)
+    - No container of a returned Ok run is left, running or stopped
   run_is_confined:
     formula: 'requests(run(spec, script, input)) == (if runtime(lookup) == Ok((rt, path)) and command(spec) == Ok(args)
       then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
@@ -112,9 +117,9 @@ equations:
       (runtime path, image, shell) triple, once more before the run for the version probe: the identical arguments
       (so the identical confined container, with a fresh work directory of the same path) with the script `:` on
       stdin and an empty input case, with the same timeout; a probe that fails stops the request before the run. After a
-      timeout, of the probe or of the run, it starts exactly one more process, the runtime''s `rm -f` of that
-      container name, and nothing else. The result of a successful probe is kept for the life of the process; a failed
-      probe is not kept, so the next request probes again'
+      timeout, of the probe or of the run, it starts exactly one more process, the runtime''s `rm -f -t 0` (podman) or
+      `rm -f` (docker) of that container name, and nothing else. The result of a successful probe is kept for the life
+      of the process; a failed probe is not kept, so the next request probes again'
     codomain: 'list of runner requests'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
@@ -382,4 +387,13 @@ falsification_tests:
     spec.timeout + GRACE_SECS with timed_out false. A return after the grandchild ends falsifies'
   test: cargo test -p bashrs-oracle --lib test_SPS_009_a_run_whose_grandchild_holds_the_script_pipe_still_returns_in_time
   if_fails: 'Contract violation: the runner waited without a bound for the script writer'
+  status: enforced
+- id: F-SPS-014
+  obligation: PO-002
+  rule: A failed or hanging container removal is an error, never a normal timed-out observation (#1318)
+  prediction: 'With a stub runtime whose container runs past timeout_secs and whose `rm` exits non-zero or hangs past
+    CLEANUP_SECS, run returns Err(RunnerFailed) within timeout_secs + GRACE_SECS instead of Ok(timed_out). Podman
+    receives `rm -f -t 0 <name>` and Docker receives `rm -f <name>`'
+  test: cargo test -p bashrs-oracle --lib test_SPS_014_failed_or_hanging_container_removal_returns_error
+  if_fails: 'Contract violation: a container that could not be removed was hidden behind a normal timed-out observation'
   status: enforced
