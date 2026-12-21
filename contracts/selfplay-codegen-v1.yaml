@@ -1,0 +1,201 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: 'Embedded deterministic codegen Transformer for self-play (GH-1274, SP-8). A compact causal
+    Transformer over shell tokens built into the binary that proposes purified POSIX rewrites. Same input,
+    seed, and model file give byte-identical proposal bytes. Pure-Rust IEEE-754 arithmetic (no platform libm)
+    guarantees that retraining from the pinned training corpus and seed reproduces the committed model file
+    byte-for-byte in CI.'
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_codegen
+  depends_on:
+  - selfplay-reward-v1
+  - selfplay-loop-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1266: seven self-play contracts'
+  - 'GH-1274: SP-8 embedded deterministic codegen Transformer'
+kernel_structure:
+  phases:
+  - name: tokenize
+    description: Map UTF-8 shell source text to bounded shell token ids and back losslessly
+    invariant: detokenize(tokenize(s)) == Ok(s) for every UTF-8 string s
+  - name: forward
+    description: Run causal multi-head self-attention and feed-forward layers over token ids
+    invariant: Logits at position t depend only on tokens at positions <= t and are finite and deterministic
+  - name: propose
+    description: Autoregressively decode a purified POSIX rewrite candidate from (script, seed, model)
+    invariant: Same (script, seed, model) gives byte-identical proposal bytes within MAX_GEN_TOKENS
+  - name: serialize
+    description: Encode and decode model weights in a versioned SHA-256-sealed binary format
+    invariant: Any single-byte corruption, truncation, or non-finite weight is refused
+  - name: train
+    description: Deterministically train the Transformer from a pinned corpus and seed
+    invariant: Retraining from pinned_training_corpus() and PINNED_TRAIN_SEED reproduces EMBEDDED_MODEL_BYTES byte-for-byte
+equations:
+  tokenize:
+    formula: 'detokenize(tokenize(s)) == Ok(s) and forall id in tokenize(s): id < VOCAB_SIZE'
+    domain: 's: any valid UTF-8 shell script'
+    codomain: 'Vec<u16> of token ids in 0..VOCAB_SIZE'
+    function: bashrs_oracle::selfplay_codegen::tokenize
+    invariants:
+    - Every emitted token id is strictly less than VOCAB_SIZE
+    - detokenize(tokenize(s)) equals Ok(s) for all valid UTF-8 strings
+    - Invalid token ids or non-UTF-8 byte sequences are refused by detokenize
+  forward:
+    formula: 'forward_last_logits(model, tokens)[v] == (LN_f(Block(E[tokens] + P[0..T]))[T-1] . E[v]) for v in 0..VOCAB_SIZE'
+    domain: 'tokens: non-empty slice of token ids of length 1..=MAX_SEQ_LEN with each id < VOCAB_SIZE'
+    codomain: 'Result<Vec<f32>, CodegenError> of length VOCAB_SIZE, every entry finite'
+    function: bashrs_oracle::selfplay_codegen::forward_last_logits
+    invariants:
+    - Causal masking ensures logits at position t are invariant to changes at positions > t
+    - Every output logit is finite (no NaN or Inf)
+    - Pure-Rust IEEE-754 arithmetic gives bit-identical logits on repeated calls
+  propose:
+    formula: 'propose(model, script, seed) == detokenize(greedy_decode(model, [BOS] ++ tokenize(script) ++ [SEP], seed, MAX_GEN_TOKENS))'
+    domain: 'model: valid CodegenTransformer, script: UTF-8 shell script, seed: u64'
+    codomain: 'Result<String, CodegenError> terminated by EOS within MAX_GEN_TOKENS decoded tokens'
+    function: bashrs_oracle::selfplay_codegen::propose
+    invariants:
+    - Same (model, script, seed) gives byte-identical proposal bytes across 32-bit and 64-bit targets
+    - Inputs whose tokenized prompt exceeds MAX_PROMPT_TOKENS are refused
+    - Unterminated generations (no EOS within MAX_GEN_TOKENS) and invalid UTF-8 fail closed with Err
+  serialize:
+    formula: 'from_bytes(model.to_bytes()) == Ok(model) and verify_sha256(bytes) == true'
+    domain: 'model: valid CodegenTransformer with finite weights; bytes: versioned binary payload with SHA-256 trailer'
+    codomain: 'Result<CodegenTransformer, CodegenError>'
+    function: bashrs_oracle::selfplay_codegen::from_bytes
+    invariants:
+    - Round-trip preserves every weight bit-for-bit
+    - Any single-byte flip, truncation, trailing garbage, wrong magic/version, or non-finite weight is refused
+  train:
+    formula: 'train_codegen(pinned_training_corpus(), PINNED_TRAIN_SEED, PINNED_TRAIN_STEPS).to_bytes() == EMBEDDED_MODEL_BYTES'
+    domain: 'corpus: non-empty slice of RewritePair disjoint from heldout_ids(), seed: u64, steps: usize'
+    codomain: 'Result<CodegenTransformer, CodegenError>'
+    function: bashrs_oracle::selfplay_codegen::train_codegen
+    invariants:
+    - Training refuses any corpus containing a script in selfplay_loop::heldout_ids()
+    - Training is a pure deterministic function of (corpus, seed, steps)
+    - Retraining from the pinned corpus and seed reproduces the committed model file byte-for-byte
+    - Training strictly reduces mean per-pair cross-entropy loss on the pinned corpus
+  isolation:
+    formula: 'forall pair in pinned_training_corpus(): task_id_of(pair.original) not in heldout_ids()'
+    domain: 'no argument'
+    codomain: 'non-empty Vec<RewritePair> disjoint from selfplay_loop::heldout_ids()'
+    function: bashrs_oracle::selfplay_codegen::pinned_training_corpus
+    invariants:
+    - No held-out task script appears in the codegen training corpus
+    - Every pair has distinct non-empty original and purified scripts
+  kill_criterion:
+    formula: 'evaluate_heldout_kill_criterion(env, lint, rules_only, seed) == HeldoutKillCriterion { total: 200, model_verified, rules_verified } where beats_baseline() == (model_verified > rules_verified)'
+    domain: 'env: oracle environment, lint: injected linter, rules_only: baseline rewriter, seed: u64'
+    codomain: 'Result<HeldoutKillCriterion, CodegenError> over all 200 heldout_tasks()'
+    function: bashrs_oracle::selfplay_codegen::evaluate_heldout_kill_criterion
+    invariants:
+    - Both the rules-only baseline and the embedded codegen model are graded symmetrically against each held-out task original via select_verified_rewrite
+    - beats_baseline() is true iff model_verified strictly exceeds rules_verified (GH-1265 kill criterion)
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: Tokenization is lossless, bounded by VOCAB_SIZE, and refuses invalid token streams on decode
+  formal: 'forall s: detokenize(tokenize(s)) == Ok(s) and forall id in tokenize(s): id < VOCAB_SIZE'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: Transformer forward pass is strictly causal, finite, and bit-deterministic
+  formal: 'forall prefix, suffix1, suffix2: logits(prefix ++ suffix1)[t] == logits(prefix ++ suffix2)[t] for t < len(prefix)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Proposal generation is deterministic in (model, script, seed) and fails closed on invalid input
+  formal: 'propose(m, s, seed) == propose(m, s, seed) byte-for-byte'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: Binary serialization is bit-exact and SHA-256 integrity-verified
+  formal: 'from_bytes(m.to_bytes()) == Ok(m) and any 1-byte mutation, header mismatch, or non-finite weight fails from_bytes'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: Committed model bytes match deterministic retrain from pinned data and seed
+  formal: 'train_codegen(pinned_training_corpus(), PINNED_TRAIN_SEED, PINNED_TRAIN_STEPS).to_bytes() == EMBEDDED_MODEL_BYTES'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: Codegen training corpus is strictly disjoint from held-out tasks
+  formal: 'forall p in pinned_training_corpus(): task_id_of(p.original) not in heldout_ids()'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: Held-out kill-criterion evaluator scores model and rules-only baseline symmetrically over all 200 held-out tasks
+  formal: 'total == 200 and beats_baseline() iff model_verified > rules_verified'
+  tolerance: 0.0
+  applies_to: all
+kani_harnesses:
+- id: KANI-SELFPLAY_CODEGEN-001
+  obligation: Token ids stay within VOCAB_SIZE
+  property: Token ids stay within VOCAB_SIZE
+  bound: 8
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPC-001
+  obligation: PO-001
+  rule: Shell tokenizer round-trips losslessly and rejects invalid token streams
+  prediction: 'For arbitrary ASCII and UTF-8 shell scripts including operators, quotes, and newlines,
+    detokenize(tokenize(s)) == Ok(s) and all ids < VOCAB_SIZE; out-of-range ids and invalid UTF-8 byte tokens return Err'
+  test: cargo test -p bashrs-oracle --lib test_SPC_001_tokenizer_is_lossless_and_refuses_invalid_tokens
+  if_fails: 'Contract violation: shell tokenizer corrupted source text or accepted invalid tokens'
+  status: enforced
+- id: F-SPC-002
+  obligation: PO-002
+  rule: Causal Transformer forward pass is strictly causal, finite, and deterministic
+  prediction: 'Modifying any token after position t leaves logits at position t bit-identical; all logits are finite;
+    repeated calls return bit-identical f32 bit patterns; empty or oversized sequences return Err'
+  test: cargo test -p bashrs-oracle --lib test_SPC_002_forward_is_causal_finite_and_deterministic
+  if_fails: 'Contract violation: attention leaked future tokens or produced non-deterministic/non-finite logits'
+  status: enforced
+- id: F-SPC-003
+  obligation: PO-003
+  rule: Proposal generation is deterministic and bounded
+  prediction: 'Repeated propose(model, script, seed) calls return identical bytes; oversized prompts are refused;
+    embedded_model() proposes exact purified rewrites on pinned training patterns'
+  test: cargo test -p bashrs-oracle --lib test_SPC_003_propose_is_deterministic_and_bounded
+  if_fails: 'Contract violation: codegen proposal varied across calls or accepted oversized input'
+  status: enforced
+- id: F-SPC-004
+  obligation: PO-004
+  rule: Binary model codec is bit-exact and rejects corruption
+  prediction: 'from_bytes(model.to_bytes()) equals model bit-for-bit; flipping any byte in header, weights, or SHA-256
+    trailer, truncating, appending trailing bytes, or injecting NaN weights causes from_bytes to return Err'
+  test: cargo test -p bashrs-oracle --lib test_SPC_004_model_codec_roundtrips_and_rejects_corruption
+  if_fails: 'Contract violation: tampered or malformed codegen model bytes were accepted'
+  status: enforced
+- id: F-SPC-005
+  obligation: PO-005
+  rule: Committed model bytes match deterministic retrain from pinned corpus and seed
+  prediction: 'train_codegen(pinned_training_corpus(), PINNED_TRAIN_SEED, PINNED_TRAIN_STEPS) strictly reduces loss
+    and produces to_bytes() byte-for-byte identical to EMBEDDED_MODEL_BYTES committed in bashrs-oracle/models/selfplay_codegen.bin'
+  test: cargo test -p bashrs-oracle --lib test_SPC_005_committed_model_matches_retrain_from_pinned_data_and_seed
+  if_fails: 'Contract violation: committed model file drifted from deterministic retrain from pinned data and seed (#1274)'
+  status: enforced
+- id: F-SPC-006
+  obligation: PO-006
+  rule: Codegen training corpus is disjoint from the held-out evaluation list and train_codegen refuses held-out scripts
+  prediction: 'No script in pinned_training_corpus() has a task_id in selfplay_loop::heldout_ids(), every pair has
+    non-empty distinct original and purified scripts, and passing a held-out script to train_codegen returns Err'
+  test: cargo test -p bashrs-oracle --lib test_SPC_006_training_corpus_is_disjoint_from_heldout
+  if_fails: 'Contract violation: held-out task leaked into codegen training data or was accepted by train_codegen'
+  status: enforced
+- id: F-SPC-007
+  obligation: PO-007
+  rule: Held-out kill-criterion evaluator measures verified-rewrite counts symmetrically across all 200 held-out tasks
+  prediction: 'evaluate_heldout_kill_criterion evaluates all 200 held-out tasks symmetrically for both rules-only and
+    embedded codegen proposals; beats_baseline() is true iff model_verified > rules_verified'
+  test: cargo test -p bashrs-oracle --lib test_SPC_007_heldout_kill_criterion_evaluates_both_rates_symmetrically
+  if_fails: 'Contract violation: GH-1265 held-out kill criterion was not measured symmetrically'
+  status: enforced

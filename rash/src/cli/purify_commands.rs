@@ -404,10 +404,21 @@ fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
             return rules_only;
         }
     };
+    let env = Environment::new(&scoped.spec, &SystemLookup, &ProductionRunner);
+    // 1. Try the embedded deterministic codegen Transformer (#1274), gated by all four oracle gates.
+    if let Ok(model) = bashrs_oracle::selfplay_codegen::embedded_model() {
+        if let Ok(codegen_candidate) = bashrs_oracle::selfplay_codegen::propose(&model, source, 0) {
+            if let LearnedDecision::Accepted(verified) =
+                select_verified_rewrite(source, &rules_only, &codegen_candidate, &env, &findings)
+            {
+                return verified;
+            }
+        }
+    }
+    // 2. Fall back to the bandit pass policy candidate, still gated by all four oracle gates.
     let mut policy = BanditPolicy::new(0);
     let arm = policy.select_arm(&featurize(&rules_only));
     let candidate = rewrite(&rules_only, arm);
-    let env = Environment::new(&scoped.spec, &SystemLookup, &ProductionRunner);
     match select_verified_rewrite(source, &rules_only, &candidate, &env, &findings) {
         LearnedDecision::Accepted(verified) => verified,
         LearnedDecision::Fallback { output, reason } => {
