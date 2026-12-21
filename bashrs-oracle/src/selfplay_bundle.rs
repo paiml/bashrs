@@ -776,13 +776,15 @@ fn io_err(e: std::io::Error) -> BundleError {
     BundleError::Io(e.to_string())
 }
 
-/// A relative path of normal components, not the reserved root names.
+/// A relative path of normal components, not the reserved root names. A `:` is refused in every
+/// component, so that no key can be a Windows drive path, which `Path::join` would follow out
+/// of the directory.
 fn is_safe_relative_path(path: &str) -> bool {
     path != MANIFEST_FILE
         && path != SEAL_FILE
         && path
             .split('/')
-            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', '\0']))
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', '\0', ':']))
 }
 
 /// Deepest directory level the layout needs: the root holds `rows/`,
@@ -1829,6 +1831,67 @@ mod tests {
         }
     }
 
+    /// The bundle's own copies of the chain functions give the protocol module's hashes.
+    #[test]
+    fn test_bundle_chain_equals_the_protocol_module_chain() {
+        use crate::selfplay_protocol as proto;
+        let model_t = [0xABu8; 32];
+        let model_s = [0x17u8; 32];
+        let ours = |m: &[u8; 32]| Hello {
+            protocol: 1,
+            contract: "1.0.0".to_string(),
+            model_hash: hex_encode(m),
+        };
+        let theirs = |m: &[u8; 32]| proto::Hello {
+            protocol: 1,
+            contract: "1.0.0".to_string(),
+            model_hash: proto::Hash32(*m),
+        };
+        let root = hello_chain_root(&ours(&model_t), &ours(&model_s));
+        assert_eq!(
+            root,
+            proto::hello_chain_root(&theirs(&model_t), &theirs(&model_s))
+        );
+
+        let receipt = [0x5Au8; 32];
+        for reward in [0.0_f64, 1.0, 0.25] {
+            let round = RunRound {
+                task: Task {
+                    round: 3,
+                    task_id: "t-3".to_string(),
+                    step_seed: 0x0102_0304_0506_0708,
+                    origin: "corpus".to_string(),
+                    script: "echo \"$1\"\n".to_string(),
+                },
+                proposal: Proposal {
+                    round: 3,
+                    task_id: "t-3".to_string(),
+                    candidate_script: "printf '%s\\n' \"$1\"\n".to_string(),
+                },
+                receipt,
+                reward,
+            };
+            let task = proto::Task {
+                round: 3,
+                task_id: "t-3".to_string(),
+                step_seed: 0x0102_0304_0506_0708,
+                origin: "corpus".to_string(),
+                script: "echo \"$1\"\n".to_string(),
+            };
+            let proposal = proto::Proposal {
+                round: 3,
+                task_id: "t-3".to_string(),
+                candidate_script: "printf '%s\\n' \"$1\"\n".to_string(),
+                receipt: proto::Hash32(receipt),
+            };
+            assert_eq!(
+                chain_step(&root, &round),
+                proto::chain(&root, &task, &proposal, reward.to_bits()).ok(),
+                "reward {reward}"
+            );
+        }
+    }
+
     #[test]
     fn test_bundle_chain_and_seal_bytes_match_the_protocol_encoding() {
         // Hand-framed literals, written out here and not built by `frame`.
@@ -2111,6 +2174,9 @@ mod tests {
             SEAL_FILE,
             "a\\b",
             "a\0b",
+            "C:/x",
+            "C:x",
+            "rows/a:b",
         ] {
             let mut files = BTreeMap::new();
             files.insert(bad.to_string(), b"x".to_vec());
