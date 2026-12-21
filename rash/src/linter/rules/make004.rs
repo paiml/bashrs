@@ -298,4 +298,21 @@ install:
             result.diagnostics
         );
     }
+
+    /// Every listed non-file target is phony, at both ends and in the middle of the list.
+    #[test]
+    fn test_MAKE004_should_be_phony_listed_targets() {
+        for name in ["all", "clean", "distclean", "docs", "bench", "dev", "prod"] {
+            assert!(should_be_phony(name), "{name} should be phony");
+        }
+    }
+
+    /// One character short of and one character past a listed name are not phony.
+    #[test]
+    fn test_MAKE004_should_be_phony_rejects_near_misses() {
+        assert!(!should_be_phony("clea"));
+        assert!(!should_be_phony("cleans"));
+        assert!(!should_be_phony("app.o"));
+        assert!(!should_be_phony(""));
+    }
 }
