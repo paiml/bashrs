@@ -313,4 +313,58 @@ mod tests {
         // Should have 20 events from both threads
         assert_eq!(manager.event_count(), 20);
     }
+
+    /// Test: TRACE-003-009 - stats() reports the retention rate computed from the buffer
+    ///
+    /// Two inputs, so a hardcoded rate fails one of them. Capacity 2 holding
+    /// 3 events evicts one (retention 2/3). Capacity 2 holding exactly 2 events
+    /// is the boundary one step below eviction (nothing evicted, retention 1.0).
+    #[test]
+    fn test_trace_003_009_stats_retention_rate_is_computed() {
+        let evicting = TraceManager::with_capacity(2);
+        evicting.emit_parse(ParseEvent::ParseNode {
+            node_type: "Command".to_string(),
+            span: Span::single_line(1, 1, 10),
+        });
+        evicting.emit_parse(ParseEvent::ParseNode {
+            node_type: "If".to_string(),
+            span: Span::single_line(2, 1, 5),
+        });
+        evicting.emit_parse(ParseEvent::ParseNode {
+            node_type: "For".to_string(),
+            span: Span::single_line(3, 1, 5),
+        });
+        let stats = evicting.stats();
+        assert_eq!(stats.evicted_events, 1);
+        assert!(
+            (stats.retention_rate - 2.0 / 3.0).abs() < 1e-9,
+            "retention_rate should be 2/3, got {}",
+            stats.retention_rate
+        );
+
+        let boundary = TraceManager::with_capacity(2);
+        boundary.emit_parse(ParseEvent::ParseNode {
+            node_type: "Command".to_string(),
+            span: Span::single_line(1, 1, 10),
+        });
+        boundary.emit_parse(ParseEvent::ParseNode {
+            node_type: "If".to_string(),
+            span: Span::single_line(2, 1, 5),
+        });
+        let stats = boundary.stats();
+        assert_eq!(stats.evicted_events, 0);
+        assert_eq!(stats.retention_rate, 1.0);
+    }
+
+    /// Test: TRACE-003-010 - stats() reports the enabled flag and capacity of each manager
+    #[test]
+    fn test_trace_003_010_stats_reports_enabled_state() {
+        let disabled = TraceManager::disabled().stats();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.capacity, 1024);
+
+        let enabled = TraceManager::with_capacity(4).stats();
+        assert!(enabled.enabled);
+        assert_eq!(enabled.capacity, 4);
+    }
 }

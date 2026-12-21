@@ -1553,3 +1553,70 @@ fn test_SPP_007_a_teacher_process_with_another_model_or_contract_is_refused() {
         assert!(!session.stderr.contains(FINAL_TAG));
     }
 }
+
+#[test]
+fn test_SPP_010_observing_student_sees_each_verdict_before_the_next_task() {
+    let tasks = [
+        spec("t1", "bashrs-generated", "echo  a"),
+        spec("t2", "licensed:MIT", "ls $x"),
+        spec("t3", "other", "rm -rf $d/"),
+    ];
+    let heldout = heldout_set(&["h1"]);
+    let mine = hello("1.0.0", H_AB);
+    let (teacher_end, student_end) = UnixStream::pair().unwrap();
+    let plan = TeacherPlan {
+        hello: mine.clone(),
+        run_seed: 42,
+        heldout: &heldout,
+        tasks: &tasks,
+    };
+    // every event of the student, in order: a proposal for round n, then the verdict of round n
+    let events = std::sync::Mutex::new(Vec::<String>::new());
+    let (teacher, student) = std::thread::scope(|scope| {
+        let t = scope.spawn(|| {
+            let mut input = BufReader::new(&teacher_end);
+            let mut output = &teacher_end;
+            run_teacher(&mut input, &mut output, &plan, |task, _| {
+                f64::from(task.round) / 4.0
+            })
+        });
+        let s = scope.spawn(|| {
+            let mut input = BufReader::new(&student_end);
+            let mut output = &student_end;
+            run_student_observing(
+                &mut input,
+                &mut output,
+                &mine,
+                |task| {
+                    events
+                        .lock()
+                        .unwrap()
+                        .push(format!("propose {}", task.round));
+                    propose(task)
+                },
+                |task, verdict| {
+                    events.lock().unwrap().push(format!(
+                        "learn {} {}",
+                        task.round,
+                        f64::from_bits(verdict.reward_bits)
+                    ));
+                },
+            )
+        });
+        (t.join().unwrap().unwrap(), s.join().unwrap().unwrap())
+    });
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            "propose 1",
+            "learn 1 0.25",
+            "propose 2",
+            "learn 2 0.5",
+            "propose 3",
+            "learn 3 0.75"
+        ]
+    );
+    // the observing student is the same student: the run is the one the plain student records
+    assert_eq!(teacher.run, student.run);
+    assert_eq!(teacher.final_hash(), student.final_hash());
+}

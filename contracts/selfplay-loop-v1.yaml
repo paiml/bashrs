@@ -1,0 +1,486 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  description: 'The two-binary self-play loop (teacher and student bashrs processes). A round is one task, one proposal,
+    one oracle observation, one reward and one policy update, over the stdio protocol of selfplay-protocol-v1. The
+    teacher owns the reward and the held-out list; the student owns the policy. A receipt earns reward only when the
+    teacher''s own observation of the proposal hashes to the receipt the student sent. The student replaces the teacher
+    only on a strictly higher held-out score. Every falsification entry is bound to a test that runs without a
+    container: the oracle runner in those tests is an in-crate recording stub. Not covered, stated as limits in the
+    equations below: the sandbox cannot run a second invocation in the work directory the first left (R2 of
+    selfplay-reward-v1), so with the production environment the idempotency gate is false and every reward is 0; the
+    student''s policy is updated from the verdict of a round before the next proposal, never earlier.'
+  verification_command: cargo test -p bashrs-oracle --lib selfplay_loop
+  depends_on:
+  - selfplay-protocol-v1
+  - selfplay-reward-v1
+  - selfplay-policy-v1
+  - selfplay-oracle-v1
+  - selfplay-sandbox-v1
+  references:
+  - 'GH-1265: EPIC self-play'
+  - 'GH-1273: the two-binary loop (SP-7)'
+  - 'lean/ProvableContracts/Theorems/SelfPlay/Promotion.lean: promote, promote_monotone, promote_keeps_teacher_unless_better,
+    promote_changes_only_on_strict_gain, run, run_monotone, trainSet, heldOut_never_in_training, training_subset_of_tasks
+    (model-level proofs, not extracted from this Rust)'
+  - 'lean/ProvableContracts/Theorems/SelfPlay/Reward.lean: reward_zero_of_failed_gate, reward_bounded, reward_pos_iff,
+    bonus_never_compensates'
+kernel_structure:
+  phases:
+  - name: task
+    description: The teacher builds its task list from the loop's own generator and sends one task per round; no task
+      whose content is on the held-out list is ever sent
+    invariant: A task id is the sha256 of the task script, so a held-out script cannot be renamed into the training set
+  - name: propose
+    description: The student featurizes the task script, chooses an arm with its policy, rewrites the script by the
+      passes of the arm, runs the original and the candidate through the oracle and sends the candidate with the
+      digest of what it observed
+    invariant: The digest is computed from receipts the student obtained from run_oracle in this round
+  - name: reward
+    description: The teacher runs the oracle itself on the same two scripts. It pays a reward above 0 only when its
+      own digest equals the one in the proposal and every gate of selfplay-reward-v1 and the stderr gate hold
+    invariant: A receipt the loop did not obtain from run_oracle in this round cannot earn reward
+  - name: learn
+    description: The student reads the verdict of the round and applies the reward to the arm and context it used for
+      that proposal before it proposes the next
+    invariant: The update uses the recorded (context, arm) of that proposal, never a re-derived arm
+  - name: generation
+    description: After the training rounds, student and teacher are scored on the held-out list on clones of their
+      policies; the student becomes the teacher only on a strictly higher score
+    invariant: The held-out score of the teacher never goes down from one generation to the next
+equations:
+  task_id:
+    formula: 'task_id_of(script) == lower_hex(sha256(utf8(script)))'
+    domain: 'script: any string. The id of a task is computed by the loop from the task text; no caller names a task'
+    codomain: 'string of 64 lower-case hex digits'
+    function: bashrs_oracle::selfplay_loop::task_id_of
+    invariants:
+    - Two scripts with the same text have the same id and two scripts with different text have different ids, up to sha256 collision
+    - The id is the only name a task has in the loop, so a held-out script cannot appear under another name
+  heldout_list:
+    formula: 'heldout_tasks() == first 200 elements of script_pool(HELDOUT_SEED) with their ids, and
+      |{ id(t) : t in heldout_tasks() }| == 200'
+    domain: 'no argument. script_pool(seed) is the loop''s deterministic generator of distinct dirty shell scripts from
+      a fixed list of templates; HELDOUT_SEED is a constant of the loop, so every run and every generation scores on the
+      same 200 tasks. The set is owned by the loop; neither the teacher plan nor the student can choose it'
+    codomain: 'list of exactly 200 TaskSpec with pairwise distinct scripts and ids'
+    function: bashrs_oracle::selfplay_loop::heldout_tasks
+    invariants:
+    - The list has exactly HELDOUT_COUNT (200) tasks, all with distinct scripts, in a fixed order
+    - The list is the same on every call and on every machine
+    - Every script parses with the fork counter of selfplay-reward-v1
+  training_tasks:
+    formula: 'training_tasks(seed, n) == the first n elements of script_pool(seed) whose id is not in ids(heldout_tasks())'
+    domain: 'seed: u64, n: usize'
+    codomain: 'list of n TaskSpec, none of which has the id or the script text of a held-out task'
+    function: bashrs_oracle::selfplay_loop::training_tasks
+    invariants:
+    - No training task has an id in the held-out list (Lean trainSet, heldOut_never_in_training, training_subset_of_tasks)
+    - The same seed and n give the same list
+  isolation:
+    formula: 'check_training_spec(spec, H) == Err(HeldoutLeak) if task_id_of(spec.script) in H or spec.task_id in H, else Ok'
+    domain: 'spec: a TaskSpec about to be sent as a training task; H: the set of held-out ids. The id used for the
+      check is recomputed from the script text, so a held-out script under another name is refused'
+    codomain: 'Result<(), ProtocolError>'
+    function: bashrs_oracle::selfplay_loop::check_training_spec
+    invariants:
+    - A held-out task is refused as a training task whatever name it carries
+    - The teacher session calls it for every task before the first message is written, so no task of a refused list is sent
+  round_digest:
+    formula: 'round_digest(round, task_id, original, candidate, O, C) == sha256(enc(TAG, round, task_id, sha256(original),
+      sha256(candidate), receipt_hash(O[1..7]), receipt_hash(C[1..7])))'
+    domain: 'O and C: the oracle receipts of the original and of the candidate on the seven cases of input_cases(), in
+      order. enc is canonical of selfplay-protocol-v1 (every field behind its length)'
+    codomain: '[u8; 32]'
+    function: bashrs_oracle::selfplay_loop::round_digest
+    invariants:
+    - A change to the round, the task id, either script or any byte of any receipt of either list changes the digest
+    - A digest computed in one round is not the digest of the same proposal in another round
+  observe:
+    formula: 'observe(env, round, task_id, original, candidate) == Ok(Observed{O, C, digest}) where O[i] ==
+      run_oracle(spec, original, input_cases()[i]), C[i] == run_oracle(spec, candidate, input_cases()[i]) and digest
+      == round_digest(round, task_id, original, candidate, O, C)'
+    domain: 'env: the oracle environment (spec, runtime lookup, sealed Runner). Observed has private fields and observe
+      is the only function that builds one, so every Observed holds receipts that run_oracle returned in this call'
+    codomain: 'Result<Observed, LoopError>'
+    function: bashrs_oracle::selfplay_loop::observe
+    invariants:
+    - The first error of run_oracle (no runtime included) is the error of observe and no later case is run
+    - Every run goes through run_oracle and so through the container sandbox; the loop starts no process and never runs a script on the host
+    - A receipt list built by hand cannot be turned into an Observed (a compile_fail doc test)
+  convert:
+    formula: 'to_case_receipts(R) == Ok(list of CaseReceipt) iff every observation has an fs entry of kind File, Dir
+      or Symlink; a parity-shell observation that timed out or was truncated becomes a run with timed_out == true;
+      the zsh observation is dropped'
+    domain: 'R: oracle receipts of one script on the seven cases'
+    codomain: 'Result<list of CaseReceipt, LoopError>'
+    function: bashrs_oracle::selfplay_loop::to_case_receipts
+    invariants:
+    - A truncated observation is not read as complete evidence; it can only make a gate false
+    - A filesystem entry of kind Other is refused, not read as a file
+    - zsh is information only and never reaches a gate
+  stderr_gate:
+    formula: 'stderr_preserved(O, C) == forall i, forall s in {dash, bash-posix, busybox-ash}: stderr(O[i][s]) == stderr(C[i][s])'
+    domain: 'O and C: the oracle receipts of original and candidate. Per shell, not across shells: error messages carry
+      the name of the shell'
+    codomain: bool
+    function: bashrs_oracle::selfplay_loop::stderr_preserved
+    invariants:
+    - A candidate that drops a failing command which writes only to stderr does not preserve stderr and earns 0
+    - The gate is the loop's own and holds beside the four gates of selfplay-reward-v1; it can only lower a reward to 0
+    - 'Stated cost: a rewrite that changes a line number or a word in an error message earns 0'
+  round_reward:
+    formula: 'round_reward(env, lint, round, task, proposal) == 0 if observe fails, or round_digest(own) != proposal.receipt,
+      or to_case_receipts fails, or not stderr_preserved, or the candidate does not parse; else
+      evaluate_candidate(measure(task.script, proposal.candidate_script, runs)).reward() with R2 == second_runs(env)'
+    domain: 'task: the Task the teacher sent; proposal: the Proposal that answers it; lint: the linter, an injected
+      function from script text to findings. The original of the reward is task.script. second_runs(env) is the list of
+      second-run receipts, empty when the environment has no second run: the sandbox does not support a second invocation
+      in the work directory the first left, so the production environment has none, idempotency_gate is false and the
+      reward is 0. This is a stated limit of this contract, closed by a later sandbox change, never by passing the first
+      run as the second'
+    codomain: 'f64 in [0, 1]'
+    function: bashrs_oracle::selfplay_loop::round_reward
+    invariants:
+    - A proposal whose receipt is not the digest of the teacher's own observation of that proposal in that round earns 0
+    - A receipt replayed from another round or another proposal earns 0
+    - With no second run the reward is 0 for every proposal
+    - The reward is the reward of evaluate_candidate unchanged when every loop check holds; the loop adds no bonus
+    - An oracle error is not a reward of 0 for the proposal; the session reports it as its error
+  reward_fixed:
+    formula: 'reward_fixed(r) == FixedReward::from_ppm(trunc(clamp01(r) * 1000000))'
+    domain: 'r: f64, the reward of a verdict (NaN and infinities included)'
+    codomain: FixedReward
+    function: bashrs_oracle::selfplay_loop::reward_fixed
+    invariants:
+    - NaN, negative and infinite-negative rewards give 0; values above 1 give 1.0
+    - The policy only ever sees a FixedReward, an integer
+  student_round:
+    formula: 'student_propose(state, task) == (candidate, digest) with ctx == featurize(task.script), arm ==
+      state.policy.select_arm(ctx), candidate == rewrite(task.script, arm), and state.pending == (ctx, arm); the
+      verdict of the round then gives state.policy.observe_reward(ctx, arm, reward_fixed(reward))'
+    domain: 'state: the student''s policy and its pending (context, arm); rewrite: the injected function that applies
+      the passes of ARM_TABLE[arm]'
+    codomain: '(String, Hash32)'
+    function: bashrs_oracle::selfplay_loop::student_propose
+    invariants:
+    - The update of a round uses the (context, arm) that proposal used, not an arm re-derived from changed weights
+    - The verdict of round n is applied before the proposal of round n+1 is made
+    - A student whose oracle call failed sends no receipt that earns reward and its session ends in that error
+  round:
+    formula: 'run_teacher_session and run_student_session drive run_teacher and run_student of selfplay-protocol-v1 with
+      the reward of round_reward and the proposals of student_propose; a session is Err if its oracle failed in any round'
+    domain: 'a hello of each side carries the sha256 of the policy bytes of the champion; the student starts from a copy
+      of the champion'
+    codomain: 'Result<Outcome, LoopError>'
+    function: bashrs_oracle::selfplay_loop::run_teacher_session
+    invariants:
+    - Each round is task, proposal, reward, verdict, in that order, chained by the sha256 chain of the protocol
+    - An error of the oracle ends the session with that error; no outcome is returned and no policy is promoted
+  refuse_mismatch:
+    formula: 'run_student_session(hello_s, ...) reading a teacher hello with another protocol, contract or model_hash == Err(Protocol(Mismatch)) and no oracle run'
+    domain: 'the first message of the teacher'
+    codomain: 'Result<Outcome, LoopError>'
+    function: bashrs_oracle::selfplay_loop::run_student_session
+    invariants:
+    - A version or model-hash mismatch is an error of the session, surfaced as such
+    - No script is run and no byte is written by the student before the mismatch is refused
+  score_heldout:
+    formula: 'score_heldout(policy, env, lint, rewrite) == Champion(policy, Candidate(sha256(policy.to_bytes()), heldout_score([round_reward(t) : t in heldout_tasks()])))'
+    domain: 'policy: the policy to score; it is cloned and the clone is used, so the policy argument is unchanged.
+      The teacher grades: every held-out task is a round of round_reward with the proposal of the clone'
+    codomain: 'Result<Champion, LoopError>; a Champion (a policy with its measured score) can only be obtained from here'
+    function: bashrs_oracle::selfplay_loop::score_heldout
+    invariants:
+    - Scoring never updates a policy; the bytes of the scored policy are the same before and after
+    - The score counts the held-out tasks whose reward is above 0, from 0 to 200
+    - No held-out task is used in a training round (see isolation)
+  generation:
+    formula: 'next_generation(teacher, student) == next_teacher(student, teacher), so the champion after a generation is
+      the student iff student.heldout > teacher.heldout; run_generations is the fold of next_generation over the generations'
+    domain: 'teacher, student: Candidate with their policies'
+    codomain: 'the champion (Candidate and policy)'
+    function: bashrs_oracle::selfplay_loop::next_generation
+    invariants:
+    - A tie keeps the teacher
+    - The held-out score of the champion never goes down over generations (Lean promote_monotone, run_monotone)
+    - The champion changes only on a strict gain (Lean promote_changes_only_on_strict_gain, promote_keeps_teacher_unless_better)
+  determinism:
+    formula: 'run_generation(seed, champion, tasks) == run_generation(seed, champion, tasks): equal proposals, equal receipt digests, equal chain hashes and equal policy bytes'
+    domain: 'seed, the champion policy and the task list; the oracle is deterministic on the same script'
+    codomain: 'GenerationReport'
+    function: bashrs_oracle::selfplay_loop::run_generation
+    invariants:
+    - The loop reads no clock, no environment variable and no random source; every choice comes from the seed and the policy state
+    - Two runs with equal inputs give byte-identical proposals, receipts, chain hashes and policy bytes
+  input_set_pin:
+    formula: 'inputs_agree() == (InputSet::oracle().cases() == input_cases() by name and kind, in order)'
+    domain: 'no argument'
+    codomain: bool
+    function: bashrs_oracle::selfplay_loop::inputs_agree
+    invariants:
+    - The cases the reward gates are read against are the cases the oracle runs
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: A receipt earns reward only when it is the digest of the teacher's own observation in that round
+  formal: 'forall proposal: round_reward(proposal) > 0 implies proposal.receipt == round_digest(observation made by the teacher in this round)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: The round digest binds the round, the task, both scripts and every observed byte
+  formal: 'a change to any bound field gives another digest, up to sha256 collision'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: Conversion of receipts to the reward shape fails closed
+  formal: 'truncated implies timed_out; kind Other implies refusal; zsh is dropped'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: stderr is preserved per shell or the reward is 0
+  formal: 'not stderr_preserved(O, C) implies round_reward == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: Without a second run no reward is paid
+  formal: 'second_runs(env) == [] implies round_reward == 0'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: The held-out list is 200 distinct content-addressed tasks and no training task is on it
+  formal: 'forall t in training_tasks(seed, n): task_id_of(t.script) not in ids(heldout_tasks()) and |heldout_tasks()| == 200'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-007
+  property: A training round on a held-out task is refused
+  formal: 'forall t: task_id_of(t.script) in ids(heldout_tasks()) implies check_training_spec(t) == Err'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-008
+  property: The student learns the verdict of a round from the context and arm of that proposal, before the next round
+  formal: 'weights after round n == update(weights before, ctx_n, arm_n, reward_fixed(reward_n))'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-009
+  property: Scoring the held-out list leaves the policy unchanged
+  formal: 'score_heldout(p).policy_bytes == p.to_bytes() before and after'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-010
+  property: The champion changes only on a strictly higher held-out score and its score never goes down
+  formal: 'next_generation(s, t) == s iff s.heldout > t.heldout; heldout(next_generation(s, t)) >= heldout(t)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-011
+  property: The same seed, champion and tasks give byte-identical runs
+  formal: 'run_generation is a function of (seed, champion, tasks, oracle answers)'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-012
+  property: A version or model-hash mismatch is surfaced as an error and runs nothing
+  formal: 'hello mismatch implies Err(Protocol(Mismatch)) and zero oracle calls'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-013
+  property: Without a container runtime a session is refused before any round
+  formal: 'no runtime implies Err(Sandbox(NoRuntime)), zero requests to the runner and no host run'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-014
+  property: The reward input set is the oracle input set
+  formal: 'InputSet::oracle().cases() == input_cases()'
+  tolerance: 0.0
+  applies_to: all
+- type: invariant
+  id: PO-015
+  property: A receipt list built by hand cannot be turned into an Observed
+  formal: 'Observed has private fields and one constructor, observe'
+  tolerance: 0.0
+  applies_to: all
+kani_harnesses:
+- id: KANI-SELFPLAY_LOOP-001
+  obligation: The champion changes only on a strictly higher held-out score
+  property: The champion changes only on a strictly higher held-out score
+  bound: 4
+  strategy: bounded_int
+falsification_tests:
+- id: F-SPL-001
+  obligation: PO-001
+  rule: Only the teacher's own observation earns reward
+  prediction: 'With a recording stub runner and a rewrite that wins, an honest proposal (receipt == the digest of the
+    teacher''s observation) earns a reward above 0 when the environment has a second run. A proposal with a hand-built
+    receipt (the digest of receipts the test made up), a zero receipt, a receipt replayed from another round, and a
+    receipt of the same candidate against another original each earn exactly 0. A reward above 0 in any of the four
+    forged cases falsifies'
+  test: cargo test -p bashrs-oracle --lib test_SPL_001_a_forged_or_replayed_receipt_earns_zero_and_an_honest_one_pays
+  if_fails: 'Contract violation: a receipt the teacher did not observe earned reward'
+  status: enforced
+- id: F-SPL-002
+  obligation: PO-002
+  rule: The round digest binds every field
+  prediction: 'Changing the round, the task id, one byte of the original, one byte of the candidate, or one byte of
+    stdout, stderr, one exit code or one file hash of any receipt of either list gives another digest. Equal inputs give
+    the same digest'
+  test: cargo test -p bashrs-oracle --lib test_SPL_002_round_digest_changes_with_every_bound_field
+  if_fails: 'Contract violation: a receipt can be reused for a round or a script it did not observe'
+  status: enforced
+- id: F-SPL-003
+  obligation: PO-003
+  rule: Conversion fails closed
+  prediction: 'A truncated parity observation becomes timed_out and makes the parity gate false; an fs entry of kind
+    Other is an error; the zsh observation does not appear in the converted runs; a clean receipt converts with the
+    same stdout, exit code and entries'
+  test: cargo test -p bashrs-oracle --lib test_SPL_003_receipt_conversion_fails_closed
+  if_fails: 'Contract violation: a cut or odd observation was read as complete evidence'
+  status: enforced
+- id: F-SPL-004
+  obligation: PO-004
+  rule: A candidate that changes stderr earns 0
+  prediction: 'With stub receipts in which original and candidate agree in stdout, exit code and files but the original
+    wrote one line to stderr under dash and the candidate none, the reward is exactly 0; with equal stderr in all three
+    shells and every other gate passing it is above 0. A stderr difference in one shell and one case alone gives 0'
+  test: cargo test -p bashrs-oracle --lib test_SPL_004_a_candidate_that_changes_stderr_earns_zero
+  if_fails: 'Contract violation: dropping a failing command that writes only to stderr read as a win'
+  status: enforced
+- id: F-SPL-005
+  obligation: PO-005
+  rule: No second run, no reward
+  prediction: 'With the production-shaped environment (no second run) an otherwise perfect winning proposal earns exactly
+    0 and the idempotency gate is false; the same proposal in a test environment that supplies a second run earns a
+    reward above 0'
+  test: cargo test -p bashrs-oracle --lib test_SPL_005_without_a_second_run_nothing_is_rewarded
+  if_fails: 'Contract violation: the first run was passed off as the second, or the idempotency gate was skipped'
+  status: enforced
+- id: F-SPL-006
+  obligation: PO-006
+  rule: The held-out list is 200 distinct tasks
+  prediction: 'heldout_tasks() has exactly 200 tasks with 200 distinct scripts and 200 distinct ids, each id equal to
+    task_id_of of its script, the same list on two calls, and every script parses'
+  test: cargo test -p bashrs-oracle --lib test_SPL_006_heldout_list_is_200_distinct_content_addressed_tasks
+  if_fails: 'Contract violation: the held-out list is not the fixed list of 200 distinct tasks'
+  status: enforced
+- id: F-SPL-007
+  obligation: PO-007
+  rule: A training round on a held-out task is refused
+  prediction: 'check_training_spec refuses a held-out task by its id, and the same script text under another name; a
+    teacher session whose plan holds a held-out script (under any name) as its third task returns Err(HeldoutLeak) and
+    writes nothing at all (the plan is checked before the hello is sent); a task not on the list is accepted'
+  test: cargo test -p bashrs-oracle --lib test_SPL_007_a_training_round_on_a_heldout_task_is_refused
+  if_fails: 'Contract violation: a held-out task was used for a policy update'
+  status: enforced
+- id: F-SPL-008
+  obligation: PO-006
+  rule: Training tasks never hold a held-out script
+  prediction: 'For 100 or more random seeds and counts, training_tasks(seed, n) has n tasks with distinct ids, none of
+    them in the held-out ids and none with a held-out script text; the same seed and n give the same list'
+  test: cargo test -p bashrs-oracle --lib test_SPL_008_training_tasks_never_hold_a_heldout_script
+  if_fails: 'Contract violation: the training generator can produce a held-out task'
+  status: enforced
+- id: F-SPL-009
+  obligation: PO-008
+  rule: The student learns each verdict before its next proposal
+  prediction: 'A student session of three rounds against a scripted teacher: the weights after the session equal the
+    result of applying update with the recorded (context, arm) and reward_fixed of each verdict in order; the second
+    proposal is made with the weights changed by the first verdict (a reward above 0 moves the weights); the arm of the
+    update is the arm of the proposal even when the weights changed in between'
+  test: cargo test -p bashrs-oracle --lib test_SPL_009_the_student_learns_the_verdict_of_each_round_before_the_next
+  if_fails: 'Contract violation: the policy was updated from a re-derived arm, or late'
+  status: enforced
+- id: F-SPL-010
+  obligation: PO-009
+  rule: Scoring leaves the policy unchanged
+  prediction: 'to_bytes of the policy is identical before and after score_heldout, and the score equals the number of
+    held-out rounds whose reward is above 0, from 0 to 200'
+  test: cargo test -p bashrs-oracle --lib test_SPL_010_scoring_the_heldout_list_leaves_the_policy_unchanged
+  if_fails: 'Contract violation: scoring changed the policy it scored'
+  status: enforced
+- id: F-SPL-011
+  obligation: PO-010
+  rule: A tie does not promote, a gain does
+  prediction: 'next_generation keeps the teacher on equal scores and on a lower student score, and returns the student
+    on a strictly higher score, for scores 0 and 1 and 199 and 200'
+  test: cargo test -p bashrs-oracle --lib test_SPL_011_a_tie_does_not_promote_and_a_gain_does
+  if_fails: 'Contract violation: a student that was not strictly better replaced the teacher'
+  status: enforced
+- id: F-SPL-012
+  obligation: PO-010
+  rule: The teacher's held-out score never goes down across generations
+  prediction: 'For 100 or more random sequences of student scores, the fold of next_generation gives a teacher score
+    that never decreases, changes only when a student scored strictly more, and ends at the maximum seen'
+  test: cargo test -p bashrs-oracle --lib test_SPL_012_the_teacher_heldout_score_never_goes_down_across_generations
+  if_fails: 'Contract violation: promotion lowered the champion'
+  status: enforced
+- id: F-SPL-013
+  obligation: PO-011
+  rule: Same seed, same teacher, same tasks give identical runs
+  prediction: 'Two run_generation calls with equal seed, champion and tasks give equal proposals, receipt digests,
+    chain hashes and policy bytes; another seed gives other step seeds and so another chain'
+  test: cargo test -p bashrs-oracle --lib test_SPL_013_same_seed_same_teacher_same_tasks_give_identical_runs
+  if_fails: 'Contract violation: weights, dataset or receipts differ between two runs with the same seed (kill criterion)'
+  status: enforced
+- id: F-SPL-014
+  obligation: PO-012
+  rule: A mismatch is an error and runs nothing
+  prediction: 'A student whose hello differs from the teacher''s in protocol, contract or model_hash returns
+    Err(Protocol(Mismatch(..))) and the runner has seen zero requests, and no byte was written; so does a teacher session
+    facing such a student, which has written only its own hello'
+  test: cargo test -p bashrs-oracle --lib test_SPL_014_a_hello_mismatch_is_an_error_and_runs_nothing
+  if_fails: 'Contract violation: a session between two different models ran'
+  status: enforced
+- id: F-SPL-015
+  obligation: PO-013
+  rule: Without a runtime a session is refused before any round
+  prediction: 'With a lookup that finds no podman and no docker, a teacher session and a student session each return
+    Err(Sandbox(NoRuntime)) and the runner has seen zero requests'
+  test: cargo test -p bashrs-oracle --lib test_SPL_015_without_a_runtime_the_session_is_refused_before_any_round
+  if_fails: 'Contract violation: generated shell would have run without a container'
+  status: enforced
+- id: F-SPL-016
+  obligation: PO-014
+  rule: The reward input set is the oracle input set
+  prediction: 'inputs_agree() is true: InputSet::oracle().cases() and input_cases() have the same length and the same
+    name and kind at every position'
+  test: cargo test -p bashrs-oracle --lib test_SPL_016_reward_input_set_equals_oracle_input_cases
+  if_fails: 'Contract violation: the reward gates are read against cases the oracle does not run'
+  status: enforced
+- id: F-SPL-017
+  obligation: PO-015
+  rule: An Observed cannot be built by hand
+  prediction: 'No field of Observed is visible outside the module and no public function of its impl returns an Observed, so
+    the only way to hold one is `observe`, which runs the oracle; the allowed path runs. The compiler-checked form of
+    this is the compile_fail doc test `cargo test -p bashrs-oracle --doc selfplay_loop`, which `ci / test` does not run;
+    the named lib test pins the same facts on the source text and is weaker'
+  test: cargo test -p bashrs-oracle --lib test_SPL_017_an_observed_has_no_public_field_and_no_public_constructor
+  if_fails: 'Contract violation: a caller can pay reward for receipts it made up'
+  status: enforced
+- id: F-SPL-018
+  obligation: PO-001
+  rule: The reward of an honest round is the reward of selfplay-reward-v1
+  prediction: 'For an honest proposal with a second run supplied, round_reward equals evaluate_candidate(measure(..)).reward()
+    computed by the test from the same receipts, and is exactly 0 when any of the four gates is false (a candidate that
+    changes stdout)'
+  test: cargo test -p bashrs-oracle --lib test_SPL_018_an_honest_round_pays_exactly_the_reward_module_and_a_failed_gate_pays_zero
+  if_fails: 'Contract violation: the loop changed the reward of the reward module'
+  status: enforced
+- id: F-SPL-019
+  obligation: PO-011
+  rule: reward_fixed maps every f64 into the integer reward range
+  prediction: 'NaN, -inf, -0.0 and negative values give 0; +inf and values above 1 give 1000000; 0.5 gives 500000; the
+    result is within 0..=1000000 for random f64 bit patterns'
+  test: cargo test -p bashrs-oracle --lib test_SPL_019_reward_fixed_maps_every_f64_into_the_integer_range
+  if_fails: 'Contract violation: a non-finite reward reached the policy'
+  status: enforced

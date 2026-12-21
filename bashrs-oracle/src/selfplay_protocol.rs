@@ -754,6 +754,7 @@ fn student_round<R: BufRead, W: Write>(
     expected_round: u32,
     task: Task,
     propose: &mut impl FnMut(&Task) -> (String, Hash32),
+    learn: &mut impl FnMut(&Task, &Verdict),
 ) -> Result<([u8; 32], RoundRecord), ProtocolError> {
     if task.round != expected_round {
         return Err(ProtocolError::RoundOrder {
@@ -774,6 +775,7 @@ fn student_round<R: BufRead, W: Write>(
     if verdict.round != task.round || verdict.round_hash != Hash32(head) {
         return Err(ProtocolError::ChainMismatch("verdict"));
     }
+    learn(&task, &verdict);
     let record = RoundRecord {
         task,
         proposal,
@@ -847,7 +849,21 @@ pub fn run_student<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
     hello: &Hello,
+    propose: impl FnMut(&Task) -> (String, Hash32),
+) -> Result<Outcome, ProtocolError> {
+    run_student_observing(input, output, hello, propose, |_, _| {})
+}
+
+/// [`run_student`] that also shows the student the verdict of each round. `learn` is called
+/// once per round, after the verdict was checked against the chain and before the student reads
+/// the next task, so a student can apply the reward of round `n` before it proposes round `n + 1`.
+/// It is not called for a verdict the chain refuses.
+pub fn run_student_observing<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    hello: &Hello,
     mut propose: impl FnMut(&Task) -> (String, Hash32),
+    mut learn: impl FnMut(&Task, &Verdict),
 ) -> Result<Outcome, ProtocolError> {
     let teacher = want_hello(read_message(input)?)?;
     check_hello(&teacher, hello)?;
@@ -863,8 +879,15 @@ pub fn run_student<R: BufRead, W: Write>(
         match read_message(input)? {
             Some(Message::Task(task)) => {
                 let expected = round_number(run.rounds.len())?;
-                let (head, record) =
-                    student_round(input, output, &prev, expected, task, &mut propose)?;
+                let (head, record) = student_round(
+                    input,
+                    output,
+                    &prev,
+                    expected,
+                    task,
+                    &mut propose,
+                    &mut learn,
+                )?;
                 heads.push(head);
                 run.rounds.push(record);
             }

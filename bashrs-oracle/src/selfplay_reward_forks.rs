@@ -14,6 +14,9 @@
 //! 4. in a pipeline of two or more stages, one for each stage that is a simple command named in
 //!    [`BUILTINS`] and one for each stage that is a compound command other than a subshell;
 //! 5. one for each list ended by `&`, besides the commands inside it.
+//!
+//! `eval`, `exec`, `.`, `trap` and the wrappers of [`OPAQUE_NAMES`] start commands this count does not
+//! see; [`opaque_commands`] lists them so the reward can refuse a win that hides work behind them.
 
 /// The closed list of 38 names that dash runs inside the shell process, so a simple command named
 /// by one of them is not a fork by itself.
@@ -33,10 +36,93 @@ const MAX_DEPTH: usize = 100;
 /// Count the forks of `script` by the static definition, or `None` when it does not parse.
 #[must_use]
 pub fn static_forks(script: &str) -> Option<u64> {
+    parse(script).map(|parser| parser.forks)
+}
+
+fn parse(script: &str) -> Option<Parser> {
     let mut parser = Parser::new(script.chars().collect(), 0);
     match parser.list(true) {
-        Ok(Closer::Eof) => Some(parser.forks),
+        Ok(Closer::Eof) => Some(parser),
         _ => None,
+    }
+}
+
+/// Command names that start other commands the static count cannot see: the shell's own
+/// `eval`, `exec`, `.`, `source`, `trap` and `builtin`, other shells, and wrappers that run the
+/// command they are given. The list is closed; a wrapper outside it is not read as opaque.
+pub const OPAQUE_NAMES: [&str; 34] = [
+    "eval", "exec", ".", "source", "trap", "builtin", "sh", "bash", "dash", "ash", "zsh", "ksh",
+    "busybox", "env", "xargs", "nohup", "nice", "timeout", "time", "setsid", "sudo", "doas", "su",
+    "chroot", "flock", "ssh", "stdbuf", "ionice", "chrt", "taskset", "unshare", "nsenter",
+    "parallel", "watch",
+];
+
+/// One opaque command of a script: a simple command that starts other commands the static count
+/// cannot see (see `opaque_win` in `selfplay-reward-v1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueCommand {
+    /// The source text of the command, from its name to its last word or redirection.
+    pub text: String,
+    /// Whether the text holds no `$` and no backquote, so it fixes what the command runs.
+    pub literal: bool,
+}
+
+/// The opaque commands of `script` in the order they are read, or `None` when it has no count.
+/// A command is opaque when its name is in [`OPAQUE_NAMES`] (after `command`, its options and a
+/// further `command`) or is an expansion.
+#[must_use]
+pub fn opaque_commands(script: &str) -> Option<Vec<OpaqueCommand>> {
+    parse(script).map(|parser| parser.opaque)
+}
+
+/// Whether `command OPERANDS` runs an opaque command; `command -v` and `-V` only look a name up.
+/// An expansion is opaque, since its value is unknown. A run of `command` words is read in one
+/// loop, never one call per word (#1304): the stack use does not grow with the script.
+fn command_runs_opaque(operands: &[Word]) -> bool {
+    let mut rest = operands;
+    // After `--` the next word is the name, even when it starts with `-`.
+    let mut options_done = false;
+    while let Some((first, tail)) = rest.split_first() {
+        let Some(text) = first.literal.as_deref() else {
+            return true;
+        };
+        rest = tail;
+        let kind = if options_done {
+            CommandWord::Name
+        } else {
+            command_word(text)
+        };
+        match kind {
+            CommandWord::EndOfOptions => options_done = true,
+            CommandWord::Option => {}
+            CommandWord::Lookup => return false,
+            CommandWord::Name if text == "command" => options_done = false,
+            CommandWord::Name => return OPAQUE_NAMES.contains(&text),
+        }
+    }
+    false
+}
+
+/// What one literal word after `command` is, before `--` has been read.
+enum CommandWord {
+    /// `--`: the next word is the name.
+    EndOfOptions,
+    /// `-v` or `-V` (alone or in a group): the command only looks a name up.
+    Lookup,
+    /// Any other option group, such as `-p`.
+    Option,
+    /// The name of the command to run.
+    Name,
+}
+
+fn command_word(text: &str) -> CommandWord {
+    if text == "--" {
+        return CommandWord::EndOfOptions;
+    }
+    match text.strip_prefix('-').filter(|o| !o.is_empty()) {
+        Some(options) if options.contains(['v', 'V']) => CommandWord::Lookup,
+        Some(_) => CommandWord::Option,
+        None => CommandWord::Name,
     }
 }
 
@@ -90,6 +176,8 @@ struct Parser {
     forks: u64,
     depth: usize,
     pending: Vec<Heredoc>,
+    /// The opaque commands read so far, in order.
+    opaque: Vec<OpaqueCommand>,
     /// Set when the body of a here-document does not parse; it makes the whole text unparsed.
     failed: bool,
 }
@@ -180,6 +268,7 @@ impl Parser {
             forks: 0,
             depth,
             pending: Vec::new(),
+            opaque: Vec::new(),
             failed: false,
         }
     }
@@ -538,10 +627,12 @@ impl Parser {
         let mut name: Option<Word> = None;
         let mut operands: Vec<Word> = Vec::new();
         let mut items = 0_usize;
+        let (mut name_start, mut last_end) = (self.pos, self.pos);
         loop {
             self.skip_blanks();
             if self.redirection()? {
                 items += 1;
+                last_end = self.pos;
                 continue;
             }
             match self.peek() {
@@ -549,10 +640,13 @@ impl Parser {
                 Some('(') => return self.function_definition(name, items),
                 Some(_) => {}
             }
+            let start = self.pos;
             let word = self.word()?;
             items += 1;
+            last_end = self.pos;
             if name.is_none() && !word.assignment {
                 name = Some(word);
+                name_start = start;
             } else if name.is_some() {
                 operands.push(word);
             }
@@ -560,7 +654,28 @@ impl Parser {
         if items == 0 {
             return Err(Unparsed);
         }
+        self.note_opaque(name.as_ref(), &operands, name_start..last_end);
         Ok(self.classify(name, &operands))
+    }
+
+    /// Record the simple command read from `range` when it is opaque.
+    fn note_opaque(
+        &mut self,
+        name: Option<&Word>,
+        operands: &[Word],
+        range: std::ops::Range<usize>,
+    ) {
+        let Some(name) = name else { return };
+        let opaque = match name.literal.as_deref() {
+            None => true,
+            Some("command") => command_runs_opaque(operands),
+            Some(l) => OPAQUE_NAMES.contains(&l),
+        };
+        if opaque {
+            let text: String = self.src[range].iter().collect();
+            let literal = !text.contains(['$', '`']);
+            self.opaque.push(OpaqueCommand { text, literal });
+        }
     }
 
     fn classify(&mut self, name: Option<Word>, operands: &[Word]) -> Stage {
@@ -699,6 +814,7 @@ impl Parser {
         let mut dynamic = false;
         if sub.double_quoted(None, &mut text, &mut dynamic).is_ok() && !sub.failed {
             self.forks += sub.forks;
+            self.opaque.extend(sub.opaque);
         } else {
             self.failed = true;
         }
@@ -940,6 +1056,7 @@ impl Parser {
             return Err(Unparsed);
         }
         self.forks += sub.forks;
+        self.opaque.extend(sub.opaque);
         Ok(())
     }
 }

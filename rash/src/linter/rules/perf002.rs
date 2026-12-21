@@ -222,4 +222,58 @@ mod tests {
         // A `#` that starts a word begins a comment, so the `$(` after it is ignored.
         assert_eq!(first_command_substitution_col("echo hi # $(date)"), None);
     }
+
+    // is_loop_exit: each clause is checked on a match and on a near miss.
+    #[test]
+    fn test_PERF002_is_loop_exit_clauses_and_boundaries() {
+        // Bare `done`; `donex` is one character past the keyword.
+        assert!(is_loop_exit("done"));
+        assert!(!is_loop_exit("donex"));
+        // `done` followed by a space (redirect or word).
+        assert!(is_loop_exit("done > out.txt"));
+        assert!(!is_loop_exit("donex > out.txt"));
+        // `done` followed by a semicolon.
+        assert!(is_loop_exit("done; echo hi"));
+        assert!(!is_loop_exit("donex; echo hi"));
+        // Case-sensitive, and `done` must start the line.
+        assert!(!is_loop_exit("Done"));
+        assert!(!is_loop_exit("echo done"));
+    }
+
+    // is_do_line: the bare `do`, `; do` and `;do` forms, and near misses.
+    #[test]
+    fn test_PERF002_is_do_line_clauses_and_boundaries() {
+        assert!(is_do_line("do"));
+        assert!(is_do_line("while true; do"));
+        assert!(is_do_line("for f in a b;do"));
+        assert!(!is_do_line("undo"));
+        assert!(!is_do_line("do;"));
+        assert!(!is_do_line("echo do now"));
+    }
+
+    // A substitution after the loop closes is outside the loop body.
+    #[test]
+    fn test_PERF002_no_flag_after_loop_done() {
+        let plain = "for i in 1 2; do\n    echo $i\ndone\nval=$(date)";
+        assert_eq!(check(plain).diagnostics.len(), 0);
+        let redirect = "for i in 1 2; do\n    echo $i\ndone > out.txt\nval=$(date)";
+        assert_eq!(check(redirect).diagnostics.len(), 0);
+        let same_line = "for i in 1 2; do\n    echo $i\ndone; val=$(date)";
+        assert_eq!(check(same_line).diagnostics.len(), 0);
+        // One character past `done` does not close the loop, so the substitution is flagged.
+        let not_exit = "for i in 1 2; do\n    echo $i\ndonex=$(date)";
+        assert_eq!(check(not_exit).diagnostics.len(), 1);
+    }
+
+    // The `do` on a multi-line loop header is loop control, not a body command.
+    #[test]
+    fn test_PERF002_skip_do_suffix_on_loop_header_continuation() {
+        let semi = "for f in \\\n    $(ls); do\n    echo $f\ndone";
+        assert_eq!(check(semi).diagnostics.len(), 0);
+        let no_space = "for f in \\\n    $(ls);do\n    echo $f\ndone";
+        assert_eq!(check(no_space).diagnostics.len(), 0);
+        // A body line with a substitution is still reported.
+        let body = "for f in a b; do\n    echo $(ls)\ndone";
+        assert_eq!(check(body).diagnostics.len(), 1);
+    }
 }
