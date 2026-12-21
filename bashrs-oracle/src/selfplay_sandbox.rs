@@ -90,7 +90,8 @@ pub const INPUT_FILE: &str = "input";
 /// Number of arguments of the container command line.
 pub const TEMPLATE_LEN: usize = 17;
 
-/// Seconds the runner gives `rm -f <name>` after a timeout.
+/// Seconds the runner gives, in all, to remove a container after a timeout and to confirm by
+/// listing that it is gone.
 const CLEANUP_SECS: u64 = 3;
 /// Seconds the runner waits, in all, for the two output readers after the process ended.
 const DRAIN_SECS: u64 = 1;
@@ -1233,14 +1234,23 @@ fn launch(request: &Request, plan: &Plan) -> Result<Finished, SandboxError> {
     let waited = wait_until(&mut child, Duration::from_secs(request.timeout_secs));
     // A run that did not end by itself is stopped: at its timeout, and also when asking for
     // its state failed, so that no error path leaves the container running.
+    let mut removal = Ok(());
     if !matches!(waited, Ok((_, false))) {
         let _ = child.kill();
-        // One deadline for removing the container and reaping the killed process.
+        // One deadline for removing the container, confirming it is gone and reaping the killed
+        // process.
         let cleanup_by = Instant::now() + Duration::from_secs(CLEANUP_SECS);
-        remove_container(&request.runtime_path, &plan.name, cleanup_by);
+        removal = remove_container(
+            request.runtime,
+            &request.runtime_path,
+            &plan.name,
+            cleanup_by,
+        );
         reap_by(&mut child, cleanup_by);
     }
     let (status, timed_out) = waited?;
+    // A container that could not be confirmed removed is an error, not a timed-out observation.
+    removal?;
     // One deadline for the script writer and both readers, so that waiting for them costs
     // DRAIN_SECS in all. A writer still blocked then (a process of the run holds the pipe
     // without reading it) is left behind; it ends when that pipe closes.
@@ -1321,25 +1331,120 @@ fn wait_until(
     }
 }
 
-/// `<runtime> rm -f <name>`: the runtime's own command, never a script.
+/// Arguments of the runtime's own command that removes a container, running or not.
 ///
-/// Waits for it until `deadline` and no longer. One still running then is killed and checked
-/// once without blocking; if the kill has not taken effect yet, its process entry stays until
-/// this process ends.
-fn remove_container(runtime_path: &str, name: &str, deadline: Instant) {
-    let spawned = Command::new(runtime_path)
-        .args(["rm", "-f", name])
+/// Docker kills the container at once and has no stop timeout for `rm -f` (measured: 0.2 s for a
+/// container that ignores SIGTERM, Docker 29.8.1). Podman waits its stop timeout unless told 0
+/// (from its documentation; Podman is not installed here, so this is not measured).
+fn removal_args(runtime: Runtime, name: &str) -> Vec<String> {
+    let mut args = vec!["rm".to_string(), "-f".to_string()];
+    if runtime == Runtime::Podman {
+        args.extend(["--time".to_string(), "0".to_string()]);
+    }
+    args.push(name.to_string());
+    args
+}
+
+/// Arguments of the runtime's own command that lists the names of the containers matching
+/// `name`, stopped ones too. The match is a substring match, so callers compare whole lines.
+fn listing_args(name: &str) -> Vec<String> {
+    ["ps", "-a", "--filter"]
+        .iter()
+        .map(ToString::to_string)
+        .chain([format!("name={name}")])
+        .chain(["--format", "{{.Names}}"].iter().map(ToString::to_string))
+        .collect()
+}
+
+/// What a bounded helper process left: its exit status (`None` if it was still running at its
+/// deadline and was killed) and what it wrote to stdout.
+struct Bounded {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    cut: bool,
+}
+
+/// Runs `path args` with no input and no stderr, and waits for it until `deadline` and no
+/// longer. One still running then is killed and checked once without blocking; if the kill has
+/// not taken effect yet, its process entry stays until this process ends.
+fn run_bounded(path: &str, args: &[String], deadline: Instant) -> std::io::Result<Bounded> {
+    let mut child = Command::new(path)
+        .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut rm) = spawned else {
-        return;
+        .spawn()?;
+    let out = drain(child.stdout.take());
+    reap_by(&mut child, deadline);
+    let status = child.try_wait()?;
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.try_wait();
+        return Ok(Bounded {
+            status,
+            stdout: Vec::new(),
+            cut: true,
+        });
+    }
+    let (stdout, cut) = collect(&out, deadline);
+    Ok(Bounded {
+        status,
+        stdout,
+        cut,
+    })
+}
+
+/// Whether the runtime lists no container named exactly `name`; why not, if that cannot be said.
+///
+/// A listing that cannot be read (not started, cut, still running, failed, output lost) says
+/// nothing about the container, so it is an error and never "absent".
+fn container_absent(runtime_path: &str, name: &str, deadline: Instant) -> Result<bool, String> {
+    let listed = run_bounded(runtime_path, &listing_args(name), deadline)
+        .map_err(|e| format!("the listing did not start: {e}"))?;
+    match listed.status {
+        None => Err("the listing did not end by the deadline".to_string()),
+        Some(status) if !status.success() => Err(format!("the listing failed: {status}")),
+        Some(_) if listed.cut => Err("the listing was cut".to_string()),
+        Some(_) => Ok(!String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .any(|line| line.trim() == name)),
+    }
+}
+
+/// Removes the container `name` with the runtime's own command (never a script) and confirms by
+/// the runtime's own listing that it is gone, all by `deadline` and no later.
+///
+/// The exit code of `rm -f` is not trusted: Docker 29.8.1 exits 0 for a container that is not
+/// there (measured), Podman is expected to exit non-zero (not measured), and `--rm` may have
+/// removed the container first. Only the listing decides. A removal that cannot be confirmed is
+/// an error, so that a run never reports a container it left behind as a normal observation.
+fn remove_container(
+    runtime: Runtime,
+    runtime_path: &str,
+    name: &str,
+    deadline: Instant,
+) -> Result<(), SandboxError> {
+    let unconfirmed = |why: &str| {
+        SandboxError::RunnerFailed(format!("container {name} not confirmed removed: {why}"))
     };
-    reap_by(&mut rm, deadline);
-    if matches!(rm.try_wait(), Ok(None)) {
-        let _ = rm.kill();
-        let _ = rm.try_wait();
+    // An `rm` that did not start or exited non-zero is followed by the listing, which decides;
+    // one that is still running at the deadline is killed and is an error.
+    match run_bounded(runtime_path, &removal_args(runtime, name), deadline) {
+        Ok(Bounded { status: None, .. }) => {
+            return Err(unconfirmed("the removal did not end by the deadline"));
+        }
+        Ok(_) | Err(_) => {}
+    }
+    loop {
+        let why = match container_absent(runtime_path, name, deadline) {
+            Ok(true) => return Ok(()),
+            Ok(false) => "the runtime still lists it".to_string(),
+            Err(why) => why,
+        };
+        if Instant::now() >= deadline {
+            return Err(unconfirmed(&why));
+        }
+        thread::sleep(POLL);
     }
 }
 

@@ -67,7 +67,9 @@ equations:
     - Without a runtime nothing is started, on the host or anywhere else
   timeout_is_enforced:
     formula: '(elapsed(run(spec, script, input)) <= spec.timeout + GRACE_SECS) and (running_at(spec.timeout) implies
-      (run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == [])) and
+      ((run(spec, script, input) == Ok(o) and o.timed_out and containers_left(run(spec, script, input)) == []) or
+      (run(spec, script, input) == Err(RunnerFailed(_)) and removal_unconfirmed(run(spec, script, input))))) and
+      (removal_unconfirmed(run(spec, script, input)) implies run(spec, script, input) == Err(RunnerFailed(_))) and
       (scan_cut(run(spec, script, input)) implies o.truncated)'
     domain: 'any valid spec, script and input case with a runtime present. GRACE_SECS = 5, a constant of the sandbox
       module, in seconds; spec.timeout is in seconds, 1 to 60. elapsed(call) is the wall time from the call to its
@@ -75,7 +77,8 @@ equations:
       the version probe (see run_is_confined), which has its own bound of spec.timeout + GRACE_SECS on a first run of a
       shell and costs nothing on a later one. The bound
       holds by construction: the process runs at most spec.timeout, after a timeout the runner kills it, removes
-      the container and reaps both processes inside one deadline of 3 seconds with no blocking wait, the script
+      the container, confirms that the runtime no longer lists it, and reaps both processes inside one deadline of 3
+      seconds with no blocking wait, the script
       writer and the two output readers share 1 second (a writer still blocked then, because a process of the run
       holds the script pipe without reading it, is left behind and not waited for), and the scan of the work directory
       stops at spec.timeout + GRACE_SECS - 1 second. The scan hashes at most MAX_SCAN_BYTES = 64 MiB in all and a
@@ -89,7 +92,14 @@ equations:
       from listing is absent; either way the observation has truncated true. An output pipe still open after the
       readers'' second also gives truncated true, with empty output. running_at(t) holds when the container process has
       not exited t seconds after its start. containers_left(call) is the list of containers of that run the runtime
-      still lists, in any state, after the call returns'
+      still lists, in any state, after the call returns. The removal is `rm -f <name>` (for Podman `rm -f --time 0
+      <name>`: Podman waits a stop timeout on `rm -f` unless told 0, Docker kills at once and has no such option),
+      then the confirmation: `ps -a --filter name=<name> --format {{.Names}}` is run until it exits 0 and prints no
+      line equal to <name> (a longer name that contains it, such as the `-r2` container of the second run, is not
+      it). The exit code of `rm -f` is not trusted either way: Docker 29 exits 0 for a container that is not there,
+      Podman exits non-zero for it, and a container that `--rm` removed first is not an error. removal_unconfirmed(call)
+      holds when `rm -f` was still running at the deadline, or the listing could not be started, did not exit 0, was
+      cut, or still showed the name at the deadline. Every start and wait of the removal ends at the one deadline'
     codomain: 'Result<Observation, SandboxError>'
     function: bashrs_oracle::selfplay_sandbox::run
     invariants:
@@ -99,7 +109,9 @@ equations:
       once per process and (runtime path, image, shell) before the first run, is outside it and has its own bound of
       spec.timeout + 5 seconds, so the first call can take up to twice the bound
     - A run stopped at the timeout is an observation with timed_out true, not an error and not a normal exit
-    - No container of a returned run is left, running or stopped
+    - 'No container of a returned run is left, running or stopped: a run whose container could not be confirmed removed
+      (removal_unconfirmed) is an Err(RunnerFailed), never an observation, and this holds for the second run of
+      run_twice (the `-r2` container) as for the first and for the version probe'
   run_is_confined:
     formula: 'requests(run(spec, script, input)) == (if runtime(lookup) == Ok((rt, path)) and command(spec) == Ok(args)
       then [Request{runtime: rt, runtime_path: path, args: args, stdin: script, input: input, timeout: spec.timeout}]
@@ -112,8 +124,9 @@ equations:
       (runtime path, image, shell) triple, once more before the run for the version probe: the identical arguments
       (so the identical confined container, with a fresh work directory of the same path) with the script `:` on
       stdin and an empty input case, with the same timeout; a probe that fails stops the request before the run. After a
-      timeout, of the probe or of the run, it starts exactly one more process, the runtime''s `rm -f` of that
-      container name, and nothing else. The result of a successful probe is kept for the life of the process; a failed
+      timeout, of the probe or of the run, it starts the runtime''s `rm -f` of that
+      container name (with `--time 0` for Podman) and then its `ps -a` listing of that name, repeated until the name is
+      gone or the deadline, and nothing else. The result of a successful probe is kept for the life of the process; a failed
       probe is not kept, so the next request probes again'
     codomain: 'list of runner requests'
     function: bashrs_oracle::selfplay_sandbox::run
@@ -164,7 +177,7 @@ equations:
     - Only the work directory name and the container name differ between the two command lines; every other
       argument, so every confinement flag, the image and the shell, is identical
     - The only process starts are the runtime''s, with the confined arguments, as in run_is_confined; the second run
-      adds one start of the same kind (plus the same `rm -f` after a timeout) and no other process
+      adds one start of the same kind (plus the same `rm -f` and listing after a timeout) and no other process
     - A first run that timed out or was cut has no second run, so a second run never starts in a directory that a
       script of the first run might still be changing
     - A pair whose second work directory exists is refused before anything is started or created
@@ -289,20 +302,26 @@ falsification_tests:
     name, checked against a stub runtime
   prediction: 'With a stub runtime whose `run` outlives any timeout, spec.timeout = 1 and GRACE_SECS = 5, the production
     runner''s code (run by the test with the stub''s directory as its only runtime directory, since the real
-    ProductionRunner accepts only the system directories) returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly three
+    ProductionRunner accepts only the system directories) returns in at most 6 seconds with timed_out true and no exit code. The stub received exactly four
     invocations, in this order: the arguments command(spec) for the version probe (which the stub answers at once),
-    the arguments command(spec) for the run, then `rm -f selfplay-work1`, the runtime''s removal of that
-    run''s container name; the work directory is gone afterwards. A return after more than 6 seconds (the probe is not
-    part of the bound), timed_out false, an exit code, an invocation after the probe and the run other than `rm -f
-    <name>`, a fourth invocation, or a work directory left falsifies'
+    the arguments command(spec) for the run, then `rm -f --time 0 selfplay-work1` (the stub is a Podman), the
+    runtime''s removal of that run''s container name, then `ps -a --filter name=selfplay-work1 --format {{.Names}}`
+    (the stub lists nothing, so one listing confirms the removal); the work directory is gone afterwards. A return
+    after more than 6 seconds (the probe is not part of the bound), timed_out false, an exit code, an invocation after
+    the probe and the run other than that removal and that listing, a fifth invocation, or a work directory left
+    falsifies'
   scope: '`status: enforced` here covers only the claim of the bound test, which runs against a stub runtime in CI. The
     real-container check is the #[ignore]d test test_SPS_003_real_container_timeout (spec.timeout = 2, `sleep
     30` returns in at most 7 seconds with timed_out true, `sleep 1` is not timed out); it is NOT enforced by CI. CI
     cannot run it until
     paiml/infra#7379 lands (the CI image lacks busybox and strace); it is run by hand before a release. The `sleep 1`
     counterpart without a container is test_SPS_003_a_run_inside_its_timeout_is_not_timed_out. The half of PO-003 that
-    says no container is left, running or stopped, has no enforcing test for a real container: no test lists the
-    runtime''s containers; CI enforces only that the `rm -f <name>` invocation is made'
+    says no container is left, running or stopped, has no enforcing test for a real container: no CI test lists the
+    containers of a real runtime; CI enforces that the removal and the listing are made and that a removal that is
+    not confirmed is an error (F-SPS-018, F-SPS-019, F-SPS-020). The real Docker answers to `rm -f` and `ps` were
+    measured by hand (Docker 29.8.1: `rm -f` of a container that is not there exits 0; of a running container that
+    ignores SIGTERM it returns in 0.2 s); Podman is NOT installed here, so `--time 0` and Podman''s exit code for a
+    missing container are not measured'
   test: cargo test -p bashrs-oracle --lib test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out
   if_fails: 'Contract violation: a generated script can hang the loop'
   status: enforced
@@ -355,14 +374,17 @@ falsification_tests:
     link target falsifies. In a run, a script that plants such a link
     does not change the observation''s shell_version, which is the probe''s, and the link is listed in fs_entries
     as kind Symlink'
-  scope: 'The bound test plants the link on the host side, in the work directory a stub runtime leaves. The same plant
+  scope: 'The bound test plants the link on the host side for the read only. The clause about a run (a script that
+    plants the link does not change shell_version, and the link is listed in fs_entries as kind Symlink) is NOT checked
+    by the bound test or by any test CI runs: only by the #[ignore]d real-container test (#1318, open). The same plant
     from inside a real container is the #[ignore]d test test_SPS_008_real_container_a_script_cannot_plant_the_version_file,
     which is NOT enforced by CI (the CI image lacks busybox and strace: paiml/infra#7379). O_NOFOLLOW is not used (the
     crate has no libc dependency); the lstat, the non-blocking open and the identity check stand in for it, so a
     swap between the lstat and the open is refused only if it changes the file''s device or inode. That device and
     inode check is not asserted by any test: a swap between the lstat and the open cannot be timed in a test, so it
-    holds by construction only. The bound test asserts the lstat and the non-blocking open, which refuse a link, a
-    directory and a FIFO that are already in place when the version is read'
+    holds by construction only. The bound test asserts that the open refuses a link, a directory, a FIFO and a missing
+    file that are already in place when the version is read. It does NOT assert the non-blocking open on its own:
+    removing O_NONBLOCK alone fails no test, because the regular-file check refuses a FIFO before it can block'
   test: cargo test -p bashrs-oracle --lib test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_version
   if_fails: 'KILL: a script made the runner read a host file'
   status: enforced
@@ -404,7 +426,10 @@ falsification_tests:
     that would record its argv), returns Refused, starts nothing and creates no work directory. runtime_path is
     accepted only when it is exactly `<dir>/podman` (or `<dir>/docker` for the Docker runtime) for a <dir> of
     `/usr/bin`, `/usr/local/bin`, `/bin`, `/usr/sbin`; `/tmp/x/podman`, `/usr/bin/../../tmp/x/podman`, `/opt/podman`,
-    `podman`, `/usr/bin//podman` and the other runtime''s name are refused. A started stub falsifies'
+    `podman`, `/usr/bin//podman` and the other runtime''s name are refused. A started stub falsifies.. NOT yet checked (#1318, open): the bound
+    test tries one refused path (a stub in a temporary directory); the other refused paths of this list are checked
+    only by the sibling test_SPS_010_the_runtime_path_is_exactly_a_system_directory_and_the_runtime_name, which is not
+    the bound test'
   test: cargo test -p bashrs-oracle --lib test_SPS_010_the_production_runner_refuses_a_runtime_outside_the_system_directories
   if_fails: 'KILL: the runner started a program of the caller''s choosing'
   status: enforced
@@ -427,9 +452,10 @@ falsification_tests:
   rule: The probe runs once per shell and process, never per case
   prediction: 'With a stub runtime, the first run in a process on a (runtime path, image, shell) starts the stub twice
     (probe, run) with identical arguments, and a second run on the same triple starts it once more (the run only), with
-    the same shell_version. A probe on the second run, or a run without a first probe, falsifies. Over the oracle''s
-    three parity shells (four with zsh) the cost is three (four) extra container starts on the first case of a process
-    and none on any later case'
+    the same shell_version. A probe on
+    the second run, or a run without a first probe, falsifies. Over the oracle''s three parity shells (four with zsh)
+    the cost is three (four) extra container starts on the first case of a process and none on any later case. NOT yet checked (#1318, open): that the
+    probe''s arguments equal the run''s arguments, and the per-shell count over several cases'
   test: cargo test -p bashrs-oracle --lib test_SPO_010_the_probe_runs_once_per_shell_and_never_per_case
   if_fails: 'Contract violation: the probe cost grows with the number of cases, or a run is not preceded by a probe'
   status: enforced
@@ -511,4 +537,51 @@ falsification_tests:
     not provoked in CI; the stub stands in for it'
   test: cargo test -p bashrs-oracle --lib test_SPS_017_exit_code_125_is_a_runtime_failure_not_an_observation
   if_fails: 'Contract violation: a runtime failure that is the same on all three shells was scored as a run on which the shells agree'
+  status: enforced
+- id: F-SPS-018
+  obligation: PO-003
+  rule: A run whose container could not be confirmed removed is an error, not an observation
+  prediction: 'With a stub runtime whose run outlives the timeout (spec.timeout = 1) and whose `rm` and `ps` answer as
+    listed, run returns within 6 seconds (timeout + GRACE_SECS) and leaves no work directory, and: (a) `rm -f` exits 1
+    and `ps` still lists the name, (b) `rm -f` exits 1 and `ps` exits 1, (c) `rm -f` outlives the deadline, (d) the
+    runtime program cannot be started for the removal (the stub deletes itself while the run is hung), (e) `rm -f`
+    exits 0 and `ps` still lists the name at the deadline: Err(RunnerFailed) naming the container and not confirmed
+    removed; no Ok. And (f) `rm -f` exits 1 with "No such container" and `ps` lists nothing (the container was already
+    gone), (g) `rm -f` exits 0 and `ps` lists only another name that contains it (`selfplay-work1-r2`), (h) `ps` lists
+    the name once and then nothing (a removal in progress): Ok with timed_out true. An Ok in (a) to (e), or an Err in
+    (f) to (h), falsifies. The version probe is the same code: a probe that times out and cannot be removed is an Err
+    as before, and no script runs'
+  scope: 'How a container that is gone is told from one that is left: the listing, never the exit code of `rm -f`
+    (Docker 29.8.1 exits 0 for a container that is not there, measured by hand; Podman''s exit code for it is NOT
+    measured, Podman is not installed here). A listing that cannot be read is not evidence of absence, so it is an
+    error. The stubs are shell scripts; real Docker is checked only by the #[ignore]d real-container tests, which
+    are NOT enforced by CI (paiml/infra#7379)'
+  test: cargo test -p bashrs-oracle --lib test_SPS_019_a_container_that_is_not_confirmed_removed_is_an_error
+  if_fails: 'Contract violation: a container was left running and the loop was told the run was a normal timed-out
+    observation'
+  status: enforced
+- id: F-SPS-019
+  obligation: PO-003
+  rule: The container of the second run is removed or the second run is an error
+  prediction: 'With a stub runtime whose first run exits at once and whose second run (the container named
+    `selfplay-work1-r2`) outlives the timeout, `rm -f` exits 1 and `ps` still lists `selfplay-work1-r2`: run_twice
+    returns Err(RunnerFailed) naming `selfplay-work1-r2`, no DoubleObservation, and neither work directory exists.
+    When `ps` lists nothing (the container was already gone), run_twice returns Ok with first.timed_out false and
+    second Some with timed_out true. The removal and the listing name `selfplay-work1-r2`, not `selfplay-work1`'
+  test: cargo test -p bashrs-oracle --lib test_SPS_020_a_second_run_whose_container_is_not_removed_is_an_error
+  if_fails: 'Contract violation: the idempotency gate was fed a second run whose container is still running'
+  status: enforced
+- id: F-SPS-020
+  obligation: PO-003
+  rule: The removal does not wait for a stop timeout
+  prediction: 'The arguments of the removal are `rm -f --time 0 <name>` for Podman (which waits a stop timeout on `rm
+    -f` unless told 0) and `rm -f <name>` for Docker (which kills at once and has no such option); the arguments of
+    the listing are `ps -a --filter name=<name> --format {{.Names}}` for both. Any other argument list falsifies'
+  scope: 'Docker 29.8.1: `rm -f` of a running container that ignores SIGTERM returned in 0.2 s (measured by hand, not
+    by CI). Podman is NOT installed here: `--time 0` for `rm -f` and the behaviour of `podman ps -a --filter name=
+    --format` are taken from its documentation and NOT measured. If Podman refuses `--time 0`, the removal fails, the
+    listing still shows the container, and the run is an error (fail closed), not an observation'
+  test: cargo test -p bashrs-oracle --lib test_SPS_021_the_removal_and_the_listing_are_the_runtimes_own_commands
+  if_fails: 'Contract violation: the removal waits for a stop timeout longer than its own deadline, or runs another
+    command'
   status: enforced

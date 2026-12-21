@@ -516,7 +516,7 @@ const STUB_RUN: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -535,7 +535,7 @@ const STUB_SLEEP: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -545,7 +545,7 @@ exec sleep 30
 
 /// A stub that prints more than the cap and then stays quiet.
 const STUB_LOUD: &str = r#"#!/bin/sh
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -600,7 +600,7 @@ impl Stub {
 /// it at the moment the runtime starts.
 const STUB_MODES: &str = r#"#!/bin/sh
 d=$(dirname "$0")
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 s=$(cat)
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 printf '%s\n' "$(stat -c %a "$w")" > "$d/modes.log"
@@ -720,12 +720,26 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
     );
     assert!(obs.timed_out);
     assert_eq!(obs.exit_code, None);
-    // The run was followed by the runtime's own `rm -f <name>`.
+    // The run was followed by the runtime's own removal and the listing that confirms it.
     let records = stub.argv_records();
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4, "{records:?}");
     assert_eq!(records[0], command(&s).unwrap(), "the probe");
     assert_eq!(records[1], command(&s).unwrap(), "the run");
-    assert_eq!(records[2], strings(&["rm", "-f", "selfplay-work1"]));
+    assert_eq!(
+        records[2],
+        strings(&["rm", "-f", "--time", "0", "selfplay-work1"])
+    );
+    assert_eq!(
+        records[3],
+        strings(&[
+            "ps",
+            "-a",
+            "--filter",
+            "name=selfplay-work1",
+            "--format",
+            "{{.Names}}"
+        ])
+    );
     assert!(!std::path::Path::new(&stub.work()).exists());
 }
 
@@ -750,6 +764,184 @@ fn test_SPS_003_output_beyond_the_cap_is_cut() {
     assert_eq!(obs.stdout.len(), MAX_OUTPUT_BYTES);
     assert!(obs.truncated);
     assert_eq!(obs.shell_version, "1.2.3");
+}
+
+// ------------------------------------------------- #1318: a container not removed is an error
+
+/// A stub whose run of a container with `hang_on` in its arguments outlives any timeout, whose
+/// `rm` does `rm_body` and whose `ps` does `ps_body` (each ends in an `exit` or an `exec`). With
+/// `vanish` the stub deletes itself while the run hangs, so the runtime cannot be started again.
+fn stub_removal(hang_on: &str, rm_body: &str, ps_body: &str, vanish: bool) -> String {
+    let gone = if vanish { r#"rm -f "$0"; "# } else { "" };
+    format!(
+        r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then {rm_body}; fi
+if [ "$1" = ps ]; then {ps_body}; fi
+for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
+s=$(cat)
+printf '1.2.3\n' > "$w/.selfplay-version"
+if [ "$s" = : ]; then exit 0; fi
+case "$*" in *{hang_on}*) {gone}exec sleep 30;; esac
+exit 0
+"#
+    )
+}
+
+/// Whether `got` is the error of a container that was not confirmed removed.
+fn not_removed(got: &Result<impl std::fmt::Debug, SandboxError>, name: &str) -> bool {
+    matches!(got, Err(SandboxError::RunnerFailed(m))
+        if m.contains(name) && m.contains("not confirmed removed"))
+}
+
+#[test]
+fn test_SPS_019_a_container_that_is_not_confirmed_removed_is_an_error() {
+    let listed = "echo selfplay-work1; exit 0";
+    let gone = "exit 0";
+    // (what, rm, ps, vanish, the run is an error)
+    let cases = [
+        ("(a) rm fails, still listed", "exit 1", listed, false, true),
+        (
+            "(b) rm fails, listing fails",
+            "exit 1",
+            "exit 1",
+            false,
+            true,
+        ),
+        ("(c) rm hangs", "exec sleep 30", gone, false, true),
+        ("(d) rm cannot be started", "exit 0", gone, true, true),
+        (
+            "(e) rm succeeds, still listed",
+            "exit 0",
+            listed,
+            false,
+            true,
+        ),
+        (
+            "(f) rm fails: no such container, nothing listed",
+            "echo 'Error: No such container: selfplay-work1' >&2; exit 1",
+            gone,
+            false,
+            false,
+        ),
+        (
+            "(g) only a longer name is listed",
+            "exit 0",
+            "echo selfplay-work1-r2; exit 0",
+            false,
+            false,
+        ),
+        (
+            "(h) listed once, then gone",
+            "exit 0",
+            r#"if [ -e "$d/seen" ]; then exit 0; fi; : > "$d/seen"; echo selfplay-work1; exit 0"#,
+            false,
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, rm, ps, vanish, is_error) in cases {
+        let stub = Stub::new(&stub_removal("selfplay-work1", rm, ps, vanish));
+        let mut s = spec_in(&stub.work());
+        s.timeout_secs = 1;
+        let started = Instant::now();
+        let got = run(&s, "sleep 30", &input(), &stub, &stub);
+        let elapsed = started.elapsed();
+        if elapsed > Duration::from_secs(s.timeout_secs + GRACE_SECS) {
+            failures.push(format!("{what}: took {elapsed:?}"));
+        }
+        let right = if is_error {
+            not_removed(&got, "selfplay-work1")
+        } else {
+            matches!(&got, Ok(o) if o.timed_out)
+        };
+        if !right {
+            failures.push(format!("{what}: {got:?}"));
+        }
+        if std::path::Path::new(&stub.work()).exists() {
+            failures.push(format!("{what}: a work directory is left"));
+        }
+    }
+    let shown: Vec<String> = failures
+        .iter()
+        .map(|m| m.chars().take(100).collect())
+        .collect();
+    assert!(failures.is_empty(), "{shown:#?}");
+}
+
+#[test]
+fn test_SPS_020_a_second_run_whose_container_is_not_removed_is_an_error() {
+    let mut s = {
+        let probe_dir = tempfile::tempdir().unwrap();
+        spec_in(probe_dir.path().join("work1").to_str().unwrap())
+    };
+    s.timeout_secs = 1;
+    // The container of the second run is still listed after `rm -f` failed: an error, and no
+    // observation of either run.
+    let stub = Stub::new(&stub_removal(
+        "-r2",
+        "exit 1",
+        "echo selfplay-work1-r2; exit 0",
+        false,
+    ));
+    s.work_dir = stub.work();
+    let started = Instant::now();
+    let got = run_twice(&s, "sleep 30", &input(), &stub, &stub);
+    assert!(
+        started.elapsed() <= Duration::from_secs(2 * (s.timeout_secs + GRACE_SECS)),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(not_removed(&got, "selfplay-work1-r2"), "{got:?}");
+    let records = stub.argv_records();
+    let rm = records.iter().find(|r| r[0] == "rm").unwrap();
+    assert_eq!(rm.last().unwrap(), "selfplay-work1-r2");
+    assert!(
+        records
+            .iter()
+            .filter(|r| r[0] == "rm" || r[0] == "ps")
+            .all(|r| r.iter().any(|a| a.contains("selfplay-work1-r2"))),
+        "{records:?}"
+    );
+    for dir in [stub.work(), format!("{}-r2", stub.work())] {
+        assert!(!std::path::Path::new(&dir).exists(), "{dir}");
+    }
+    // The stubs share one lock: the first must end before the second starts.
+    drop(stub);
+    // The container was already gone: the second run is an observation that timed out.
+    let stub = Stub::new(&stub_removal(
+        "-r2",
+        "echo 'No such container' >&2; exit 1",
+        "exit 0",
+        false,
+    ));
+    s.work_dir = stub.work();
+    let both = run_twice(&s, "sleep 30", &input(), &stub, &stub).unwrap();
+    assert!(!both.first.timed_out);
+    assert!(both.second.unwrap().timed_out);
+}
+
+#[test]
+fn test_SPS_021_the_removal_and_the_listing_are_the_runtimes_own_commands() {
+    let n = "selfplay-work1";
+    assert_eq!(
+        removal_args(Runtime::Podman, n),
+        ["rm", "-f", "--time", "0", n]
+    );
+    assert_eq!(removal_args(Runtime::Docker, n), ["rm", "-f", n]);
+    let listing = [
+        "ps",
+        "-a",
+        "--filter",
+        "name=selfplay-work1",
+        "--format",
+        "{{.Names}}",
+    ];
+    for rt in [Runtime::Podman, Runtime::Docker] {
+        assert_eq!(listing_args(n), listing, "{rt:?}");
+    }
 }
 
 fn request(stub_path: &str, args: Vec<String>) -> Request {
@@ -1048,7 +1240,7 @@ fn stub_writing(count: u32, mib: u32) -> String {
     format!(
         r#"#!/bin/sh
 d=$(dirname "$0")
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 s=$(cat)
 for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1295,7 +1487,7 @@ fn test_SPS_009_an_output_pipe_that_stays_open_is_truncated_not_silently_empty()
 
 /// A stub whose `run` leaves a grandchild holding stdout open for longer than the drain time.
 const STUB_HOLDS_PIPE: &str = r#"#!/bin/sh
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1401,7 +1593,7 @@ const STUB_SHELLS: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; /opt/selfplay/*) sh=${a##*/};; esac; done
 s=$(cat)
 case "$sh" in
@@ -1509,7 +1701,7 @@ fn stub_probing(on_probe: &str) -> String {
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${{a%:/work}};; esac; done
 s=$(cat)
 if [ "$s" = : ]; then
@@ -1601,7 +1793,7 @@ fn test_SPO_010_only_an_untouched_top_level_version_file_is_normalised() {
 
 /// A stub whose `run` leaves a grandchild holding the script pipe open without reading it.
 const STUB_HOLDS_STDIN: &str = r#"#!/bin/sh
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 IFS= read -r first
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1635,7 +1827,7 @@ const STUB_APPEND: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1649,7 +1841,7 @@ const STUB_LOUD_LOGGED: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1664,7 +1856,7 @@ const STUB_FLOOD_ON_SECOND: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1683,7 +1875,7 @@ const STUB_RUNTIME_FAILS: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
 printf -- '---\n' >> "$d/argv.log"
-if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = rm ] || [ "$1" = ps ]; then exit 0; fi
 for a in "$@"; do case "$a" in *:/work) w=${a%:/work};; esac; done
 s=$(cat)
 printf '1.2.3\n' > "$w/.selfplay-version"
@@ -1758,10 +1950,24 @@ fn case_first_run_timed_out() {
     assert!(d.first.timed_out);
     assert_eq!(d.second, None);
     let records = stub.argv_records();
-    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(records.len(), 4, "{records:?}");
     assert_eq!(records[0], command(&s).unwrap(), "the probe");
     assert_eq!(records[1], command(&s).unwrap(), "the run");
-    assert_eq!(records[2], strings(&["rm", "-f", "selfplay-work1"]));
+    assert_eq!(
+        records[2],
+        strings(&["rm", "-f", "--time", "0", "selfplay-work1"])
+    );
+    assert_eq!(
+        records[3],
+        strings(&[
+            "ps",
+            "-a",
+            "--filter",
+            "name=selfplay-work1",
+            "--format",
+            "{{.Names}}"
+        ])
+    );
     assert!(!Path::new(&s.work_dir).exists());
     assert!(!Path::new(&format!("{}-r2", s.work_dir)).exists());
 }
