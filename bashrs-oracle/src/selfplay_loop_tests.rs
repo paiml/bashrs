@@ -665,6 +665,38 @@ fn test_SPL_009_the_student_learns_the_verdict_of_each_round_before_the_next() {
     let mut idle = StudentState::new(start.clone());
     idle.learn(1.0);
     assert_eq!(idle.policy(), &start);
+
+    // the weights change between a proposal and its verdict: the update still goes to the
+    // (context, arm) of the proposal, not to an arm chosen again from the changed weights
+    let task = Task {
+        round: 1,
+        task_id: tasks[0].task_id.clone(),
+        script: tasks[0].script.clone(),
+        step_seed: 0,
+        origin: String::new(),
+    };
+    let mut held = StudentState::new(start.clone());
+    student_propose(&env, &arm_rewrite, &mut held, &task).unwrap();
+    let (context, arm) = held.pending.clone().unwrap();
+    let other = featurize("x=$(date); echo \"$x\" | cat | cat");
+    for other_arm in 0..ARMS {
+        held.policy
+            .observe_reward(&other, other_arm, reward_fixed(1.0));
+        held.policy
+            .observe_reward(&context, other_arm, reward_fixed(1.0));
+    }
+    let mut expected = held.policy.clone();
+    let mut rederived = held.policy.clone();
+    held.learn(0.5);
+    expected.observe_reward(&context, arm, reward_fixed(0.5));
+    assert_eq!(held.policy.to_bytes(), expected.to_bytes());
+    let again = rederived.select_arm(&context);
+    rederived.observe_reward(&context, again, reward_fixed(0.5));
+    assert_ne!(
+        held.policy.to_bytes(),
+        rederived.to_bytes(),
+        "an update from a re-derived arm ends in other bytes"
+    );
 }
 
 // ----------------------------------------------------------------- F-SPL-010

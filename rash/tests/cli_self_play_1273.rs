@@ -67,6 +67,13 @@ fn test_SPL_102_run_without_an_image_exits_non_zero_and_names_what_is_needed() {
 
 #[test]
 fn test_SPL_103_an_image_that_is_not_digest_pinned_is_refused_by_every_mode() {
+    // The runtime check comes first: on a host without podman or docker every mode refuses for
+    // the missing runtime and never reads the image. Either way nothing runs and stdout is empty.
+    let expected = if select_runtime(&SystemLookup).is_ok() {
+        "invalid image reference"
+    } else {
+        "no container runtime"
+    };
     for args in [
         vec!["self-play", "run", "--rounds", "1"],
         vec!["self-play", "teacher", "--rounds", "1"],
@@ -79,7 +86,7 @@ fn test_SPL_103_an_image_that_is_not_digest_pinned_is_refused_by_every_mode() {
             .assert()
             .failure()
             .stdout(predicates::str::is_empty())
-            .stderr(predicates::str::contains("invalid image reference"))
+            .stderr(predicates::str::contains(expected))
             .stderr(predicates::str::contains("no host fallback"));
     }
 }
