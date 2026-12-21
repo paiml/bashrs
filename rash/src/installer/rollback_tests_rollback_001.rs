@@ -299,3 +299,51 @@ fn test_ROLLBACK_016_execute_dry_run_zero_and_one_step_boundaries() {
         ]
     );
 }
+
+#[test]
+fn test_ROLLBACK_017_needs_rollback_truth_table() {
+    // (completed, number of actions) -> expected needs_rollback()
+    let cases: [(bool, usize, bool); 5] = [
+        // Nothing to undo: the actions term is what makes this false.
+        (false, 0, false),
+        // One action is the boundary that flips it on.
+        (false, 1, true),
+        (false, 2, true),
+        // Completion alone turns it off, even with actions present.
+        (true, 0, false),
+        (true, 1, false),
+    ];
+    for (completed, actions, expected) in cases {
+        let mut step = StepRollback::new("step-x", "Case");
+        for _ in 0..actions {
+            step.add_action(RollbackAction::command("echo undo"));
+        }
+        if completed {
+            step.mark_completed();
+        }
+        assert_eq!(
+            step.needs_rollback(),
+            expected,
+            "completed={completed} actions={actions}"
+        );
+    }
+}
+
+#[test]
+fn test_ROLLBACK_018_steps_needing_rollback_count_follows_actions() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut manager = RollbackManager::new(temp_dir.path().join("backups")).unwrap();
+
+    manager.register_step("step-1", "Empty");
+    manager
+        .register_step("step-2", "One action")
+        .add_action(RollbackAction::command("echo undo"));
+    // Input one: one step with an action, one step without.
+    assert_eq!(manager.steps_needing_rollback().count(), 1);
+
+    manager
+        .register_step("step-3", "Also one action")
+        .add_action(RollbackAction::command("echo more"));
+    // Input two: two steps with an action each.
+    assert_eq!(manager.steps_needing_rollback().count(), 2);
+}
