@@ -697,13 +697,98 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
     );
     assert!(obs.timed_out);
     assert_eq!(obs.exit_code, None);
-    // The run was followed by the runtime's own `rm -f <name>`.
+    // The run was followed by the runtime's own `rm -f -t 0 <name>` (podman).
     let records = stub.argv_records();
     assert_eq!(records.len(), 3);
     assert_eq!(records[0], command(&s).unwrap(), "the probe");
     assert_eq!(records[1], command(&s).unwrap(), "the run");
-    assert_eq!(records[2], strings(&["rm", "-f", "selfplay-work1"]));
+    assert_eq!(
+        records[2],
+        strings(&["rm", "-f", "-t", "0", "selfplay-work1"])
+    );
     assert!(!std::path::Path::new(&stub.work()).exists());
+}
+
+fn assert_rm_failure_errors() {
+    let fail_script = r#"#!/bin/sh
+d=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a" >> "$d/argv.log"; done
+printf -- '---\n' >> "$d/argv.log"
+if [ "$1" = rm ]; then exit 1; fi
+body=$(cat)
+for a in "$@"; do case "$a" in *:/work) w="${a%%:/work}";; esac; done
+if [ "$body" = ":" ]; then printf 'stub 1.0\n' > "$w/.selfplay-version"; exit 0; fi
+exec sleep 30
+"#;
+    let stub = Stub::new(fail_script);
+    let mut s = spec_in(&stub.work());
+    s.timeout_secs = 1;
+    let err = run(&s, "sleep 30", &input(), &stub, &stub).unwrap_err();
+    assert!(
+        matches!(err, SandboxError::RunnerFailed(ref m) if m.contains("remove container")),
+        "failed rm must error: {err:?}"
+    );
+    let records = stub.argv_records();
+    assert_eq!(records.len(), 3);
+    assert_eq!(
+        records[2],
+        strings(&["rm", "-f", "-t", "0", "selfplay-work1"])
+    );
+}
+
+fn assert_rm_hang_errors() {
+    let hang_script = r#"#!/bin/sh
+if [ "$1" = rm ]; then exec sleep 30; fi
+body=$(cat)
+for a in "$@"; do case "$a" in *:/work) w="${a%%:/work}";; esac; done
+if [ "$body" = ":" ]; then printf 'stub 1.0\n' > "$w/.selfplay-version"; exit 0; fi
+exec sleep 30
+"#;
+    let hang_stub = Stub::new(hang_script);
+    let mut hs = spec_in(&hang_stub.work());
+    hs.timeout_secs = 1;
+    let started = Instant::now();
+    let err = run(&hs, "sleep 30", &input(), &hang_stub, &hang_stub).unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(err, SandboxError::RunnerFailed(ref m) if m.contains("timed out")),
+        "hanging rm must error: {err:?}"
+    );
+    assert!(
+        elapsed <= Duration::from_secs(hs.timeout_secs + GRACE_SECS + 1),
+        "hanging rm exceeded bound: {elapsed:?}"
+    );
+}
+
+fn assert_docker_rm_uses_plain_rf() {
+    let docker_stub = Stub::new(STUB_SLEEP);
+    let docker_dir = docker_stub.dir.path().to_string_lossy().into_owned();
+    let docker_path = docker_stub.dir.path().join("docker");
+    std::fs::copy(&docker_stub.path, &docker_path).unwrap();
+    let mut ds = spec_in(&docker_stub.work());
+    ds.timeout_secs = 1;
+    let docker_req = Request {
+        runtime: Runtime::Docker,
+        runtime_path: docker_path.to_string_lossy().into_owned(),
+        args: command(&ds).unwrap(),
+        stdin: "sleep 30".to_string(),
+        input: input(),
+        timeout_secs: ds.timeout_secs,
+    };
+    let obs = execute_with(&docker_req, &[&docker_dir]).unwrap();
+    assert!(obs.timed_out);
+    let drecords = docker_stub.argv_records();
+    assert_eq!(
+        drecords.last().unwrap(),
+        &strings(&["rm", "-f", "selfplay-work1"])
+    );
+}
+
+#[test]
+fn test_SPS_014_failed_or_hanging_container_removal_returns_error() {
+    assert_rm_failure_errors();
+    assert_rm_hang_errors();
+    assert_docker_rm_uses_plain_rf();
 }
 
 #[test]
@@ -986,6 +1071,37 @@ fn test_SPS_008_a_version_file_that_is_a_symlink_to_a_host_file_gives_an_empty_v
     test_SPS_008_a_regular_version_file_is_read_first_line_and_at_most_256_bytes();
     test_SPS_008_the_version_open_is_non_blocking_and_a_swapped_in_link_is_refused();
     test_SPS_008_a_version_file_that_is_a_fifo_returns_promptly_with_an_empty_version();
+
+    // F-SPS-006 (#1318): in a full run where a script plants a symlink at `.selfplay-version`,
+    // the observation keeps the probed `shell_version` and lists `.selfplay-version` as Symlink.
+    let plant_script = format!(
+        r#"#!/bin/sh
+body=$(cat)
+for a in "$@"; do
+  case "$a" in
+    *:/work) w="${{a%%:/work}}" ;;
+  esac
+done
+if [ "$body" = ":" ]; then
+  printf 'dash 0.5.12-probed\n' > "$w/.selfplay-version"
+else
+  rm -f "$w/.selfplay-version"
+  ln -s "{}" "$w/.selfplay-version"
+fi
+"#,
+        host_file.display()
+    );
+    let stub = Stub::new(&plant_script);
+    let s = spec_in(&stub.work());
+    let obs = run(&s, "plant-link", &input(), &stub, &stub).unwrap();
+    assert_eq!(obs.shell_version, "dash 0.5.12-probed");
+    assert!(
+        obs.fs_entries
+            .iter()
+            .any(|e| e.path == VERSION_FILE && e.kind == FsKind::Symlink),
+        "planted symlink must appear in fs_entries as Symlink: {:?}",
+        obs.fs_entries
+    );
 }
 
 #[test]
@@ -1130,13 +1246,29 @@ fn test_SPS_010_the_production_runner_refuses_a_runtime_outside_the_system_direc
     // refused before anything is created or started.
     let stub = Stub::new(STUB_RUN);
     let s = spec_in(&stub.work());
-    let got = ProductionRunner.execute(&request(&stub.path, command(&s).unwrap()));
-    assert!(matches!(got, Err(SandboxError::Refused(_))), "{got:?}");
+    let args = command(&s).unwrap();
+    for bad in [
+        stub.path.as_str(),
+        "/tmp/x/podman",
+        "/usr/bin/../../tmp/x/podman",
+        "/opt/podman",
+        "podman",
+        "/usr/bin//podman",
+        "/usr/bin/docker",
+    ] {
+        let got = ProductionRunner.execute(&request(bad, args.clone()));
+        assert!(
+            matches!(got, Err(SandboxError::Refused(_))),
+            "{bad}: {got:?}"
+        );
+    }
     assert!(stub.argv_records().is_empty(), "nothing was started");
     assert!(
         !std::path::Path::new(&stub.work()).exists(),
         "no work directory was created"
     );
+    // Cover every remaining system-dir and runtime-name rule in this bound F-SPS-009 test (#1318).
+    test_SPS_010_the_runtime_path_is_exactly_a_system_directory_and_the_runtime_name();
 }
 
 #[test]
@@ -1530,17 +1662,55 @@ fn test_SPO_010_a_probe_that_learns_no_version_is_an_error_not_a_pass() {
 #[test]
 fn test_SPO_010_the_probe_runs_once_per_shell_and_never_per_case() {
     let stub = Stub::new(STUB_SHELLS);
-    let s = {
+    // F-SPS-011 (#1318): verify identical arguments between probe and run, and verify per-shell
+    // counts across 3 parity shells (dash, bash, ash) plus zsh (4th shell), 2 cases each.
+    let shells = [
+        ("/opt/selfplay/dash", "dash 0.5.12-9"),
+        ("/opt/selfplay/bash-posix", "bash 5.2.37"),
+        ("/opt/selfplay/busybox-ash", "BusyBox v1.37.0"),
+        ("/opt/selfplay/zsh", "zsh 5.9"),
+    ];
+    let mut expected_starts = 0_usize;
+    for (idx, (shell, expected_ver)) in shells.iter().enumerate() {
         let mut s = spec_in(&stub.work());
-        s.shell = "/opt/selfplay/dash".to_string();
-        s
-    };
-    let first = run(&s, "echo hi", &input(), &stub, &stub).unwrap();
-    assert_eq!(first.shell_version, "dash 0.5.12-9");
-    assert_eq!(stub.argv_records().len(), 2, "probe and run");
-    let second = run(&s, "echo again", &input(), &stub, &stub).unwrap();
-    assert_eq!(second.shell_version, first.shell_version);
-    assert_eq!(stub.argv_records().len(), 3, "one more start: the run only");
+        s.shell = (*shell).to_string();
+        let expected_args = command(&s).unwrap();
+        let before = stub.argv_records().len();
+
+        let first = run(&s, "echo hi", &input(), &stub, &stub).unwrap();
+        assert_eq!(first.shell_version, *expected_ver, "{shell}");
+        let after_first = stub.argv_records();
+        expected_starts += 2;
+        assert_eq!(
+            after_first.len(),
+            expected_starts,
+            "probe + run for {shell}"
+        );
+        assert_eq!(after_first[before], expected_args, "probe argv for {shell}");
+        assert_eq!(
+            after_first[before + 1],
+            expected_args,
+            "run argv for {shell}"
+        );
+
+        let second = run(&s, "echo again", &input(), &stub, &stub).unwrap();
+        assert_eq!(second.shell_version, first.shell_version, "{shell}");
+        let after_second = stub.argv_records();
+        expected_starts += 1;
+        assert_eq!(after_second.len(), expected_starts, "run only for {shell}");
+        assert_eq!(
+            after_second[before + 2],
+            expected_args,
+            "second run argv for {shell}"
+        );
+        if idx == 2 {
+            assert_eq!(expected_starts, 9, "3 parity shells x (probe + 2 runs) = 9");
+        }
+    }
+    assert_eq!(
+        expected_starts, 12,
+        "4 shells with zsh x (probe + 2 runs) = 12"
+    );
 }
 
 #[test]
