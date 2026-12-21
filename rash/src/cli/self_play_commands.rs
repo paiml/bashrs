@@ -35,17 +35,68 @@ fn refuse(message: impl std::fmt::Display) -> Error {
     ))
 }
 
-/// The oracle spec of one process. The work directory carries the role and the process id, so
-/// the two processes of `run` never share one.
-pub(crate) fn oracle_spec(role: &str) -> Result<OracleSpec> {
+/// An [`OracleSpec`] paired with the private `0o700` temporary parent directory that holds its
+/// `work_dir`. Dropping this value removes the parent directory so no `/tmp/selfplay-priv-*`
+/// directory ever leaks (audit Finding #5).
+pub(crate) struct ScopedOracleSpec {
+    pub(crate) spec: OracleSpec,
+    parent: std::path::PathBuf,
+}
+
+impl Drop for ScopedOracleSpec {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.parent);
+    }
+}
+
+/// Create a fresh private `0o700` directory under `std::env::temp_dir()`.
+fn create_private_parent(role: &str) -> Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for attempt in 0..64u32 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = base.join(format!(
+            "selfplay-priv-{role}-{pid}-{nanos:x}-{seq}-{attempt}"
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Error::Io(e)),
+        }
+    }
+    Err(Error::Validation(
+        "failed to create private self-play temp directory after 64 attempts".to_string(),
+    ))
+}
+
+/// The oracle spec of one process. Uses a private `0o700` parent directory created atomically
+/// and removed on drop so the work directory path is unpredictable and never leaks.
+pub(crate) fn oracle_spec(role: &str) -> Result<ScopedOracleSpec> {
     let image = std::env::var(IMAGE_ENV).map_err(|_| refuse(format!("{IMAGE_ENV} is not set")))?;
-    Ok(OracleSpec {
-        image,
-        work_dir: format!("/tmp/selfplay-{role}-{}", std::process::id()),
-        timeout_secs: 10,
-        memory_mb: 256,
-        pids_limit: 64,
-        include_zsh: false,
+    let parent = create_private_parent(role)?;
+    let work_dir = parent.join("work").to_string_lossy().into_owned();
+    Ok(ScopedOracleSpec {
+        spec: OracleSpec {
+            image,
+            work_dir,
+            timeout_secs: 10,
+            memory_mb: 256,
+            pids_limit: 64,
+            include_zsh: false,
+        },
+        parent,
     })
 }
 
@@ -72,36 +123,106 @@ pub(crate) fn findings(script: &str) -> Vec<LintFinding> {
         .collect()
 }
 
+/// Extract a here-document delimiter if `line` opens one (`<<DELIM` or `<<-DELIM`).
+fn heredoc_delimiter(line: &str) -> Option<(String, bool)> {
+    let (_, after) = line.split_once("<<")?;
+    if after.starts_with('<') {
+        return None; // here-string `<<<`
+    }
+    let (strip_tabs, rest) = match after.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, after),
+    };
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let tok = rest.split([' ', '\t', ';', '|', '&', ')', '\n']).next()?;
+    let delim = tok.trim_matches(['\'', '"', '\\']);
+    if delim.is_empty() {
+        None
+    } else {
+        Some((delim.to_string(), strip_tabs))
+    }
+}
+
 fn strip_comment_lines(script: &str) -> String {
-    script
-        .split_inclusive('\n')
-        .enumerate()
-        .filter(|(i, line)| {
-            (*i == 0 && line.starts_with("#!")) || !line.trim_start().starts_with('#')
-        })
-        .map(|(_, line)| line)
-        .collect()
+    let mut out = String::with_capacity(script.len());
+    let mut in_heredoc: Option<(String, bool)> = None;
+    for (i, line) in script.split_inclusive('\n').enumerate() {
+        if let Some((ref delim, strip_tabs)) = in_heredoc {
+            out.push_str(line);
+            let trimmed = line.trim_end_matches('\n');
+            let cmp = if strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if cmp == delim {
+                in_heredoc = None;
+            }
+            continue;
+        }
+        let is_comment = !(i == 0 && line.starts_with("#!")) && line.trim_start().starts_with('#');
+        if !is_comment {
+            out.push_str(line);
+            in_heredoc = heredoc_delimiter(line);
+        }
+    }
+    out
 }
 
 fn trim_trailing_space(script: &str) -> String {
-    script
-        .split_inclusive('\n')
-        .map(|line| match line.strip_suffix('\n') {
-            Some(body) => format!("{}\n", body.trim_end_matches([' ', '\t'])),
-            None => line.trim_end_matches([' ', '\t']).to_string(),
-        })
-        .collect()
+    let mut out = String::with_capacity(script.len());
+    let mut in_heredoc: Option<(String, bool)> = None;
+    for line in script.split_inclusive('\n') {
+        if let Some((ref delim, strip_tabs)) = in_heredoc {
+            out.push_str(line);
+            let trimmed = line.trim_end_matches('\n');
+            let cmp = if strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if cmp == delim {
+                in_heredoc = None;
+            }
+            continue;
+        }
+        match line.strip_suffix('\n') {
+            Some(body) => {
+                out.push_str(body.trim_end_matches([' ', '\t']));
+                out.push('\n');
+            }
+            None => out.push_str(line.trim_end_matches([' ', '\t'])),
+        }
+        in_heredoc = heredoc_delimiter(line);
+    }
+    out
 }
 
 fn collapse_blank_lines(script: &str) -> String {
     let mut out = String::new();
     let mut blank = false;
+    let mut in_heredoc: Option<(String, bool)> = None;
     for line in script.split_inclusive('\n') {
+        if let Some((ref delim, strip_tabs)) = in_heredoc {
+            out.push_str(line);
+            blank = false;
+            let trimmed = line.trim_end_matches('\n');
+            let cmp = if strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if cmp == delim {
+                in_heredoc = None;
+            }
+            continue;
+        }
         let is_blank = line.trim().is_empty();
         if !(is_blank && blank) {
             out.push_str(line);
         }
         blank = is_blank;
+        in_heredoc = heredoc_delimiter(line);
     }
     out
 }
@@ -138,8 +259,8 @@ fn loop_error(error: LoopError) -> Error {
 }
 
 fn teacher(seed: u64, rounds: usize) -> Result<()> {
-    let spec = oracle_spec("teacher")?;
-    let env = checked_environment(&spec)?;
+    let scoped = oracle_spec("teacher")?;
+    let env = checked_environment(&scoped.spec)?;
     let tasks = training_tasks(seed, rounds);
     let session = TeacherSession {
         hello: hello_of(&BanditPolicy::new(seed)),
@@ -160,8 +281,8 @@ fn teacher(seed: u64, rounds: usize) -> Result<()> {
 }
 
 fn student(seed: u64) -> Result<()> {
-    let spec = oracle_spec("student")?;
-    let env = checked_environment(&spec)?;
+    let scoped = oracle_spec("student")?;
+    let env = checked_environment(&scoped.spec)?;
     let policy = BanditPolicy::new(seed);
     let hello = hello_of(&policy);
     let mut state = StudentState::new(policy);
@@ -183,8 +304,8 @@ fn student(seed: u64) -> Result<()> {
 
 /// Start a teacher and a student of this binary and wire their pipes to each other.
 fn run(rounds: usize, seed: u64) -> Result<()> {
-    let spec = oracle_spec("run")?;
-    checked_environment(&spec)?;
+    let scoped = oracle_spec("run")?;
+    checked_environment(&scoped.spec)?;
     let exe = std::env::current_exe().map_err(Error::Io)?;
     let (seed_text, rounds_text) = (seed.to_string(), rounds.to_string());
     let mut teacher = Command::new(&exe)

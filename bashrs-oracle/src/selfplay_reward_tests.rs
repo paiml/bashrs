@@ -1598,12 +1598,63 @@ fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
             "command -[pv] sh -c 'ls; ls; ls'",
             // Security audit #4: PATH hijacking
             "PATH=/tmp:$PATH ls",
-            // Security audit #6: sort --compress-program (and dynamic sort args)
+            // Security audit #6: sort --compress-program (and GNU prefix abbreviations / dynamic args)
             "sort --compress-program=sh",
             "sort --compress-program sh",
+            "sort --compress-prog=./x",
             "sort $flag",
+            // Fable audit #1: loops hiding forks
+            "for i in 1 2 3 4; do cat a; done",
+            "while read l; do cat a; done < four",
+            // Fable audit #3: PATH / PS4 / hash smuggling
+            "for PATH in /tmp; do ls; done",
+            "read PATH < p; ls",
+            "hash -p /bin/sh ls; ls",
+            "PS4='$(ls; ls; ls)'; set -x; :; set +x",
+            ": ${PATH:=/tmp}; ls",
         ],
     );
+    // Fable audit #2: file-write prefix before retained opaque `sh f` (via `>` or `tee`)
+    assert_eq!(
+        refused(
+            "printf 'echo hi\\n' > f; sh f; ls; ls; ls",
+            "printf 'echo hi\\nls\\nls\\nls\\n' > f; sh f"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        refused(
+            "echo hi | tee f; sh f; ls; ls; ls",
+            "echo 'ls; ls; ls' | tee f; sh f"
+        ),
+        Ok(())
+    );
+    // Fable re-audit #1: `for i; do ...` without `in` depends on `$@` (set --)
+    assert_eq!(
+        refused(
+            "set -- a; for i; do cat x; done; cat x; cat x; cat x",
+            "set -- a b c d; for i; do cat x; done"
+        ),
+        Ok(())
+    );
+    // Fable Audit 1c: `a+b=c` is a command word (not an assignment), and `for PATH in ...; do :; done` must be opaque.
+    assert_eq!(refused("ls; ls; ls; ls", "a+b=c < f"), Ok(()));
+    assert_eq!(
+        refused(
+            "ls; ls; ls; ls",
+            "for PATH in /tmp/e:/usr/bin:/bin; do :; done; cat x"
+        ),
+        Ok(())
+    );
+    // Fable re-audit #3: `printf '%s\n' "$x"` and `local x="$1"` must still win (not over-refused)
+    for (original, candidate) in [
+        ("printf '%s\\n' \"$x\"; ls; ls", "printf '%s\\n' \"$x\"; ls"),
+        ("local x=\"$1\"; ls; ls", "local x=\"$1\"; ls"),
+    ] {
+        let won = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(won.gates().win(), "`{original}` -> `{candidate}`: {won:?}");
+        assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
+    }
     // Security audit #5: function shadowing of builtin (3 static forks vs 5 original forks, still refused as opaque)
     assert_eq!(
         refused("ls; ls; ls; ls; ls", "true() { ls; }; true; true"),

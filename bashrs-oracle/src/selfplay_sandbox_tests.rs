@@ -708,7 +708,7 @@ fn test_SPS_003_a_run_past_its_timeout_is_stopped_and_reported_timed_out() {
     assert_eq!(records[1], command(&s).unwrap(), "the run");
     assert_eq!(
         records[2],
-        strings(&["rm", "-f", "-t", "0", "selfplay-work1"])
+        strings(&["rm", "-f", "-t", "0", "--ignore", "selfplay-work1"])
     );
     assert!(!std::path::Path::new(&stub.work()).exists());
 }
@@ -736,7 +736,7 @@ exec sleep 30
     assert_eq!(records.len(), 3);
     assert_eq!(
         records[2],
-        strings(&["rm", "-f", "-t", "0", "selfplay-work1"])
+        strings(&["rm", "-f", "-t", "0", "--ignore", "selfplay-work1"])
     );
 }
 

@@ -829,21 +829,29 @@ impl WorkDir {
         let dir = Self {
             path: path.to_path_buf(),
         };
-        // The container user has no capability to override file permissions (--cap-drop=ALL), so
-        // a directory only its host owner may write would be read-only to the script. The work
-        // directory is throwaway and holds only the case's own bytes; its mode is set outright,
-        // not left to the umask.
-        set_mode(path, 0o777)?;
+        // Seed files while the directory is still private (0o700) using O_CREAT|O_EXCL + fchmod
+        // so no local user can plant a symlink before seeding (audit Finding #5).
+        set_mode(path, 0o700)?;
         dir.seed(input)?;
+        // The container user has no capability to override file permissions (--cap-drop=ALL), so
+        // widen to 0o777 only after seeding is complete.
+        set_mode(path, 0o777)?;
         Ok(dir)
     }
 
     fn seed(&self, input: &InputCase) -> Result<(), SandboxError> {
+        use std::os::unix::fs::PermissionsExt;
         let write = |name: &str| {
-            let file = self.path.join(name);
-            std::fs::write(&file, input.payload.as_bytes())
+            let file_path = self.path.join(name);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file_path)
                 .map_err(|e| SandboxError::RunnerFailed(format!("seed {name}: {e}")))?;
-            set_mode(&file, 0o666)
+            f.write_all(input.payload.as_bytes())
+                .map_err(|e| SandboxError::RunnerFailed(format!("seed {name}: {e}")))?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o666))
+                .map_err(|e| SandboxError::RunnerFailed(format!("mode of {name}: {e}")))
         };
         write(INPUT_FILE)?;
         input.files.iter().try_for_each(|name| write(name))
@@ -1217,7 +1225,7 @@ fn remove_container(
     deadline: Instant,
 ) -> Result<(), SandboxError> {
     let args: &[&str] = match runtime {
-        Runtime::Podman => &["rm", "-f", "-t", "0", name],
+        Runtime::Podman => &["rm", "-f", "-t", "0", "--ignore", name],
         Runtime::Docker => &["rm", "-f", name],
     };
     let mut rm = Command::new(runtime_path)
