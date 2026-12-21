@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(RuntimeScore::calculate_layer_score(40, 0), 60.0);
     }
 
-    // Each bloat pattern costs 20 points, with two different inputs.
+    // Each bloat pattern costs 20 points, checked with three different inputs.
     #[test]
     fn test_layer_score_subtracts_twenty_per_bloat_pattern() {
         assert_eq!(RuntimeScore::calculate_layer_score(3, 1), 80.0);
@@ -266,7 +266,8 @@ mod tests {
         assert_eq!(RuntimeScore::calculate_layer_score(8, 2), 40.0);
     }
 
-    // The score is floored at zero, and each boundary is pinned one step either side.
+    // The score is floored at zero: the last score above zero and the first at
+    // zero are pinned for the 100 and the 60 bases.
     #[test]
     fn test_layer_score_floors_at_zero() {
         assert_eq!(RuntimeScore::calculate_layer_score(5, 4), 20.0);
