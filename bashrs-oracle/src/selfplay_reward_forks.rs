@@ -77,11 +77,12 @@ fn sort_runs_opaque(operands: &[Word]) -> bool {
 
 /// Environment variables whose modification can redirect command resolution or inject code into
 /// subsequent allowlisted commands or shells.
-const SENSITIVE_ENV_VARS: [&str; 8] = [
+const SENSITIVE_ENV_VARS: [&str; 9] = [
     "PATH",
     "ENV",
     "BASH_ENV",
     "LD_PRELOAD",
+    "LD_AUDIT",
     "LD_LIBRARY_PATH",
     "PS4",
     "IFS",
@@ -91,6 +92,13 @@ const SENSITIVE_ENV_VARS: [&str; 8] = [
 fn is_sensitive_var_word(word: &str) -> bool {
     let var = word.split('=').next().unwrap_or(word).trim_end_matches('+');
     SENSITIVE_ENV_VARS.contains(&var)
+}
+
+fn word_touches_sensitive_var(w: &Word) -> bool {
+    if let Some(lhs) = w.lhs_var.as_deref() {
+        return SENSITIVE_ENV_VARS.contains(&lhs);
+    }
+    w.literal.as_deref().is_none_or(is_sensitive_var_word)
 }
 
 fn touches_sensitive_env(sensitive_prefix: bool, name: Option<&Word>, operands: &[Word]) -> bool {
@@ -104,14 +112,14 @@ fn touches_sensitive_env(sensitive_prefix: bool, name: Option<&Word>, operands: 
         cmd,
         "export" | "readonly" | "unset" | "local" | "read" | "getopts"
     ) {
-        return operands
-            .iter()
-            .any(|w| w.literal.as_deref().is_none_or(is_sensitive_var_word));
+        return operands.iter().any(word_touches_sensitive_var);
     }
     if cmd == "printf" {
+        // Only the leading option word can be `-v` (or expand to `-v`); `printf '%s\n' "$x"`
+        // has a literal format string as operand 0 and writes no variable.
         return operands
-            .iter()
-            .any(|w| w.literal.as_deref().is_none_or(|s| s.starts_with("-v")));
+            .first()
+            .is_some_and(|w| w.literal.as_deref().is_none_or(|s| s.starts_with("-v")));
     }
     false
 }
@@ -249,6 +257,9 @@ struct Heredoc {
 /// One scanned word: its text when it holds no expansion, and whether it can start an assignment.
 struct Word {
     literal: Option<String>,
+    /// When the word has an unquoted `NAME=` or `NAME+=` prefix, the variable name `NAME`, even
+    /// if the right-hand side holds an expansion (e.g. `local x="$1"` has `lhs_var = Some("x")`).
+    lhs_var: Option<String>,
     assignment: bool,
     quoted: bool,
     /// Whether an unquoted `*`, `?` or `[` stands in the word: the shell may expand it to a name.
@@ -669,8 +680,8 @@ impl Parser {
         self.pos += keyword.chars().count();
         self.expect_word_closer("do")?;
         self.expect_word_closer("done")?;
+        self.note_forking_loop(loop_start, forks_before, false);
         self.compound_redirections(opaque_before)?;
-        self.note_forking_loop(loop_start, forks_before);
         Ok(Stage::Compound)
     }
 
@@ -687,7 +698,8 @@ impl Parser {
         let sensitive_var = SENSITIVE_ENV_VARS.contains(&name.as_str());
         self.pos += name.chars().count();
         self.skip_separators();
-        if self.plain_word_ahead().as_deref() == Some("in") {
+        let has_in = self.plain_word_ahead().as_deref() == Some("in");
+        if has_in {
             self.pos += 2;
             self.for_words()?;
         }
@@ -696,23 +708,21 @@ impl Parser {
         self.skip_separators();
         self.eat_plain("do")?;
         self.expect_word_closer("done")?;
-        self.compound_redirections(opaque_before)?;
         if sensitive_var || self.forks > forks_before {
-            self.record_opaque_slice(loop_start..self.pos);
+            // `for i; do ...` without `in` iterates over `$@`, which `set --` can alter outside
+            // the loop, so mark it non-literal.
+            self.note_forking_loop(loop_start, 0, !has_in);
         }
+        self.compound_redirections(opaque_before)?;
         Ok(Stage::Compound)
     }
 
-    fn note_forking_loop(&mut self, loop_start: usize, forks_before: u64) {
-        if self.forks > forks_before {
-            self.record_opaque_slice(loop_start..self.pos);
+    fn note_forking_loop(&mut self, loop_start: usize, forks_before: u64, force_dynamic: bool) {
+        if self.forks > forks_before || force_dynamic {
+            let text: String = self.src[loop_start..self.pos].iter().collect();
+            let literal = !force_dynamic && !text.contains(['$', '`']);
+            self.opaque.push(OpaqueCommand { text, literal });
         }
-    }
-
-    fn record_opaque_slice(&mut self, range: std::ops::Range<usize>) {
-        let text: String = self.src[range].iter().collect();
-        let literal = !text.contains(['$', '`']);
-        self.opaque.push(OpaqueCommand { text, literal });
     }
 
     /// The words after `in`, up to the `;` or newline that ends them.
@@ -801,6 +811,11 @@ impl Parser {
             simple.sensitive_prefix,
             had_earlier_output_redir,
         );
+        if let Some(cmd_name) = simple.name.as_ref().and_then(|w| w.literal.as_deref()) {
+            if matches!(cmd_name, "tee" | "cp" | "mv" | "ln" | "sort") {
+                self.has_output_redir = true;
+            }
+        }
         Ok(self.classify(simple.name, &simple.operands))
     }
 
@@ -876,7 +891,7 @@ impl Parser {
         };
         let shadows_safe = SAFE_BUILTINS.contains(&fn_name.as_str())
             || SAFE_LEAF_COMMANDS.contains(&fn_name.as_str());
-        self.defined_functions.push(fn_name);
+        self.defined_functions.push(fn_name.clone());
         let def_start = self.pos;
         self.pos += 1;
         self.skip_blanks();
@@ -888,7 +903,10 @@ impl Parser {
         let body = self.command();
         self.leave();
         if shadows_safe {
-            self.record_opaque_slice(def_start..self.pos);
+            let suffix: String = self.src[def_start..self.pos].iter().collect();
+            let text = format!("{fn_name}{suffix}");
+            let literal = !text.contains(['$', '`']);
+            self.opaque.push(OpaqueCommand { text, literal });
         }
         match body? {
             Stage::Compound | Stage::Subshell => Ok(Stage::Function),
@@ -919,7 +937,7 @@ impl Parser {
         if op != '<' && op != '>' {
             return Ok(false);
         }
-        if op == '>' {
+        if op == '>' || (op == '<' && self.src.get(at + 1) == Some(&'>')) {
             self.has_output_redir = true;
         }
         self.pos = at + 1;
@@ -1007,6 +1025,7 @@ impl Parser {
         let mut dynamic = false;
         if sub.double_quoted(None, &mut text, &mut dynamic).is_ok() && !sub.failed {
             self.forks += sub.forks;
+            self.has_output_redir |= sub.has_output_redir;
             self.opaque.extend(sub.opaque);
         } else {
             self.failed = true;
@@ -1070,9 +1089,11 @@ impl Parser {
         if self.pos == start {
             return Err(Unparsed);
         }
+        let assignment = assign.found;
         Ok(Word {
             literal: (!dynamic).then_some(text),
-            assignment: assign.found,
+            lhs_var: assign.lhs_var(),
+            assignment,
             quoted,
             glob,
         })
@@ -1333,10 +1354,11 @@ impl SimpleScan {
     }
 }
 
-/// Whether the unquoted start of a word is `NAME=`, which makes it an assignment.
+/// Whether the unquoted start of a word is `NAME=` or `NAME+=`, which makes it an assignment.
 struct AssignScan {
     name_ok: bool,
     found: bool,
+    lhs: String,
 }
 
 impl Default for AssignScan {
@@ -1344,6 +1366,7 @@ impl Default for AssignScan {
         Self {
             name_ok: true,
             found: false,
+            lhs: String::new(),
         }
     }
 }
@@ -1353,6 +1376,10 @@ impl AssignScan {
         self.name_ok = false;
     }
 
+    fn lhs_var(self) -> Option<String> {
+        self.found.then_some(self.lhs)
+    }
+
     fn plain(&mut self, c: char, at_start: bool) {
         if !self.name_ok {
             return;
@@ -1360,8 +1387,12 @@ impl AssignScan {
         if c == '=' && !at_start {
             self.found = true;
             self.name_ok = false;
+        } else if c == '+' && !at_start {
+            // Allow `NAME+=...` without recording `+` in `lhs`.
         } else if !is_name_char(c) || (at_start && c.is_ascii_digit()) {
             self.name_ok = false;
+        } else {
+            self.lhs.push(c);
         }
     }
 }

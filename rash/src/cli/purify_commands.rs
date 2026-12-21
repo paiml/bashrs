@@ -397,7 +397,7 @@ fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
     use bashrs_oracle::selfplay_policy::{featurize, BanditPolicy};
     use bashrs_oracle::selfplay_sandbox::{ProductionRunner, SystemLookup};
 
-    let spec = match oracle_spec("purify-learned") {
+    let scoped = match oracle_spec("purify-learned") {
         Ok(s) => s,
         Err(err) => {
             eprintln!("purify --learned: {err}; returning rules-only output");
@@ -407,7 +407,7 @@ fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
     let mut policy = BanditPolicy::new(0);
     let arm = policy.select_arm(&featurize(&rules_only));
     let candidate = rewrite(&rules_only, arm);
-    let env = Environment::new(&spec, &SystemLookup, &ProductionRunner);
+    let env = Environment::new(&scoped.spec, &SystemLookup, &ProductionRunner);
     match select_verified_rewrite(source, &rules_only, &candidate, &env, &findings) {
         LearnedDecision::Accepted(verified) => verified,
         LearnedDecision::Fallback { output, reason } => {

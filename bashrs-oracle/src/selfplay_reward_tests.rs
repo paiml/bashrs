@@ -1614,7 +1614,7 @@ fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
             ": ${PATH:=/tmp}; ls",
         ],
     );
-    // Fable audit #2: file-write prefix before retained opaque `sh f`
+    // Fable audit #2: file-write prefix before retained opaque `sh f` (via `>` or `tee`)
     assert_eq!(
         refused(
             "printf 'echo hi\\n' > f; sh f; ls; ls; ls",
@@ -1622,6 +1622,30 @@ fn test_SPR_017_default_deny_refuses_unknown_and_hidden_fork_commands() {
         ),
         Ok(())
     );
+    assert_eq!(
+        refused(
+            "echo hi | tee f; sh f; ls; ls; ls",
+            "echo 'ls; ls; ls' | tee f; sh f"
+        ),
+        Ok(())
+    );
+    // Fable re-audit #1: `for i; do ...` without `in` depends on `$@` (set --)
+    assert_eq!(
+        refused(
+            "set -- a; for i; do cat x; done; cat x; cat x; cat x",
+            "set -- a b c d; for i; do cat x; done"
+        ),
+        Ok(())
+    );
+    // Fable re-audit #3: `printf '%s\n' "$x"` and `local x="$1"` must still win (not over-refused)
+    for (original, candidate) in [
+        ("printf '%s\\n' \"$x\"; ls; ls", "printf '%s\\n' \"$x\"; ls"),
+        ("local x=\"$1\"; ls; ls", "local x=\"$1\"; ls"),
+    ] {
+        let won = Scenario::passing().scripts(original, candidate).outcome();
+        assert!(won.gates().win(), "`{original}` -> `{candidate}`: {won:?}");
+        assert!(won.reward() > 0.0, "`{original}` -> `{candidate}`: {won:?}");
+    }
     // Security audit #5: function shadowing of builtin (3 static forks vs 5 original forks, still refused as opaque)
     assert_eq!(
         refused("ls; ls; ls; ls; ls", "true() { ls; }; true; true"),
