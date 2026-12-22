@@ -359,6 +359,9 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ '$"' = '$"' ]"#,
     r#"[[ '$(echo x)' == x ]]"#,
     r#"[[ '$W' != "$W" ]]"#,
+    r#"[ 'c\' = c ]"#,
+    r#"[ 'a b\' = 'a b\' ]"#,
+    r#"[[ 'c\' == 'c\' ]]"#,
 ];
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.

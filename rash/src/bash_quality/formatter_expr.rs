@@ -9,6 +9,9 @@ impl Formatter {
     pub(crate) fn format_expr(&self, expr: &BashExpr) -> String {
         match expr {
             BashExpr::Literal(s) => {
+                if ends_in_lone_backslash(s) && !s.contains('\'') {
+                    return format!("'{s}'");
+                }
                 // Quote literals if they contain special characters
                 if s.contains(' ') || s.contains('$') || s.contains('*') {
                     format!("\"{}\"", s)
@@ -291,6 +294,13 @@ fn needs_double_brackets(test: &TestExpr) -> bool {
             | TestExpr::StringLt(..)
             | TestExpr::StringGt(..)
     )
+}
+
+/// `c\` is written `'c\'`: bare or in double quotes, its last backslash would
+/// take the next character with it.
+fn ends_in_lone_backslash(text: &str) -> bool {
+    let backslashes = text.chars().rev().take_while(|c| *c == '\\').count();
+    backslashes % 2 == 1
 }
 
 #[cfg(test)]

@@ -434,3 +434,21 @@ fi
     // Should use 4 spaces for indentation (formatter removes unnecessary quotes)
     assert!(formatted.contains("    echo test"));
 }
+
+/// Text that ends in a backslash can only be written in single quotes.
+#[test]
+fn test_1356_format_keeps_a_backslash_at_the_end_of_single_quotes() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    for word in [r"'c\'", r"'a b\'", r"'c\\\'", r"'$x\'"] {
+        let line = format!("printf %s {word}\n");
+        let script = create_test_script(&temp_dir, "script.sh", &format!("#!/bin/bash\n{line}"));
+        rash_cmd().arg("format").arg(&script).assert().success();
+        let formatted = fs::read_to_string(&script).expect("Failed to read formatted file");
+        assert_cmd::Command::new("bash")
+            .arg(&script)
+            .assert()
+            .success()
+            .stdout(word.trim_matches('\'').to_string());
+        assert!(formatted.lines().count() == 2, "{formatted}");
+    }
+}
