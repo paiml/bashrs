@@ -155,3 +155,88 @@ fn test_speed_004_git_rerun_paths_standard_repo_and_worktree() {
     assert!(wt_paths.contains(&wt_repo.join(".git")));
     assert!(wt_paths.contains(&wt_gitdir.join("HEAD")));
 }
+
+/// Build a main repository plus one worktree on branch `feat`; returns (common git dir, worktree
+/// git dir, worktree root).
+fn fake_worktree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let common = root.join("main/.git");
+    let gitdir = common.join("worktrees/feat");
+    let checkout = root.join("wt-feat");
+    fs::create_dir_all(common.join("refs/heads")).expect("create common refs/heads");
+    fs::create_dir_all(&gitdir).expect("create worktree gitdir");
+    fs::create_dir_all(&checkout).expect("create worktree dir");
+    fs::write(gitdir.join("HEAD"), "ref: refs/heads/feat\n").expect("write HEAD");
+    fs::write(gitdir.join("commondir"), "../..\n").expect("write commondir");
+    fs::write(common.join("refs/heads/feat"), "fedcba9876543210\n").expect("write feat ref");
+    fs::write(common.join("packed-refs"), "# pack-refs\n").expect("write packed-refs");
+    fs::write(
+        checkout.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .expect("write .git file");
+    (common, gitdir, checkout)
+}
+
+#[test]
+fn test_speed_005_reflog_replaces_refs_shared_by_other_worktrees() {
+    let tmp = TempDirGuard::new("reflog");
+    let (common, gitdir, checkout) = fake_worktree(tmp.path());
+    fs::create_dir_all(gitdir.join("logs")).expect("create logs");
+    fs::write(gitdir.join("logs/HEAD"), "0 1 commit\n").expect("write reflog");
+
+    let paths = rerun_paths::git_rerun_paths(&checkout);
+    // `.git/worktrees/feat/../..` and `.git` name one directory, so compare resolved paths.
+    let watched: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| p.canonicalize().expect("watched path exists"))
+        .collect();
+    let real = |p: PathBuf| p.canonicalize().expect("fixture path exists");
+
+    assert!(watched.contains(&real(gitdir.join("HEAD"))));
+    assert!(watched.contains(&real(gitdir.join("logs/HEAD"))));
+    assert!(watched.contains(&real(common.join("refs/heads/feat"))));
+    // A commit on a sibling branch writes one of these two; neither may be watched, directly or
+    // through a parent directory (cargo walks a watched directory recursively).
+    fs::write(common.join("refs/heads/other"), "0123\n").expect("write sibling ref");
+    for shared in ["refs/heads/other", "packed-refs"] {
+        let shared = real(common.join(shared));
+        assert!(
+            !watched.iter().any(|w| shared.starts_with(w)),
+            "{} is watched, so another branch's commit rebuilds this checkout",
+            shared.display()
+        );
+    }
+}
+
+#[test]
+fn test_speed_006_without_reflog_shared_refs_are_still_watched() {
+    let tmp = TempDirGuard::new("no-reflog");
+    let (common, _gitdir, checkout) = fake_worktree(tmp.path());
+
+    let watched: Vec<PathBuf> = rerun_paths::git_rerun_paths(&checkout)
+        .iter()
+        .map(|p| p.canonicalize().expect("watched path exists"))
+        .collect();
+    for shared in ["refs/heads", "packed-refs"] {
+        let shared = common
+            .join(shared)
+            .canonicalize()
+            .expect("fixture path exists");
+        assert!(
+            watched.contains(&shared),
+            "{} not watched",
+            shared.display()
+        );
+    }
+}
+
+/// A compiled build script can be reused by another worktree (a copied target directory), so the
+/// directory it checks must come from the running build, not from the build that compiled it.
+#[test]
+fn test_speed_007_build_rs_reads_its_worktree_at_run_time() {
+    assert!(
+        !RASH_BUILD_RS.contains("env!(\"CARGO_MANIFEST_DIR\")"),
+        "rash/build.rs must read CARGO_MANIFEST_DIR with std::env, not env!"
+    );
+    assert!(RASH_BUILD_RS.contains("std::env::var_os(\"CARGO_MANIFEST_DIR\")"));
+}

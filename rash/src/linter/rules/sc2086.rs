@@ -74,10 +74,12 @@ fn is_case_pattern(line: &str, e: &Expansion) -> bool {
     after.starts_with(')') && (before.is_empty() || before.ends_with(" in"))
 }
 
+/// Compiled once per process, not once per script.
+static VAR_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(get_var_pattern);
+
 /// Check for unquoted variable expansions (SC2086)
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-    let pattern = get_var_pattern();
     // PMAT-654: a variable only ever assigned an integer literal cannot word-split; shellcheck 0.8.0 agrees.
     let mut cstyle_vars = get_cstyle_for_loop_vars(source);
     cstyle_vars.extend(get_integer_literal_vars(source));
@@ -102,7 +104,7 @@ pub fn check(source: &str) -> LintResult {
                 .with_fix(Fix::new(format!("\"{}\"", e.text))),
             );
         }
-        for uv in lines.unquoted_vars(line, subst.is_some(), &pattern, &cstyle_vars) {
+        for uv in lines.unquoted_vars(line, subst.is_some(), &VAR_PATTERN, &cstyle_vars) {
             if subst.is_some_and(|s| !s.contains(&(uv.col - 1))) {
                 continue;
             }

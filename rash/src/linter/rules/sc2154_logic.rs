@@ -256,8 +256,9 @@ pub fn collect_case_statement_variables(source: &str) -> HashSet<String> {
     let mut case_start = 0;
     let mut case_depth = 0;
 
-    let assign_pattern =
-        Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)=").expect("valid assignment regex pattern");
+    static ASSIGN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)=").expect("valid assignment regex pattern")
+    });
 
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -276,7 +277,7 @@ pub fn collect_case_statement_variables(source: &str) -> HashSet<String> {
             }
             if case_depth == 0 && in_case {
                 let case_block: Vec<&str> = lines[case_start..=i].to_vec();
-                for var in extract_case_block_vars(&case_block, &assign_pattern) {
+                for var in extract_case_block_vars(&case_block, &ASSIGN) {
                     case_vars.insert(var);
                 }
                 in_case = false;
