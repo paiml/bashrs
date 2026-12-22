@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
+- **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
+- **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
+
+### Fixed
+
+- **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
+
 ## [8.0.0] - 2026-12-21
 
 A major release (174 commits since `v7.6.0`). Ships the `bashrs self-play` teacher/student purification loop with multi-shell oracle, no-network sandbox, reward gates, deterministic bandit policy, hash-sealed bundle admission, and Lean 4 reward/promotion proofs; the `bashrs-oracle` lint-triage feature extractor, `corpus export-triage`, and `corpus train-triage` pipeline; `bashrs gate build` and `bashrs action build` contract-driven script generators; compile-time and CI enforcement of `contracts/binding.yaml` with `#[contract]` and Lean 4 purifier model proofs; RA-2 purify equivalence namespace isolation; and the `BRS0038` rename (replacing retired `SC1117`).
