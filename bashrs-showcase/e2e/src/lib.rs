@@ -1,7 +1,7 @@
 //! Drives the page of `bashrs showcase` in Chrome (jugar-probar) and Firefox (geckodriver).
 
 use chromiumoxide::cdp::browser_protocol::network::SetBlockedUrLsParams;
-use jugar_probar::browser::{Browser, BrowserConfig, Page};
+use jugar_probar::{Browser, BrowserConfig, Page};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
