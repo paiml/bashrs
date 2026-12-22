@@ -1,0 +1,609 @@
+# Bash scripts that test `bashrs purify` (#1362).
+#
+# Each script runs under `bash` as written and under `sh` after `purify`, in an
+# empty directory. Output, exit status and files must be equal.
+#
+# expect: same     purified, and does the same
+#         refused  `purify` stops with an error that contains `names`
+# set:    train    a learner may use it
+#         heldout  a learner must never see it; it only measures one
+# from:   the bug that the script comes from, if any
+scripts:
+# ---- everyday scripts -------------------------------------------------------
+- id: args.flags
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    set -- -v --name=demo file1 "file two"
+    verbose=0
+    name=none
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -v|--verbose) verbose=1; shift ;;
+        --name=*) name="${1#*=}"; shift ;;
+        --) shift; break ;;
+        -*) echo "unknown option: $1" >&2; exit 2 ;;
+        *) break ;;
+      esac
+    done
+    echo "verbose=$verbose name=$name left=$#"
+    for f in "$@"; do echo "file: $f"; done
+- id: args.getopts
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    usage() { echo "usage: $0 [-a] [-o file]" >&2; exit 64; }
+    set -- -a -o out.txt rest
+    while getopts "ao:" opt; do
+      case $opt in
+        a) all=yes ;;
+        o) out=$OPTARG ;;
+        *) usage ;;
+      esac
+    done
+    shift $((OPTIND - 1))
+    echo "all=${all:-no} out=${out:-none} rest=$*"
+- id: args.usage_exit
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    if [[ $# -lt 1 ]]; then
+      echo "usage: tool <name>"
+      exit 64
+    fi
+    echo "never reached"
+- id: config.read_pairs
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    cat > app.conf <<'EOF'
+    # comment
+    host = example.org
+    port=8080
+
+    path = /srv/my app
+    EOF
+    while IFS='=' read -r key value; do
+      key=$(echo "$key" | tr -d ' ')
+      [[ -z "$key" || "$key" == \#* ]] && continue
+      value="${value# }"
+      echo "$key -> [$value]"
+    done < app.conf
+- id: config.template
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    name="web server"
+    port=80
+    cat <<EOF > site.conf
+    # made for ${name}
+    listen ${port};
+    root "/srv/\$name";
+    sum $((port + 1));
+    EOF
+    cat site.conf
+- id: config.default_values
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    : "${PORT_X:=8080}"
+    HOST_X=${HOST_X:-localhost}
+    TAG_X=${TAG_X:-$(echo latest)}
+    echo "$HOST_X:$PORT_X/$TAG_X"
+- id: files.backup
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    mkdir -p data backup
+    echo one > data/a.txt
+    echo two > "data/b c.txt"
+    for f in data/*.txt; do
+      base=$(basename "$f" .txt)
+      if [[ -f "$f" && ! -e "backup/$base.bak" ]]; then
+        cp "$f" "backup/$base.bak"
+        echo "saved $base"
+      fi
+    done
+    ls backup | sort
+- id: files.release_dirs
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    set -e
+    mkdir releases
+    mkdir releases/v1 releases/v2
+    ln -s releases/v1 current
+    rm current
+    ln -s releases/v2 current
+    readlink current
+- id: files.rename_extension
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    touch a.jpeg "b c.jpeg" d.png
+    for f in *.jpeg; do
+      mv -- "$f" "${f%.jpeg}.jpg"
+    done
+    printf '%s\n' *
+- id: files.no_match
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    for f in *.log; do
+      [ -e "$f" ] || { echo "no logs"; continue; }
+      echo "log $f"
+    done
+- id: files.permissions
+  set: train
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    echo 'echo ok' > run.sh
+    chmod +x run.sh
+    [[ -x run.sh ]] && echo executable
+    [[ -s run.sh ]] && echo "not empty"
+    : > empty
+    [[ -s empty ]] || echo empty
+    [[ -d run.sh ]] || echo "not a directory"
+- id: files.count_lines
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    printf 'a\nb\nc\n' > list
+    total=0
+    while read -r line; do
+      ((total++))
+    done < list
+    echo "lines: $total"
+- id: files.append_once
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    add_line() {
+      local file=$1 line=$2
+      grep -qxF "$line" "$file" 2>/dev/null || echo "$line" >> "$file"
+    }
+    add_line profile 'export A=1'
+    add_line profile 'export A=1'
+    add_line profile 'export B="x y"'
+    cat profile
+- id: files.temporary_with_trap
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    work=./work
+    mkdir "$work"
+    cleanup() { rm -rf "$work"; echo cleaned; }
+    trap cleanup EXIT
+    echo data > "$work/file"
+    cat "$work/file"
+- id: files.find_loop
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    mkdir -p src/deep
+    echo 1 > src/a.c
+    echo 2 > "src/deep/b c.c"
+    find src -name '*.c' | sort | while read -r f; do
+      echo "$f: $(cat "$f")"
+    done
+# ---- logic ------------------------------------------------------------------
+- id: logic.nested_conditions
+  set: train
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    check() {
+      if [[ ( $1 == a* || $1 == *z ) && $1 != abc ]]; then echo "$1 yes"; else echo "$1 no"; fi
+    }
+    check apple; check abc; check fizz; check moon
+- id: logic.not_equal_and_empty
+  set: train
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    a="" b="x y"
+    [[ -z $a ]] && echo "a empty"
+    [[ -n $b ]] && echo "b set"
+    [[ $b != "x" ]] && echo differs
+    [[ ! $a ]] && echo "a false"
+- id: logic.arithmetic_command
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    n=7
+    if (( n % 2 == 1 && n > 5 )); then echo odd; fi
+    (( n = n * 2 ))
+    (( n > 100 )) || echo "small $n"
+    let n+=1
+    echo $n
+- id: logic.short_circuit_status
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    ok() { return 0; }
+    bad() { return 4; }
+    ok && bad || echo "status $?"
+    ! bad && echo inverted
+    bad
+    exit $?
+- id: logic.case_patterns
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    for v in 12 3x "" '*' yes; do
+      case $v in
+        '') echo empty ;;
+        *[!0-9]*) case $v in [Yy]*) echo yes ;; \*) echo star ;; *) echo mixed ;; esac ;;
+        *) echo number ;;
+      esac
+    done
+- id: logic.elif_chain
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    grade() {
+      if [ "$1" -ge 90 ]; then echo A
+      elif [[ $1 -ge 80 ]]; then echo B
+      elif (( $1 >= 70 )); then echo C
+      else echo F; fi
+    }
+    grade 95; grade 85; grade 75; grade 10
+- id: logic.set_e
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    set -euo pipefail
+    echo start
+    if ! grep -q x /dev/null; then echo "no x"; fi
+    false
+    echo "never reached"
+- id: logic.until_retry
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    tries=0
+    until [[ $tries -eq 3 ]]; do
+      tries=$((tries + 1))
+      echo "try $tries"
+    done
+- id: logic.break_two
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    for i in 1 2 3; do
+      for j in 1 2 3; do
+        [[ $j == 3 ]] && continue 2
+        [[ $i == 3 ]] && break 2
+        echo "$i$j"
+      done
+    done
+# ---- loops and lists --------------------------------------------------------
+- id: loops.c_style
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    sum=0
+    for ((i = 1; i <= 5; i++)); do
+      sum=$((sum + i))
+    done
+    echo "sum $sum"
+- id: loops.brace_range
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    for i in {1..3} {a,b}; do printf '%s ' "$i"; done
+    echo
+    mkdir -p dir/{one,two}
+    ls dir
+- id: loops.word_list
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    services="web db cache"
+    for s in $services; do echo "restart $s"; done
+- id: loops.split_on_colon
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    path="/bin:/usr/bin:/opt/my tools"
+    old=$IFS
+    IFS=:
+    for d in $path; do echo "[$d]"; done
+    IFS=$old
+- id: loops.read_fields
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    printf 'ann 30 paris\nbob 25 rome italy\n' | while read -r who age rest; do
+      echo "$who/$age/$rest"
+    done
+- id: loops.here_string
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    line="k1=v1 k2=v2"
+    read -r first second <<< "$line"
+    echo "$first|$second"
+    tr a-z A-Z <<< "$line"
+- id: loops.variable_after_pipe
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    n=0
+    printf '1\n2\n' | while read -r x; do n=$((n + x)); done
+    echo "$n"
+# ---- functions --------------------------------------------------------------
+- id: functions.local_scope
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    x=outer
+    function show {
+      local x="inner $1"
+      echo "$x"
+    }
+    show 'a  b'
+    echo "$x"
+- id: functions.return_text
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    join_path() { echo "${1%/}/${2#/}"; }
+    p=$(join_path /srv/ /www)
+    echo "$p"
+    echo "`join_path a b`"
+- id: functions.recursion
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    fact() {
+      local n=$1
+      if (( n <= 1 )); then echo 1; return; fi
+      echo $(( n * $(fact $((n - 1))) ))
+    }
+    fact 6
+- id: functions.logger
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    log() { local level=$1; shift; echo "[$level] $*"; }
+    die() { log ERROR "$@" >&2; exit 3; }
+    log INFO start "with  spaces"
+    die "stop now" 2>/dev/null
+- id: functions.redirected
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    report() {
+      echo out
+      echo err >&2
+    }
+    report > out.log 2> err.log
+    report &> both.log
+    report >> out.log 2>&1
+    cat out.log
+- id: functions.pass_arguments
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    show() { printf '<%s>' "$@"; echo; }
+    wrap() { show "$@"; show "$*"; }
+    wrap a 'b  c' ''
+# ---- text -------------------------------------------------------------------
+- id: text.quoting
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    v='$HOME "q" \ back'
+    echo "$v"
+    printf '%s\n' "it's" 'say "hi"' "a\\b" "\$5" "tick \` tick"
+- id: text.echo_escapes
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo -e 'one\ttwo\nthree'
+    echo -n "no newline"
+    echo
+    echo 'keep \n as is'
+- id: text.ansi_strings
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    sep=$'\t'
+    printf 'a%sb\n' "$sep"
+    printf '%s\n' $'it\'s' $'\x41'
+- id: text.strip_suffixes
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    file=/var/log/app.tar.gz
+    echo "${file##*/} ${file%/*} ${file%%.*} ${file#*.} ${#file}"
+- id: text.csv_awk
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    cat > t.csv <<EOF
+    name,n
+    a,1
+    b,2
+    EOF
+    awk -F, 'NR > 1 { s += $2 } END { print "total " s }' t.csv
+    sed -n '2s/,.*//p' t.csv
+- id: text.here_document_tabs
+  set: train
+  expect: same
+  from: 1358
+  script: "#!/bin/bash\nif true; then\n\tcat <<-END\n\t\tindented\n\tplain $((1 + 1))\n\tEND\nfi\n"
+- id: text.continued_lines
+  set: heldout
+  expect: same
+  from: 1358
+  script: |
+    #!/bin/bash
+    echo one \
+      two \
+      "three
+      four"
+    printf 'x\ny\n' |
+      sort -r |
+      head -n 1
+- id: text.comments_stay_out
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    # shellcheck disable=SC2034
+    url="http://x/#frag"  # not "$quoted"
+    echo "$url" a#b '#' # end
+- id: text.unquoted_test_value
+  set: train
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    p="a*"
+    [[ abc == $p ]] && echo pattern
+    [[ abc == "$p" ]] || echo literal
+# ---- processes --------------------------------------------------------------
+- id: process.background_wait
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    { echo job > job.out; exit 5; } &
+    pid=$!
+    wait $pid
+    echo "job ended $?"
+    cat job.out
+- id: process.both_streams_piped
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    both() { echo b; echo a >&2; }
+    both |& sort
+- id: process.subshell_directory
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    mkdir sub
+    (cd sub && echo in > f)
+    [ -f f ] || echo "still outside"
+    cat sub/f
+- id: process.descriptors
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    exec 3> fd.log
+    echo first >&3
+    echo second >&3
+    exec 3>&-
+    cat fd.log
+- id: process.command_exists
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    if command -v sh > /dev/null 2>&1; then echo have; fi
+    command -v no-such-tool > /dev/null || echo missing
+- id: process.eval_and_export
+  set: heldout
+  expect: same
+  script: |
+    #!/bin/bash
+    export GREETING="hi there"
+    sh -c 'echo "$GREETING"'
+    eval 'n=$((2 + 3))'
+    echo $n
+- id: process.random_removed
+  set: train
+  expect: same
+  script: |
+    #!/bin/bash
+    slot=$((RANDOM % 1))
+    echo "slot $slot"
+# ---- no POSIX equivalent ----------------------------------------------------
+- {id: refused.array, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\nfiles=(a b c)\necho \"${files[1]}\"\n"}
+- {id: refused.append_array, set: heldout, expect: refused, names: "line 3", script: "#!/bin/bash\nset -u\nargs+=(-v)\n"}
+- {id: refused.map, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ndeclare -A ages\nages[ann]=30\n"}
+- {id: refused.mapfile, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nmapfile -t lines < /etc/hosts\n"}
+- {id: refused.regex, set: train, expect: refused, from: 1356, names: "line 3", script: "#!/bin/bash\nv=1.2\nif [[ $v =~ ^[0-9]+$ ]]; then echo n; fi\n"}
+- {id: refused.replace_text, set: train, expect: refused, names: "line 3", script: "#!/bin/bash\nx=aXb\necho \"${x//X/-}\"\n"}
+- {id: refused.substring, set: heldout, expect: refused, names: "line 3", script: "#!/bin/bash\nx=abcdef\necho \"${x:1:2}\"\n"}
+- {id: refused.upper_case, set: train, expect: refused, names: "line 3", script: "#!/bin/bash\nx=abc\necho \"${x^^}\"\n"}
+- {id: refused.process_substitution, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ndiff <(echo a) <(echo b)\n"}
+- {id: refused.extended_glob, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nshopt -s extglob\n[[ abc == +(a|b)* ]] && echo y\n"}
+- {id: refused.pipefail_with_pipeline, set: train, expect: refused, names: "line", script: "#!/bin/bash\nset -o pipefail\nfalse | true\necho $?\n"}
+- {id: refused.select, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nselect x in a b; do echo $x; break; done\n"}
+- {id: refused.coproc, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ncoproc cat\n"}
+- {id: refused.string_order, set: train, expect: refused, from: 1356, names: "line 2", script: "#!/bin/bash\n[[ apple < banana ]] && echo first\n"}
+- {id: found.echo_backslash, set: train, expect: same, from: 1357, script: "#!/bin/bash\nx='a\\tb'\necho \"$x\"\nread -r y <<< 'c\\nd'\necho \"got $y\"\necho -n \"$x\"\n"}
+- {id: found.echo_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$1:\" \"$@\"; }\nsay 'C:\\new\\table' b\n"}
+- {id: found.shift_with_nothing_left, set: train, expect: same, from: 1357, script: "#!/bin/bash\nmain() { local cmd=${1:-help}; shift; echo \"$cmd $#\"; }\nmain\nmain a b\n"}
+- {id: found.optional_settings_file, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsource ./settings.sh 2>/dev/null || echo 'no settings'\necho done\n"}
+- {id: found.failed_truncate, set: train, expect: same, from: 1357, script: "#!/bin/bash\nif ! : > none/log 2>/dev/null; then echo 'cannot write'; fi\necho done\n"}
+- {id: found.failed_exec_redirect, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nexec 3< none || echo 'cannot read'\necho done\n"}
+- {id: found.errexit_in_substitution, set: train, expect: same, from: 1357, script: "#!/bin/bash\nset -e\nversion() { grep none /dev/null; echo unknown; }\nv=$(version)\necho \"$v\"\n"}
+- {id: found.errexit_from_first_line, set: heldout, expect: same, from: 1357, script: "#!/bin/bash -e\nv=`false; echo on`\necho \"$v\"\n"}
+- {id: found.local_is_unset, set: train, expect: same, from: 1357, script: "#!/bin/bash\nname=outer\nf() { local name; echo \"${name-not set}\"; name=inner; }\nf\necho \"$name\"\n"}
+- {id: found.printf_b_argument, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nprintf '%b|%s\\n' 'a\\x41' '\\x41'\n"}
+- {id: found.status_above_255, set: train, expect: same, from: 1357, script: "#!/bin/bash\nf() { return 257; }\nf\necho $?\n"}
+- {id: found.here_string_home, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nHOME=/home/demo\nread -r dir <<< ~/bin\necho \"$dir\"\n"}
+- {id: found.append_then_echo, set: train, expect: same, from: 1357, script: "#!/bin/bash\nout=a\nout+=b\nout+=\" c\"\necho \"$out\"\n"}
+- {id: found.declared_space_at_end, set: train, expect: same, from: 1357, script: "#!/bin/bash\ndeclare sep=,\\ \nprintf '<%s>\\n' \"a${sep}b\"\n"}
+- {id: found.brace_list_after_name, set: heldout, expect: refused, from: 1357, names: "line 5", script: "#!/bin/bash\nx=file\nxa=one\nxb=two\necho $x{a,b}\n"}
+- {id: found.brace_list_backup, set: train, expect: same, from: 1357, script: "#!/bin/bash\nf=conf\necho a > $f\ncp $f{,.bak}\nls\n"}
+- {id: found.brace_list_after_count, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nset -- a b\necho $#{1,2}\n"}
+- {id: found.octal_in_test, set: train, expect: same, from: 1357, script: "#!/bin/bash\n[[ 010 -eq 8 ]] && echo octal\n[[ 010 -eq 10 ]] || echo 'not ten'\n"}
+- {id: found.escape_before_value, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nname=1b\necho -e \"\\x41$name\"\necho -e \"\\e[1m$name\"\n"}
+- {id: found.pattern_in_a_variable, set: train, expect: same, from: 1357, script: "#!/bin/bash\nwanted='*.log'\nfor f in a.log b.txt; do\n  [[ $f == $wanted ]] && echo \"$f matches\"\n  [[ $f == \"$wanted\" ]] || echo \"$f is not literally $wanted\"\ndone\n"}
