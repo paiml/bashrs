@@ -62,6 +62,9 @@ Three forms are read strictly:
 
 - Paths are compared as written. `cp a out/dir` needs `out/dir` declared, not `out/dir/a`.
 - An entry that marks the wrong argument is not noticed.
+- `target_flags` says that the operands are only read. `mv -t DIR a` also removes `a`, so for `mv` do not list `-t`; mark `operands: all`.
+- An option that starts with `-o` is also read as `-o` with a value: `-out plan` counts as an output named `ut`, marked or not. Declare that name too, or use another spelling if the program has one.
+- `--output`, `--output-file`, `--output-document`, `--output-directory` and shortened forms such as `--output-dir` are always read as outputs, also after `--`.
 - Mark every spelling of a flag that you list. `-t` and `--target-directory` are two flags here: a mark on `-t` alone covers neither `--target-directory` nor `--targ`.
 - Mark a flag by its full name. A longer option that starts with a marked name is taken for a different option (`--output-format` beside `--output`), so marking only `--targ` does not cover `--target-directory`.
 - A gate does not require a `writes` entry. A program listed for a gate without one, such as `touch`, is accepted.
