@@ -439,3 +439,40 @@ fn test_case_arm_clone() {
     let cloned = arm.clone();
     assert!(cloned.guard.is_some());
 }
+
+// ===== ShellIR::is_pure tests (pins the impure branch) =====
+
+fn let_with_effects(name: &str, effects: EffectSet) -> ShellIR {
+    ShellIR::Let {
+        name: name.to_string(),
+        value: ShellValue::String("v".to_string()),
+        effects,
+    }
+}
+
+#[test]
+fn test_IR_PURE_001_let_with_env_read_is_impure() {
+    let ir = let_with_effects("A", EffectSet::single(crate::ir::Effect::EnvRead));
+    assert!(!ir.is_pure());
+}
+
+#[test]
+fn test_IR_PURE_002_let_with_file_write_is_impure() {
+    let ir = let_with_effects("B", EffectSet::single(crate::ir::Effect::FileWrite));
+    assert!(!ir.is_pure());
+}
+
+#[test]
+fn test_IR_PURE_003_let_with_pure_marker_is_pure() {
+    let ir = let_with_effects("C", EffectSet::single(crate::ir::Effect::Pure));
+    assert!(ir.is_pure());
+}
+
+#[test]
+fn test_IR_PURE_004_sequence_with_impure_child_is_impure() {
+    let seq = ShellIR::Sequence(vec![
+        ShellIR::Noop,
+        let_with_effects("D", EffectSet::single(crate::ir::Effect::NetworkAccess)),
+    ]);
+    assert!(!seq.is_pure());
+}
