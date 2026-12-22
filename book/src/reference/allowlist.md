@@ -1,0 +1,64 @@
+# Allowlist for Contract Builds
+
+`bashrs gate build` and `bashrs action build` turn a YAML contract into a shell script. Before they write anything, they check each step against `contracts/gates/allowlist.yaml` in the current directory. A step may only use a program and flags that the file lists.
+
+```yaml
+schema: gate-allowlist/v1
+bins:
+  jq:
+    flags: ["-r", "--"]
+    flags_with_value: ["--arg"]
+  git:
+    subcommands:
+      rev-parse: {flags: ["--short"]}
+  sort:
+    flags: ["-u"]
+    flags_with_value: ["-o"]
+    writes: {flags: ["-o"]}
+  cp:
+    flags: ["-r"]
+    flags_with_value: ["-t"]
+    writes: {target_flags: ["-t"], operands: last}
+  dd:
+    flags: []
+    writes: {prefixes: ["of="]}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `flags` | Flags without a value |
+| `flags_with_value` | Flags that take the next word as their value |
+| `subcommands` | A separate entry for each subcommand, instead of `flags` |
+| `writes` | Which arguments name a file the program writes |
+
+Programs that run other programs, such as `sh`, `xargs` or `env`, cannot be listed.
+
+## Saying What a Program Writes
+
+`writes` takes one or more of these keys:
+
+| Key | What is written | Example |
+|-----|-----------------|---------|
+| `flags` | The value of the flag | `sort -o FILE` |
+| `target_flags` | The value of the flag; the operands are only read | `cp -t DIR SRC` |
+| `prefixes` | The rest of an operand that starts with the prefix | `dd of=FILE` |
+| `operands` | `last` or `all` operands | `cp SRC FILE`, `tee FILE FILE` |
+
+An **action** is refused if a step writes a path that its contract does not list in `side_effects.paths`. A **gate** only measures, so a step that writes is always refused.
+
+In an action, a program that exists to write files, such as `cp`, `mv`, `rm`, `tee`, `dd`, `install` or `touch`, needs a `writes` entry. Without one the build stops:
+
+```text
+step `copy`: `cp` writes files, but the allowlist does not mark how (`writes`)
+```
+
+Two forms are read strictly:
+
+- `-o=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead.
+- A parameter used as an operand of a program with `prefixes` counts as a write, because its value could start with the prefix.
+
+## Limits
+
+- Paths are compared as written. `cp a out/dir` needs `out/dir` declared, not `out/dir/a`.
+- An entry that marks the wrong argument is not noticed.
+- A gate does not require a `writes` entry. A program listed for a gate without one, such as `touch`, is accepted.

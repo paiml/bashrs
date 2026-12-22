@@ -15,11 +15,13 @@ equations:
   step_outputs:
     formula: 'outputs(argv, w) == values(w.flags + w.target_flags, argv) ++ rests(w.prefixes, argv) ++ (all operands, the last operand or none, by w.operands; none if argv has a flag of w.target_flags)'
     domain: 'argv: the arguments of a step that already passed the flag scan; w: the `writes` mark of its bin or subcommand'
-    codomain: 'list of the words that name an output, in argv order'
+    codomain: 'list of the words that name an output: values of flags in argv order, then what follows a prefix, then operands'
     invariants:
     - An operand is a word that is neither a flag nor the value of a flag; every word after `--` is an operand
     - With a target flag, such as `-t` of cp, the operands are only read
-    - A marked flag gives its value whether written `-o V`, `-o=V`, `-oV` or `--output=V`
+    - A marked flag gives its value whether written `-o V`, `-oV` or `--output=V`
+    - '`-o=V` gives both `V` and `=V`, because programs differ in which of the two they write'
+    - 'A param operand of a program with a prefix mark is an output, because its value may start with the prefix'
   action_step:
     formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
     domain: 'step: a step of an action-contract/v1; D: its side_effects.paths; writer: the fixed list of programs whose purpose is to write, by file name'
@@ -59,7 +61,7 @@ falsification_tests:
 - id: F-ACTOUT-002
   obligation: PO-001
   rule: An undeclared output is refused in every spelling, and a declared one is accepted
-  prediction: 'cp, cp -t DIR SRC, tee, dd of=, -o V, -o=V and `--` operands each refuse out/other and accept out/file'
+  prediction: 'cp, cp -t DIR SRC, tee, dd of=, -o V, -oV and `--` operands each refuse out/other and accept out/file'
   test: cargo test -p bashrs --lib falsify_ACTOUT_002_marked_outputs_must_be_declared
   if_fails: 'Contract violation: an action writes a file its contract does not mention'
 - id: F-ACTOUT-003
@@ -71,7 +73,7 @@ falsification_tests:
 - id: F-ACTOUT-004
   obligation: PO-003
   rule: A gate step may not write
-  prediction: 'sort -o f is refused in a gate and sort f is accepted, with the same mark'
+  prediction: 'sort -o f and dd -- {param: p} are refused in a gate; sort f and dd -- if=a are accepted, with the same marks'
   test: cargo test -p bashrs --lib falsify_ACTOUT_004_a_gate_step_may_not_write
   if_fails: 'Contract violation: a measurement changes the tree it measures'
 - id: F-ACTOUT-005
@@ -86,3 +88,9 @@ falsification_tests:
   prediction: 'grep -oE builds; --output-file=out/other is refused; --output-format=json is accepted'
   test: cargo test -p bashrs --lib falsify_ACTOUT_006_output_options_are_told_from_look_alikes
   if_fails: 'Contract violation: a search is refused as a write, or a written file is missed'
+- id: F-ACTOUT-007
+  obligation: PO-001
+  rule: A one-letter flag written -o=V may write V or =V
+  prediction: 'sort -o=f is accepted when f and =f are both declared, and refused when only one is'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_007_a_short_flag_with_an_equals_sign_needs_both_names
+  if_fails: 'Contract violation: GNU sort writes a file named =f that its contract does not mention'

@@ -322,7 +322,7 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
         let word = words[i].as_str();
         i += 1;
         if after_dd || !word.starts_with('-') || word == "-" {
-            operands.push(word);
+            operands.push(&s.args[start + i - 1]);
         } else if word == "--" {
             after_dd = true;
         } else if with_value.contains(word) {
@@ -334,29 +334,31 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
             i += 1;
         } else {
             outputs.extend(inline_value(mark.output_flags(), word));
-            has_target |= inline_value(mark.target_flags.iter(), word).is_some();
+            has_target |= !inline_value(mark.target_flags.iter(), word).is_empty();
         }
     }
-    let written = operands.iter().filter_map(|word| mark.after_prefix(word));
-    outputs.extend(written);
+    outputs.extend(operands.iter().filter_map(|arg| mark.after_prefix(arg)));
     match mark.operands.filter(|_| !has_target) {
-        Some(Operands::All) => outputs.extend(operands.iter().map(|w| w.to_string())),
-        Some(Operands::Last) => outputs.extend(operands.last().map(|w| w.to_string())),
+        Some(Operands::All) => outputs.extend(operands.iter().map(|a| arg_text(Some(a)))),
+        Some(Operands::Last) => outputs.extend(operands.last().map(|a| arg_text(Some(a)))),
         None => {}
     }
     outputs
 }
 
-/// The value in `-oV`, `-o=V` or `--output=V`, if the word is one of the flags.
-fn inline_value<'a>(mut flags: impl Iterator<Item = &'a String>, word: &str) -> Option<String> {
-    flags.find_map(|flag| {
+/// The value in `-oV` or `--output=V`, if the word is one of the flags. `-o=V`
+/// gives both `V` and `=V`: programs differ in which of the two they write.
+fn inline_value<'a>(mut flags: impl Iterator<Item = &'a String>, word: &str) -> Vec<String> {
+    let found = flags.find_map(|flag| {
         let rest = word.strip_prefix(flag.as_str())?;
-        let short = !flag.starts_with("--");
+        let one_letter = flag.len() == 2;
         match rest.strip_prefix('=') {
-            Some(value) => Some(value.to_string()),
-            None => short.then(|| rest.to_string()),
+            Some(value) if one_letter => Some(vec![value.to_string(), rest.to_string()]),
+            Some(value) => Some(vec![value.to_string()]),
+            None => (!flag.starts_with("--")).then(|| vec![rest.to_string()]),
         }
-    })
+    });
+    found.unwrap_or_default()
 }
 
 impl Writes {
@@ -365,9 +367,16 @@ impl Writes {
         self.flags.iter().chain(&self.target_flags)
     }
 
-    fn after_prefix(&self, word: &str) -> Option<String> {
+    /// What the operand writes through a prefix. A param may hold the prefix, so it
+    /// counts as an output.
+    fn after_prefix(&self, operand: &Arg) -> Option<String> {
         let mut starts = self.prefixes.iter();
-        starts.find_map(|p| word.strip_prefix(p.as_str()).map(str::to_string))
+        match operand {
+            Arg::Literal(word) => {
+                starts.find_map(|p| word.strip_prefix(p.as_str()).map(str::to_string))
+            }
+            Arg::Param { .. } => starts.next().map(|_| arg_text(Some(operand))),
+        }
     }
 }
 
@@ -737,7 +746,7 @@ mod output_tests {
 bins:
   cp: {flags: ['-r', '--'], flags_with_value: ['-t', '-S', '--target-directory'], writes: {target_flags: ['-t', '--target-directory'], operands: last}}
   tee: {flags: ['-a'], writes: {operands: all}}
-  dd: {flags: [], writes: {prefixes: ['of=']}}
+  dd: {flags: ['--'], writes: {prefixes: ['of=']}}
   sort: {flags: ['-r', '-oout/file', '-oout/other'], flags_with_value: ['-o', '--output', '-k'], writes: {flags: ['-o', '--output']}}
   grep: {flags: ['-oE', '-o']}
   /bin/grep: {flags: ['-oE']}
@@ -793,7 +802,6 @@ bins:
             ("tee", "[out/file, OUT, out/file]"),
             ("dd", "['if=a', 'of=OUT', 'bs=1']"),
             ("sort", "['-k', '1', '-o', OUT, a]"),
-            ("sort", "['-o=OUT', a]"),
             ("sort", "['-oOUT', a]"),
             ("sort", "['--output=OUT', a]"),
             ("git", "[archive, '--output', OUT, HEAD]"),
@@ -804,6 +812,26 @@ bins:
             let refusal = action(MARKED, bin, &other).unwrap_err();
             assert!(refusal.contains("`out/other`"), "{bin} {other}: {refusal}");
         }
+    }
+
+    /// GNU `sort -o=f` writes a file named `=f`; a Go program writes `f`.
+    #[test]
+    fn falsify_ACTOUT_007_a_short_flag_with_an_equals_sign_needs_both_names() {
+        let refusal = action(MARKED, "sort", "['-o=out/file', a]").unwrap_err();
+        assert!(refusal.contains("`=out/file`"), "{refusal}");
+        let list = parse_allowlist(MARKED).unwrap();
+        let step = Step {
+            id: "s".into(),
+            bin: "sort".into(),
+            args: vec![Arg::Literal("-o=f".into())],
+            timeout_s: 5,
+        };
+        let check = |declared: &[&str]| {
+            let declared: Vec<String> = declared.iter().map(|d| d.to_string()).collect();
+            check_action(std::slice::from_ref(&step), &declared, &list).is_ok()
+        };
+        assert!(check(&["f", "=f"]));
+        assert!(!check(&["f"]) && !check(&["=f"]));
     }
 
     proptest! {
@@ -825,14 +853,15 @@ bins:
                     3 => (vec!["-k".into(), format!("of={path}")], false),
                     4 => (vec!["-r".into()], false),
                     5 => (vec![path.into()], false),
-                    6 => (vec![format!("-w={path}")], true),
+                    6 => (vec![format!("-w{path}")], true),
                     _ => (vec!["--".into()], false),
                 };
                 // After `--` only an `of=` operand still names an output, also
                 // where it would otherwise be the value of `-k`.
                 let writes = if only_operands { shape == 2 || shape == 3 } else { writes };
                 only_operands |= shape == 7;
-                all_declared &= declared || !writes;
+                // The flag list never accepts a value glued to `-w`
+                all_declared &= (declared && shape != 6) || !writes;
                 args.extend(words);
             }
             let step = Step {
@@ -849,11 +878,16 @@ bins:
     #[test]
     fn falsify_ACTOUT_004_a_gate_step_may_not_write() {
         assert_eq!(gate("sort", "['-r', a]"), Ok(()));
+        assert_eq!(gate("dd", "['--', 'if=a']"), Ok(()));
+        // Without a mark for operands, a param after `--` is only read
+        assert_eq!(gate("sort", "['-k', {param: p}, a]"), Ok(()));
         for (bin, args) in [
             ("sort", "['-o', a, a]"),
             ("sort", "['-o', {param: p}]"),
             ("tee", "[a]"),
             ("cp", "['--', a, {param: p}]"),
+            ("dd", "['--', {param: p}]"),
+            ("dd", "['--', 'of=a']"),
         ] {
             let refusal = gate(bin, args).unwrap_err();
             assert!(
