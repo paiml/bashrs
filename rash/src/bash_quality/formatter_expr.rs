@@ -258,9 +258,26 @@ fn fits_double_brackets(test: &TestExpr) -> bool {
             fits_double_brackets(a) && fits_double_brackets(b)
         }
         TestExpr::Not(inner) => fits_double_brackets(inner),
-        TestExpr::StringEq(a, b) | TestExpr::StringNe(a, b) => plain(a) && plain(b),
-        TestExpr::StringNonEmpty(a) => plain(a),
-        _ => true,
+        TestExpr::StringEq(a, b)
+        | TestExpr::StringNe(a, b)
+        | TestExpr::StringLt(a, b)
+        | TestExpr::StringGt(a, b)
+        | TestExpr::IntEq(a, b)
+        | TestExpr::IntNe(a, b)
+        | TestExpr::IntLt(a, b)
+        | TestExpr::IntLe(a, b)
+        | TestExpr::IntGt(a, b)
+        | TestExpr::IntGe(a, b) => plain(a) && plain(b),
+        TestExpr::StringNonEmpty(a)
+        | TestExpr::StringEmpty(a)
+        | TestExpr::FileExists(a)
+        | TestExpr::FileReadable(a)
+        | TestExpr::FileWritable(a)
+        | TestExpr::FileExecutable(a)
+        | TestExpr::FileDirectory(a)
+        | TestExpr::UnaryOp(_, a) => plain(a),
+        // Only `[[ ]]` has these
+        TestExpr::PatternEq(..) | TestExpr::PatternNe(..) | TestExpr::RegexMatch(..) => true,
     }
 }
 

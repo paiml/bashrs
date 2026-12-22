@@ -337,6 +337,28 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ -n "$W" -a "-z" != "" ]"#,
     r#"[ "{a,b}" = x ]"#,
     r#"[[ -5 -eq -5 ]]"#,
+    r#"[ -f *.txt ]"#,
+    r#"[ ! -f *.txt ]"#,
+    r#"[ -e *.txt ]"#,
+    r#"[ -r x.tx? ]"#,
+    r#"[ -w *.txt ]"#,
+    r#"[ -x *.txt ]"#,
+    r#"[ -s [x].txt ]"#,
+    r#"[ -d *.txt ]"#,
+    r#"[ -f *.txt -a ! -f "*.txt" ]"#,
+    r#"[ ! "" -a "" ]"#,
+    r#"[ ! "$W" -o "$W" ]"#,
+    r#"[ ! "$W" -a "" ]"#,
+    r#"[ ! -n "$W" -o "$W" ]"#,
+    r#"[ ! "" -a "" -a "" ]"#,
+    r#"[[ ! "" && "" ]]"#,
+    r#"[ '$(echo x)' = x ]"#,
+    r#"[ '$HOME' = "$HOME" ]"#,
+    r#"[ '$`echo x`' = '$x' ]"#,
+    r#"[ '\$W' = '$W' ]"#,
+    r#"[ '$"' = '$"' ]"#,
+    r#"[[ '$(echo x)' == x ]]"#,
+    r#"[[ '$W' != "$W" ]]"#,
 ];
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
@@ -402,6 +424,7 @@ impl ShellFixture {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "hi\n").unwrap();
         std::fs::write(dir.path().join("empty"), "").unwrap();
+        std::fs::write(dir.path().join("x.txt"), "hi\n").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("file"), dir.path().join("link")).unwrap();
         Self(dir)
@@ -412,6 +435,7 @@ impl ShellFixture {
         let at = |name: &str| self.0.path().join(name);
         let output = std::process::Command::new(shell)
             .args(["-c", script])
+            .current_dir(self.0.path())
             .env("F", at("file"))
             .env("E", at("empty"))
             .env("D", at("dir"))
