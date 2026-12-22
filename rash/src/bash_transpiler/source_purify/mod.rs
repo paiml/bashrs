@@ -9,7 +9,7 @@
 
 use crate::bash_parser::shell_ast::*;
 use crate::bash_parser::shell_parse::{parse_for_purify, BashOnly};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use thiserror::Error;
 
@@ -99,6 +99,9 @@ pub fn purify_source(source: &str) -> Res<Purified> {
 pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Res<Purified> {
     let (body, first_line) = text::split_shebang(source)?;
     let (mut editor, program) = Editor::parse(body, first_line)?;
+    let facts = Rc::make_mut(&mut editor.facts);
+    facts.is_sh = text::is_sh(source);
+    facts.sets_errexit |= text::starts_with_errexit(source);
     editor.nodes(&program, Place::List)?;
     for node in &program {
         editor.guard_assignment(node, guards);
@@ -140,6 +143,7 @@ fn check_settled(code: &str) -> Res<()> {
     let unstable = |line| SourceError::Unstable { line };
     let (body, first_line) = text::split_shebang(code)?;
     let again = Editor::parse(body, first_line).and_then(|(mut editor, program)| {
+        Rc::make_mut(&mut editor.facts).is_sh = true;
         editor.nodes(&program, Place::List)?;
         Ok(editor.render_all())
     });
@@ -196,12 +200,17 @@ struct Editor {
     facts: Rc<Facts>,
     warnings: Vec<Warning>,
     in_function: bool,
+    in_loop: bool,
+    /// Variables the current function has declared so far
+    locals: HashSet<String>,
+    /// Lines of the pipelines around the current command
+    inside_pipelines: Vec<usize>,
 }
 
 impl Editor {
     fn parse(source: &str, first_line: usize) -> Res<(Self, Vec<Node>)> {
         let (program, bash_only) = parse_at(source, first_line)?;
-        let facts = Rc::new(Facts::of(&program));
+        let facts = Rc::new(Facts::of(&program, first_line));
         let editor = Self::over(source, first_line, facts, false);
         editor.refuse_noted(&bash_only)?;
         Ok((editor, program))
@@ -216,13 +225,21 @@ impl Editor {
             facts,
             warnings: Vec::new(),
             in_function,
+            in_loop: false,
+            locals: HashSet::new(),
+            inside_pipelines: Vec::new(),
         }
     }
 
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
     fn nested(&mut self, code: &str, line: usize) -> Res<String> {
         let (program, bash_only) = parse_at(code, line)?;
-        let mut inner = Self::over(code, line, Rc::clone(&self.facts), self.in_function);
+        if let Some(line) = self.facts.pipefail_reaches(&program, line) {
+            return self.refuse_pipefail(line, line);
+        }
+        let facts = Rc::new(self.facts.and(&program, line));
+        let mut inner = Self::over(code, line, facts, self.in_function);
+        inner.inside_pipelines.clone_from(&self.inside_pipelines);
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         self.warnings.append(&mut inner.warnings);
@@ -391,6 +408,18 @@ impl Editor {
     }
 
     fn node(&mut self, node: &Node, place: Place) -> Res<()> {
+        let is_loop = matches!(
+            node.kind,
+            Kind::Loop { .. } | Kind::For { .. } | Kind::ArithFor { .. }
+        );
+        let outer = self.in_loop;
+        self.in_loop = outer || is_loop;
+        let done = self.command(node, place);
+        self.in_loop = outer;
+        done
+    }
+
+    fn command(&mut self, node: &Node, place: Place) -> Res<()> {
         match &node.kind {
             Kind::Simple(simple) => self.simple(simple, node.span),
             Kind::Pipeline { .. } | Kind::AndOr { .. } | Kind::Background { .. } => {
@@ -448,7 +477,16 @@ impl Editor {
                 for pipe in both {
                     self.replace(*pipe, "2>&1 |");
                 }
-                stages.iter().try_for_each(|s| self.node(s, Place::Single))
+                if stages.len() > 1 {
+                    self.inside_pipelines.push(self.first_line + node.line - 1);
+                }
+                stages
+                    .iter()
+                    .try_for_each(|s| self.node(s, Place::Single))?;
+                if stages.len() > 1 {
+                    self.inside_pipelines.pop();
+                }
+                Ok(())
             }
             Kind::Background { body } => self.node(body, Place::Single),
             _ => Ok(()),
@@ -510,8 +548,12 @@ impl Editor {
             self.replace(header, format!("{name}(){gap}"));
         }
         let outer = std::mem::replace(&mut self.in_function, true);
+        let outer_loop = std::mem::replace(&mut self.in_loop, false);
+        let outer_locals = std::mem::take(&mut self.locals);
         let done = self.node(body, Place::Single);
         self.in_function = outer;
+        self.in_loop = outer_loop;
+        self.locals = outer_locals;
         done
     }
 }

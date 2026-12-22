@@ -35,6 +35,18 @@ pub(super) fn posix_shebang(source: &str) -> String {
     }
 }
 
+/// Whether the `#!` line names a shell that is not bash.
+pub(super) fn is_sh(source: &str) -> bool {
+    let shell = interpreter(source.lines().next().unwrap_or_default());
+    matches!(shell, Some(("sh" | "dash" | "ash", _)))
+}
+
+/// Whether the `#!` line has `-e`.
+pub(super) fn starts_with_errexit(source: &str) -> bool {
+    let shell = interpreter(source.lines().next().unwrap_or_default());
+    shell.is_some_and(|(_, flags)| flags.contains('e'))
+}
+
 /// The shell's name and its flags.
 fn interpreter(line: &str) -> Option<(&str, &str)> {
     let command = line.strip_prefix("#!")?.trim();
@@ -149,6 +161,19 @@ fn ansi_other(c: char) -> String {
         '\\' | '\'' | '"' | '?' => c.to_string(),
         other => format!("\\{other}"),
     }
+}
+
+/// The letter of each conversion in a `printf` format without `%%`, and a `*`
+/// for each width taken from an argument.
+pub(super) fn conversions(format: &str) -> Vec<char> {
+    let mut found = Vec::new();
+    for conversion in format.split('%').skip(1) {
+        let is_modifier = |c: &char| !c.is_ascii_alphabetic();
+        let modifiers = conversion.chars().take_while(is_modifier);
+        found.extend(modifiers.filter(|c| *c == '*'));
+        found.extend(conversion.chars().find(char::is_ascii_alphabetic));
+    }
+    found
 }
 
 /// Which command reads the escapes, because `sh` writes octal in two ways.

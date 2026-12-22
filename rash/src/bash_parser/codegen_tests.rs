@@ -148,11 +148,9 @@ fn test_codegen_006_shebang_comment_skipped() {
 
     // Should only have the #!/bin/sh shebang, not the comment
     assert_eq!(
-        output.lines().count(),
-        2,
-        "Should have shebang + empty line"
+        output, "#!/bin/sh\n",
+        "the old shebang leaves no empty line (#1261)"
     );
-    assert!(output.starts_with("#!/bin/sh\n"));
 }
 
 include!("codegen_tests_tests_codegen_2.rs");
