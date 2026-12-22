@@ -231,18 +231,27 @@ impl Facts {
         }
         self.words(&simple.argv);
         self.redirects(&simple.redirects);
-        let name = simple.argv.first().and_then(Word::value);
-        let name = name.unwrap_or_default();
-        self.sets_pipefail |= name == "set" && simple.argv.iter().any(|w| w.text == "pipefail");
-        self.sets_errexit |= name == "set" && simple.argv[1..].iter().any(is_errexit);
-        self.calls_exit |= name == "exit";
-        self.prints_at_exit |= name == "trap" && prints_at_exit(&simple.argv[1..]);
-        self.runs_other_code |= matches!(name.as_str(), "." | "source" | "eval");
-        let declares = matches!(name.as_str(), "local" | "declare" | "typeset");
+        if let Some((name, arguments)) = simple.argv.split_first() {
+            self.command(&name.value().unwrap_or_default(), arguments);
+        }
+    }
+
+    fn command(&mut self, name: &str, arguments: &[Word]) {
+        match name {
+            "set" => {
+                self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
+                self.sets_errexit |= arguments.iter().any(is_errexit);
+            }
+            "exit" => self.calls_exit = true,
+            "trap" => self.prints_at_exit |= prints_at_exit(arguments),
+            "." | "source" | "eval" => self.runs_other_code = true,
+            _ => {}
+        }
+        let declares = matches!(name, "local" | "declare" | "typeset");
         self.uses_local |= name == "local" || (declares && self.in_function);
-        let reads = matches!(name.as_str(), "read" | "getopts");
-        if declares || reads || matches!(name.as_str(), "export" | "readonly") {
-            self.arguments(&simple.argv[1..], reads);
+        let reads = matches!(name, "read" | "getopts");
+        if declares || reads || matches!(name, "export" | "readonly") {
+            self.arguments(arguments, reads);
         }
     }
 
