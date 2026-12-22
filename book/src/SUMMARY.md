@@ -96,6 +96,7 @@
 - [REPL Commands](./reference/repl-commands.md)
 - [Configuration](./reference/configuration.md)
 - [.bashrsignore File](./reference/ignore-file.md)
+- [Allowlist for Contract Builds](./reference/allowlist.md)
 - [Exit Codes](./reference/exit-codes.md)
 - [Linter Rules Reference](./reference/rules.md)
 

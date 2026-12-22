@@ -1,4 +1,5 @@
 //! Typed action contract (`action-contract/v1`): types, parser and validation.
+use crate::gate_allowlist::file_name;
 use crate::gate_contract::{valid_id, Arg, Step};
 use serde::{Deserialize, Serialize};
 
@@ -124,9 +125,20 @@ fn check_args(s: &Step) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// Long-option names that are an abbreviation of `output` (3+ letters).
+/// Long options that name an output.
+const OUTPUT_NAMES: [&str; 4] = [
+    "output",
+    "output-file",
+    "output-document",
+    "output-directory",
+];
+
+/// Programs whose `-o` prints only the match; none of them writes a file.
+const MATCHERS: [&str; 4] = ["grep", "egrep", "fgrep", "rg"];
+
+/// Long-option names that are an output name or an abbreviation of one (3+ letters).
 fn is_output_long_name(name: &str) -> bool {
-    name.len() >= 3 && "output".starts_with(name)
+    name.len() >= 3 && OUTPUT_NAMES.iter().any(|full| full.starts_with(name))
 }
 
 /// A short-option cluster whose last letter is `o`, such as `-ro`. The next
@@ -143,9 +155,6 @@ fn is_clustered_o(a: &str) -> bool {
 /// any) and how many words the option uses, or `None` when it is not one.
 /// `-o`, `-oPATH`, `-o=PATH`, `--output`/`--out`/... and `--out=PATH` forms
 /// are read; so is a clustered `-ro` whose value is the next word.
-///
-/// Left open (#1099): an argument starting with `-o` is always an output
-/// option, so `grep -oE` is refused as an output path `E`.
 fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a str>, usize)> {
     if let Some(rest) = a.strip_prefix("--") {
         let (name, inline) = match rest.split_once('=') {
@@ -172,8 +181,11 @@ fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a st
 /// An output path passed in argv (`-oPATH`, `-o=PATH`, `--output=PATH`,
 /// `-o`/`--output` followed by PATH, a clustered `-ro PATH`, or an
 /// abbreviated `--out=PATH` / `--out PATH`) must be declared in
-/// `side_effects.paths`.
+/// `side_effects.paths`. Outputs a program names in its own way are read from
+/// the allowlist (`gate_allowlist::check_action`). The one-letter forms of a
+/// matcher are skipped, because its `-o` prints; its long options are not.
 fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
+    let prints_with_o = MATCHERS.contains(&file_name(&s.bin));
     let lits: Vec<&str> = s
         .args
         .iter()
@@ -185,7 +197,9 @@ fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
     let mut i = 0;
     while i < lits.len() {
         let next = lits.get(i + 1).copied();
-        let Some((path, step)) = output_option(lits[i], next) else {
+        let option = output_option(lits[i], next);
+        let Some((path, step)) = option.filter(|_| !prints_with_o || lits[i].starts_with("--"))
+        else {
             i += 1;
             continue;
         };
@@ -429,8 +443,8 @@ mod tests {
     }
 
     #[test]
-    fn grep_style_dash_o_cluster_stays_refused() {
-        // Open question in #1099: `-oE` is read as an inline output path `E`.
+    fn an_unknown_programs_dash_o_cluster_is_an_output() {
+        // Only programs known to print matches may use `-oE` freely (#1099).
         // Not changed by the clustered rule; this pins the current refusal.
         let text = BASE.replacen("[-r, .a]", "[-oE, out/bundle.txt]", 1);
         let e = parse(&text).unwrap_err();
@@ -539,7 +553,8 @@ mod output_option_reads {
 
     #[test]
     fn dash_o_followed_by_letters_is_read_as_a_path() {
-        // Documented open case (#1099): `grep -oE` reads `E` as the output path.
+        // Right for a program that writes; `grep` and its kin are left out by the
+        // caller, `check_outputs` (#1099).
         assert_eq!(output_option("-oE", None), Some((Some("E"), 1)));
     }
 }

@@ -47,6 +47,9 @@ pub struct Entry {
     /// The issue whose bug this script shows
     #[serde(default)]
     pub from: Option<u32>,
+    /// The bashrs version that added the script. A version's score is comparable
+    /// with an older one only over the scripts that both have.
+    pub since: String,
     pub script: String,
 }
 
