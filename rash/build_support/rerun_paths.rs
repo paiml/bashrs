@@ -7,6 +7,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What `bashrs --version` shows instead of a commit in a development build.
+pub(crate) const DEV_COMMIT: &str = "not recorded in development builds";
+
+/// Whether this build records the commit it was made from (#1360).
+///
+/// `profile` is cargo's `PROFILE`: `debug` for every profile that inherits from `dev`, `release`
+/// for the others. `asked` is true when `GIT_COMMIT` or `BASHRS_REQUIRE_COMMIT=1` is set.
+pub(crate) fn records_commit(profile: &str, asked: bool) -> bool {
+    asked || profile != "debug"
+}
+
 /// Returns existing paths to watch for `binding.yaml`: the file itself when present,
 /// otherwise its parent directory when present, otherwise empty.
 pub(crate) fn binding_rerun_paths(binding_path: &Path) -> Vec<PathBuf> {

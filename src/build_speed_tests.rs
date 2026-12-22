@@ -230,6 +230,20 @@ fn test_speed_006_without_reflog_shared_refs_are_still_watched() {
     }
 }
 
+/// Recording the commit makes cargo rebuild `bashrs` after every commit and checkout. Only a
+/// development build that nobody asked for a commit may leave it out.
+#[test]
+fn test_speed_008_only_development_builds_leave_out_the_commit() {
+    // `bashrs --version` must not show a text that can be taken for a commit.
+    assert!(!rerun_paths::DEV_COMMIT.starts_with(|c: char| c.is_ascii_hexdigit()));
+    assert!(!rerun_paths::records_commit("debug", false));
+    assert!(rerun_paths::records_commit("debug", true));
+    for profile in ["release", ""] {
+        assert!(rerun_paths::records_commit(profile, false), "{profile:?}");
+        assert!(rerun_paths::records_commit(profile, true), "{profile:?}");
+    }
+}
+
 /// A compiled build script can be reused by another worktree (a copied target directory), so the
 /// directory it checks must come from the running build, not from the build that compiled it.
 #[test]

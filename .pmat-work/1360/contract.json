@@ -18,10 +18,11 @@
     "FALS-002: test_speed_006_without_reflog_shared_refs_are_still_watched fails if a checkout without a reflog stops watching its refs",
     "FALS-003: test_speed_007_build_rs_reads_its_worktree_at_run_time fails if build.rs takes its directory from env! again",
     "FALS-004: test_1360_publish_dataset_card_and_config_match_the_standalone_generators fails if the shared walk changes the model card or the training configuration",
+    "FALS-006: test_speed_008_only_development_builds_leave_out_the_commit fails if a release build stops recording its commit, or a development build records one without being asked",
     "FALS-005: the list of tests in the workspace only gains names"
   ],
   "limits": [
     "Reading the directory at run time helps only when cargo runs the script; worktrees must not share or copy a target directory.",
-    "An own commit still rebuilds the bashrs crate, because the binary embeds its commit."
+    "A release build, or one with GIT_COMMIT or BASHRS_REQUIRE_COMMIT=1 set, still rebuilds the bashrs crate after an own commit, because the binary embeds it."
   ]
 }

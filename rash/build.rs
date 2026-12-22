@@ -79,16 +79,26 @@ fn enforce_bindings() {
 ///
 /// Order: `GIT_COMMIT` env, then `git rev-parse HEAD`. With neither, the value
 /// is `unknown`, unless `BASHRS_REQUIRE_COMMIT=1` (release builds), which fails.
+/// A development build does not ask git, so a commit or checkout does not rebuild it (#1360).
 fn emit_git_commit() {
     println!("cargo:rerun-if-env-changed=GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=BASHRS_REQUIRE_COMMIT");
+    let from_env = std::env::var("GIT_COMMIT").ok();
+    let required = std::env::var("BASHRS_REQUIRE_COMMIT").as_deref() == Ok("1");
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+    if !rerun_paths::records_commit(&profile, from_env.is_some() || required) {
+        println!(
+            "cargo:rustc-env=BASHRS_GIT_COMMIT={}",
+            rerun_paths::DEV_COMMIT
+        );
+        return;
+    }
     let manifest = manifest_dir();
     if let Some(repo_root) = manifest.parent() {
         for path in rerun_paths::git_rerun_paths(repo_root) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-    let from_env = std::env::var("GIT_COMMIT").ok();
     let from_git = || {
         std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
@@ -104,7 +114,7 @@ fn emit_git_commit() {
         .filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()));
     match sha {
         Some(s) => println!("cargo:rustc-env=BASHRS_GIT_COMMIT={s}"),
-        None if std::env::var("BASHRS_REQUIRE_COMMIT").as_deref() == Ok("1") => {
+        None if required => {
             panic!("BASHRS_REQUIRE_COMMIT=1 but no git commit found (set GIT_COMMIT)")
         }
         None => println!("cargo:rustc-env=BASHRS_GIT_COMMIT=unknown"),
