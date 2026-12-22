@@ -1,6 +1,6 @@
 //! Redirects, here-documents and here-strings.
 
-use super::{text, Editor, Res};
+use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
 impl Editor {
@@ -11,7 +11,10 @@ impl Editor {
         }
         if let Some(heredoc) = &redirect.heredoc {
             return match heredoc.body.0.borrow().as_ref() {
-                Some(body) => body.parts.iter().try_for_each(|p| self.part_in_quotes(p)),
+                Some(body) => self.joining(Joins::HereDocument, |editor| {
+                    let mut parts = body.parts.iter();
+                    parts.try_for_each(|p| editor.part_in_quotes(p))
+                }),
                 None => Ok(()),
             };
         }
@@ -115,7 +118,7 @@ impl Editor {
 
     /// The shell does not expand `~` in a here-document.
     fn here_word(&mut self, word: &Word, home: bool) -> Res<String> {
-        let text = self.here_text(&word.parts)?;
+        let text = self.joining(Joins::HereDocument, |e| e.here_text(&word.parts))?;
         let rest = text.strip_prefix('~').filter(|_| home);
         Ok(rest.map_or(text.clone(), |rest| format!("${{HOME}}{rest}")))
     }
@@ -151,7 +154,6 @@ impl Editor {
             Part::ProcSubst { raw, span, .. } => {
                 self.refuse_at(*span, format!("process substitution, `{raw}`"))
             }
-            Part::Param { raw, .. } if raw == "$@" || raw == "${@}" => Ok("$*".to_string()),
             other => {
                 self.part_in_quotes(other)?;
                 Ok(self.render(other.span()))

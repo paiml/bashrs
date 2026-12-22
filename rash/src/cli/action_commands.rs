@@ -1,6 +1,6 @@
 use crate::action_build::generate;
 use crate::action_contract::{parse, ActionError};
-use crate::gate_allowlist::{check_steps, parse_allowlist};
+use crate::gate_allowlist::{check_action, parse_allowlist};
 use crate::models::{Error, Result};
 use std::path::Path;
 
@@ -8,8 +8,8 @@ use super::gate_cmds::{write_executable_atomically, ALLOWLIST};
 
 /// `bashrs action build <contract> -o <script>` (#1069): parse and validate the
 /// action contract, check every step against the same allowlist that `gate build`
-/// uses (#1129), generate the work-step script, and write it atomically with
-/// mode 0755. Nothing is written, and nothing is left behind, when the contract,
+/// uses (#1129), check that every file a step writes is declared, generate the
+/// work-step script, and write it atomically with mode 0755. Nothing is written, and nothing is left behind, when the contract,
 /// the allowlist or a step is refused.
 pub(crate) fn handle_action_build(contract: &Path, output: &Path) -> Result<()> {
     handle_action_build_with(contract, output, Path::new(ALLOWLIST))
@@ -29,8 +29,10 @@ fn handle_action_build_with(contract: &Path, output: &Path, allow_path: &Path) -
     let list = std::fs::read_to_string(allow_path)
         .map_err(|e| allow_err(&e))
         .and_then(|t| parse_allowlist(&t).map_err(|e| allow_err(&e)))?;
-    check_steps(&parsed.steps, &list).map_err(|e| Error::CommandFailed {
-        message: format!("error: {}: {e}", contract.display()),
+    check_action(&parsed.steps, &parsed.side_effects.paths, &list).map_err(|e| {
+        Error::CommandFailed {
+            message: format!("error: {}: {e}", contract.display()),
+        }
     })?;
 
     let script = generate(&parsed).map_err(refuse)?;
