@@ -14,6 +14,12 @@ use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
 
+/// The `bashrs` binary cargo already built for this test target. `cargo run` here would start a
+/// nested build that waits on the build lock and can fail for reasons that are not about bashrs.
+fn bashrs_cmd() -> assert_cmd::Command {
+    assert_cmd::cargo_bin_cmd!("bashrs")
+}
+
 #[test]
 fn test_e2e_build_pipeline() {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -36,8 +42,8 @@ fn echo(msg: &str) {}
     fs::write(&input_file, source).expect("Failed to write source");
 
     // Step 2: Transpile with bashrs build
-    let build_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "build"])
+    let build_output = bashrs_cmd()
+        .arg("build")
         .arg(input_file.to_str().unwrap())
         .arg("-o")
         .arg(output_file.to_str().unwrap())
@@ -99,8 +105,8 @@ fn main() {
     fs::write(&input_file, valid_source).expect("Failed to write source");
 
     // Test check command
-    let check_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "check"])
+    let check_output = bashrs_cmd()
+        .arg("check")
         .arg(input_file.to_str().unwrap())
         .output()
         .expect("Failed to run bashrs check");
@@ -123,8 +129,8 @@ fn test_e2e_check_command_invalid_syntax() {
     fs::write(&input_file, invalid_source).expect("Failed to write source");
 
     // Test check command should fail
-    let check_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "check"])
+    let check_output = bashrs_cmd()
+        .arg("check")
         .arg(input_file.to_str().unwrap())
         .output()
         .expect("Failed to run bashrs check");
@@ -154,8 +160,8 @@ fn echo(msg: &str) {}
     fs::write(&input_file, source).expect("Failed to write source");
 
     // Transpile
-    let build_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "build"])
+    let build_output = bashrs_cmd()
+        .arg("build")
         .arg(input_file.to_str().unwrap())
         .arg("-o")
         .arg(output_file.to_str().unwrap())
@@ -220,8 +226,8 @@ fn echo(msg: &str) {}
     fs::write(&input_file, source).expect("Failed to write source");
 
     // Compile to self-extracting script
-    let compile_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "compile"])
+    let compile_output = bashrs_cmd()
+        .arg("compile")
         .arg(input_file.to_str().unwrap())
         .arg("-o")
         .arg(output_file.to_str().unwrap())
@@ -271,8 +277,7 @@ fn main() {
     for level in levels {
         let output_file = temp_dir.path().join(format!("verify_{}.sh", level));
 
-        let build_output = Command::new("cargo")
-            .args(["run", "--bin", "bashrs", "--"])
+        let build_output = bashrs_cmd()
             .arg("--verify")
             .arg(level)
             .arg("build")
@@ -317,8 +322,7 @@ fn echo(msg: &str) {}
     for dialect in dialects {
         let output_file = temp_dir.path().join(format!("target_{}.sh", dialect));
 
-        let build_output = Command::new("cargo")
-            .args(["run", "--bin", "bashrs", "--"])
+        let build_output = bashrs_cmd()
             .arg("--target")
             .arg(dialect)
             .arg("build")
@@ -390,8 +394,8 @@ fn format(template: &str, args: &str) -> String {
     fs::write(&input_file, source).expect("Failed to write source");
 
     // Transpile
-    let build_output = Command::new("cargo")
-        .args(["run", "--bin", "bashrs", "--", "build"])
+    let build_output = bashrs_cmd()
+        .arg("build")
         .arg(input_file.to_str().unwrap())
         .arg("-o")
         .arg(output_file.to_str().unwrap())
