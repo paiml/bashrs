@@ -6,7 +6,7 @@
 
 use super::shell_ast::*;
 use super::shell_wrap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub type R<T> = Result<T, Unparsed>;
@@ -24,11 +24,23 @@ struct Pending {
     slot: Shared<Option<HeredocBody>>,
 }
 
+/// Syntax the tree has no place for, which only bash runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BashOnly {
+    pub line: usize,
+    pub what: &'static str,
+}
+
 pub struct Parser {
     s: Vec<char>,
     i: usize,
     line: usize,
     pending: Vec<Pending>,
+    /// `<<<` operators whose here-document body has no place yet
+    here_strings: Vec<Rc<Cell<BodyAt>>>,
+    bash_only: Vec<BashOnly>,
+    /// Offset of `s` in the whole script, for here-document bodies
+    base: usize,
 }
 
 fn is_name(s: &str) -> bool {
@@ -44,6 +56,24 @@ impl Parser {
             i: 0,
             line: first_line,
             pending: Vec::new(),
+            here_strings: Vec::new(),
+            bash_only: Vec::new(),
+            base: 0,
+        }
+    }
+
+    fn span(&self, start: usize) -> Span {
+        Span {
+            start: self.base + start,
+            end: self.base + self.i,
+        }
+    }
+
+    /// Gives the `<<<` operators from number `from` on the place we are at.
+    fn place_here_strings(&mut self, from: usize, needs_newline: bool) {
+        let at = self.base + self.i;
+        for slot in self.here_strings.drain(from..) {
+            slot.set(BodyAt { at, needs_newline });
         }
     }
 
@@ -196,6 +226,7 @@ impl Parser {
         if !self.pending.is_empty() {
             return self.err("here-document has no body");
         }
+        self.place_here_strings(0, true);
         Ok(body)
     }
 
@@ -203,6 +234,7 @@ impl Parser {
 
     /// After a command in a list: consumes `;` or `&` and wraps `&`.
     fn list_terminator(&mut self, node: Node) -> Node {
+        let start = node.span.start - self.base;
         self.skip_blanks();
         match self.peek() {
             Some(';') if !(self.looking_at(";;") || self.looking_at(";&")) => {
@@ -218,6 +250,7 @@ impl Parser {
                     },
                     line,
                     end_line,
+                    span: self.span(start),
                 }
             }
             _ => node,
@@ -272,7 +305,7 @@ impl Parser {
             self.adv(2);
             self.skip_blanks_and_newlines()?;
             let right = self.parse_pipeline()?;
-            let line = left.line;
+            let (line, start) = (left.line, left.span.start - self.base);
             left = Node {
                 kind: Kind::AndOr {
                     op: op.to_string(),
@@ -281,6 +314,7 @@ impl Parser {
                 },
                 line,
                 end_line: self.line,
+                span: self.span(start),
             };
         }
         Ok(left)
@@ -289,12 +323,20 @@ impl Parser {
     /// Leading `!` and `time [-p]`: `(negated, timed)`.
     fn pipeline_prefix(&mut self) -> (bool, bool) {
         let (mut negated, mut timed) = (false, false);
+        let mut bangs = 0;
         loop {
             self.skip_blanks();
             match self.peek_word_text().as_deref() {
                 Some("!") => {
                     negated = !negated;
                     self.adv(1);
+                    bangs += 1;
+                    if bangs == 2 {
+                        self.bash_only.push(BashOnly {
+                            line: self.line,
+                            what: "a second `!`",
+                        });
+                    }
                 }
                 Some("time") => {
                     self.adv(4);
@@ -309,14 +351,15 @@ impl Parser {
         }
     }
 
-    /// Consumes `|` or `|&` (not `||`).
-    fn pipe_operator(&mut self) -> bool {
+    /// Consumes `|` or `|&` (not `||`), noting each `|&`.
+    fn pipe_operator(&mut self, both: &mut Vec<Span>) -> bool {
         self.skip_blanks();
         if self.looking_at("||") {
             return false;
         }
         if self.looking_at("|&") {
             self.adv(2);
+            both.push(self.span(self.i - 2));
             return true;
         }
         if self.peek() == Some('|') {
@@ -329,9 +372,11 @@ impl Parser {
     fn parse_pipeline(&mut self) -> R<Node> {
         self.skip_blanks();
         let line = self.line;
+        let start = self.i;
         let (negated, timed) = self.pipeline_prefix();
         let mut stages = vec![self.parse_command()?];
-        while self.pipe_operator() {
+        let mut both = Vec::new();
+        while self.pipe_operator(&mut both) {
             self.skip_blanks_and_newlines()?;
             stages.push(self.parse_command()?);
         }
@@ -345,9 +390,11 @@ impl Parser {
                 negated,
                 timed,
                 stages,
+                both,
             },
             line,
             end_line: self.line,
+            span: self.span(start),
         })
     }
 
@@ -355,7 +402,7 @@ impl Parser {
 
     fn parse_command(&mut self) -> R<Node> {
         self.skip_blanks();
-        let line = self.line;
+        let (line, start) = (self.line, self.i);
         let kind = if self.peek() == Some('(') {
             match if self.at(1) == Some('(') {
                 self.scan_arith(2)
@@ -405,6 +452,7 @@ impl Parser {
             kind,
             line,
             end_line: self.line,
+            span: self.span(start),
         };
         self.wrap_redirects(body)
     }
@@ -422,7 +470,7 @@ impl Parser {
         if redirects.is_empty() {
             return Ok(body);
         }
-        let line = body.line;
+        let (line, start) = (body.line, body.span.start - self.base);
         Ok(Node {
             kind: Kind::Redirected {
                 body: Box::new(body),
@@ -430,6 +478,7 @@ impl Parser {
             },
             line,
             end_line: self.line,
+            span: self.span(start),
         })
     }
 
@@ -510,6 +559,7 @@ impl Parser {
     }
 
     fn parse_for(&mut self, select: bool) -> R<Kind> {
+        let start = self.i;
         self.adv(if select { 6 } else { 3 });
         self.skip_blanks();
         if self.looking_at("((") && !select {
@@ -517,8 +567,13 @@ impl Parser {
                 Some(i) => i,
                 None => return self.err("malformed `for ((` loop header"),
             };
+            let header = self.span(start);
             let body = self.parse_do_done()?;
-            return Ok(Kind::ArithFor { inner, body });
+            return Ok(Kind::ArithFor {
+                inner,
+                body,
+                header,
+            });
         }
         let var = match self.peek_word_text() {
             Some(v) if is_name(&v) => v,
@@ -634,6 +689,7 @@ impl Parser {
     }
 
     fn parse_function_kw(&mut self) -> R<Kind> {
+        let start = self.i;
         self.adv(8);
         self.skip_blanks();
         let name = match self.peek_word_text() {
@@ -646,10 +702,12 @@ impl Parser {
             self.bump();
             self.expect_char(')')?;
         }
-        self.function_body(name)
+        self.function_body(name, start)
     }
 
-    fn function_body(&mut self, name: String) -> R<Kind> {
+    /// `start` is where the definition begins; the header ends here.
+    fn function_body(&mut self, name: String, start: usize) -> R<Kind> {
+        let header = self.span(start);
         self.skip_blanks_and_newlines()?;
         let body = self.parse_command()?;
         if matches!(body.kind, Kind::Simple(_)) {
@@ -658,6 +716,7 @@ impl Parser {
         Ok(Kind::Function {
             name,
             body: Box::new(body),
+            header,
         })
     }
 
@@ -742,11 +801,12 @@ impl Parser {
         let mut words = Vec::new();
         loop {
             self.skip_blanks();
-            let line = self.line;
+            let (line, start) = (self.line, self.i);
             match self.peek() {
                 None => return self.err("unterminated `[[`"),
                 Some('\n') => {
                     self.bump();
+                    self.read_heredocs()?;
                     continue;
                 }
                 Some(';') => return self.err("unexpected `;` inside `[[`"),
@@ -759,7 +819,9 @@ impl Parser {
                     parts: vec![Part::Lit {
                         value: op,
                         glob: false,
+                        span: self.span(start),
                     }],
+                    span: self.span(start),
                 });
                 continue;
             }
@@ -795,11 +857,13 @@ impl Parser {
         self.skip_blanks();
         self.bump();
         self.expect_char(')')?;
-        let kind = self.function_body(name)?;
+        let start = w.span.start - self.base;
+        let kind = self.function_body(name, start)?;
         Ok(Node {
             kind,
             line,
             end_line: self.line,
+            span: self.span(start),
         })
     }
 
@@ -854,11 +918,12 @@ impl Parser {
     }
 
     fn parse_simple(&mut self) -> R<Node> {
-        let line = self.line;
+        let (line, start) = (self.line, self.i);
+        let mut end = self.i;
         let mut acc = SimpleAcc::default();
         loop {
             match self.simple_step(&mut acc, line)? {
-                None => continue,
+                None => end = self.i,
                 Some(None) => break,
                 Some(Some(func)) => return Ok(func),
             }
@@ -884,6 +949,10 @@ impl Parser {
             kind: Kind::Simple(simple),
             line,
             end_line: self.line,
+            span: Span {
+                start: self.base + start,
+                end: self.base + end,
+            },
         })
     }
 
@@ -941,10 +1010,12 @@ impl Parser {
         }
         let text = format!("{}{}", w.text, self.slice(start));
         let raw = text.clone();
+        let span = self.span(w.span.start - self.base);
         Ok(Word {
             text,
             line: w.line,
-            parts: vec![Part::Param { raw, inner }],
+            parts: vec![Part::Param { raw, inner, span }],
+            span,
         })
     }
 
@@ -969,7 +1040,8 @@ impl Parser {
     }
 
     fn try_assignment(&mut self) -> R<Option<Assign>> {
-        let mut j = self.i;
+        let start = self.i;
+        let mut j = start;
         match self.s.get(j) {
             Some(c) if c.is_ascii_alphabetic() || *c == '_' => {}
             _ => return Ok(None),
@@ -998,6 +1070,7 @@ impl Parser {
                 append,
                 value: None,
                 elements,
+                span: self.span(start),
             }));
         }
         let value = Some(self.read_word()?);
@@ -1006,6 +1079,7 @@ impl Parser {
             append,
             value,
             elements: None,
+            span: self.span(start),
         }))
     }
 
@@ -1033,8 +1107,8 @@ impl Parser {
         let mut d = String::new();
         for p in &word.parts {
             match p {
-                Part::Lit { value, .. } | Part::Single { value } => d.push_str(value),
-                Part::Double { parts } => {
+                Part::Lit { value, .. } | Part::Single { value, .. } => d.push_str(value),
+                Part::Double { parts, .. } => {
                     for q in parts {
                         if let Part::Lit { value, .. } = q {
                             d.push_str(value);
@@ -1046,6 +1120,7 @@ impl Parser {
                         text: String::new(),
                         line: 0,
                         parts: vec![other.clone()],
+                        span: Span::default(),
                     };
                     d.push_str(&w.template());
                 }
@@ -1076,10 +1151,13 @@ impl Parser {
             op: op.to_string(),
             target: None,
             heredoc: Some(heredoc),
+            span: Span::default(),
+            body_at: Rc::default(),
         }
     }
 
     fn parse_redirect(&mut self) -> R<Redirect> {
+        let first = self.i;
         let mut fd = String::new();
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
             fd.push(self.bump().unwrap_or('0'));
@@ -1100,13 +1178,21 @@ impl Parser {
         }
         let fd = if fd.is_empty() { None } else { Some(fd) };
         if op == "<<" || op == "<<-" {
-            return Ok(self.heredoc_redirect(fd, op, &word));
+            let mut redirect = self.heredoc_redirect(fd, op, &word);
+            redirect.span = self.span(first);
+            return Ok(redirect);
+        }
+        let body_at = Rc::default();
+        if op == "<<<" {
+            self.here_strings.push(Rc::clone(&body_at));
         }
         Ok(Redirect {
             fd,
             op: op.to_string(),
             target: Some(word),
             heredoc: None,
+            span: self.span(first),
+            body_at,
         })
     }
 
@@ -1125,7 +1211,7 @@ impl Parser {
     fn read_heredocs(&mut self) -> R<()> {
         let pending = std::mem::take(&mut self.pending);
         for p in pending {
-            let start_line = self.line;
+            let (start_line, start) = (self.line, self.i);
             let mut text = String::new();
             let mut lines = 0;
             loop {
@@ -1147,7 +1233,10 @@ impl Parser {
             }
             let parts = if p.expand {
                 let mut sub = Parser::new(&text, start_line);
-                sub.read_dq(true)?
+                sub.base = self.base + start;
+                let parts = sub.read_dq(true)?;
+                self.bash_only.append(&mut sub.bash_only);
+                parts
             } else {
                 Vec::new()
             };
@@ -1157,6 +1246,7 @@ impl Parser {
                 parts,
             });
         }
+        self.place_here_strings(0, false);
         Ok(())
     }
 
@@ -1164,6 +1254,7 @@ impl Parser {
 
     /// One quoting or expansion construct at `c`; `None` is a lone `$`.
     fn word_expansion(&mut self, c: char) -> R<Option<Part>> {
+        let start = self.i;
         Ok(Some(match c {
             '<' | '>' => self.parse_procsub()?,
             '\'' => {
@@ -1176,12 +1267,17 @@ impl Parser {
                         Some(ch) => value.push(ch),
                     }
                 }
-                Part::Single { value }
+                Part::Single {
+                    value,
+                    span: self.span(start),
+                }
             }
             '"' => {
                 self.bump();
+                let parts = self.read_dq(false)?;
                 Part::Double {
-                    parts: self.read_dq(false)?,
+                    parts,
+                    span: self.span(start),
                 }
             }
             '$' => return self.parse_dollar(false),
@@ -1196,6 +1292,8 @@ impl Parser {
         let mut lit = String::new();
         let mut glob = false;
         let mut open_brace = false;
+        // Where the literal being read began
+        let mut lit_start = start;
         while let Some(c) = self.peek() {
             let ends = matches!(c, ' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')');
             if ends || (matches!(c, '<' | '>') && self.at(1) != Some('(')) {
@@ -1211,9 +1309,13 @@ impl Parser {
                     }
                 }
                 '<' | '>' | '\'' | '"' | '$' | '`' => {
-                    flush(&mut parts, &mut lit, &mut glob);
+                    flush(&mut parts, &mut lit, &mut glob, self.span(lit_start));
+                    lit_start = self.i;
                     match self.word_expansion(c)? {
-                        Some(p) => parts.push(p),
+                        Some(p) => {
+                            parts.push(p);
+                            lit_start = self.i;
+                        }
                         None => lit.push('$'),
                     }
                 }
@@ -1226,11 +1328,12 @@ impl Parser {
                 }
             }
         }
-        flush(&mut parts, &mut lit, &mut glob);
+        flush(&mut parts, &mut lit, &mut glob, self.span(lit_start));
         Ok(Word {
             text: self.slice(start),
             line,
             parts,
+            span: self.span(start),
         })
     }
 
@@ -1254,25 +1357,32 @@ impl Parser {
     fn read_dq(&mut self, heredoc: bool) -> R<Vec<Part>> {
         let mut parts = Vec::new();
         let mut lit = String::new();
+        let mut lit_start = self.i;
         loop {
             match self.peek() {
                 None if heredoc => break,
                 None => return self.err("unterminated double quote"),
                 Some('"') if !heredoc => {
+                    push_lit(&mut parts, &mut lit, self.span(lit_start));
                     self.bump();
                     break;
                 }
                 Some('\\') => self.dq_escape(heredoc, &mut lit),
                 Some('$') => {
-                    push_lit(&mut parts, &mut lit);
+                    push_lit(&mut parts, &mut lit, self.span(lit_start));
+                    lit_start = self.i;
                     match self.parse_dollar(true)? {
-                        Some(p) => parts.push(p),
+                        Some(p) => {
+                            parts.push(p);
+                            lit_start = self.i;
+                        }
                         None => lit.push('$'),
                     }
                 }
                 Some('`') => {
-                    push_lit(&mut parts, &mut lit);
+                    push_lit(&mut parts, &mut lit, self.span(lit_start));
                     parts.push(self.parse_backtick(true)?);
+                    lit_start = self.i;
                 }
                 Some(c) => {
                     self.bump();
@@ -1280,7 +1390,7 @@ impl Parser {
                 }
             }
         }
-        push_lit(&mut parts, &mut lit);
+        push_lit(&mut parts, &mut lit, self.span(lit_start));
         Ok(parts)
     }
 
@@ -1298,6 +1408,7 @@ impl Parser {
         }
         Ok(Part::AnsiC {
             raw: self.slice(start),
+            span: self.span(start),
         })
     }
 
@@ -1314,6 +1425,7 @@ impl Parser {
         Part::Param {
             raw: self.slice(start),
             inner: Vec::new(),
+            span: self.span(start),
         }
     }
 
@@ -1333,6 +1445,7 @@ impl Parser {
                     raw: self.slice(start),
                     backtick: false,
                     body,
+                    span: self.span(start),
                 }))
             }
             Some('{') => {
@@ -1341,13 +1454,17 @@ impl Parser {
                 Ok(Some(Part::Param {
                     raw: self.slice(start),
                     inner,
+                    span: self.span(start),
                 }))
             }
             Some('\'') if !in_dq => Ok(Some(self.parse_ansi_c(start)?)),
             Some('"') if !in_dq => {
                 self.adv(2);
                 let parts = self.read_dq(false)?;
-                Ok(Some(Part::Double { parts }))
+                Ok(Some(Part::Double {
+                    parts,
+                    span: self.span(start),
+                }))
             }
             Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                 Ok(Some(self.parse_simple_param(start, true)))
@@ -1370,6 +1487,7 @@ impl Parser {
         Some(Part::Arith {
             raw: self.slice(start),
             inner,
+            span: self.span(start),
         })
     }
 
@@ -1409,6 +1527,7 @@ impl Parser {
     /// the cursor is restored and `None` is returned.
     fn scan_arith(&mut self, open: usize) -> Option<Vec<Part>> {
         let save = (self.i, self.line, self.pending.len());
+        let (strings, notes) = (self.here_strings.len(), self.bash_only.len());
         self.adv(open);
         let mut depth = 0usize;
         let mut inner = Vec::new();
@@ -1425,6 +1544,8 @@ impl Parser {
                 self.i = save.0;
                 self.line = save.1;
                 self.pending.truncate(save.2);
+                self.here_strings.truncate(strings);
+                self.bash_only.truncate(notes);
                 None
             }
         }
@@ -1461,8 +1582,12 @@ impl Parser {
                 Some('\'') if !in_dq => self.skip_single_in_param()?,
                 Some('"') => {
                     self.bump();
+                    let start = self.i - 1;
                     let parts = self.read_dq(false)?;
-                    inner.push(Part::Double { parts });
+                    inner.push(Part::Double {
+                        parts,
+                        span: self.span(start),
+                    });
                 }
                 Some(_) => {
                     self.bump();
@@ -1496,13 +1621,17 @@ impl Parser {
             raw: self.slice(start),
             backtick: true,
             body,
+            span: self.span(start),
         })
     }
 
     /// After the opening `(`: parses commands up to and including `)`.
     fn parse_paren_body(&mut self) -> R<Vec<Node>> {
+        let outer = self.here_strings.len();
         let body = self.parse_list()?;
         self.skip_blanks();
+        // A here-document in `$( )` has to end before the `)`
+        self.place_here_strings(outer.min(self.here_strings.len()), true);
         if self.peek() != Some(')') {
             return self.err(format!(
                 "expected `)` to close `(`, found {}",
@@ -1522,25 +1651,28 @@ impl Parser {
             raw: self.slice(start),
             dir,
             body,
+            span: self.span(start),
         })
     }
 }
 
-fn push_lit(parts: &mut Vec<Part>, lit: &mut String) {
+fn push_lit(parts: &mut Vec<Part>, lit: &mut String, span: Span) {
     if !lit.is_empty() {
         parts.push(Part::Lit {
             value: std::mem::take(lit),
             glob: false,
+            span,
         });
     }
 }
 
-fn flush(parts: &mut Vec<Part>, lit: &mut String, glob: &mut bool) {
+fn flush(parts: &mut Vec<Part>, lit: &mut String, glob: &mut bool, span: Span) {
     if !lit.is_empty() {
         let g = *glob && lit != "[" && lit != "]";
         parts.push(Part::Lit {
             value: std::mem::take(lit),
             glob: g,
+            span,
         });
     }
     *glob = false;
@@ -1549,13 +1681,20 @@ fn flush(parts: &mut Vec<Part>, lit: &mut String, glob: &mut bool) {
 /// Parses a whole script; any construct it cannot model is an `Unparsed` error.
 #[contract("bash-parse-json-v1", equation = "fail_closed")]
 pub fn parse_script(src: &str) -> R<Vec<Node>> {
+    parse_for_purify(src).map(|(program, _)| program)
+}
+
+/// The same, plus the bash-only syntax that the tree leaves out.
+pub(crate) fn parse_for_purify(src: &str) -> R<(Vec<Node>, Vec<BashOnly>)> {
     if src.contains('\0') {
         return Err(Unparsed {
             line: 1,
             reason: "input contains a NUL byte".to_string(),
         });
     }
-    Parser::new(src, 1).parse_program()
+    let mut parser = Parser::new(src, 1);
+    let program = parser.parse_program()?;
+    Ok((program, parser.bash_only))
 }
 
 /// Whether literal char `c` makes the word a glob or brace pattern.

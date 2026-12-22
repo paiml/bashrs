@@ -48,7 +48,7 @@ impl Walker {
     fn part(&mut self, p: &Part) {
         match p {
             Part::Lit { .. } | Part::Single { .. } | Part::AnsiC { .. } => {}
-            Part::Double { parts } => self.parts(parts),
+            Part::Double { parts, .. } => self.parts(parts),
             Part::Param { inner, .. } | Part::Arith { inner, .. } => self.parts(inner),
             Part::CmdSubst { backtick, body, .. } => {
                 let name = if *backtick { "backtick" } else { "cmdsubst" };
@@ -127,7 +127,7 @@ impl Walker {
             Kind::Function { body, .. } => self.scoped("function", |w| w.node(body)),
             Kind::Coproc { body, .. } => self.scoped("coproc", |w| w.node(body)),
             Kind::ArithCmd { inner } => self.scoped("arith", |w| w.parts(inner)),
-            Kind::ArithFor { inner, body } => self.scoped("for", |w| {
+            Kind::ArithFor { inner, body, .. } => self.scoped("for", |w| {
                 w.parts(inner);
                 w.nodes(body);
             }),

@@ -576,7 +576,7 @@ pub struct Behaviour {
 }
 
 impl Behaviour {
-    fn same_as(&self, other: &Self) -> bool {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
         let sorted = |b: &Self| {
             let mut fs = b.fs.clone();
             fs.sort();

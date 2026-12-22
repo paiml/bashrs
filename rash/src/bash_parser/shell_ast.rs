@@ -7,7 +7,7 @@
 //! derived from the tree rather than from a second hand-kept list.
 
 use serde::{Serialize, Serializer};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A part of the input the parser could not model.
@@ -15,6 +15,14 @@ use std::rc::Rc;
 pub struct Unparsed {
     pub line: usize,
     pub reason: String,
+}
+
+/// Where a piece of the script sits, as character offsets. It is left out of the
+/// JSON of `bashrs parse`; `purify` uses it to edit the script in place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
 }
 
 /// A slot filled after the node holding it is built (here-document bodies are
@@ -34,6 +42,8 @@ pub struct Word {
     pub text: String,
     pub line: usize,
     pub parts: Vec<Part>,
+    #[serde(skip)]
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,34 +54,50 @@ pub enum Part {
     Lit {
         value: String,
         glob: bool,
+        #[serde(skip)]
+        span: Span,
     },
     Single {
         value: String,
+        #[serde(skip)]
+        span: Span,
     },
     Double {
         parts: Vec<Part>,
+        #[serde(skip)]
+        span: Span,
     },
     AnsiC {
         raw: String,
+        #[serde(skip)]
+        span: Span,
     },
     /// `$x`, `${...}`; `inner` holds expansions nested inside the braces.
     Param {
         raw: String,
         inner: Vec<Part>,
+        #[serde(skip)]
+        span: Span,
     },
     Arith {
         raw: String,
         inner: Vec<Part>,
+        #[serde(skip)]
+        span: Span,
     },
     CmdSubst {
         raw: String,
         backtick: bool,
         body: Vec<Node>,
+        #[serde(skip)]
+        span: Span,
     },
     ProcSubst {
         raw: String,
         dir: String,
         body: Vec<Node>,
+        #[serde(skip)]
+        span: Span,
     },
 }
 
@@ -80,24 +106,37 @@ impl Part {
         match self {
             Part::Lit { glob, .. } => !glob,
             Part::Single { .. } => true,
-            Part::Double { parts } => parts.iter().all(Part::is_static),
+            Part::Double { parts, .. } => parts.iter().all(Part::is_static),
             _ => false,
+        }
+    }
+
+    pub fn span(&self) -> Span {
+        match self {
+            Part::Lit { span, .. }
+            | Part::Single { span, .. }
+            | Part::Double { span, .. }
+            | Part::AnsiC { span, .. }
+            | Part::Param { span, .. }
+            | Part::Arith { span, .. }
+            | Part::CmdSubst { span, .. }
+            | Part::ProcSubst { span, .. } => *span,
         }
     }
 
     fn value_into(&self, out: &mut String) {
         match self {
-            Part::Lit { value, .. } | Part::Single { value } => out.push_str(value),
-            Part::Double { parts } => parts.iter().for_each(|p| p.value_into(out)),
+            Part::Lit { value, .. } | Part::Single { value, .. } => out.push_str(value),
+            Part::Double { parts, .. } => parts.iter().for_each(|p| p.value_into(out)),
             _ => {}
         }
     }
 
     fn template_into(&self, out: &mut String) {
         match self {
-            Part::Lit { value, .. } | Part::Single { value } => out.push_str(value),
-            Part::Double { parts } => parts.iter().for_each(|p| p.template_into(out)),
-            Part::AnsiC { raw }
+            Part::Lit { value, .. } | Part::Single { value, .. } => out.push_str(value),
+            Part::Double { parts, .. } => parts.iter().for_each(|p| p.template_into(out)),
+            Part::AnsiC { raw, .. }
             | Part::Param { raw, .. }
             | Part::Arith { raw, .. }
             | Part::CmdSubst { raw, .. }
@@ -136,6 +175,8 @@ pub struct Node {
     pub kind: Kind,
     pub line: usize,
     pub end_line: usize,
+    #[serde(skip)]
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +187,9 @@ pub enum Kind {
         negated: bool,
         timed: bool,
         stages: Vec<Node>,
+        /// The `|&` operators among the pipes
+        #[serde(skip)]
+        both: Vec<Span>,
     },
     AndOr {
         op: String,
@@ -189,6 +233,9 @@ pub enum Kind {
     Function {
         name: String,
         body: Box<Node>,
+        /// From the start up to the body
+        #[serde(skip)]
+        header: Span,
     },
     Coproc {
         name: Option<String>,
@@ -200,6 +247,9 @@ pub enum Kind {
     ArithFor {
         inner: Vec<Part>,
         body: Vec<Node>,
+        /// `for ((...))`
+        #[serde(skip)]
+        header: Span,
     },
     Cond {
         words: Vec<Word>,
@@ -258,6 +308,8 @@ pub struct Assign {
     pub append: bool,
     pub value: Option<Word>,
     pub elements: Option<Vec<Word>>,
+    #[serde(skip)]
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -266,6 +318,18 @@ pub struct Redirect {
     pub op: String,
     pub target: Option<Word>,
     pub heredoc: Option<Heredoc>,
+    #[serde(skip)]
+    pub span: Span,
+    /// For `<<<`: where a here-document would put its body
+    #[serde(skip)]
+    pub body_at: Rc<Cell<BodyAt>>,
+}
+
+/// The place for a here-document body, and whether a newline must come first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BodyAt {
+    pub at: usize,
+    pub needs_newline: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -292,6 +356,7 @@ mod tests {
             text: String::new(),
             line: 1,
             parts,
+            span: Span::default(),
         }
     }
 
@@ -299,6 +364,7 @@ mod tests {
         Part::Lit {
             value: value.to_string(),
             glob,
+            span: Span::default(),
         }
     }
 
@@ -306,6 +372,7 @@ mod tests {
         Part::Param {
             raw: raw.to_string(),
             inner: Vec::new(),
+            span: Span::default(),
         }
     }
 
@@ -315,9 +382,11 @@ mod tests {
             lit("echo", false),
             Part::Single {
                 value: "x y".to_string(),
+                span: Span::default(),
             },
             Part::Double {
                 parts: vec![lit("z", false)],
+                span: Span::default(),
             },
         ]);
         assert!(w.is_static());
@@ -335,6 +404,7 @@ mod tests {
     fn double_quoted_expansion_makes_the_word_dynamic() {
         let w = word(vec![Part::Double {
             parts: vec![lit("a", false), param("$x")],
+            span: Span::default(),
         }]);
         assert!(!w.is_static());
         assert_eq!(w.value(), None);

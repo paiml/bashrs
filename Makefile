@@ -661,14 +661,16 @@ verify: verify-kani verify-creusot verify-smt verify-model verify-properties
 #   verify_escape_buffer_contract     SUCCESSFUL    5.5 s
 #   verify_variable_expansion_safety  SUCCESSFUL    0.4 s
 #   verify_injection_safety           SUCCESSFUL   20.2 s
+#   verify_double_quoting_round_trip  SUCCESSFUL   19.7 s
 #
-# Every unwinding assertion reported SUCCESS in all five, so these are not
+# Every unwinding assertion reported SUCCESS in all six, so these are not
 # under-approximations. All are far inside KANI_TIMEOUT; if one of them starts
 # reporting UNPROVEN, that is a regression worth investigating, not weather.
 KANI_TIMEOUT   ?= 300
 KANI_HARNESSES := verify_escape_safety verify_escape_roundtrip \
                   verify_escape_buffer_contract \
-                  verify_variable_expansion_safety verify_injection_safety
+                  verify_variable_expansion_safety verify_injection_safety \
+                  verify_double_quoting_round_trip
 
 verify-kani:
 	@echo "🔍 Running Kani model checker..."

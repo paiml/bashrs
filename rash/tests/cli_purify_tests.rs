@@ -205,11 +205,27 @@ x=42
         .assert()
         .success()
         .stdout(predicate::str::contains("Purification Report"))
-        .stdout(predicate::str::contains("Transformations Applied"))
-        .stdout(predicate::str::contains("Shebang"))
-        .stdout(predicate::str::contains("Determinism"))
-        .stdout(predicate::str::contains("Idempotency"))
-        .stdout(predicate::str::contains("Safety"));
+        .stdout(predicate::str::contains(
+            "Transformations Applied:\n  line 1:\n    - #!/bin/bash\n    + #!/bin/sh\n\n",
+        ))
+        .stdout(predicate::str::contains("$RANDOM").not());
+}
+
+#[test]
+fn test_PURIFY_003_report_lists_only_real_changes() {
+    let report = |script: &str| {
+        let input = create_temp_bash_script(script);
+        let done = bashrs_cmd()
+            .arg("purify")
+            .arg(input.path())
+            .arg("--report")
+            .assert()
+            .success();
+        String::from_utf8_lossy(&done.get_output().stdout).into_owned()
+    };
+    let changed = report("#!/bin/sh\necho hi\nmkdir a\n");
+    assert!(changed.contains("Applied:\n  line 3:\n    - mkdir a\n    + mkdir -p a\n\n"));
+    assert!(report("#!/bin/sh\necho hi\n").contains("Applied:\n  none\n\n"));
 }
 
 #[test]

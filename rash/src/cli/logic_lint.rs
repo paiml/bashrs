@@ -169,28 +169,16 @@ pub struct Transformation {
 
 /// Process purify on bash source content (pure function - no I/O)
 pub fn process_purify_bash(source: &str) -> crate::models::Result<PurifyProcessResult> {
-    use crate::bash_parser::codegen::generate_purified_bash;
-    use crate::bash_parser::BashParser;
+    use crate::bash_transpiler::source_purify::purify_source;
     use std::time::Instant;
 
     let start = Instant::now();
     let input_lines = source.lines().count();
     let input_bytes = source.len();
 
-    // Parse and purify
-    let mut parser = BashParser::new(source).map_err(|e| {
-        let diag = crate::bash_parser::parser::format_parse_diagnostic(&e, source, None);
-        crate::models::Error::CommandFailed {
-            message: format!("{diag}"),
-        }
-    })?;
-    let ast = parser.parse().map_err(|e| {
-        let diag = crate::bash_parser::parser::format_parse_diagnostic(&e, parser.source(), None);
-        crate::models::Error::CommandFailed {
-            message: format!("{diag}"),
-        }
-    })?;
-    let purified_source = generate_purified_bash(&ast);
+    let purified_source = purify_source(source)
+        .map_err(crate::models::Error::from)?
+        .code;
 
     let total_time = start.elapsed();
 
@@ -283,12 +271,6 @@ impl PurificationStats {
             "Output size: {} lines, {} bytes\n",
             self.output_lines, self.output_bytes
         ));
-
-        report.push_str("\nTransformations Applied:\n");
-        report.push_str("- Shebang: #!/bin/bash → #!/bin/sh\n");
-        report.push_str("- Determinism: Removed $RANDOM, timestamps\n");
-        report.push_str("- Idempotency: mkdir → mkdir -p, rm → rm -f\n");
-        report.push_str("- Safety: All variables quoted\n");
 
         report.push_str("\nPerformance:\n");
         report.push_str(&format!(

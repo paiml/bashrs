@@ -1,0 +1,374 @@
+//! `[[ ... ]]` and `[ ... ]`.
+
+use super::{Editor, Place, Res};
+use crate::bash_parser::shell_ast::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Test {
+    /// `[ ... ]`, with what stands between the brackets
+    Bracket(String),
+    /// A word against a pattern
+    Matches {
+        word: String,
+        pattern: String,
+        wanted: bool,
+    },
+    Not(Box<Test>),
+    And(Box<Test>, Box<Test>),
+    Or(Box<Test>, Box<Test>),
+}
+
+const NUMERIC: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
+const FILE_AGE: [&str; 3] = ["-nt", "-ot", "-ef"];
+const POSIX_UNARY: &str = "bcdefghLnprsStuwxz";
+
+struct Words<'a> {
+    words: &'a [Word],
+    at: usize,
+}
+
+impl<'a> Words<'a> {
+    fn peek(&self, ahead: usize) -> &'a str {
+        self.words.get(self.at + ahead).map_or("", |w| &w.text)
+    }
+
+    fn take(&mut self, wanted: &str) -> bool {
+        let found = self.peek(0) == wanted;
+        self.at += usize::from(found);
+        found
+    }
+
+    fn next(&mut self) -> Option<&'a Word> {
+        self.at += 1;
+        self.words.get(self.at - 1)
+    }
+
+    /// `@(`, `!(` and so on, with nothing between
+    fn extended_glob(&self) -> Option<&'a Word> {
+        self.words.windows(2).find_map(|pair| {
+            let touching = pair[0].span.end == pair[1].span.start && pair[1].text == "(";
+            let opens = pair[0].text.ends_with(['@', '?', '*', '+'])
+                || pair[0].text.len() > 1 && pair[0].text.ends_with('!');
+            (touching && opens).then_some(&pair[0])
+        })
+    }
+}
+
+impl Editor {
+    /// `[[ ... ]]`
+    pub(super) fn condition(&mut self, span: Span, words: &[Word], place: Place) -> Res<()> {
+        let mut words = Words { words, at: 0 };
+        if let Some(word) = words.extended_glob() {
+            return self.refuse_at(word.span, "an extended pattern such as `@(a|b)`");
+        }
+        let test = self.or_test(&mut words, span)?;
+        if words.at < words.words.len() {
+            return self.refuse_at(span, format!("`{}`", self.source(span)));
+        }
+        self.replace(span, placed(&test, place));
+        Ok(())
+    }
+
+    fn or_test(&mut self, words: &mut Words<'_>, span: Span) -> Res<Test> {
+        let mut left = self.and_test(words, span)?;
+        while words.take("||") {
+            left = Test::Or(Box::new(left), Box::new(self.and_test(words, span)?));
+        }
+        Ok(left)
+    }
+
+    fn and_test(&mut self, words: &mut Words<'_>, span: Span) -> Res<Test> {
+        let mut left = self.one_test(words, span)?;
+        while words.take("&&") {
+            left = Test::And(Box::new(left), Box::new(self.one_test(words, span)?));
+        }
+        Ok(left)
+    }
+
+    fn one_test(&mut self, words: &mut Words<'_>, span: Span) -> Res<Test> {
+        if words.take("!") {
+            return Ok(negated(self.one_test(words, span)?));
+        }
+        if words.take("(") {
+            let inside = self.or_test(words, span)?;
+            words.take(")");
+            return Ok(inside);
+        }
+        let (operator, second) = (words.peek(0), words.peek(1));
+        let ends = ["", "&&", "||", ")"].contains(&second);
+        let is_unary = operator.len() == 2 && operator.starts_with('-') && !ends;
+        let Some(first) = words.next() else {
+            return self.refuse_at(span, format!("`{}`", self.source(span)));
+        };
+        if is_unary {
+            let operand = words.next();
+            return self.unary(operator, operand.unwrap_or(first));
+        }
+        if ends {
+            return Ok(Test::Bracket(format!("-n {}", self.whole(first)?)));
+        }
+        let (operator, right) = (words.next(), words.next());
+        match (operator, right) {
+            (Some(operator), Some(right)) => self.binary(first, operator, right),
+            _ => self.refuse_at(span, format!("`{}`", self.source(span))),
+        }
+    }
+
+    fn whole(&mut self, word: &Word) -> Res<String> {
+        self.unsplit_word(word)?;
+        Ok(self.render(word.span))
+    }
+
+    fn unary(&mut self, operator: &str, operand: &Word) -> Res<Test> {
+        if operator == "-v" {
+            return Ok(Test::Bracket(self.is_set(operand)?));
+        }
+        let operator = self.unary_operator(operator, operand.span)?;
+        Ok(Test::Bracket(format!(
+            "{operator} {}",
+            self.whole(operand)?
+        )))
+    }
+
+    /// The POSIX spelling of `-f`, `-a` and so on.
+    fn unary_operator<'o>(&self, operator: &'o str, span: Span) -> Res<&'o str> {
+        match operator {
+            "-a" => Ok("-e"),
+            "-h" => Ok("-L"),
+            _ if POSIX_UNARY.contains(&operator[1..]) => Ok(operator),
+            _ => self.refuse_at(span, format!("the test `{operator}`")),
+        }
+    }
+
+    /// `-v name`
+    fn is_set(&self, word: &Word) -> Res<String> {
+        match word.value() {
+            Some(name) if super::text::is_name(&name) => Ok(format!("-n \"${{{name}+x}}\"")),
+            _ => self.refuse_at(word.span, format!("the test `-v {}`", word.text)),
+        }
+    }
+
+    fn binary(&mut self, left: &Word, operator: &Word, right: &Word) -> Res<Test> {
+        let op = operator.text.as_str();
+        match op {
+            "=" | "==" | "!=" => {
+                let word = self.whole(left)?;
+                if is_pattern(right) {
+                    self.pattern_word(right)?;
+                    return Ok(Test::Matches {
+                        word,
+                        pattern: self.render(right.span),
+                        wanted: op != "!=",
+                    });
+                }
+                let op = if op == "!=" { "!=" } else { "=" };
+                Ok(Test::Bracket(format!("{word} {op} {}", self.whole(right)?)))
+            }
+            _ if NUMERIC.contains(&op) => {
+                let (left, right) = (self.number(left)?, self.number(right)?);
+                Ok(Test::Bracket(format!("{left} {op} {right}")))
+            }
+            "=~" => self.refuse_at(operator.span, "matching a regular expression with `=~`"),
+            "<" | ">" => self.refuse_at(operator.span, format!("comparing text with `{op}`")),
+            _ => self.refuse_at(operator.span, format!("the test `{op}`")),
+        }
+    }
+
+    /// In `[[`, both sides of `-lt` are arithmetic: a name, or `$x + 1`, works
+    /// and nothing counts as 0.
+    fn number(&mut self, word: &Word) -> Res<String> {
+        if let Some(value) = word.value() {
+            if is_plain_number(&value) {
+                return Ok(value);
+            }
+            if is_not_arithmetic(&value) {
+                return self.refuse_at(word.span, format!("comparing `{}` as a number", word.text));
+            }
+        }
+        let only = match &word.parts[..] {
+            [Part::Double { parts, .. }] => &parts[..],
+            parts => parts,
+        };
+        match only {
+            [Part::Param { raw, inner, span }] => self.number_in_variable(raw, inner, *span),
+            [part @ Part::CmdSubst { span, .. }] => {
+                self.part_in_quotes(part)?;
+                Ok(format!("\"$(({} + 0))\"", self.render(*span)))
+            }
+            [part @ Part::Arith { span, .. }] => {
+                self.part_in_quotes(part)?;
+                Ok(format!("\"{}\"", self.render(*span)))
+            }
+            _ => {
+                let inner: Vec<Part> = word.parts.iter().flat_map(flat).collect();
+                let text = self.expression(word.span, &inner)?;
+                Ok(format!("\"$(({text}))\""))
+            }
+        }
+    }
+
+    /// An empty or unset variable counts as 0.
+    fn number_in_variable(&mut self, raw: &str, inner: &[Part], span: Span) -> Res<String> {
+        let param = self.param(raw, inner, span, true)?;
+        let name = raw.trim_start_matches(['$', '{']).trim_end_matches('}');
+        let simple = super::text::is_name(name) || name.parse::<u32>().is_ok();
+        Ok(
+            match (param.needs_quotes, simple && param.text.contains(name)) {
+                (false, _) => format!("\"{}\"", param.text),
+                (true, true) => format!("\"${{{name}:-0}}\""),
+                (true, false) => format!("\"$(({} + 0))\"", param.text),
+            },
+        )
+    }
+
+    /// The arguments of `[` or `test`.
+    pub(super) fn bracket(&mut self, arguments: &[Word]) -> Res<()> {
+        let closed = arguments.last().is_some_and(|w| w.text == "]");
+        let words = &arguments[..arguments.len() - usize::from(closed)];
+        for (i, word) in words.iter().enumerate() {
+            let is_last = i + 1 == words.len();
+            if i > 0 && word.text == "==" {
+                self.replace(word.span, "=");
+            } else if i > 0 && !is_last {
+                self.refuse_bash_comparison(word)?;
+            }
+            if is_unary_test(words, i) {
+                self.bracket_unary(word, &words[i + 1])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_bash_comparison(&self, word: &Word) -> Res<()> {
+        let text = word.text.as_str();
+        if FILE_AGE.contains(&text)
+            || ["=~", "\\<", "\\>", "'<'", "'>'", "\"<\"", "\">\""].contains(&text)
+        {
+            return self.refuse_at(word.span, format!("the test `{text}`"));
+        }
+        Ok(())
+    }
+
+    fn bracket_unary(&mut self, operator: &Word, operand: &Word) -> Res<()> {
+        if operator.text == "-v" {
+            let test = self.is_set(operand)?;
+            let span = Span {
+                start: operator.span.start,
+                end: operand.span.end,
+            };
+            self.replace(span, test);
+            return Ok(());
+        }
+        let posix = self.unary_operator(&operator.text, operator.span)?;
+        if posix != operator.text {
+            self.replace(operator.span, posix);
+        }
+        Ok(())
+    }
+}
+
+/// The parts of a word, without the double quotes around them.
+fn flat(part: &Part) -> Vec<Part> {
+    match part {
+        Part::Double { parts, .. } => parts.clone(),
+        other => vec![other.clone()],
+    }
+}
+
+/// After `==`, only what is unquoted is a pattern.
+fn is_pattern(word: &Word) -> bool {
+    word.parts.iter().any(|part| match part {
+        Part::Lit { value, glob, .. } => *glob && value.contains(['*', '?', '[']),
+        Part::Param { .. } | Part::CmdSubst { .. } => true,
+        _ => false,
+    })
+}
+
+fn negated(test: Test) -> Test {
+    match test {
+        Test::Bracket(inside) => match inside.strip_prefix("! ") {
+            Some(positive) => Test::Bracket(positive.to_string()),
+            None => Test::Bracket(format!("! {inside}")),
+        },
+        Test::Matches {
+            word,
+            pattern,
+            wanted,
+        } => Test::Matches {
+            word,
+            pattern,
+            wanted: !wanted,
+        },
+        Test::Not(inside) => *inside,
+        joined => Test::Not(Box::new(joined)),
+    }
+}
+
+/// The test as commands, joined with `&&` and `||`.
+fn commands(test: &Test) -> String {
+    match test {
+        Test::Bracket(inside) => format!("[ {inside} ]"),
+        Test::Matches {
+            word,
+            pattern,
+            wanted,
+        } => {
+            let other = !wanted;
+            format!("case {word} in {pattern}) {wanted} ;; *) {other} ;; esac")
+        }
+        Test::Not(inside) => format!("! {}", grouped(inside)),
+        Test::And(left, right) => {
+            let left = match **left {
+                Test::Or(..) => grouped(left),
+                _ => commands(left),
+            };
+            format!("{left} && {}", grouped(right))
+        }
+        Test::Or(left, right) => format!("{} || {}", commands(left), grouped(right)),
+    }
+}
+
+/// The same as one command.
+fn grouped(test: &Test) -> String {
+    match test {
+        Test::Bracket(_) | Test::Matches { .. } => commands(test),
+        _ => format!("{{ {}; }}", commands(test)),
+    }
+}
+
+fn placed(test: &Test, place: Place) -> String {
+    match (test, place) {
+        (Test::Bracket(_) | Test::Matches { .. }, _) | (_, Place::Condition) => commands(test),
+        (_, Place::Operand) => grouped(test),
+        // `set -e` ignores a failure on the left of `&&`, but `[[ a && b ]]` is
+        // one command and its failure counts
+        (_, Place::List | Place::Single) => {
+            format!("if {}; then true; else false; fi", commands(test))
+        }
+    }
+}
+
+/// `10` or `-3`. `010` is not: `[[` reads it as octal.
+fn is_plain_number(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let plain = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    plain && (digits.len() == 1 || !digits.starts_with('0'))
+}
+
+/// Letters that are neither a variable name nor a hexadecimal number.
+fn is_not_arithmetic(value: &str) -> bool {
+    let hexadecimal = value.trim_start_matches('-').starts_with("0x");
+    value.contains(|c: char| c.is_ascii_alphabetic())
+        && !hexadecimal
+        && !super::text::is_name(value)
+}
+
+/// Whether word `i` between the brackets is an operator such as `-f`, applied to the next word.
+fn is_unary_test(words: &[Word], i: usize) -> bool {
+    let text = |at: usize| words.get(at).map_or("", |w| w.text.as_str());
+    let is_option = text(i).len() == 2 && text(i).starts_with('-');
+    let starts = i == 0 || ["!", "(", "\\(", "-a", "-o"].contains(&text(i - 1));
+    // `[ -a = x ]` compares; `[ -a x ]` tests a file
+    let compares = i + 2 < words.len() && ["=", "==", "!="].contains(&text(i + 1));
+    is_option && starts && i + 1 < words.len() && !compares
+}

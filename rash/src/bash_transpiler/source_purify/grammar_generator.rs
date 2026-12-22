@@ -1,0 +1,353 @@
+//! Random scripts built from the whole translated grammar (F-PURIFY-017), and
+//! every rule of `grammar_rules.yaml` inside every kind of nesting
+//! (F-PURIFY-018).
+//!
+//! The seed is fixed, so the test job always runs the same scripts. For a
+//! longer search set `PURIFY_SEARCH_CASES` and `PURIFY_SEARCH_SEED`.
+
+use super::grammar_tests::{rules, Status};
+use super::purify_source;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use std::collections::BTreeMap;
+use std::process::{Command, Stdio};
+
+/// Variables, arguments and files that every random script can use.
+const SETUP: &str = "\
+x=one y='two  three' n=2 p=a/b.c e= v=
+set -- 'p q' r
+: >a.txt; : >b.txt
+printf 'l2\\nl1\\n' >in
+printf 'printf lib\\n' >lib
+";
+
+/// Pieces that can be joined into one word. An unquoted expansion here has no
+/// blanks or wildcards in its value: quoting those is a change that `purify`
+/// makes on purpose, with a warning.
+const PIECES: &[&str] = &[
+    "a",
+    "b-c",
+    "7",
+    "\\ ",
+    "\\$",
+    "'q  r'",
+    "'$x'",
+    "\"d  $y\"",
+    "\"${y}\"",
+    "\"\"",
+    "${x}",
+    "${n}",
+    "$'t\\tu'",
+    "${#y}",
+    "${u:-dflt}",
+    "\"${u:-a  b}\"",
+    "\"${e:-$y}\"",
+    "\"${x:+$y}\"",
+    "${p#*/}",
+    "${p%%.*}",
+    "\"${y#two}\"",
+    "$((n + 1))",
+    "$(( (n * 3) % 4 ))",
+    "$(echo st)",
+    "\"$(printf '%s' \"$y\")\"",
+    "`echo t`",
+    "{1,2}",
+    "{1..3}",
+    "*.txt",
+    "[ab].txt",
+    "$1x",
+    "\"$1\"",
+    "$#",
+    "\"$*\"",
+];
+
+/// Words that only make sense alone.
+const WHOLE_WORDS: &[&str] = &["\"$@\"", "~", "$x", "$n", "-", "--", "\"$y\"", "''", "in"];
+
+const PATTERNS: &[&str] = &[
+    "a*",
+    "\"$x\"",
+    "$x",
+    "one|two*",
+    "[0-9]",
+    "[!a-z]*",
+    "?",
+    "'q  r'",
+    "*\\ *",
+    "\"two  \"*",
+];
+
+const TESTS: &[&str] = &[
+    "$y == two*",
+    "$y == \"two*\"",
+    "$x != \"$y\"",
+    "$y = 'two  three'",
+    "-f in",
+    "-d in",
+    "! -e none",
+    "$n -gt 1",
+    "n -eq 2",
+    "$n -le $#",
+    "-z $e",
+    "-n $y",
+    "$y",
+    "$1 == p*",
+    "a*b == a\\*b",
+    "$x == [a-z]*",
+];
+
+const ARITHMETIC: &[&str] = &[
+    "n > 1",
+    "n == 0",
+    "n += 2",
+    "n++",
+    "--n",
+    "n % 2",
+    "n > 1 && n < 9",
+    "!n",
+    "n = $# + 1",
+];
+
+fn word() -> impl Strategy<Value = String> {
+    prop_oneof![
+        3 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
+        1 => select(WHOLE_WORDS).prop_map(str::to_string),
+    ]
+}
+
+/// A word that is one field in every context.
+fn single() -> impl Strategy<Value = String> {
+    select(PIECES)
+        .prop_filter("one field", |p| !p.starts_with('{') && !p.contains(".txt"))
+        .prop_map(str::to_string)
+}
+
+fn words() -> impl Strategy<Value = String> {
+    vec(word(), 0..4).prop_map(|w| w.join(" "))
+}
+
+fn condition() -> impl Strategy<Value = String> {
+    let atom = select(TESTS).prop_map(str::to_string);
+    atom.prop_recursive(2, 6, 2, |inner| {
+        prop_oneof![
+            (inner.clone(), select(&["&&", "||"][..]), inner.clone())
+                .prop_map(|(a, op, b)| format!("{a} {op} {b}")),
+            inner.prop_map(|a| format!("! ( {a} )")),
+        ]
+    })
+}
+
+/// A command on one line, without a here-document.
+fn simple() -> impl Strategy<Value = String> {
+    prop_oneof![
+        4 => words().prop_map(|w| format!("printf '[%s]' {w}")),
+        2 => word().prop_map(|w| format!("echo {w}").replace("\\$", "'$'")),
+        1 => words().prop_map(|w| format!("echo -n {w}")),
+        1 => Just("echo -e 'a\\tb\\\\c'".to_string()),
+        2 => word().prop_map(|w| format!("v={w}; printf '%s' \"$v\"")),
+        1 => single().prop_map(|w| format!("v=k; v+={w}; printf '%s' \"$v\"")),
+        1 => single().prop_map(|w| format!("v={w} sh -c 'printf %s \"$v\"'")),
+        1 => single().prop_map(|w| format!("export v={w}; sh -c 'printf %s \"$v\"'")),
+        1 => single().prop_map(|w| format!("declare v={w}; printf '%s' \"$v\"")),
+        1 => select(ARITHMETIC).prop_map(|a| format!("(( {a} ))")),
+        1 => select(ARITHMETIC).prop_map(|a| format!("let '{a}'; echo $n")),
+        1 => condition().prop_map(|c| format!("[[ {c} ]]")),
+        1 => Just("[ \"$x\" = one -a -n \"$y\" ]".to_string()),
+        1 => word().prop_map(|w| format!("cat <<<{w}")),
+        1 => Just("while IFS= read -r l; do echo \"<$l>\"; done <in".to_string()),
+        1 => select(&["true", "false", ":", "source ./lib", ". ./lib", "sort in", "cat -- in"][..])
+            .prop_map(str::to_string),
+    ]
+}
+
+/// A list of commands, one a line, with the exit status shown after some.
+fn list(command: impl Strategy<Value = String>) -> impl Strategy<Value = String> {
+    vec((command, any::<bool>()), 1..4).prop_map(|items| {
+        let line = |(c, show): (String, bool)| c + if show { "\nprintf '<%s>' \"$?\"" } else { "" };
+        items.into_iter().map(line).collect::<Vec<_>>().join("\n")
+    })
+}
+
+fn command() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        6 => simple(),
+        1 => (simple(), simple()).prop_map(|(a, b)| format!("{a} && {b}")),
+        1 => (simple(), simple()).prop_map(|(a, b)| format!("{a} || {b}")),
+        1 => simple().prop_map(|a| format!("! {a}")),
+        1 => simple().prop_map(|a| format!("{a} | sort")),
+        1 => vec(single(), 1..4).prop_map(|w| {
+            // Quotes and escapes mean something else in a here-document.
+            format!("cat <<EOF\nA '{}' $y\n  $(echo \"$x\") \\$x\nEOF", w.join("|").replace('"', ""))
+        }),
+        1 => Just("cat <<'EOF' | sort\n$x `no` \\\n\"\nEOF".to_string()),
+        1 => Just("cat <<-EOF\n\ttab $x\n\tEOF".to_string()),
+    ];
+    leaf.prop_recursive(3, 24, 3, |inner| {
+        let body = || list(inner.clone());
+        prop_oneof![
+            body().prop_map(|b| format!("{{\n{b}\n}}")),
+            body().prop_map(|b| format!("(\n{b}\n)")),
+            body().prop_map(|b| format!("{{\n{b}\n}} |& sort")),
+            body().prop_map(|b| format!("{{\n{b}\n}} &\nwait")),
+            body().prop_map(|b| format!("{{\n{b}\n}} >f 2>&1; cat f")),
+            body().prop_map(|b| format!("(\n{b}\n) &>f; cat f")),
+            body().prop_map(|b| format!("v=$(\n{b}\n); printf '%s' \"$v\"")),
+            body().prop_map(|b| format!("printf '[%s]' \"$(\n{b}\n)\"")),
+            body().prop_map(|b| format!("(\ntrap 'printf bye' EXIT\n{b}\n)")),
+            (condition(), body(), body())
+                .prop_map(|(c, a, b)| { format!("if [[ {c} ]]; then\n{a}\nelse\n{b}\nfi") }),
+            (select(ARITHMETIC), condition(), body(), body()).prop_map(|(a, c, b, d)| {
+                format!("if (( {a} )); then\n{b}\nelif [[ {c} ]]; then\n{d}\nfi")
+            }),
+            (words(), body()).prop_map(|(w, b)| {
+                format!("for w in {w} $y; do\nprintf '%s,' \"$w\"\n{b}\ndone")
+            }),
+            body().prop_map(|b| format!("for w; do\n{b}\ndone")),
+            body().prop_map(|b| format!("for ((k=0; k<2; k++)); do\n(\n{b}\n)\ndone")),
+            (
+                select(&["while [[ $i -lt 3 ]]", "until (( i >= 3 ))"][..]),
+                body()
+            )
+                .prop_map(|(head, b)| format!(
+                    "i=0; {head}; do\ni=$((i + 1))\n[ $i -eq 1 ] && continue\n(\n{b}\n)\ndone"
+                )),
+            (word(), select(PATTERNS), body(), body()).prop_map(|(w, p, a, b)| {
+                format!("case {w} in\n{p})\n{a}\n;;\n(*) {{\n{b}\n}} ;;\nesac")
+            }),
+            (words(), body()).prop_map(|(w, b)| format!("fa() {{\n{b}\n}}; fa {w}")),
+            (single(), body()).prop_map(|(w, b)| {
+                format!(
+                    "function fb {{\nlocal v={w} k\nprintf '%s' \"$v\"\n{b}\nreturn 3\n}}; fb a"
+                )
+            }),
+        ]
+    })
+}
+
+fn script() -> impl Strategy<Value = String> {
+    let options = select(&["", "", "", "set -u\n", "set -eu\n", "set -f\n"][..]);
+    (options, list(command()))
+        .prop_map(|(options, body)| format!("#!/bin/bash\n{SETUP}{options}{body}\n"))
+}
+
+/// What a script does: its output, its exit status and the files it leaves.
+/// Error text is left out, as each shell words it differently.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    stdout: String,
+    status: Option<i32>,
+    files: BTreeMap<String, String>,
+}
+
+fn run(shell: &str, script: &str) -> Outcome {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new("timeout")
+        .args(["10", shell, "-c", script])
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let read = |entry: std::io::Result<std::fs::DirEntry>| {
+        let entry = entry.unwrap();
+        let bytes = std::fs::read(entry.path()).unwrap_or_default();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        (name, String::from_utf8_lossy(&bytes).into_owned())
+    };
+    Outcome {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        status: output.status.code(),
+        files: std::fs::read_dir(dir.path()).unwrap().map(read).collect(),
+    }
+}
+
+/// Fails if purifying changes what the script does.
+fn check_same(source: &str) -> Result<(), String> {
+    let purified = purify_source(source).map_err(|e| format!("not purified: {e}\n{source}"))?;
+    let (before, after) = (run("bash", source), run("sh", &purified.code));
+    if before == after {
+        return Ok(());
+    }
+    Err(format!(
+        "{before:?}\nbecame\n{after:?}\n--- script\n{source}--- purified\n{}",
+        purified.code
+    ))
+}
+
+fn setting(name: &str, default: u64) -> u64 {
+    let value = std::env::var(name).ok();
+    value.map_or(default, |v| v.parse().unwrap())
+}
+
+/// F-PURIFY-017
+#[test]
+fn falsify_PURIFY_017_random_scripts_keep_their_meaning() {
+    let cases = u32::try_from(setting("PURIFY_SEARCH_CASES", 256)).unwrap();
+    let mut seed = [0; 32];
+    seed[..8].copy_from_slice(&setting("PURIFY_SEARCH_SEED", 1357).to_le_bytes());
+    let config = Config {
+        cases,
+        failure_persistence: None,
+        max_shrink_iters: 4000,
+        ..Config::default()
+    };
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let result = TestRunner::new_with_rng(config, rng).run(&script(), |source| {
+        check_same(&source).map_err(TestCaseError::fail)
+    });
+    if let Err(proptest::test_runner::TestError::Fail(reason, _)) = &result {
+        panic!("{reason}");
+    }
+    result.unwrap();
+}
+
+/// The places a command can stand in. `HOLE` is on a line of its own.
+const NESTINGS: &[&str] = &[
+    "HOLE",
+    "if true; then\nHOLE\nfi",
+    "if false; then :; else\nHOLE\nfi",
+    "for o in 1; do\nHOLE\ndone",
+    "case a in a)\nHOLE\n;; esac",
+    "outer() {\nHOLE\n}; outer",
+    "(\nHOLE\n)",
+    "{\nHOLE\n} | cat",
+    "true && {\nHOLE\n}",
+    "{\nHOLE\n} >out; cat out",
+    "echo \"$(\nHOLE\n)\"",
+    "o=$(\nHOLE\n); echo \"$o\"",
+    "{\nHOLE\n} & wait",
+];
+
+/// F-PURIFY-018
+#[test]
+fn falsify_PURIFY_018_every_rule_holds_in_every_nesting() {
+    let mut wrong = Vec::new();
+    for rule in rules() {
+        for (script, nesting) in rule
+            .scripts
+            .iter()
+            .flat_map(|s| NESTINGS.iter().map(move |n| (s, n)))
+        {
+            let source = format!("#!/bin/bash\n{nesting}\n").replace("HOLE", script);
+            let place = format!("{} in {nesting:?}: ", rule.id);
+            if rule.status == Status::Translated {
+                wrong.extend(check_same(&source).err().map(|e| place + &e));
+                continue;
+            }
+            let hole = nesting.lines().position(|l| l == "HOLE").unwrap();
+            let prefix = format!("No POSIX sh equivalent: line {}: ", hole + 2);
+            let names = rule.names.as_deref().unwrap_or_default();
+            match purify_source(&source).map_err(|e| e.to_string()) {
+                Err(e) if e.starts_with(&prefix) && e.contains(names) => {}
+                other => wrong.push(format!("{place}{other:?}\n{source}")),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n\n")
+    );
+}

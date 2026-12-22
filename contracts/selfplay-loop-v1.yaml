@@ -234,6 +234,16 @@ equations:
     invariants:
     - A candidate that fails any one of the four gates (safety, parity, idempotent, win) is never accepted
     - When the container runtime or oracle is unavailable, rules_only is returned with a non-empty reason
+  rules_only_check:
+    formula: 'check_rules_only(original, rules_only, env) == Differs(case) iff some input case has bash(original) == bash(original) in two runs and dash(rules_only) != bash(original)'
+    domain: 'original, rules_only: shell scripts; env: oracle environment (#1357). Behaviour is stdout, exit code and
+      files. The original is a bash script, so its reference is bash; the output is a sh script, so its run is dash'
+    codomain: Result<RulesOnlyCheck, LoopError>
+    function: bashrs_oracle::selfplay_loop::check_rules_only
+    invariants:
+    - bashrs purify --learned stops with an error on Differs and returns no script
+    - An original that differs between its own two runs, or times out, gives NotComparable and never Same
+    - An oracle error is returned as an error, never as a verdict
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -515,4 +525,12 @@ falsification_tests:
     a non-empty reason; and a missing container runtime returns Fallback with rules_only and a non-empty reason'
   test: cargo test -p bashrs-oracle --lib test_SPL_020_select_verified_rewrite_enforces_all_four_gates_and_fallback
   if_fails: 'Contract violation: an unverified rewrite was returned by bashrs purify --learned'
+  status: enforced
+- id: F-SPL-021
+  obligation: PO-001
+  rule: The rules-only output of purify --learned is compared with the original before it is returned (#1357)
+  prediction: 'check_rules_only gives Differs when dash(rules_only) is unlike bash(original) on any one case, Same when
+    only dash cannot run the original, NotComparable when the original is unlike itself, and Err without a runtime'
+  test: cargo test -p bashrs-oracle --lib test_SPL_021_rules_only_output_that_behaves_differently_is_reported
+  if_fails: 'Contract violation: purify --learned returned a script that the oracle saw behave differently'
   status: enforced

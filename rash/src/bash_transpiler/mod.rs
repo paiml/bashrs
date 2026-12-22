@@ -11,6 +11,7 @@
 pub mod codegen;
 pub mod patterns;
 pub mod purification;
+pub mod source_purify;
 pub mod test_generator;
 pub mod type_check;
 

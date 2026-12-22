@@ -1,476 +1,159 @@
 # What is Purification?
 
-**Purification** is the process of transforming messy, unsafe, non-deterministic bash scripts into clean, safe, deterministic POSIX shell scripts. It's the core philosophy of Rash (bashrs).
+`bashrs purify` turns a bash script into a POSIX `sh` script that does the same thing. It edits your script in place: only the text that has to change is replaced. Comments, layout and quoting that already work stay as you wrote them.
 
-## Overview
+When POSIX `sh` has no equivalent for something, `purify` stops and names the line and the feature. It never writes a script that it knows behaves differently without telling you.
 
-Purification combines three fundamental properties:
-
-1. **Determinism** - Remove all sources of randomness
-2. **Idempotency** - Make operations safe to re-run
-3. **POSIX Compliance** - Generate standard, portable shell
-
-**Formula**: `Purification = Determinism + Idempotency + POSIX Compliance`
-
-## Why Purification Matters
-
-Real-world bash scripts accumulate problems over time:
-
-❌ **Problems with unpurified scripts**:
-- **Non-deterministic** - Different output each run ($RANDOM, timestamps)
-- **Non-idempotent** - Breaks when re-run (mkdir without -p, rm without -f)
-- **Unsafe** - Vulnerable to injection (unquoted variables)
-- **Non-portable** - Uses bash-isms instead of POSIX
-
-✅ **Benefits of purified scripts**:
-- **Predictable** - Same input always produces same output
-- **Reliable** - Safe to re-run without errors
-- **Secure** - All variables quoted, no injection vectors
-- **Portable** - Runs on any POSIX shell (sh, dash, ash, busybox)
-
-## The Purification Pipeline
-
-Rash follows a systematic 3-stage pipeline:
-
-```text
-┌─────────────┐      ┌──────────────┐      ┌─────────────────┐
-│ Messy Bash  │  →   │  Transform   │  →   │  Purified POSIX │
-│ Script      │      │  (Parse AST) │      │  Shell          │
-└─────────────┘      └──────────────┘      └─────────────────┘
-   Input                 Process                 Output
-```
-
-### Stage 1: Parse
-
-Parse the messy bash script into an Abstract Syntax Tree (AST):
-
-```bash
-# Input: Messy bash
-#!/bin/bash
-SESSION_ID=$RANDOM
-mkdir /tmp/session$SESSION_ID
-```
-
-Parsed as:
-- Variable assignment: `SESSION_ID=$RANDOM` (non-deterministic!)
-- Command: `mkdir /tmp/session$SESSION_ID` (non-idempotent!)
-
-### Stage 2: Transform
-
-Apply semantic transformations to enforce determinism and idempotency:
-
-**Transformation Rules**:
-1. Replace `$RANDOM` with function parameters
-2. Replace timestamps with fixed values or parameters
-3. Add `-p` flag to `mkdir` (idempotent)
-4. Add `-f` flag to `rm` (idempotent)
-5. Quote all variables (safety)
-6. Remove bash-isms (POSIX compliance)
-
-### Stage 3: Generate
-
-Emit purified POSIX shell:
-
-```bash
-# Output: Purified POSIX sh
-#!/bin/sh
-session_id="${1}"
-mkdir -p "/tmp/session${session_id}"
-```
-
-**Improvements**:
-- ✅ Deterministic: Uses parameter instead of $RANDOM
-- ✅ Idempotent: `mkdir -p` won't fail if directory exists
-- ✅ Safe: Variables quoted
-- ✅ POSIX: Runs on any shell
-
-## Complete Example
-
-### Input: Messy Deployment Script
+## An Example
 
 ```bash
 #!/bin/bash
-# deploy.sh - PROBLEMATIC
+# deploy.sh - put a release in place
+set -e
+VERSION=$1
+RELEASE=release-$VERSION
 
-# Non-deterministic
-SESSION_ID=$RANDOM
-RELEASE="release-$(date +%s)"
-PID=$$
+if [[ -z $VERSION ]]; then
+    echo -e "usage:\tdeploy.sh VERSION" >&2
+    exit 2
+fi
 
-# Non-idempotent
-mkdir /app/releases/$RELEASE
-mkdir /app/logs
+mkdir releases/$RELEASE
+rm current
+ln -s releases/$RELEASE current
 
-# Unsafe (unquoted variables)
-rm /app/current
-ln -s /app/releases/$RELEASE /app/current
-
-# Non-POSIX (bash arrays)
-declare -a servers=("web1" "web2" "web3")
-
-echo "Deployed $RELEASE to ${#servers[@]} servers (PID: $PID)"
-```
-
-**Problems**:
-1. `$RANDOM` - Different value each time
-2. `$(date +%s)` - Timestamp changes every second
-3. `$$` - Process ID varies
-4. `mkdir` - Fails if directory exists
-5. `rm` - Fails if file doesn't exist
-6. Unquoted `$RELEASE` - Unsafe
-7. `declare -a` - Bash-specific, not POSIX
-
-### Output: Purified Script
-
-```bash
-#!/bin/sh
-# Purified by Rash v6.30.1
-
-deploy_app() {
-    # Input parameters (replaces non-deterministic sources)
-    _version="${1}"
-    _session_id="${2:-default-session}"
-
-    # Deterministic release name
-    release="release-${_version}"
-
-    # Idempotent directory creation
-    mkdir -p "/app/releases/${release}"
-    mkdir -p "/app/logs"
-
-    # Idempotent file operations
-    rm -f "/app/current"
-
-    # Idempotent symlink (remove old, create new)
-    rm -f "/app/current"
-    ln -s "/app/releases/${release}" "/app/current"
-
-    # POSIX-compliant (no arrays, use space-separated list)
-    servers="web1 web2 web3"
-    server_count=0
-    for server in $servers; do
-        server_count=$((server_count + 1))
-    done
-
-    echo "Deployed ${release} to ${server_count} servers"
-}
-
-# Call with version parameter
-deploy_app "${1}" "${2}"
-```
-
-**Transformations Applied**:
-1. ✅ `$RANDOM` → Parameter `${2}`
-2. ✅ `$(date +%s)` → Version parameter `${1}`
-3. ✅ `$$` → Removed (not needed in purified version)
-4. ✅ `mkdir` → `mkdir -p` (idempotent)
-5. ✅ `rm` → `rm -f` (idempotent)
-6. ✅ All variables quoted: `"${release}"`
-7. ✅ Bash array → POSIX loop with space-separated list
-8. ✅ Wrapped in function for reusability
-
-## Purification Report
-
-After purification, Rash generates a report:
-
-```text
-Purification Report
-===================
-
-Input:  deploy.sh (18 lines, 412 bytes)
-Output: deploy_purified.sh (32 lines, 687 bytes)
-
-Issues Fixed: 7
-✅ Replaced $RANDOM with parameter (line 5)
-✅ Replaced $(date +%s) with parameter (line 6)
-✅ Made mkdir idempotent with -p flag (line 10, 11)
-✅ Made rm idempotent with -f flag (line 14)
-✅ Quoted all variable references (lines 6, 10, 11, 14, 15, 22)
-✅ Converted bash array to POSIX loop (line 18)
-
-Quality Checks:
-✅ Deterministic: No $RANDOM, timestamps, or process IDs
-✅ Idempotent: Safe to re-run without errors
-✅ POSIX Compliant: Passes shellcheck -s sh
-✅ Security: All variables quoted
-```
-
-## Verification
-
-Purified scripts must pass rigorous verification:
-
-### 1. Shellcheck Validation
-
-Every purified script MUST pass POSIX shellcheck:
-
-```bash
-shellcheck -s sh deploy_purified.sh
-# No errors - POSIX compliant ✅
-```
-
-### 2. Behavioral Equivalence
-
-Purified script must behave identically to original:
-
-```bash
-# Test original bash
-bash deploy.sh 1.0.0 > original_output.txt
-
-# Test purified sh
-sh deploy_purified.sh 1.0.0 default-session > purified_output.txt
-
-# Verify outputs are equivalent
-diff original_output.txt purified_output.txt
-# No differences - behaviorally equivalent ✅
-```
-
-### 3. Multi-Shell Testing
-
-Purified scripts must work on all POSIX shells:
-
-```bash
-# Test on multiple shells
-for shell in sh dash ash bash busybox; do
-    echo "Testing with: $shell"
-    $shell deploy_purified.sh 1.0.0
+for part in {bin,lib}; do
+    mkdir "releases/$RELEASE/$part"
 done
-
-# All shells succeed ✅
+[[ $VERSION == *-rc* ]] && echo "release candidate"
+echo "Deployed $RELEASE"
 ```
 
-### 4. Idempotency Testing
+`bashrs purify deploy.sh` writes this to standard output:
 
-Must be safe to run multiple times:
+```sh
+#!/bin/sh
+# deploy.sh - put a release in place
+set -e
+VERSION="$1"
+RELEASE=release-"$VERSION"
 
-```bash
-# Run twice
-sh deploy_purified.sh 1.0.0
-sh deploy_purified.sh 1.0.0  # Should not fail
+if [ -z "$VERSION" ]; then
+    printf '%b\n' "usage:\tdeploy.sh VERSION" >&2
+    exit 2
+fi
 
-# Exit code: 0 - Safe to re-run ✅
+mkdir -p releases/"$RELEASE"
+rm -f current
+ln -s releases/"$RELEASE" current
+
+for part in bin lib; do
+    mkdir -p "releases/$RELEASE/$part"
+done
+case "$VERSION" in *-rc*) true ;; *) false ;; esac && echo "release candidate"
+echo "Deployed $RELEASE"
 ```
 
-## Limitations and Trade-offs
+and this to standard error:
 
-Purification has intentional trade-offs:
-
-### What Purification CAN Fix
-
-✅ Non-deterministic patterns ($RANDOM, timestamps, $$)
-✅ Non-idempotent operations (mkdir, rm, ln)
-✅ Unquoted variables
-✅ Basic bash-isms (arrays, [[ ]], string manipulation)
-✅ Security issues (command injection vectors)
-
-### What Purification CANNOT Fix
-
-❌ Complex bash features (associative arrays, co-processes)
-❌ Bash-specific syntax that has no POSIX equivalent
-❌ Logic errors in the original script
-❌ Performance optimizations (purified code may be slightly slower)
-❌ External dependencies (if script calls non-POSIX tools)
-
-### Trade-offs
-
-**Readability vs. Safety**:
-- Purified code may be more verbose
-- Extra quoting reduces readability slightly
-- But safety and reliability are worth it
-
-**Performance vs. Portability**:
-- POSIX code may be slower than bash-specific features
-- But portability enables running on minimal systems (Alpine, embedded)
-
-**Determinism vs. Flexibility**:
-- Removing $RANDOM requires passing seeds/values as parameters
-- But determinism enables reproducible deployments
-
-## Use Cases
-
-Purification is ideal for:
-
-### 1. CI/CD Pipelines
-
-Ensure deployment scripts are deterministic and idempotent:
-
-```bash
-# Before: Non-deterministic deploy
-./deploy.sh  # May behave differently each time
-
-# After: Deterministic deploy
-./deploy_purified.sh v1.2.3 session-ci-build-456  # Always same behavior
-```
-
-### 2. Configuration Management
-
-Generate safe configuration scripts:
-
-```bash
-# Before: Breaks on re-run
-mkdir /etc/myapp
-echo "config=value" > /etc/myapp/config.conf
-
-# After: Safe to re-run
-mkdir -p /etc/myapp
-echo "config=value" > /etc/myapp/config.conf
-```
-
-### 3. Container Initialization
-
-Bootstrap scripts for minimal container images:
-
-```bash
-# Purified scripts run on Alpine (uses busybox sh)
-FROM alpine:latest
-COPY init_purified.sh /init.sh
-RUN sh /init.sh
-```
-
-### 4. Legacy Script Migration
-
-Clean up old bash scripts for modern infrastructure:
-
-```bash
-# Migrate legacy scripts to POSIX
-bashrs purify legacy/*.sh --output purified/
-```
-
-## Integration with Linting
-
-Purification works with the linter to ensure quality:
-
-### Before Purification: Detect Issues
-
-```bash
-bashrs lint deploy.sh
-```
-
-Output:
 ```text
-deploy.sh:5:12: DET001 [Error] Non-deterministic: $RANDOM detected
-deploy.sh:6:10: DET002 [Error] Non-deterministic: timestamp $(date +%s)
-deploy.sh:10:1: IDEM001 [Error] Non-idempotent: mkdir without -p flag
-deploy.sh:14:1: IDEM002 [Error] Non-idempotent: rm without -f flag
+deploy.sh:12: warning: `$RELEASE` is now quoted, so it is always one word
+deploy.sh:14: warning: `$RELEASE` is now quoted, so it is always one word
 ```
 
-### After Purification: Verify Fixed
+## What Changes on Purpose
 
-```bash
-bashrs lint deploy_purified.sh
+These edits can change what the script does. They are the reason to run `purify`.
+
+| In your script | Purified | Why |
+|----------------|----------|-----|
+| `mkdir dir` | `mkdir -p dir` | A second run does not fail |
+| `rm file` | `rm -f file` | A second run does not fail |
+| `$RANDOM` | `0`, with a warning | Every run gives the same result |
+| `cmd $x` | `cmd "$x"`, with a warning | The value is always one word |
+| `cmd $@` | `cmd "$@"`, with a warning | Each argument stays one word |
+
+Check each warning. If a variable is meant to hold several words, as in `cc $CFLAGS`, quoting it is wrong. Pass the words as arguments (`"$@"`) or loop over them instead.
+
+A variable in the list of a `for` loop stays unquoted, because splitting it is the point of the loop:
+
+```sh
+for file in $FILES; do echo "$file"; done
 ```
 
-Output:
+## What Is Translated
+
+These keep their meaning in plain `sh`.
+
+| Bash | POSIX `sh` |
+|------|------------|
+| `[[ -f $x && -n $y ]]` | `[ -f "$x" ] && [ -n "$y" ]` |
+| `[[ $x == a* ]]` | `case "$x" in a*) true ;; *) false ;; esac` |
+| `(( a > b ))` | `[ "$((a > b))" -ne 0 ]` |
+| `for ((i=0; i<3; i++))` | a `while` loop |
+| `{a,b}` and `{1..4}` | the words, written out |
+| `cat <<< text` | a here-document |
+| `cmd &> file` | `cmd >file 2>&1` |
+| `a \|& b` | `a 2>&1 \| b` |
+| `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |
+| `function f { …; }` | `f() { …; }` |
+| `source file` | `. file` |
+
+`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script carries a `# shellcheck disable=SC3043` line for it.
+
+## What Is Refused
+
 ```text
-No issues found. ✅
+Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 ```
 
-## Command-Line Usage
+`purify` stops with an error like this one, and writes nothing, for:
 
-### Basic Purification
+- arrays
+- `${x//a/b}`, `${x:1:2}`, `${x^^}`, `${!x}` and `${x@Q}`
+- `<(cmd)` and `>(cmd)`
+- `=~`, `<` and `>` inside `[[ ]]`, and extended patterns such as `@(a|b)`
+- `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
+- `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
+
+Rewrite the line by hand, or keep that script in bash.
+
+## What Is Not Changed
+
+`purify` leaves these alone. Use [`bashrs lint`](../linting/determinism.md) to find them.
+
+- `$(date)` and `$$` still differ between runs.
+- `ln -s`, `cp`, `mv` and `>>` are kept as written, and may not be safe to run twice.
+- A purified script is not checked for security problems.
+
+## Seeing What Changed
 
 ```bash
-# Purify a single script
-bashrs purify script.sh --output script_purified.sh
+bashrs purify deploy.sh --diff      # a unified diff
+bashrs purify deploy.sh --report    # each changed line, before and after
+bashrs purify deploy.sh --verify    # also run shellcheck on the result
 ```
 
-### Batch Purification
+## Known Limits
 
-```bash
-# Purify all scripts in a directory
-find . -name "*.sh" -exec bashrs purify {} --output purified/{} \;
-```
+The purified script can behave differently from the original in these cases, without a warning:
 
-### With Verification
+- `echo "$x"` when the value has a backslash in it. Some `sh` versions, such as dash, interpret `\n` and `\t`; bash does not. Use `printf '%s\n' "$x"`.
+- `[[ $x -gt 1 ]]` when `x` is not a number. Bash evaluates it as an expression; `[` reports an error.
+- `$((x))` when the value of `x` is itself an expression, such as `1+2`.
 
-```bash
-# Purify and verify with shellcheck
-bashrs purify deploy.sh --output deploy_purified.sh --verify
-```
+## How It Is Checked
 
-### With Report
+- A list of every form in the shell grammar is kept in the repository, and each form is marked translated or refused. A test fails if a form is missing from the list.
+- Each translated form is run twice, the original under `bash` and the purified version under `sh`. The output and exit code must match.
+- A generator builds scripts from the same grammar and compares them in the same way.
+- `purify` purifies its own result again before writing it. If that changes anything, it stops with an error.
 
-```bash
-# Generate detailed purification report
-bashrs purify deploy.sh --output deploy_purified.sh --report report.txt
-```
-
-## Testing Purified Scripts
-
-Use property-based testing to verify purification:
-
-```bash
-# Property 1: Determinism
-# Same input always produces same output
-bashrs purify script.sh --output v1.sh
-bashrs purify script.sh --output v2.sh
-diff v1.sh v2.sh  # Should be identical
-
-# Property 2: Idempotency
-# Safe to run multiple times
-sh purified.sh
-sh purified.sh  # Should not fail
-
-# Property 3: POSIX Compliance
-# Passes shellcheck
-shellcheck -s sh purified.sh  # No errors
-
-# Property 4: Behavioral Equivalence
-# Original and purified have same behavior
-bash original.sh 1.0.0 > orig.txt
-sh purified.sh 1.0.0 > purif.txt
-diff orig.txt purif.txt  # Should be equivalent
-```
-
-## Best Practices
-
-### 1. Always Verify After Purification
-
-```bash
-# ALWAYS run shellcheck on purified output
-bashrs purify script.sh --output purified.sh
-shellcheck -s sh purified.sh
-```
-
-### 2. Test on Target Shells
-
-```bash
-# Test on the shells you'll actually use
-dash purified.sh   # Debian/Ubuntu sh
-ash purified.sh    # Alpine sh
-busybox sh purified.sh  # Embedded systems
-```
-
-### 3. Pass Randomness as Parameters
-
-```bash
-# Don't rely on $RANDOM - pass seeds explicitly
-sh purified.sh --version 1.0.0 --session-id abc123
-```
-
-### 4. Review Purified Output
-
-Purification is not perfect - always review:
-```bash
-# Use diff to see what changed
-diff -u original.sh purified.sh
-```
-
-### 5. Keep Both Versions
-
-Keep original for reference:
-```bash
-# Version control both
-git add deploy.sh deploy_purified.sh
-git commit -m "Add purified version of deploy.sh"
-```
+These are tests, not a proof. Read the diff, and try the purified script somewhere safe before you rely on it.
 
 ## Further Reading
 
-- [Determinism Concept](./determinism.md) - Understanding deterministic scripts
-- [Idempotency Concept](./idempotency.md) - Making operations safe to re-run
-- [POSIX Compliance](./posix.md) - Writing portable shell scripts
-- [Security Linting](../linting/security.md) - Detecting vulnerabilities
-
----
-
-**Quality Guarantee**: All purified scripts are verified with shellcheck and tested across multiple POSIX shells to ensure reliability and portability.
+- [Determinism](./determinism.md)
+- [Idempotency](./idempotency.md)
+- [POSIX Compliance](./posix.md)
+- [Security Linting](../linting/security.md)

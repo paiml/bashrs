@@ -192,9 +192,9 @@ bindings:
 - contract: purification-pipeline-v1.yaml
   equation: purification
   status: implemented
-  file: rash/src/bash_transpiler/purification/mod.rs
-  function: purify
-  module_path: bashrs::bash_transpiler::purification
+  file: rash/src/bash_transpiler/source_purify/mod.rs
+  function: purify_source
+  module_path: bashrs::bash_transpiler::source_purify
 - contract: readme-root.yaml
   equation: claim_resolves
   status: implemented
@@ -575,4 +575,10 @@ bindings:
   status: implemented
   file: bashrs-oracle/src/selfplay_loop.rs
   function: select_verified_rewrite
+  module_path: bashrs_oracle::selfplay_loop
+- contract: selfplay-loop-v1.yaml
+  equation: rules_only_check
+  status: implemented
+  file: bashrs-oracle/src/selfplay_loop.rs
+  function: check_rules_only
   module_path: bashrs_oracle::selfplay_loop

@@ -1,0 +1,188 @@
+//! Arithmetic: `$(( ))`, `(( ))`, and the operators only bash has.
+
+use super::params::CHANGING_VARIABLES;
+use super::{Editor, Res};
+use crate::bash_parser::shell_ast::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Token {
+    Name(String),
+    Number(String),
+    Operator(String),
+    Blank(String),
+    /// An expansion, already translated
+    Expansion(String),
+}
+
+impl Token {
+    fn text(&self) -> &str {
+        match self {
+            Token::Name(t)
+            | Token::Number(t)
+            | Token::Operator(t)
+            | Token::Blank(t)
+            | Token::Expansion(t) => t,
+        }
+    }
+
+    pub(super) fn is(&self, operator: &str) -> bool {
+        matches!(self, Token::Operator(o) if o == operator)
+    }
+}
+
+/// Longest first, so `<<=` is not read as `<` `<=`.
+const OPERATORS: [&str; 21] = [
+    "<<=", ">>=", "**", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=",
+    "*=", "/=", "%=", "&=", "^=", "|=",
+];
+
+pub(super) fn without_blanks(tokens: &[Token]) -> Vec<Token> {
+    let blank = |t: &&Token| !matches!(t, Token::Blank(_));
+    tokens.iter().filter(blank).cloned().collect()
+}
+
+impl Editor {
+    /// `$((...))`
+    pub(super) fn arith_expansion(&mut self, span: Span, inner: &[Part]) -> Res<()> {
+        let content = Span {
+            start: span.start + 3,
+            end: span.end - 2,
+        };
+        let text = self.expression(content, inner)?;
+        if text != self.source(content) {
+            self.replace(span, format!("$(({text}))"));
+        }
+        Ok(())
+    }
+
+    /// `((...))` succeeds when the value is not 0.
+    pub(super) fn arith_command(&mut self, span: Span, inner: &[Part]) -> Res<()> {
+        let content = Span {
+            start: span.start + 2,
+            end: span.end - 2,
+        };
+        let text = self.expression(content, inner)?;
+        self.replace(span, is_not_zero(text.trim()));
+        Ok(())
+    }
+
+    pub(super) fn expression(&mut self, content: Span, inner: &[Part]) -> Res<String> {
+        let tokens = self.arith_tokens(content, inner)?;
+        self.posix_arith(&tokens, content)
+    }
+
+    pub(super) fn arith_tokens(&mut self, content: Span, inner: &[Part]) -> Res<Vec<Token>> {
+        let mut tokens = Vec::new();
+        let mut at = content.start;
+        while at < content.end {
+            let c = self.src[at];
+            if let Some(part) = inner.iter().find(|p| p.span().start == at) {
+                self.part_in_quotes(part)?;
+                tokens.push(Token::Expansion(self.render(part.span())));
+                at = part.span().end;
+            } else if c == '"' {
+                at += 1;
+            } else {
+                let token = self.plain_token(at, content.end);
+                at += token.text().chars().count();
+                tokens.push(token);
+            }
+        }
+        Ok(tokens)
+    }
+
+    fn plain_token(&self, at: usize, end: usize) -> Token {
+        let rest = &self.src[at..end];
+        let run = |wanted: fn(char) -> bool| -> String {
+            rest.iter().copied().take_while(|c| wanted(*c)).collect()
+        };
+        match rest[0] {
+            c if c.is_whitespace() => Token::Blank(run(char::is_whitespace)),
+            c if c.is_ascii_digit() => Token::Number(run(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '#' | '@' | '_')
+            })),
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                Token::Name(run(|c| c.is_ascii_alphanumeric() || c == '_'))
+            }
+            c => {
+                let known = OPERATORS
+                    .iter()
+                    .find(|op| op.chars().enumerate().all(|(i, o)| rest.get(i) == Some(&o)));
+                Token::Operator(known.map_or_else(|| c.to_string(), ToString::to_string))
+            }
+        }
+    }
+
+    pub(super) fn posix_arith(&mut self, tokens: &[Token], span: Span) -> Res<String> {
+        let mut out = String::new();
+        let mut at = 0;
+        while at < tokens.len() {
+            let (text, used) = self.step(&tokens[at..], span)?;
+            out.push_str(&text);
+            at += used;
+        }
+        Ok(out)
+    }
+
+    /// Translate the first token, with the ones it belongs to.
+    fn step(&mut self, tokens: &[Token], span: Span) -> Res<(String, usize)> {
+        // The token after `tokens[0]`, past any blank
+        let next = tokens
+            .iter()
+            .skip(1)
+            .position(|t| !matches!(t, Token::Blank(_)))
+            .map(|n| n + 1);
+        let following = next.and_then(|n| tokens.get(n));
+        match (&tokens[0], following) {
+            (Token::Name(name), Some(Token::Operator(op))) if op == "++" || op == "--" => {
+                // The new value, less the change, is the old value
+                let (change, undo) = if op == "++" { ('+', '-') } else { ('-', '+') };
+                Ok((
+                    format!("(({name}{change}=1){undo}1)"),
+                    next.unwrap_or(0) + 1,
+                ))
+            }
+            (Token::Operator(op), Some(Token::Name(name))) if op == "++" || op == "--" => {
+                Ok((format!("({name}{}=1)", &op[..1]), next.unwrap_or(0) + 1))
+            }
+            (Token::Name(name), following) => {
+                if following.is_some_and(|t| t.is("[")) {
+                    return self.refuse_at(span, format!("the array `{name}[...]`"));
+                }
+                Ok((self.arith_name(name, span)?, 1))
+            }
+            (Token::Operator(op), _) if [",", "**", "'", "++", "--"].contains(&op.as_str()) => {
+                self.refuse_at(span, format!("`{op}` in arithmetic"))
+            }
+            (Token::Number(number), _) if number.contains('#') => {
+                self.refuse_at(span, format!("the number `{number}`"))
+            }
+            (token, _) => Ok((token.text().to_string(), 1)),
+        }
+    }
+
+    fn arith_name(&mut self, name: &str, span: Span) -> Res<String> {
+        let known = CHANGING_VARIABLES.contains(&name)
+            || ["UID", "EUID"].contains(&name)
+            || name.starts_with("BASH_")
+            || name.starts_with("EPOCH");
+        if !known {
+            return Ok(name.to_string());
+        }
+        Ok(self.param(&format!("${name}"), &[], span, true).map(|p| {
+            if p.text.starts_with("$(") || p.text == "0" {
+                p.text
+            } else {
+                name.to_string()
+            }
+        })?)
+    }
+}
+
+/// A test that succeeds when `expression` is not 0.
+pub(super) fn is_not_zero(expression: &str) -> String {
+    if expression.is_empty() {
+        return "false".to_string();
+    }
+    format!("[ \"$(({expression}))\" -ne 0 ]")
+}

@@ -114,70 +114,92 @@ fn write_or_print_output(
         fs::write(output_path, purified_bash).map_err(Error::Io)?;
         info!("Purified script written to {}", output_path.display());
     } else {
-        println!("{purified_bash}");
+        print!("{purified_bash}");
     }
     Ok(())
 }
 
-fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
-    use crate::bash_parser::codegen::{generate_purified_bash, generate_purified_bash_with_guards};
-    use crate::bash_transpiler::purification::{PurificationError, PurificationOptions, Purifier};
-    use std::time::Instant;
+/// Check `# @type` annotations and return the guards `--emit-guards` adds,
+/// by variable name.
+fn type_guards(
+    source: &str,
+    opts: &PurifyCommandOptions<'_>,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    use crate::bash_parser::codegen::type_guards_by_name;
+    use crate::bash_transpiler::purification::{PurificationOptions, Purifier};
 
-    let start = Instant::now();
-
-    let read_start = Instant::now();
-    let source = read_source(opts.input)?;
-    let read_time = read_start.elapsed();
-
-    let file_str = opts.input.display().to_string();
-    let (ast, parse_time) = parse_bash_source(&source, &file_str)?;
-
-    let do_type_check = opts.type_check || opts.emit_guards || opts.type_strict;
-
-    let purify_start = Instant::now();
-    let purify_opts = PurificationOptions {
-        type_check: do_type_check,
+    let (ast, _) = parse_bash_source(source, &opts.input.display().to_string())?;
+    let mut purifier = Purifier::new(PurificationOptions {
+        type_check: true,
         emit_guards: opts.emit_guards,
         type_strict: opts.type_strict,
         ..PurificationOptions::default()
+    });
+    purifier
+        .purify(&ast)
+        .map_err(|e| Error::Unsupported(e.to_string()))?;
+    let diagnostics = &purifier.report().type_diagnostics;
+    if purify_emit_type_diagnostics(opts.input, diagnostics, opts.type_strict) {
+        return Err(Error::Validation(
+            "type checking failed with --type-strict".to_string(),
+        ));
+    }
+    match purifier.type_checker() {
+        Some(checker) if opts.emit_guards => Ok(type_guards_by_name(&ast, checker)),
+        _ => Ok(std::collections::BTreeMap::new()),
+    }
+}
+
+/// Purify `source`; what the author should check goes to stderr.
+fn purify_text(
+    source: &str,
+    opts: &PurifyCommandOptions<'_>,
+) -> Result<crate::bash_transpiler::source_purify::Purified> {
+    use crate::bash_transpiler::source_purify::purify_with_guards;
+
+    let guards = if opts.type_check || opts.emit_guards || opts.type_strict {
+        type_guards(source, opts)?
+    } else {
+        std::collections::BTreeMap::new()
     };
-    let mut purifier = Purifier::new(purify_opts);
-    let purified_ast = purifier.purify(&ast).map_err(|e| match e {
-        PurificationError::UnsupportedInPosix(_) => Error::Unsupported(e.to_string()),
-        _ => Error::Internal(format!("Failed to purify bash: {e}")),
-    })?;
+    let purified = purify_with_guards(source, &guards).map_err(Error::from)?;
+    for warning in &purified.warnings {
+        eprintln!(
+            "{}:{}: warning: {}",
+            opts.input.display(),
+            warning.line,
+            warning.message
+        );
+    }
+    Ok(purified)
+}
+
+fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let source = read_source(opts.input)?;
+    let read_time = start.elapsed();
+
+    let parse_start = Instant::now();
+    if let Err(error) = crate::bash_transpiler::source_purify::check_syntax(&source) {
+        // The older parser points at the column, so prefer its message.
+        parse_bash_source(&source, &opts.input.display().to_string())?;
+        return Err(error.into());
+    }
+    let parse_time = parse_start.elapsed();
+
+    let purify_start = Instant::now();
+    let purified = purify_text(&source, opts)?;
     let purify_time = purify_start.elapsed();
 
     let codegen_start = Instant::now();
-    let purified_bash = if opts.emit_guards {
-        if let Some(checker) = purifier.type_checker() {
-            generate_purified_bash_with_guards(&purified_ast, checker)
-        } else {
-            generate_purified_bash(&purified_ast)
-        }
-    } else {
-        generate_purified_bash(&purified_ast)
-    };
     let purified_bash = if opts.learned {
-        apply_learned_rewrite(&source, purified_bash)
+        apply_learned_rewrite(&source, purified.code)?
     } else {
-        purified_bash
+        purified.code
     };
     let codegen_time = codegen_start.elapsed();
-
-    if do_type_check {
-        let has_errors = purify_emit_type_diagnostics(
-            opts.input,
-            &purifier.report().type_diagnostics,
-            opts.type_strict,
-        );
-        if has_errors {
-            return Err(Error::Validation(
-                "type checking failed with --type-strict".to_string(),
-            ));
-        }
-    }
 
     write_or_print_output(opts.output, &purified_bash, opts.diff, opts.input, &source)?;
 
@@ -193,6 +215,7 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
             output: opts.output,
             source: &source,
             purified_bash: &purified_bash,
+            changes: &purified.changes,
             read_time,
             parse_time,
             purify_time,
@@ -392,9 +415,11 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
 }
 
 #[cfg(feature = "oracle")]
-fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
+fn apply_learned_rewrite(source: &str, rules_only: String) -> Result<String> {
     use crate::cli::commands::self_play_commands::{findings, oracle_spec, rewrite};
-    use bashrs_oracle::selfplay_loop::{select_verified_rewrite, Environment, LearnedDecision};
+    use bashrs_oracle::selfplay_loop::{
+        check_rules_only, select_verified_rewrite, Environment, LearnedDecision,
+    };
     use bashrs_oracle::selfplay_policy::{featurize, BanditPolicy};
     use bashrs_oracle::selfplay_sandbox::{ProductionRunner, SystemLookup};
 
@@ -402,7 +427,7 @@ fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
         Ok(s) => s,
         Err(err) => {
             eprintln!("purify --learned: {err}; returning rules-only output");
-            return rules_only;
+            return Ok(rules_only);
         }
     };
     let mut policy = BanditPolicy::new(0);
@@ -410,21 +435,48 @@ fn apply_learned_rewrite(source: &str, rules_only: String) -> String {
     let candidate = rewrite(&rules_only, arm);
     let env = Environment::new(&scoped.spec, &SystemLookup, &ProductionRunner);
     match select_verified_rewrite(source, &rules_only, &candidate, &env, &findings) {
-        LearnedDecision::Accepted(verified) => verified,
+        LearnedDecision::Accepted(verified) => Ok(verified),
         LearnedDecision::Fallback { output, reason } => {
-            eprintln!("purify --learned: {reason}; returning rules-only output");
-            output
+            let note = rules_only_verdict(check_rules_only(source, &output, &env))?;
+            eprintln!("purify --learned: {reason}; returning rules-only output{note}");
+            Ok(output)
         }
     }
 }
 
+/// What the comparison of the rules-only output with the original means for `purify --learned`
+/// (#1357): an output that behaves differently is an error, and one that could not be compared
+/// is returned with that said.
+#[cfg(feature = "oracle")]
+fn rules_only_verdict(
+    check: std::result::Result<
+        bashrs_oracle::selfplay_loop::RulesOnlyCheck,
+        bashrs_oracle::selfplay_loop::LoopError,
+    >,
+) -> Result<String> {
+    use bashrs_oracle::selfplay_loop::RulesOnlyCheck;
+
+    match check {
+        Ok(RulesOnlyCheck::Same) => Ok(String::new()),
+        Ok(RulesOnlyCheck::Differs(case)) => Err(Error::Verification(format!(
+            "purify --learned: the purified script does not behave like the original on input \
+             case `{case}`, so nothing was written"
+        ))),
+        Ok(RulesOnlyCheck::NotComparable(case)) => Ok(format!(
+            " (not compared with the original: it times out or changes between runs on input \
+             case `{case}`)"
+        )),
+        Err(err) => Ok(format!(" (not compared with the original: {err})")),
+    }
+}
+
 #[cfg(not(feature = "oracle"))]
-fn apply_learned_rewrite(_source: &str, rules_only: String) -> String {
+fn apply_learned_rewrite(_source: &str, rules_only: String) -> Result<String> {
     eprintln!(
         "purify --learned: built without the `oracle` feature (container oracle unavailable); \
          returning rules-only output"
     );
-    rules_only
+    Ok(rules_only)
 }
 
 include!("purify_commands_walk.rs");

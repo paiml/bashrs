@@ -273,6 +273,8 @@ fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
 /// Tests that purify must translate. `$F` is a file, `$E` an empty older file,
 /// `$D` a directory, `$K` a symlink to `$F`, and `$W` is `x.txt`.
 const TRANSLATED_TESTS: &[&str] = &[
+    r#"[[ a -lt 1 ]]"#,
+    r#"[[ a -gt 1 ]]"#,
     r#"[ -e "$F" ]"#,
     r#"[ -f "$D" ]"#,
     r#"[ -f "$F" ]"#,
@@ -339,7 +341,6 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[[ abc =~ b ]]"#,
     r#"[[ abc < abd ]]"#,
     r#"[[ b > a ]]"#,
-    r#"[[ a -lt 1 ]]"#,
     r#"[[ -v "1x" ]]"#,
     r#"[[ -d "$D" && ! abc =~ b ]]"#,
 ];
@@ -368,15 +369,8 @@ fn scripts_covering_every_position(test: &str) -> [String; 3] {
 }
 
 fn purify_like_the_cli(source: &str) -> Result<String, String> {
-    use bashrs::bash_parser::{codegen::generate_purified_bash, parser::BashParser};
-    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
-
-    let ast = BashParser::new(source)
-        .and_then(|mut parser| parser.parse())
-        .map_err(|e| e.to_string())?;
-    Purifier::new(PurificationOptions::default())
-        .purify(&ast)
-        .map(|purified| generate_purified_bash(&purified))
+    bashrs::bash_transpiler::source_purify::purify_source(source)
+        .map(|purified| purified.code)
         .map_err(|e| e.to_string())
 }
 
