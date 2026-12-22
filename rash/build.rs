@@ -12,7 +12,7 @@ mod binding_yaml;
 #[path = "build_support/rerun_paths.rs"]
 mod rerun_paths;
 
-use std::path::Path;
+use std::path::PathBuf;
 
 fn main() {
     // Allow kani cfg for verification
@@ -26,11 +26,22 @@ fn main() {
     enforce_bindings();
 }
 
+/// The crate directory of the build that is running this script.
+///
+/// Read at run time: `env!` would fix it when the script is compiled, and worktrees that share or
+/// copy a target directory reuse the compiled script, which would then check the first one's files.
+fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .expect("cargo sets CARGO_MANIFEST_DIR for build scripts")
+}
+
 /// CE-3 (#1234): in a repository checkout every contract equation must be
 /// bound in `contracts/binding.yaml` to code that exists, or the build fails.
 /// A crates.io package has no `contracts/` beside the crate and skips this.
 fn enforce_bindings() {
-    let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() else {
+    let manifest = manifest_dir();
+    let Some(repo_root) = manifest.parent() else {
         return;
     };
     let contracts = repo_root.join("contracts");
@@ -71,8 +82,8 @@ fn enforce_bindings() {
 fn emit_git_commit() {
     println!("cargo:rerun-if-env-changed=GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=BASHRS_REQUIRE_COMMIT");
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    if let Some(repo_root) = Path::new(manifest).parent() {
+    let manifest = manifest_dir();
+    if let Some(repo_root) = manifest.parent() {
         for path in rerun_paths::git_rerun_paths(repo_root) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
@@ -81,7 +92,7 @@ fn emit_git_commit() {
     let from_git = || {
         std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
-            .current_dir(manifest)
+            .current_dir(&manifest)
             .output()
             .ok()
             .filter(|o| o.status.success())

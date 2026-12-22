@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Deprecated crates replaced** (#1365). The `verificar` dev-dependency is now `aprender-verify-ml` 0.29, the same code that `verificar` 0.6 re-exported, and `bashrs-oracle` no longer lists it because nothing there used it. The `golden-*` Makefile targets, `docs/GOLDEN_TRACE.md` and the golden trace test helper now use `aprender-profile` instead of `renacer`. The SSC pipeline pre-check looks for `aprender-verify` and `aprender-data`, the names the current crates install, instead of `verificar` and `alimentar`.
+- **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
+- **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
+- **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
+
+### Fixed
+
+- **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
 
 ## [8.0.0] - 2026-12-21
 
