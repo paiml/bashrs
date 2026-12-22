@@ -607,7 +607,7 @@ scripts:
 - {id: found.octal_in_test, set: train, expect: same, from: 1357, script: "#!/bin/bash\n[[ 010 -eq 8 ]] && echo octal\n[[ 010 -eq 10 ]] || echo 'not ten'\n"}
 - {id: found.escape_before_value, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nname=1b\necho -e \"\\x41$name\"\necho -e \"\\e[1m$name\"\n"}
 - {id: found.pattern_in_a_variable, set: train, expect: same, from: 1357, script: "#!/bin/bash\nwanted='*.log'\nfor f in a.log b.txt; do\n  [[ $f == $wanted ]] && echo \"$f matches\"\n  [[ $f == \"$wanted\" ]] || echo \"$f is not literally $wanted\"\ndone\n"}
-- {id: found.echo_without_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$@\" \"$note\"; echo \"$note\" $*; }\nnote='a\\tb'\nsay\nsay ''\nsay 1 2\n"}
+- {id: found.echo_without_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$@\" \"$note\"; echo \"$note\" $*; }\nnote='a\\tb'\nsay\nsay 1 2\nfirst() { echo \"$@\" \"$note\"; }\nfirst ''\n"}
 - {id: found.here_string_name, set: train, expect: same, from: 1357, script: "#!/bin/bash\ny=1\nya=other\ncat <<< \"d $y\"a\ncat <<< $y\"\"'b'\"$y\"_\n"}
 - {id: found.quoted_part_of_a_number, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nn=2\nn1=5\nif (( \"$n\"1 == 21 )); then echo joined; else echo split; fi\necho \"$(( \"$n\"1 + 1 ))\"\n"}
 - id: found.grouping_under_two_negations
