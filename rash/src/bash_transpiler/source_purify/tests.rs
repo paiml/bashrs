@@ -397,7 +397,6 @@ fn test_1357_a_declared_value_keeps_its_last_space() {
     }
 }
 
-/// One line can open two here-documents; the listed change shows both as written.
 /// Bash expands no wildcard and no brace list inside `[[ ]]`; `[` does.
 #[test]
 fn test_1357_wildcards_in_a_test_are_quoted() {
@@ -419,6 +418,42 @@ fn test_1357_wildcards_in_a_test_are_quoted() {
     }
 }
 
+/// An operator is one only in its place; elsewhere it is text to compare.
+#[test]
+fn test_1357_an_operator_out_of_place_is_text() {
+    for (test, expected) in [
+        ("[ x == == ]", "[ x = == ]"),
+        ("[ \"$x\" = == ]", "[ \"$x\" = == ]"),
+        ("[ ! == = == ]", "[ ! == = == ]"),
+        ("[ x \"==\" y ]", "[ x = y ]"),
+        ("[ ! == x ]", "[ ! = x ]"),
+        ("[ ! \"<\" = x ]", "[ ! \"<\" = x ]"),
+        ("[ x -a '<' == '<' ]", "[ x -a '<' = '<' ]"),
+        ("[ ! -nt = -nt ]", "[ ! -nt = -nt ]"),
+        ("[ \"$x\" = \"<\" ]", "[ \"$x\" = \"<\" ]"),
+        ("[ -a = x ]", "[ -a = x ]"),
+        ("[ ! -a x ]", "[ ! -e x ]"),
+        ("[ x -a -a y ]", "[ x -a -e y ]"),
+        ("[ \\( -a y \\) -o x == y ]", "[ \\( -e y \\) -o x = y ]"),
+        ("test x == ]", "test x = ]"),
+        ("[[ x == == ]]", "[ x = == ]"),
+        ("[[ ! '<' == -1 ]]", "[ ! '<' = -1 ]"),
+    ] {
+        let purified = purify_fragment(test).unwrap().code;
+        assert_eq!(purified.trim_end(), expected, "{test}");
+    }
+    for test in [
+        "[ ! '<' x ]",
+        "[ x \\> y ]",
+        "[ ! x -nt y ]",
+        "[ a -a x -ef y ]",
+    ] {
+        let error = purify_fragment(test).unwrap_err().to_string();
+        assert!(error.contains("the test `"), "{test}: {error}");
+    }
+}
+
+/// One line can open two here-documents; the listed change shows both as written.
 #[test]
 fn test_1357_a_change_lists_every_here_document_of_its_line() {
     for end in ["", "\n", "\necho c", "\necho c\n"] {
