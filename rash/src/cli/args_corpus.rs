@@ -33,6 +33,17 @@ pub enum CorpusCommands {
     #[command(flatten)]
     Analysis(CorpusAnalysisCommands),
 
+    /// Purify each script of the bash corpus and compare what it does before and after
+    Purify {
+        /// Output format
+        #[arg(short, long, value_enum, default_value = "human")]
+        format: CorpusOutputFormat,
+
+        /// Only the scripts of one set
+        #[arg(long, value_enum)]
+        set: Option<CorpusSetArg>,
+    },
+
     /// Corpus version and metadata info
     Version,
 }

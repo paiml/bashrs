@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A bash corpus for `purify`, with its own score** (#1362). `bashrs corpus purify` runs each script under `bash` as written and under `sh` after `purify`, and reports same behaviour, refused or wrong. The existing corpus score is unchanged. Of the 68 scripts, 20 are held out, so a learner can be measured on scripts it never saw.
+
 ### Fixed
 
 - **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run every form in eight positions under `bash` and `sh` and compare the results.
