@@ -66,4 +66,35 @@ mod pmat257_cov_tests {
         // must agree since they inspect the same environment.
         assert_eq!(json_result.is_ok(), text_result.is_ok());
     }
+
+    /// The program each `command: >` block in a pipeline file starts, and each
+    /// one that follows `&&` at the end of a line.
+    fn pipeline_programs(yaml: &str) -> Vec<&str> {
+        let mut programs = Vec::new();
+        let mut starts_program = false;
+        for line in yaml.lines().map(str::trim) {
+            if starts_program {
+                programs.extend(line.split_whitespace().next());
+            }
+            starts_program = line == "command: >" || line.ends_with("&&");
+        }
+        programs
+    }
+
+    #[test]
+    fn test_ISSUE_1365_precheck_covers_every_program_the_pipeline_runs() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/pipeline/ssc.yaml");
+        let yaml = std::fs::read_to_string(path).expect("pipeline config");
+        let programs = pipeline_programs(&yaml);
+        assert!(
+            programs.contains(&"aprender-verify") && programs.contains(&"apr"),
+            "the pipeline's programs were not found: {programs:?}"
+        );
+        for program in programs {
+            assert!(
+                PIPELINE_TOOLS.iter().any(|tool| tool.command == program),
+                "{program} is run by the pipeline but not checked beforehand"
+            );
+        }
+    }
 }

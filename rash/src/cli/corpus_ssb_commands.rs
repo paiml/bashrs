@@ -218,14 +218,14 @@ pub(crate) fn corpus_eval_benchmark(
 }
 
 /// A program the SSC pipeline runs.
-struct ToolCheck {
+pub(super) struct ToolCheck {
     name: &'static str,
-    command: &'static str,
+    pub(super) command: &'static str,
     args: &'static [&'static str],
     required: bool,
 }
 
-const PIPELINE_TOOLS: [ToolCheck; 6] = [
+pub(super) const PIPELINE_TOOLS: [ToolCheck; 6] = [
     ToolCheck {
         name: "bashrs",
         command: "bashrs",

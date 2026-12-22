@@ -54,7 +54,7 @@ resources:
     type: task
     machine: lambda
     command: >
-      verificar mutate
+      aprender-verify mutate
         --cwe-targets all
         --count 10000
         --seed 42
@@ -124,7 +124,7 @@ resources:
     type: task
     machine: lambda
     command: >
-      alimentar quality score training/shellsafetybench/splits/train.jsonl
+      aprender-data quality score training/shellsafetybench/splits/train.jsonl
         --profile ml-training --json
     quality_gate:
       parse: json
@@ -171,7 +171,7 @@ resources:
     type: task
     machine: lambda
     command: >
-      verificar mutate --cwe-targets ood --count 500
+      aprender-verify mutate --cwe-targets ood --count 500
         --seed "$(date +%Y%m%d)" --output jsonl
         > /tmp/ssc-dynamic-eval.jsonl &&
       apr eval training/checkpoints/ssc-chat-v7-qwen3-4b/
@@ -212,7 +212,7 @@ resources:
     type: task
     machine: lambda
     command: >
-      alimentar hub push training/shellsafetybench/splits/
+      aprender-data hub push training/shellsafetybench/splits/
         paiml/shell-safety-bench
         --format parquet
     depends_on: [qa-gate]
