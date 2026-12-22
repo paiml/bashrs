@@ -126,6 +126,11 @@ const TESTS: &[&str] = &[
     "$x == [a-z]*",
 ];
 
+/// Words of a test that `[` would expand, or that look like an operator.
+const TEST_WORDS: &[&str] = &[
+    "*", "?.txt", "a*b", "*\"$x\"", "~/*", "-q", "-q$x", "-5", r"\*",
+];
+
 const ARITHMETIC: &[&str] = &[
     "n > 1",
     "n == 0",
@@ -156,8 +161,23 @@ fn words() -> impl Strategy<Value = String> {
     vec(word(), 0..4).prop_map(|w| w.join(" "))
 }
 
+/// Bash splits and expands nothing in `[[ ]]`, so any word is one word there.
+fn test_word() -> impl Strategy<Value = String> {
+    prop_oneof![
+        2 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
+        1 => select(TEST_WORDS).prop_map(str::to_string),
+    ]
+}
+
 fn condition() -> impl Strategy<Value = String> {
-    let atom = select(TESTS).prop_map(str::to_string);
+    let atom = prop_oneof![
+        2 => select(TESTS).prop_map(str::to_string),
+        1 => test_word(),
+        1 => (select(&["-n", "-z", "-f", "-e"][..]), test_word())
+            .prop_map(|(operator, w)| format!("{operator} {w}")),
+        2 => (test_word(), select(&["==", "!=", "="][..]), test_word())
+            .prop_map(|(a, operator, b)| format!("{a} {operator} {b}")),
+    ];
     atom.prop_recursive(2, 6, 2, |inner| {
         prop_oneof![
             (inner.clone(), select(&["&&", "||"][..]), inner.clone())
@@ -232,7 +252,9 @@ fn command() -> impl Strategy<Value = String> {
             body().prop_map(|b| format!("(\n{b}\n) &>f; cat f")),
             body().prop_map(|b| format!("v=$(\n{b}\n); printf '%s' \"$v\"")),
             body().prop_map(|b| format!("printf '[%s]' \"$(\n{b}\n)\"")),
-            body().prop_map(|b| format!("(\ntrap 'printf bye' EXIT\n{b}\n)")),
+            // To a file, as bash and dash differ in where a trap prints if the script
+            // stops inside `{ ...; } >f`. purify warns of that.
+            body().prop_map(|b| format!("(\ntrap 'printf bye >>t' EXIT\n{b}\n)")),
             (condition(), body(), body())
                 .prop_map(|(c, a, b)| { format!("if [[ {c} ]]; then\n{a}\nelse\n{b}\nfi") }),
             (select(ARITHMETIC), condition(), body(), body()).prop_map(|(a, c, b, d)| {
@@ -293,11 +315,20 @@ struct Outcome {
     files: BTreeMap<String, String>,
 }
 
-/// bash 5.1 cannot read some here-documents next to a `case` in the same `$(...)`.
-/// It says so only when it gets there, and `sh` has no trouble with them.
+/// bash 5.1 cannot read some here-documents next to a `case` in the same `$(...)`, and
+/// takes the `)` of `a*)` for the end of some others. `sh` has no trouble with them.
+/// A `2>&1` in the script may have sent the message to its output or to a file.
 fn bash_cannot_read(script: &str) -> bool {
-    let output = shell("bash", script, tempfile::tempdir().unwrap().path());
-    String::from_utf8_lossy(&output.stderr).contains("command substitution: line ")
+    let dir = tempfile::tempdir().unwrap();
+    let output = shell("bash", script, dir.path());
+    let files = std::fs::read_dir(dir.path()).unwrap();
+    let files = files.filter_map(|entry| std::fs::read(entry.unwrap().path()).ok());
+    files.chain([output.stderr, output.stdout]).any(|said| {
+        let said = String::from_utf8_lossy(&said).into_owned();
+        ["command substitution: line ", "unexpected token `;;'"]
+            .iter()
+            .any(|text| said.contains(text))
+    })
 }
 
 fn shell(shell: &str, script: &str, dir: &std::path::Path) -> std::process::Output {

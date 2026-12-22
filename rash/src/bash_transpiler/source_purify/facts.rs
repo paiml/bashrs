@@ -26,6 +26,10 @@ pub(super) struct Facts {
     runs_other_code: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
+    /// The script calls `exit`
+    calls_exit: bool,
+    /// `trap '...' EXIT`, with an action that may print
+    prints_at_exit: bool,
     /// The script is run by `sh`, so it already lives with what `sh` does
     pub is_sh: bool,
     /// Variables for which unset and empty are not the same: `${x-a}`, `-v x`
@@ -93,6 +97,12 @@ impl Facts {
     pub(super) fn errexit_cuts(&self, body: &[Node]) -> bool {
         let applies = self.sets_errexit && !self.is_sh;
         applies && (body.len() > 1 || body.iter().any(|n| self.has_steps(n)))
+    }
+
+    /// Whether the script can stop somewhere in the middle and then print from
+    /// its EXIT trap.
+    pub(super) fn may_print_when_stopped(&self) -> bool {
+        self.prints_at_exit && (self.sets_errexit || self.calls_exit) && !self.is_sh
     }
 
     /// Whether `node` can fail before its last command.
@@ -225,6 +235,8 @@ impl Facts {
         let name = name.unwrap_or_default();
         self.sets_pipefail |= name == "set" && simple.argv.iter().any(|w| w.text == "pipefail");
         self.sets_errexit |= name == "set" && simple.argv[1..].iter().any(is_errexit);
+        self.calls_exit |= name == "exit";
+        self.prints_at_exit |= name == "trap" && prints_at_exit(&simple.argv[1..]);
         self.runs_other_code |= matches!(name.as_str(), "." | "source" | "eval");
         let declares = matches!(name.as_str(), "local" | "declare" | "typeset");
         self.uses_local |= name == "local" || (declares && self.in_function);
@@ -294,6 +306,20 @@ const PLAIN_VARIABLES: [&str; 14] = [
     "?", "$", "!", "-", "0", "#", "RANDOM", "SECONDS", "LINENO", "HOME", "PWD", "OLDPWD", "USER",
     "HOSTNAME",
 ];
+
+/// The arguments of a `trap ... EXIT`, unless all it does is remove files.
+fn prints_at_exit(arguments: &[Word]) -> bool {
+    let Some((action, signals)) = arguments.split_first() else {
+        return false;
+    };
+    let at_exit = signals
+        .iter()
+        .any(|w| matches!(w.text.as_str(), "EXIT" | "SIGEXIT" | "0"));
+    let action = action.template();
+    let is_silent = matches!(action.as_str(), "" | "-")
+        || (action.starts_with("rm ") && !action.contains([';', '&', '|', '\n']));
+    at_exit && !is_silent
+}
 
 /// `-e`, `-eu` or `errexit`
 fn is_errexit(word: &Word) -> bool {

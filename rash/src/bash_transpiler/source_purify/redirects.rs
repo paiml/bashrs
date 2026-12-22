@@ -33,6 +33,20 @@ impl Editor {
         Ok(())
     }
 
+    /// When a script stops inside `{ ...; } >f`, bash runs the EXIT trap with
+    /// the redirect still in place. dash undoes the redirect first.
+    pub(super) fn warn_of_trap_output(&mut self, body: &Node, redirects: &[Redirect]) {
+        // The trap of a script does not run when a subshell of it stops
+        let same_shell = !matches!(body.kind, Kind::Subshell { .. });
+        let output = redirects.iter().find(|r| r.op.contains('>'));
+        if let Some(redirect) = output.filter(|_| same_shell && self.facts.may_print_when_stopped())
+        {
+            let message = "if the script stops inside this block, what the EXIT trap prints \
+                           goes to the output of the script, not to this redirect";
+            self.warn_at(redirect.span, message);
+        }
+    }
+
     fn check_target(&self, target: &Word) -> Res<()> {
         let path = target.template();
         if path.starts_with("/dev/tcp/") || path.starts_with("/dev/udp/") {

@@ -339,6 +339,23 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ -n "$W" -a "-z" != "" ]"#,
     r#"[ "{a,b}" = x ]"#,
     r#"[[ -5 -eq -5 ]]"#,
+    r#"[[ ! -5 -gt 3 && ( -5 == -5 ) ]]"#,
+    r#"[[ -q == x || -5 -lt "$#" ]]"#,
+    r#"[ -5 -eq -5 ]"#,
+    r#"[ ! -5 -gt 3 -a -5 = -5 ]"#,
+];
+
+/// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
+/// `format` cannot parse all of them yet (#1358), so only the purify test uses this list.
+const BARE_WORD_TESTS: &[&str] = &[
+    r#"[[ -n * ]]"#,
+    r#"[[ ! * || -f * ]]"#,
+    r#"[[ * == "*" && ?[a-z]* != x ]]"#,
+    r#"[[ ~/* == "$HOME/*" ]]"#,
+    r#"[[ {a,b}* == "{a,b}*" ]]"#,
+    r#"[[ "$W"* == "*" ]]"#,
+    r#"[[ -q ]]"#,
+    r#"[[ ! -q"$W" ]]"#,
 ];
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
@@ -429,7 +446,7 @@ impl ShellFixture {
 fn falsify_PURIFY_012_test_expressions_keep_their_meaning() {
     let fixture = ShellFixture::new();
     let mut wrong = Vec::new();
-    for test in TRANSLATED_TESTS {
+    for test in TRANSLATED_TESTS.iter().chain(BARE_WORD_TESTS) {
         for body in scripts_covering_every_position(test) {
             let source = format!("#!/bin/bash\n{body}\n");
             match purify_like_the_cli(&source) {

@@ -145,7 +145,8 @@ impl Editor {
     /// `$1x` is safe, but `$10` needs braces to keep meaning `${1}0` in every sh.
     fn braced_before_digit(&self, e: &Expansion<'_>, raw: &str, span: Span) -> String {
         let next_is_digit = matches!(self.src.get(span.end), Some(c) if c.is_ascii_digit());
-        if next_is_digit && !raw.starts_with("${") && e.name.len() == 1 {
+        let one_digit = matches!(e.name.as_bytes(), [b'0'..=b'9']);
+        if next_is_digit && !raw.starts_with("${") && one_digit {
             return format!("${{{}}}", e.name);
         }
         self.render(span)
