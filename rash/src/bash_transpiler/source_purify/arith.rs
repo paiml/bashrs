@@ -50,7 +50,11 @@ impl Editor {
         };
         let text = self.expression(content, inner)?;
         if text != self.source(content) {
-            self.replace(span, format!("$(({text}))"));
+            self.replace(
+                span,
+                format!("$(({text}))"),
+                "this arithmetic is not the same in every sh",
+            );
         }
         Ok(())
     }
@@ -62,7 +66,7 @@ impl Editor {
             end: span.end - 2,
         };
         let text = self.expression(content, inner)?;
-        self.replace(span, is_not_zero(text.trim()));
+        self.replace(span, is_not_zero(text.trim()), "sh has no `(( ))`");
         Ok(())
     }
 
@@ -169,13 +173,12 @@ impl Editor {
         if !known {
             return Ok(name.to_string());
         }
-        self.param(&format!("${name}"), &[], span, true).map(|p| {
-            if p.text.starts_with("$(") || p.text == "0" {
-                p.text
-            } else {
-                name.to_string()
-            }
-        })
+        let param = self.param(&format!("${name}"), &[], span, true)?;
+        if param.text.starts_with("$(") || param.text == "0" {
+            self.reasons.push((span.start, param.why));
+            return Ok(param.text);
+        }
+        Ok(name.to_string())
     }
 }
 

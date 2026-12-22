@@ -18,6 +18,8 @@ pub(super) struct Param {
     pub text: String,
     /// Can hold blanks or glob characters, so it needs double quotes
     pub needs_quotes: bool,
+    /// Why the text differs from the script, if it does
+    pub why: &'static str,
 }
 
 /// Variables bash sets that sh does not, and the reason they are refused.
@@ -124,7 +126,15 @@ impl Editor {
         };
         if let Some(text) = self.replaced_variable(&expansion, raw, span)? {
             let needs_quotes = text.starts_with("$(") || text == "$0";
-            return Ok(Param { text, needs_quotes });
+            return Ok(Param {
+                text,
+                needs_quotes,
+                why: if CHANGING_VARIABLES.contains(&expansion.name) {
+                    "every run must give the same result"
+                } else {
+                    "only bash sets this variable"
+                },
+            });
         }
         self.check_operation(&expansion, raw, span)?;
         if expansion.length && matches!(expansion.name, "@" | "*") {
@@ -139,6 +149,7 @@ impl Editor {
         Ok(Param {
             text: self.braced_before_digit(&expansion, raw, span),
             needs_quotes: !is_number(&expansion),
+            why: "a digit after a variable can be read as part of its name",
         })
     }
 
@@ -231,7 +242,11 @@ impl Editor {
                 Some(c) => c.to_string(),
                 None => source.trim_matches('\'').to_string(),
             };
-            self.replace(piece, text::in_double_quotes(&value).replace('}', r"\}"));
+            self.replace(
+                piece,
+                text::in_double_quotes(&value).replace('}', r"\}"),
+                "between double quotes, a single quote is ordinary text",
+            );
         }
     }
 
@@ -289,6 +304,7 @@ fn plain(text: &str) -> Param {
     Param {
         text: text.to_string(),
         needs_quotes: false,
+        why: "this expansion is only in bash",
     }
 }
 

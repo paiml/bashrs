@@ -25,8 +25,8 @@ impl Editor {
         self.unsplit_word(target)?;
         let file = self.render(target.span);
         match redirect.op.as_str() {
-            "&>" => self.replace(span, format!(">{file} 2>&1")),
-            "&>>" => self.replace(span, format!(">>{file} 2>&1")),
+            "&>" => self.replace(span, format!(">{file} 2>&1"), "sh has no `&>`"),
+            "&>>" => self.replace(span, format!(">>{file} 2>&1"), "sh has no `&>>`"),
             ">&" | "<&" => return self.copied_descriptor(redirect, target, &file),
             _ => {}
         }
@@ -60,7 +60,11 @@ impl Editor {
             return Ok(());
         }
         if redirect.op == ">&" && redirect.fd.is_none() && !digits && !value.ends_with('-') {
-            self.replace(span, format!(">{file} 2>&1"));
+            self.replace(
+                span,
+                format!(">{file} 2>&1"),
+                "in sh, only a number can follow `>&`",
+            );
             return Ok(());
         }
         self.refuse_at(span, format!("the redirect `{}`", self.source(span)))
@@ -93,7 +97,9 @@ impl Editor {
         let has_newline =
             !place.needs_newline || self.inserts.iter().any(|(at, _)| *at == place.at);
         let before = if has_newline { "" } else { "\n" };
-        self.replace(span, format!("{fd}<<{marker}"));
+        let why = "sh has no `<<<`";
+        self.replace(span, format!("{fd}<<{marker}"), why);
+        self.reasons.push((place.at.saturating_sub(1), why));
         self.inserts
             .push((place.at, format!("{before}{body}\n{delimiter}\n")));
         Ok(())

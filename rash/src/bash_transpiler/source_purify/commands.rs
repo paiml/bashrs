@@ -49,6 +49,10 @@ const SET_NAMES: [&str; 11] = [
     "xtrace",
 ];
 
+const ONE_TEXT: &str = "`echo` joins its arguments with spaces; `printf` needs them joined";
+const READ_NAMES: &str = "in sh, `read` needs the name of a variable";
+const SIGNAL_NAMES: &str = "sh knows signals by names such as `INT`, without `SIG`";
+
 impl Editor {
     pub(super) fn simple(&mut self, simple: &Simple, span: Span) -> Res<()> {
         for assign in &simple.assignments {
@@ -98,7 +102,11 @@ impl Editor {
             ":" => "true".to_string(),
             _ => format!("command {}", self.render(command)),
         };
-        self.replace(command, safe);
+        self.replace(
+            command,
+            safe,
+            "an error in this command ends an sh script, but not a bash script",
+        );
     }
 
     fn builtin(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
@@ -162,7 +170,11 @@ impl Editor {
         };
         if !flags.clone().any(has) {
             let text = format!("{} {flag}", self.render(command.span));
-            self.replace(command.span, text);
+            self.replace(
+                command.span,
+                text,
+                "running the script a second time must not fail here",
+            );
         }
     }
 
@@ -198,7 +210,11 @@ impl Editor {
             start: argv[0].span.start,
             end: options.last().unwrap_or(&argv[0]).span.end,
         };
-        self.replace(replaced, format!("printf '{format}{newline}'"));
+        self.replace(
+            replaced,
+            format!("printf '{format}{newline}'"),
+            "`echo` treats options and backslashes differently in each sh",
+        );
         Ok(())
     }
 
@@ -247,10 +263,10 @@ impl Editor {
             match part {
                 Part::Double { parts, .. } => {
                     for part in parts.iter().filter(|p| all(p)) {
-                        self.replace(part.span(), "$*");
+                        self.replace(part.span(), "$*", ONE_TEXT);
                     }
                 }
-                part if all(part) => self.replace(part.span(), "\"$*\""),
+                part if all(part) => self.replace(part.span(), "\"$*\"", ONE_TEXT),
                 _ => {}
             }
         }
@@ -299,7 +315,7 @@ impl Editor {
                         } else {
                             text::single_quoted(&portable)
                         };
-                        self.replace(*span, quoted);
+                        self.replace(*span, quoted, "not every sh knows this escape");
                     }
                 }
                 Part::Double { parts, .. } => self.portable_parts(parts, true, style),
@@ -341,11 +357,15 @@ impl Editor {
             return self.refuse_at(command.span, format!("`{}` with arguments", command.text));
         };
         if command.text != "." {
-            self.replace(command.span, ".");
+            self.replace(command.span, ".", "sh has `.` in place of `source`");
         }
         if file.value().is_some_and(|f| !f.contains('/')) {
             let path = format!("./{}", self.render(file.span));
-            self.replace(file.span, path);
+            self.replace(
+                file.span,
+                path,
+                "sh looks for a name without `/` only in `PATH`",
+            );
         }
         Ok(())
     }
@@ -371,12 +391,12 @@ impl Editor {
         if words.peek().is_none() {
             let last = argv[argv.len() - 1].span;
             if argv.len() == 1 {
-                self.replace(last, "IFS= read REPLY");
+                self.replace(last, "IFS= read REPLY", READ_NAMES);
             } else {
                 let end = format!("{} REPLY", self.render(last));
-                self.replace(last, end);
+                self.replace(last, end, READ_NAMES);
                 let first = format!("IFS= {}", self.render(argv[0].span));
-                self.replace(argv[0].span, first);
+                self.replace(argv[0].span, first, READ_NAMES);
             }
         }
         Ok(())
@@ -398,7 +418,7 @@ impl Editor {
                 return self.refuse_at(signal.span, format!("`trap` on {posix}"));
             }
             if posix != name {
-                self.replace(signal.span, posix);
+                self.replace(signal.span, posix, SIGNAL_NAMES);
             }
         }
         self.code_argument(action)
@@ -409,9 +429,10 @@ impl Editor {
         let Some(code) = word.value().filter(|c| !c.is_empty() && c != "-") else {
             return Ok(());
         };
-        let purified = self.nested(&code, self.line_at(word.span.start))?;
+        let purified = self.nested(&code, word.span.start)?;
         if purified != code {
-            self.replace(word.span, text::single_quoted(&purified));
+            let why = "the script inside this text is purified too";
+            self.replace(word.span, text::single_quoted(&purified), why);
         }
         Ok(())
     }
@@ -428,7 +449,7 @@ impl Editor {
             let short = word.text.replacen("SIG", "", 1);
             let is_signal = word.text.starts_with("-SIG") || word.text.starts_with("SIG");
             if is_signal && short.len() > 1 {
-                self.replace(word.span, short);
+                self.replace(word.span, short, SIGNAL_NAMES);
             }
         }
         Ok(())
@@ -439,7 +460,11 @@ impl Editor {
         if let [word] = arguments {
             let number = word.value().and_then(|v| v.parse::<i64>().ok());
             if let Some(n) = number.filter(|n| !(0..=255).contains(n)) {
-                self.replace(word.span, (n & 255).to_string());
+                self.replace(
+                    word.span,
+                    (n & 255).to_string(),
+                    "in sh, a status is from 0 to 255",
+                );
             }
         }
         Ok(())
@@ -465,8 +490,7 @@ impl Editor {
         let is_text = |p: &Part| matches!(p, Part::Single { .. } | Part::Lit { .. });
         let expansions: Vec<Part> = parts.into_iter().filter(|p| !is_text(p)).collect();
         // Quotes put around the argument itself do not belong in arithmetic
-        self.replace(expression.span, self.source(expression.span));
-        self.edits.retain(|e| e.span != expression.span);
+        self.forget(expression.span);
         let mut tokens = self.arith_tokens(expression.span, &expansions)?;
         if !whole_is_quoted {
             tokens.retain(|t| !t.is("'"));
@@ -476,7 +500,8 @@ impl Editor {
             start: argv[0].span.start,
             end: expression.span.end,
         };
-        self.replace(whole, super::arith::is_not_zero(text.trim()));
+        let test = super::arith::is_not_zero(text.trim());
+        self.replace(whole, test, "sh has no `let`");
         Ok(())
     }
 
@@ -529,7 +554,7 @@ impl Editor {
             start: argv[0].span.start,
             end: argv[argv.len() - 1].span.end,
         };
-        self.replace(whole, text);
+        self.replace(whole, text, "sh does not have this `set` option");
         Ok(())
     }
 

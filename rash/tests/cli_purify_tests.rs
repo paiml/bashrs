@@ -388,3 +388,23 @@ echo $RELEASE
 // ============================================================================
 
 include!("fragments/cli_purify_tests_tests_PURIFY.rs");
+
+#[test]
+fn test_1361_report_gives_the_reason_for_each_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("a.sh");
+    std::fs::write(&script, "#!/bin/bash\nmkdir out\ncat <<<hi &>log\n").unwrap();
+    assert_cmd::cargo_bin_cmd!("bashrs")
+        .args(["purify", "--report"])
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "why: the script now runs with `sh`",
+        ))
+        .stdout(predicates::str::contains(
+            "why: running the script a second time must not fail here",
+        ))
+        .stdout(predicates::str::contains("why: sh has no `<<<`"))
+        .stdout(predicates::str::contains("why: sh has no `&>`"));
+}

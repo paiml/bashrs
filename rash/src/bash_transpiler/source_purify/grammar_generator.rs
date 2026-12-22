@@ -5,8 +5,8 @@
 //! The seed is fixed, so the test job always runs the same scripts. For a
 //! longer search set `PURIFY_SEARCH_CASES` and `PURIFY_SEARCH_SEED`.
 
-use super::grammar_tests::{rules, Status};
-use super::purify_source;
+use super::grammar_tests::{rules, Rule, Status};
+use super::{purify_source, Change};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
@@ -345,6 +345,72 @@ fn falsify_PURIFY_017_random_scripts_keep_their_meaning() {
         panic!("{reason}");
     }
     result.unwrap();
+}
+
+/// The original with the listed changes put in.
+fn with_changes(source: &str, changes: &[Change]) -> String {
+    let mut lines: Vec<&str> = source.trim_end_matches('\n').split('\n').collect();
+    for change in changes.iter().rev() {
+        let at = change.line - 1;
+        // A `#!` line that was not there replaces nothing
+        let is_new = at == 0 && change.after.starts_with("#!") && !source.starts_with("#!");
+        let count = change.before.split('\n').count();
+        lines.splice(
+            at..at + if is_new { 0 } else { count },
+            [change.after.as_str()],
+        );
+    }
+    lines.join("\n")
+}
+
+fn check_reasons(source: &str) -> Result<(), String> {
+    let purified = purify_source(source).map_err(|e| format!("not purified: {e}\n{source}"))?;
+    for change in &purified.changes {
+        if change.reasons.is_empty() {
+            return Err(format!("no reason for {change:?} in\n{source}"));
+        }
+    }
+    let rebuilt = with_changes(source, &purified.changes);
+    if rebuilt.trim_end() == purified.code.trim_end() {
+        return Ok(());
+    }
+    Err(format!(
+        "the changes give\n{rebuilt}\n--- not\n{}\n--- from\n{source}",
+        purified.code
+    ))
+}
+
+/// F-PSHOW-002
+#[test]
+fn falsify_PSHOW_002_every_change_has_a_reason() {
+    let mut wrong = Vec::new();
+    let translated = |r: &Rule| r.status == Status::Translated;
+    for rule in rules().into_iter().filter(translated) {
+        for (script, nesting) in rule
+            .scripts
+            .iter()
+            .flat_map(|s| NESTINGS.iter().map(move |n| (s, n)))
+        {
+            let source = format!("#!/bin/bash\n{nesting}\n").replace("HOLE", script);
+            wrong.extend(check_reasons(&source).err());
+            wrong.extend(check_reasons(script).err());
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}",
+        wrong[..wrong.len().min(8)].join("\n\n")
+    );
+
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[61; 32]);
+    let config = Config {
+        failure_persistence: None,
+        ..Config::with_cases(1000)
+    };
+    let result = TestRunner::new_with_rng(config, rng).run(&script(), |source| {
+        check_reasons(&source).map_err(TestCaseError::fail)
+    });
+    assert!(result.is_ok(), "{}", result.unwrap_err());
 }
 
 /// The places a command can stand in. `HOLE` is on a line of its own.

@@ -79,6 +79,8 @@ pub struct Change {
     pub line: usize,
     pub before: String,
     pub after: String,
+    /// Why, in the order of the script; never empty
+    pub reasons: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,25 +108,31 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
     for node in &program {
         editor.guard_assignment(node, guards);
     }
+    let shebang = source.lines().next().filter(|l| l.starts_with("#!"));
+    let before = shebang.unwrap_or_default();
     let mut code = text::posix_shebang(source);
+    let mut reasons = Vec::new();
+    if before != code.trim_end() {
+        reasons.push("the script now runs with `sh`");
+    }
     if editor.facts.uses_local && !body.contains(text::LOCAL_DIRECTIVE) {
         code.push_str(text::LOCAL_DIRECTIVE);
         code.push('\n');
+        reasons.push("`local` is not in the POSIX standard, but every common sh has it");
     }
+    let header = code.trim_end().to_string();
     code.push_str(&editor.render_all());
     if !code.ends_with(['\n', '\\']) {
         code.push('\n');
     }
     check_settled(&code)?;
     let mut purified = editor.finish(code);
-    let before = source.lines().next().filter(|l| l.starts_with("#!"));
-    let before = before.unwrap_or_default();
-    let after = text::posix_shebang(source);
-    if before != after.trim_end() {
+    if !reasons.is_empty() {
         let change = Change {
             line: 1,
             before: before.to_string(),
-            after: after.trim_end().to_string(),
+            after: header,
+            reasons,
         };
         purified.changes.insert(0, change);
     }
@@ -199,6 +207,8 @@ struct Editor {
     inserts: Vec<(usize, String)>,
     facts: Rc<Facts>,
     warnings: Vec<Warning>,
+    /// Why the text at a point changes
+    reasons: Vec<(usize, &'static str)>,
     in_function: bool,
     in_loop: bool,
     /// Variables the current function has declared so far
@@ -224,6 +234,7 @@ impl Editor {
             inserts: Vec::new(),
             facts,
             warnings: Vec::new(),
+            reasons: Vec::new(),
             in_function,
             in_loop: false,
             locals: HashSet::new(),
@@ -232,7 +243,9 @@ impl Editor {
     }
 
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
-    fn nested(&mut self, code: &str, line: usize) -> Res<String> {
+    /// The string starts at `at`.
+    fn nested(&mut self, code: &str, at: usize) -> Res<String> {
+        let line = self.line_at(at);
         let (program, bash_only) = parse_at(code, line)?;
         if let Some(line) = self.facts.pipefail_reaches(&program, line) {
             return self.refuse_pipefail(line, line);
@@ -243,6 +256,9 @@ impl Editor {
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         self.warnings.append(&mut inner.warnings);
+        inner.reasons.sort_by_key(|(place, _)| *place);
+        let reasons = inner.reasons.iter().map(|(_, why)| (at, *why));
+        self.reasons.extend(reasons);
         Ok(inner.render_all())
     }
 
@@ -285,9 +301,24 @@ impl Editor {
                 line: self.line_at(span.start),
                 before: self.source(span),
                 after,
+                reasons: self.reasons_in(span),
             }
         });
         changes.filter(|c| c.before != c.after).collect()
+    }
+
+    /// Each reason once, in the order of the script.
+    fn reasons_in(&self, span: Span) -> Vec<&'static str> {
+        let inside = |at: &usize| span.start <= *at && *at <= span.end;
+        let mut found: Vec<_> = self.reasons.iter().filter(|(at, _)| inside(at)).collect();
+        found.sort_by_key(|(at, _)| *at);
+        let mut reasons = Vec::new();
+        for (_, why) in found {
+            if !reasons.contains(why) {
+                reasons.push(*why);
+            }
+        }
+        reasons
     }
 
     /// `span` widened to whole lines, without the last newline.
@@ -345,15 +376,22 @@ impl Editor {
         out
     }
 
-    /// Replace `span`, and with it every edit already made inside it.
-    fn replace(&mut self, span: Span, text: impl Into<String>) {
+    /// Replace `span`, and with it every edit already made inside it. The
+    /// reasons for those edits stay, because `text` is made from them.
+    fn replace(&mut self, span: Span, text: impl Into<String>, why: &'static str) {
+        let text = text.into();
+        if text != self.render(span) {
+            self.reasons.push((span.start, why));
+        }
+        self.forget(span);
+        self.edits.push(Edit { span, text });
+    }
+
+    /// Undo the edits made inside `span`.
+    fn forget(&mut self, span: Span) {
         self.edits
             .retain(|e| !(span.start <= e.span.start && e.span.end <= span.end));
         self.inserts.retain(|(at, _)| !is_within(*at, span));
-        self.edits.push(Edit {
-            span,
-            text: text.into(),
-        });
     }
 
     /// Add the guard of each annotated variable that `node` assigns, after `node`.
@@ -372,7 +410,11 @@ impl Editor {
             .collect();
         if !found.is_empty() {
             let guarded = format!("{}\n{}", self.render(node.span), found.join("\n"));
-            self.replace(node.span, guarded);
+            self.replace(
+                node.span,
+                guarded,
+                "the comment above asks for a check of this value",
+            );
         }
     }
 
@@ -475,7 +517,7 @@ impl Editor {
                     return self.refuse_at(node.span, "the `time` keyword");
                 }
                 for pipe in both {
-                    self.replace(*pipe, "2>&1 |");
+                    self.replace(*pipe, "2>&1 |", "sh has no `|&`");
                 }
                 if stages.len() > 1 {
                     self.inside_pipelines.push(self.first_line + node.line - 1);
@@ -545,7 +587,11 @@ impl Editor {
             } else {
                 ""
             };
-            self.replace(header, format!("{name}(){gap}"));
+            self.replace(
+                header,
+                format!("{name}(){gap}"),
+                "sh has no `function` keyword",
+            );
         }
         let outer = std::mem::replace(&mut self.in_function, true);
         let outer_loop = std::mem::replace(&mut self.in_loop, false);

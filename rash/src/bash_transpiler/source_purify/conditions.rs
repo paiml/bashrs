@@ -65,7 +65,7 @@ impl Editor {
         if words.at < words.words.len() {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         }
-        self.replace(span, placed(&test, place));
+        self.replace(span, placed(&test, place), "sh has no `[[ ]]`");
         Ok(())
     }
 
@@ -228,7 +228,7 @@ impl Editor {
         for (i, word) in words.iter().enumerate() {
             let is_last = i + 1 == words.len();
             if i > 0 && word.text == "==" {
-                self.replace(word.span, "=");
+                self.replace(word.span, "=", "`==` in `[ ]` is only in bash");
             } else if i > 0 && !is_last {
                 self.refuse_bash_comparison(word)?;
             }
@@ -256,12 +256,12 @@ impl Editor {
                 start: operator.span.start,
                 end: operand.span.end,
             };
-            self.replace(span, test);
+            self.replace(span, test, "sh has no `-v` test");
             return Ok(());
         }
         let posix = self.unary_operator(&operator.text, operator.span)?;
         if posix != operator.text {
-            self.replace(operator.span, posix);
+            self.replace(operator.span, posix, "sh writes this test in another way");
         }
         Ok(())
     }
