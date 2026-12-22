@@ -133,9 +133,10 @@ predicates = "3.1"
 # by name (`user_regs_struct.rip`), so every aarch64 clean-room host failed `cargo test` for the
 # whole workspace on a crate no test linked (bashrs#352, measured 2026-09-19 on gx10-pool3,
 # bashrs#351 CI runs 35452452790 and 35452984904). Do not add it back.
-# 0.29, not 0.82: 0.82 brings in `number_prefix` (RUSTSEC-2025-0119), which `cargo deny` refuses.
-# Move up once paiml/aprender#9745 is released.
-aprender-verify-ml = "0.29"  # Synthetic bash program generation for comprehensive testing
+# Deprecated name of `aprender-verify-ml`. It stays until paiml/aprender#9745 is released: an
+# `aprender-*` dependency must be pinned to `contracts/TOOLCHAIN` (0.82.0), and that version brings
+# in `number_prefix` (RUSTSEC-2025-0119), which `cargo deny` refuses.
+verificar = "0.6"  # Synthetic bash program generation for comprehensive testing
 
 [[bench]]
 name = "transpilation"
