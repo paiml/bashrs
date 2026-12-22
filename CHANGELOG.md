@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
+- **SC2086 no longer flags a command word after `;`, `then`, `do`, `else`, `elif`, `if`, `while`, `until` or `exec` on one line** (Refs #1291).
 
 ## [8.0.0] - 2026-12-21
 

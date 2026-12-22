@@ -315,21 +315,85 @@ fn is_exempt_context(line: &str, dollar_pos: usize, var_end: usize, is_arithmeti
 }
 
 /// True if the `$` at `dollar_pos` is a whole word in command-name position: the first word of a
-/// simple command (line start, or after `;` `&` `|` `(`), e.g. `$cmd --flag` (bashrs#671).
+/// simple command (line start, or after `;` `&` `|` `(`, or after a reserved word or `exec` that
+/// starts a command), e.g. `$cmd --flag` (bashrs#671), `if x; then $cmd` (bashrs#1291).
 fn is_command_name_word(line: &str, dollar_pos: usize, var_end: usize, is_braced: bool) -> bool {
     let before = line[..dollar_pos].trim_end();
     // A `(` opens a subshell only when it is not part of `$(` or `((` (substitution/arithmetic).
     let subshell_open = before
         .strip_suffix('(')
         .is_some_and(|p| !p.ends_with(['$', '(']));
-    let at_command_start = before.is_empty() || subshell_open || before.ends_with([';', '&', '|']);
+    // `>&`, `<&` and `>|` are redirections: the word after one is its target.
+    let redirect = [">&", "<&", ">|"].iter().any(|op| before.ends_with(op));
+    let at_command_start = !redirect
+        && (before.is_empty()
+            || subshell_open
+            || before.ends_with([';', '&', '|'])
+            || leads_command(&mask_quoted(before)));
     let rest = &line[var_end..];
     let after = if is_braced {
         rest.strip_prefix('}')
     } else {
         Some(rest)
     };
-    at_command_start && after.is_some_and(|a| a.is_empty() || a.starts_with(char::is_whitespace))
+    // The word ends at a blank, or at a `;` `&` `|` that ends its command (`$cmd; echo hi`).
+    at_command_start
+        && after.is_some_and(|a| {
+            a.is_empty()
+                || a.starts_with(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        })
+}
+
+/// `text` with each quoted string and each escaped byte replaced by `_`, so `"$cmd" $arg` still
+/// has a word before `$arg` and a quoted `;` or `then` is not taken for syntax.
+fn mask_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+                out.push('_');
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.push('_');
+            }
+            (None, _) => out.push(c),
+        }
+    }
+    out
+}
+
+/// Reserved words, and `exec`, after which the next word is a command name on one line
+/// (bashrs#1291).
+const LINE_COMMAND_STARTERS: [&str; 8] =
+    ["then", "do", "else", "elif", "if", "while", "until", "exec"];
+
+/// True if the word after `text` (the bytes before it on this line, quotes masked) is a command
+/// name: nothing precedes it, or a `;` `&` `|` ends the command before it, or the last word is one
+/// of `LINE_COMMAND_STARTERS` that is itself in command position (`if x; then $cmd`, `exec $cmd`,
+/// `x=1 exec $cmd`). In `echo then $cmd` the `then` is an argument, so `$cmd` is one too.
+fn leads_command(text: &str) -> bool {
+    let mut text = text;
+    // A run of starters is short; past this many hops the word is judged as an argument, which
+    // keeps a long line of repeated keywords from costing a walk per variable.
+    for _ in 0..8 {
+        let rest = without_prefix_assignments(text);
+        if rest.is_empty() || rest.ends_with([';', '&', '|']) {
+            return true;
+        }
+        let word = last_word(rest);
+        if !LINE_COMMAND_STARTERS.contains(&word) {
+            return false;
+        }
+        text = &rest[..rest.len() - word.len()];
+    }
+    false
 }
 
 /// True if the `$` at `dollar_pos` is escaped by an odd run of backslashes (`\$x` is literal).
