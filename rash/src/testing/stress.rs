@@ -303,11 +303,14 @@ mod tests {
             operations_per_second: 0.0,
             error_details: Vec::new(),
         };
+        // No time at all: nothing runs, so a phase with a time of its own fails here.
+        let none = StressTester::new(Config::default()).with_sustained_load(Duration::ZERO);
+        none.test_sustained_load(&mut results).unwrap();
+        assert_eq!(results.total_operations, 0);
+
         let start = Instant::now();
         short.test_sustained_load(&mut results).unwrap();
         assert!(start.elapsed() >= Duration::from_millis(20));
-        // Far below the default, so a phase that ignores the setting fails here
-        assert!(start.elapsed() < Duration::from_secs(8));
         assert!(results.total_operations > 0);
         assert_eq!(results.failed_operations, 0);
     }

@@ -22,7 +22,10 @@ fn test_version_names_commit_393() {
         .nth(1)
         .map(|r| r.trim_end_matches(')').trim())
         .unwrap_or_else(|| panic!("no `commit: ` in {first:?}"));
-    if cfg!(debug_assertions) && sha == "not recorded in development builds" {
+    let asked = std::env::var_os("GIT_COMMIT").is_some()
+        || std::env::var("BASHRS_REQUIRE_COMMIT").as_deref() == Ok("1");
+    if cfg!(debug_assertions) && !asked {
+        assert_eq!(sha, "not recorded in development builds");
         return;
     }
     let hex: String = sha.chars().take_while(|c| c.is_ascii_hexdigit()).collect();

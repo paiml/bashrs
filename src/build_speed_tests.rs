@@ -242,12 +242,91 @@ fn test_speed_008_only_development_builds_leave_out_the_commit() {
         assert!(rerun_paths::records_commit(profile, false), "{profile:?}");
         assert!(rerun_paths::records_commit(profile, true), "{profile:?}");
     }
-    // The build script must ask that function, about the profile cargo is building.
-    for line in [
-        "let profile = std::env::var(\"PROFILE\").unwrap_or_default();",
-        "if !rerun_paths::records_commit(&profile, from_env.is_some() || required) {",
+}
+
+/// What the build script prints for `vars`, in a checkout whose git answers `git`.
+/// `None` for `git` in a build that must not ask git at all.
+fn commit_lines(vars: &[(&str, &str)], git: Option<Option<&str>>) -> Result<Vec<String>, String> {
+    let tmp = TempDirGuard::new("commit-lines");
+    let (_common, _gitdir, checkout) = fake_worktree(tmp.path());
+    let env = |name: &str| {
+        let found = vars.iter().find(|(key, _)| *key == name);
+        found.map(|(_, value)| (*value).to_string())
+    };
+    rerun_paths::commit_lines(env, &checkout, || {
+        git.expect("this build must not ask git")
+            .map(ToString::to_string)
+    })
+}
+
+/// The values given to `BASHRS_GIT_COMMIT`; cargo uses the last one, so there must be only one.
+fn recorded(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("cargo:rustc-env=BASHRS_GIT_COMMIT="))
+        .collect()
+}
+
+fn watches_git(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|line| line.starts_with("cargo:rerun-if-changed="))
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn test_speed_009_development_build_prints_no_commit_and_watches_no_git_file() {
+    let lines = commit_lines(&[("PROFILE", "debug")], None).expect("a development build");
+    assert_eq!(recorded(&lines), [rerun_paths::DEV_COMMIT]);
+    assert!(!watches_git(&lines), "{lines:?}");
+    // Setting either variable later must run the script again.
+    for name in ["GIT_COMMIT", "BASHRS_REQUIRE_COMMIT"] {
+        let line = format!("cargo:rerun-if-env-changed={name}");
+        assert!(lines.contains(&line), "{lines:?}");
+    }
+}
+
+#[test]
+fn test_speed_010_other_builds_print_the_commit_and_watch_git() {
+    let required = ("BASHRS_REQUIRE_COMMIT", "1");
+    for vars in [
+        vec![("PROFILE", "release")],
+        vec![],
+        vec![("PROFILE", "debug"), required],
     ] {
-        assert!(RASH_BUILD_RS.contains(line), "rash/build.rs lacks {line:?}");
+        let lines = commit_lines(&vars, Some(Some(SHA))).expect("git has a commit");
+        assert_eq!(recorded(&lines), [SHA], "{vars:?}");
+        assert!(watches_git(&lines), "{vars:?}: {lines:?}");
+    }
+    // `GIT_COMMIT` wins, and git is not asked.
+    for profile in ["debug", "release"] {
+        let vars = [("PROFILE", profile), ("GIT_COMMIT", "abcdef1\n")];
+        let lines = commit_lines(&vars, None).expect("the commit is given");
+        assert_eq!(recorded(&lines), ["abcdef1"], "{profile}");
+    }
+    // Without a usable commit the value says so, and a build that requires one fails.
+    for git in [None, Some("abc"), Some("not a commit")] {
+        let release = ("PROFILE", "release");
+        let lines = commit_lines(&[release], Some(git)).expect("a commit is not required");
+        assert_eq!(recorded(&lines), ["unknown"], "{git:?}");
+        assert!(commit_lines(&[release, required], Some(git)).is_err());
+    }
+}
+
+#[test]
+fn test_speed_011_build_script_prints_those_lines_and_no_other_commit() {
+    for (text, count) in [
+        ("let env = |name: &str| std::env::var(name).ok();", 1),
+        ("rerun_paths::commit_lines(env, repo_root, from_git)", 1),
+        (
+            "Ok(lines) => lines.iter().for_each(|line| println!(\"{line}\"))",
+            1,
+        ),
+        ("\n    emit_git_commit();\n", 1),
+        ("BASHRS_GIT_COMMIT", 0),
+    ] {
+        assert_eq!(RASH_BUILD_RS.matches(text).count(), count, "{text:?}");
     }
 }
 
