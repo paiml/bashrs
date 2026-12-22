@@ -1,1 +1,945 @@
-{}
+{
+  "same": 72,
+  "refused": 15,
+  "wrong": 0,
+  "unexpected": 0,
+  "scripts": [
+    {
+      "id": "args.flags",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "verbose=1 name=demo left=2\nfile: file1\nfile: file two\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "args.getopts",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "all=yes out=out.txt rest=rest\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "args.usage_exit",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "usage: tool <name>\n",
+        "exit_code": 64,
+        "files": {}
+      }
+    },
+    {
+      "id": "config.read_pairs",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "host -> [example.org]\nport -> [8080]\npath -> [/srv/my app]\n",
+        "exit_code": 0,
+        "files": {
+          "app.conf": "# comment\nhost = example.org\nport=8080\n\npath = /srv/my app\n"
+        }
+      }
+    },
+    {
+      "id": "config.template",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "# made for web server\nlisten 80;\nroot \"/srv/$name\";\nsum 81;\n",
+        "exit_code": 0,
+        "files": {
+          "site.conf": "# made for web server\nlisten 80;\nroot \"/srv/$name\";\nsum 81;\n"
+        }
+      }
+    },
+    {
+      "id": "config.default_values",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "localhost:8080/latest\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "files.backup",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "saved a\nsaved b c\na.bak\nb c.bak\n",
+        "exit_code": 0,
+        "files": {
+          "backup/a.bak": "one\n",
+          "backup/b c.bak": "two\n",
+          "data/a.txt": "one\n",
+          "data/b c.txt": "two\n"
+        }
+      }
+    },
+    {
+      "id": "files.release_dirs",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "releases/v2\n",
+        "exit_code": 0,
+        "files": {
+          "//SYMLINK/WORKDIR/current": "releases/v2"
+        }
+      }
+    },
+    {
+      "id": "files.rename_extension",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a.jpg\nb c.jpg\nd.png\n",
+        "exit_code": 0,
+        "files": {
+          "a.jpg": "",
+          "b c.jpg": "",
+          "d.png": ""
+        }
+      }
+    },
+    {
+      "id": "files.no_match",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "no logs\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "files.permissions",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "executable\nnot empty\nempty\nnot a directory\n",
+        "exit_code": 0,
+        "files": {
+          "empty": "",
+          "run.sh": "echo ok\n"
+        }
+      }
+    },
+    {
+      "id": "files.count_lines",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "lines: 3\n",
+        "exit_code": 0,
+        "files": {
+          "list": "a\nb\nc\n"
+        }
+      }
+    },
+    {
+      "id": "files.append_once",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "export A=1\nexport B=\"x y\"\n",
+        "exit_code": 0,
+        "files": {
+          "profile": "export A=1\nexport B=\"x y\"\n"
+        }
+      }
+    },
+    {
+      "id": "files.temporary_with_trap",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "data\ncleaned\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "files.find_loop",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "src/a.c: 1\nsrc/deep/b c.c: 2\n",
+        "exit_code": 0,
+        "files": {
+          "src/a.c": "1\n",
+          "src/deep/b c.c": "2\n"
+        }
+      }
+    },
+    {
+      "id": "logic.nested_conditions",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "apple yes\nabc no\nfizz yes\nmoon no\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.not_equal_and_empty",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a empty\nb set\ndiffers\na false\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.arithmetic_command",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "odd\nsmall 14\n15\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.short_circuit_status",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "status 4\ninverted\n",
+        "exit_code": 4,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.case_patterns",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "number\nmixed\nempty\nstar\nyes\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.elif_chain",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "A\nB\nC\nF\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.set_e",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "start\nno x\n",
+        "exit_code": 1,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.until_retry",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "try 1\ntry 2\ntry 3\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "logic.break_two",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "11\n12\n21\n22\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.c_style",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "sum 15\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.brace_range",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "1 2 3 a b \none\ntwo\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.word_list",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "restart web\nrestart db\nrestart cache\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.split_on_colon",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "[/bin]\n[/usr/bin]\n[/opt/my tools]\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.read_fields",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "ann/30/paris\nbob/25/rome italy\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.here_string",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "k1=v1|k2=v2\nK1=V1 K2=V2\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "loops.variable_after_pipe",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "0\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "functions.local_scope",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "inner a  b\nouter\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "functions.return_text",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "/srv/www\na/b\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "functions.recursion",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "720\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "functions.logger",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "[INFO] start with  spaces\n",
+        "exit_code": 3,
+        "files": {}
+      }
+    },
+    {
+      "id": "functions.redirected",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "out\nout\nerr\n",
+        "exit_code": 0,
+        "files": {
+          "both.log": "out\nerr\n",
+          "err.log": "err\n",
+          "out.log": "out\nout\nerr\n"
+        }
+      }
+    },
+    {
+      "id": "functions.pass_arguments",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "<a><b  c><>\n<a b  c >\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.quoting",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "$HOME \"q\" \\ back\nit's\nsay \"hi\"\na\\b\n$5\ntick ` tick\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.echo_escapes",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "one\ttwo\nthree\nno newline\nkeep \\n as is\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.ansi_strings",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a\tb\nit's\nA\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.strip_suffixes",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "app.tar.gz /var/log /var/log/app tar.gz 19\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.csv_awk",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "total 3\na\n",
+        "exit_code": 0,
+        "files": {
+          "t.csv": "name,n\na,1\nb,2\n"
+        }
+      }
+    },
+    {
+      "id": "text.here_document_tabs",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "indented\nplain 2\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.continued_lines",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "one two three\n  four\ny\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.comments_stay_out",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "http://x/#frag a#b #\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "text.unquoted_test_value",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "pattern\nliteral\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "process.background_wait",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "job ended 5\njob\n",
+        "exit_code": 0,
+        "files": {
+          "job.out": "job\n"
+        }
+      }
+    },
+    {
+      "id": "process.both_streams_piped",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a\nb\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "process.subshell_directory",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "still outside\nin\n",
+        "exit_code": 0,
+        "files": {
+          "sub/f": "in\n"
+        }
+      }
+    },
+    {
+      "id": "process.descriptors",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "first\nsecond\n",
+        "exit_code": 0,
+        "files": {
+          "fd.log": "first\nsecond\n"
+        }
+      }
+    },
+    {
+      "id": "process.command_exists",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "have\nmissing\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "process.eval_and_export",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "hi there\n5\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "process.random_removed",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "slot 0\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "refused.array",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: the array `files`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.append_array",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: the array `args`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.map",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `declare -A`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.mapfile",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `mapfile`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.regex",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: matching a regular expression with `=~`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.replace_text",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: replacing text in a variable, `${x//X/-}`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.substring",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: taking part of a variable, `${x:1:2}`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.upper_case",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: changing the case of a variable, `${x^^}`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.process_substitution",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: process substitution, `<(echo a)`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.extended_glob",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `shopt`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.pipefail_with_pipeline",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `set -o pipefail`, which the pipeline on line 3 relies on",
+      "as_expected": true
+    },
+    {
+      "id": "refused.select",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a `select` loop",
+      "as_expected": true
+    },
+    {
+      "id": "refused.coproc",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `coproc`",
+      "as_expected": true
+    },
+    {
+      "id": "refused.string_order",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: comparing text with `<`",
+      "as_expected": true
+    },
+    {
+      "id": "found.echo_backslash",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a\\tb\ngot c\\nd\na\\tb",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.echo_arguments",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "C:\\new\\table: C:\\new\\table b\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.shift_with_nothing_left",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "help 0\na 1\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.optional_settings_file",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "no settings\ndone\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.failed_truncate",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "cannot write\ndone\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.failed_exec_redirect",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "cannot read\ndone\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.errexit_in_substitution",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "unknown\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.errexit_from_first_line",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "on\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.local_is_unset",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "not set\nouter\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.printf_b_argument",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "aA|\\x41\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.status_above_255",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "1\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.here_string_home",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "/home/demo/bin\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.append_then_echo",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "ab c\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.declared_space_at_end",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "<a, b>\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.brace_list_after_name",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 5: `$x{a,b}`, where the list becomes part of the name",
+      "as_expected": true
+    },
+    {
+      "id": "found.brace_list_backup",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "conf\nconf.bak\n",
+        "exit_code": 0,
+        "files": {
+          "conf": "a\n",
+          "conf.bak": "a\n"
+        }
+      }
+    },
+    {
+      "id": "found.brace_list_after_count",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "21 22\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.octal_in_test",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "octal\nnot ten\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.escape_before_value",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "A1b\n\u001b[1m1b\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.pattern_in_a_variable",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a.log matches\na.log is not literally *.log\nb.txt is not literally *.log\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    }
+  ]
+}
