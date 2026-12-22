@@ -171,13 +171,7 @@ impl Editor {
     /// sh's `echo` reads escapes in any argument, those in the value of a
     /// variable too, and has neither `-e` nor `-n`. `printf` prints what bash does.
     fn echo(&mut self, argv: &[Word]) -> Res<()> {
-        let is_option = |w: &&Word| {
-            let letters = w
-                .value()
-                .and_then(|v| v.strip_prefix('-').map(str::to_string));
-            letters.is_some_and(|l| !l.is_empty() && l.chars().all(|c| "neE".contains(c)))
-        };
-        let count = argv[1..].iter().take_while(is_option).count();
+        let count = argv[1..].iter().take_while(is_echo_option).count();
         let (options, words) = argv[1..].split_at(count);
         let flags: String = options.iter().filter_map(Word::value).collect();
         let escapes = flags.rfind('e') > flags.rfind('E');
@@ -185,15 +179,16 @@ impl Editor {
         if options.is_empty() && !backslash && self.stays_echo(words) {
             return Ok(());
         }
-        for word in words {
-            self.one_field(word)?;
+        let blanks = blanks_between(words);
+        for (index, word) in words.iter().enumerate() {
+            self.one_field(word, blanks[index])?;
             if escapes {
                 self.echo_escapes(word)?;
             }
         }
         let field = if escapes { "%b" } else { "%s" };
         let newline = if flags.contains('n') { "" } else { "\\n" };
-        let format = vec![field; words.len()].join(" ");
+        let format = field_format(&blanks, field);
         let replaced = Span {
             start: argv[0].span.start,
             end: options.last().unwrap_or(&argv[0]).span.end,
@@ -235,15 +230,21 @@ impl Editor {
     }
 
     /// `printf` needs to know how many words it prints.
-    fn one_field(&mut self, word: &Word) -> Res<()> {
+    fn one_field(&mut self, word: &Word, blank: Blank) -> Res<()> {
         if self.is_several(&word.parts) {
             return self.refuse_at(
                 word.span,
                 format!("`{}` in an `echo` with options or escapes", word.text),
             );
         }
+        if blank.before || blank.after {
+            let before = if blank.before { "${1+ }" } else { "" };
+            let after = if blank.after { "${1+ }" } else { "" };
+            self.replace(word.span, format!("\"{before}$*{after}\""));
+            return Ok(());
+        }
+        let all = |p: &Part| is_all(p, &["$@", "${@}", "$*", "${*}"]);
         for part in &word.parts {
-            let all = |p: &Part| matches!(p, Part::Param { raw, .. } if raw == "$@" || raw == "${@}" || raw == "$*" || raw == "${*}");
             match part {
                 Part::Double { parts, .. } => {
                     for part in parts.iter().filter(|p| all(p)) {
@@ -554,6 +555,25 @@ impl Editor {
     }
 }
 
+/// `-n`, `-e`, `-E` or several of them in one word
+fn is_echo_option(word: &&Word) -> bool {
+    let value = word.value().unwrap_or_default();
+    let letters = value.strip_prefix('-').unwrap_or_default();
+    !letters.is_empty() && letters.chars().all(|c| "neE".contains(c))
+}
+
+/// A `printf` format with one `field` per word, and a blank between two unless one
+/// of them brings its own.
+fn field_format(blanks: &[Blank], field: &str) -> String {
+    let mut format = String::new();
+    for (index, blank) in blanks.iter().enumerate() {
+        let own = blank.before || index > 0 && blanks[index - 1].after;
+        format.push_str(if index == 0 || own { "" } else { " " });
+        format.push_str(field);
+    }
+    format
+}
+
 fn option_letters(word: &str) -> Option<&str> {
     let letters = word.strip_prefix(['-', '+'])?;
     (!letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())).then_some(letters)
@@ -584,4 +604,40 @@ fn static_text(parts: &[Part]) -> String {
         }
     }
     out
+}
+
+/// The blank between two words of an `echo`, where a word brings it along
+/// because it may not be there at all.
+#[derive(Clone, Copy, Default)]
+struct Blank {
+    before: bool,
+    after: bool,
+}
+
+fn is_all(part: &Part, names: &[&str]) -> bool {
+    matches!(part, Part::Param { raw, .. } if names.contains(&raw.as_str()))
+}
+
+/// Whether `word` is no word at all when the script has no arguments.
+fn may_vanish(word: &Word) -> bool {
+    match word.parts.as_slice() {
+        [Part::Double { parts, .. }] => {
+            matches!(parts.as_slice(), [part] if is_all(part, &["$@", "${@}"]))
+        }
+        [part] => is_all(part, &["$@", "${@}", "$*", "${*}"]),
+        _ => false,
+    }
+}
+
+/// Without arguments, `echo "$@" a` prints no blank before the `a`.
+fn blanks_between(words: &[Word]) -> Vec<Blank> {
+    let first_sure = words.iter().position(|w| !may_vanish(w));
+    let blank = |(index, word): (usize, &Word)| {
+        let after = first_sure.is_some_and(|sure| index < sure);
+        Blank {
+            before: may_vanish(word) && !after && index > 0,
+            after,
+        }
+    };
+    words.iter().enumerate().map(blank).collect()
 }

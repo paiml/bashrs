@@ -1630,12 +1630,23 @@ impl Parser {
     }
 
     /// After the opening `(`: parses commands up to and including `)`.
+    ///
+    /// The body of a here-document from before the `(` starts after the line
+    /// with the `)`, so the newlines in between do not begin it.
     fn parse_paren_body(&mut self) -> R<Vec<Node>> {
-        let outer = self.here_strings.len();
+        let pending = std::mem::take(&mut self.pending);
+        let here_strings = std::mem::take(&mut self.here_strings);
+        let body = self.parse_to_paren();
+        self.pending.splice(0..0, pending);
+        self.here_strings.splice(0..0, here_strings);
+        body
+    }
+
+    fn parse_to_paren(&mut self) -> R<Vec<Node>> {
         let body = self.parse_list()?;
         self.skip_blanks();
         // A here-document in `$( )` has to end before the `)`
-        self.place_here_strings(outer.min(self.here_strings.len()), true);
+        self.place_here_strings(0, true);
         if self.peek() != Some(')') {
             return self.err(format!(
                 "expected `)` to close `(`, found {}",

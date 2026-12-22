@@ -271,7 +271,7 @@ impl Formatter {
         indent_str: &str,
     ) -> String {
         let mut result = format!("{}for {} in ", indent_str, variable);
-        result.push_str(&self.format_expr(items));
+        result.push_str(&self.format_word_list(items));
         result.push_str("; do\n");
 
         for stmt in body {
@@ -349,7 +349,7 @@ impl Formatter {
         indent_str: &str,
     ) -> String {
         // F017: Format select statement
-        let items_str = self.format_expr(items);
+        let items_str = self.format_word_list(items);
         let body_stmts: Vec<String> = body
             .iter()
             .map(|s| self.format_stmt(s, indent + 1))

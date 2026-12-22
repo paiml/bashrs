@@ -77,6 +77,18 @@ fn test_1357_echo_of_a_value_that_may_hold_a_backslash() {
         ("echo -n \"$1\"\n", "printf '%s' \"$1\"\n"),
         ("echo \"$1\" ~\n", "printf '%s %s\\n' \"$1\" ~\n"),
         ("echo \"$@\"\n", "printf '%s\\n' \"$*\"\n"),
+        // Without arguments there is no blank either
+        ("echo \"$@\" a\n", "printf '%s%s\\n' \"$*${1+ }\" a\n"),
+        ("echo a $*\n", "printf '%s%s\\n' a \"${1+ }$*\"\n"),
+        ("echo a \"$*\"\n", "printf '%s %s\\n' a \"$*\"\n"),
+        (
+            "echo -n \"$@\" \"$@\" a \"x$@\" \"$@\"\n",
+            "printf '%s%s%s %s%s' \"$*${1+ }\" \"$*${1+ }\" a \"x$*\" \"${1+ }$*\"\n",
+        ),
+        (
+            "echo -n \"$@\" \"$@\"\n",
+            "printf '%s%s' \"$*\" \"${1+ }$*\"\n",
+        ),
         (
             "x='a\\b'\necho \"$x\"\n",
             "x='a\\b'\nprintf '%s\\n' \"$x\"\n",
@@ -363,5 +375,89 @@ fn test_1357_a_declared_value_keeps_its_last_space() {
         ("declare v; b\n", ":; b\n"),
     ] {
         assert_eq!(purify_fragment(script).unwrap().code, code);
+    }
+}
+
+/// One line can open two here-documents; the listed change shows both as written.
+/// Bash expands no wildcard and no brace list inside `[[ ]]`; `[` does.
+#[test]
+fn test_1357_wildcards_in_a_test_are_quoted() {
+    for (test, expected) in [
+        ("[[ -n a* ]]", "[ -n 'a*' ]"),
+        ("[[ a? == x ]]", "[ 'a?' = x ]"),
+        ("[[ ~/a* == x ]]", "[ ~/'a*' = x ]"),
+        ("[[ {a,b} == x ]]", "[ '{a,b}' = x ]"),
+        ("[[ \"$x\"* == x ]]", "[ \"$x\"'*' = x ]"),
+        ("[[ ~/a == x ]]", "[ ~/a = x ]"),
+        // shellcheck cannot read these unquoted
+        ("[[ -q == x ]]", "[ '-q' = x ]"),
+        ("[[ -q ]]", "[ '-q' != '' ]"),
+        ("[[ ! -5 ]]", "[ ! -5 != '' ]"),
+        ("[[ -5 == x ]]", "[ -5 = x ]"),
+    ] {
+        let purified = purify_source(&format!("{test}\n")).unwrap();
+        assert_eq!(purified.code, format!("#!/bin/sh\n{expected}\n"), "{test}");
+    }
+}
+
+#[test]
+fn test_1357_a_change_lists_every_here_document_of_its_line() {
+    for end in ["", "\n", "\necho c", "\necho c\n"] {
+        let purified = purify_fragment(&format!("cat <<<a; cat <<<b{end}")).unwrap();
+        let [change] = &purified.changes[..] else {
+            panic!("one change expected: {:?}", purified.changes);
+        };
+        assert_eq!(
+            change.after, "cat <<'EOF'; cat <<'EOF'\na\nEOF\nb\nEOF",
+            "{end:?}"
+        );
+        assert!(purified.code.starts_with(&change.after), "{end:?}");
+    }
+}
+
+/// `$17` means `${1}7`, but no digit can join `$*` or `$?`.
+#[test]
+fn test_1357_only_a_position_gets_braces_before_a_digit() {
+    for (source, expected) in [
+        ("printf '%s' \"$17\"", "printf '%s' \"${1}7\""),
+        ("printf '%s' \"$*7\"", "printf '%s' \"$*7\""),
+        ("printf '%s' \"$?7\"", "printf '%s' \"$?7\""),
+        ("cat <<<\"$*\"7", "cat <<EOF\n$*7\nEOF"),
+    ] {
+        let once = purify_fragment(source).unwrap().code;
+        assert_eq!(once.trim_end(), expected, "{source}");
+        assert_eq!(purify_fragment(&once).unwrap().code, once, "{source}");
+    }
+}
+
+#[test]
+fn test_1357_output_of_an_exit_trap_in_a_redirected_block_warns() {
+    let trap = "trap 'echo bye' EXIT\n";
+    let stops = "{ false; echo a; } >f\n";
+    for (source, line) in [
+        (format!("set -e\n{trap}{stops}"), Some(3)),
+        (format!("{trap}{{\nexit 1\n}} 2>&1\n"), Some(4)),
+        (format!("{trap}for x in a; do exit; done >>f\n"), Some(2)),
+        (
+            "set -e\ntrap 'rm -f f; echo a' 0\nif a; then b; fi >f\n".into(),
+            Some(3),
+        ),
+        // Nothing stops it, or nothing is printed there
+        (format!("{trap}{stops}"), None),
+        (format!("set -e\n{stops}"), None),
+        (format!("set -e\ntrap 'rm -f f' EXIT\n{stops}"), None),
+        (format!("set -e\ntrap - EXIT\n{stops}"), None),
+        (format!("set -e\ntrap 'echo bye' INT\n{stops}"), None),
+        (format!("set -e\n{trap}(false) >f\n"), None),
+        (format!("set -e\n{trap}while a; do b; done <f\n"), None),
+        (format!("#!/bin/sh\nset -e\n{trap}{stops}"), None),
+    ] {
+        let warnings = purify_source(&source).unwrap().warnings;
+        let found: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.message.contains("EXIT trap"))
+            .map(|w| w.line)
+            .collect();
+        assert_eq!(found, Vec::from_iter(line), "{source}");
     }
 }

@@ -29,7 +29,7 @@ rules:
 - {id: command.function, tree: function, status: translated, scripts: ["f() { echo \"$1\"; }; f 'a b'", "function f { echo $1; }; f a", "function f() { return 3; }; f; echo $?"]}
 - {id: command.function_name, status: refused, names: "the function name", scripts: ["a-b() { echo a; }"]}
 - {id: command.coproc, tree: coproc, status: refused, names: "`coproc`", scripts: ["coproc cat"]}
-- {id: command.arithmetic, tree: arith_cmd, status: translated, scripts: ["(( 2 > 1 )) && echo yes", "(( 0 )); echo $?", "x=1; (( x += 2 )); echo $x"]}
+- {id: command.arithmetic, tree: arith_cmd, status: translated, scripts: ["(( 2 > 1 )) && echo yes", "(( 0 )); echo $?", "x=1; (( x += 2 )); echo $x", "n=1; (( \"$n\"1 == 11 )) && echo y; echo $(( \"$n\"0 + 1 ))"]}
 - {id: command.arithmetic_for, tree: arith_for, status: translated, scripts: ["for ((i=0; i<3; i++)); do echo $i; done"]}
 - {id: command.arithmetic_for_general, status: refused, names: "for ((", scripts: ["for ((i=0, j=9; i<j; i++, j--)); do echo $i; done"]}
 - {id: command.condition, tree: cond, status: translated, scripts: ["[[ -d / && a == a* ]] && echo yes"]}
@@ -80,7 +80,7 @@ rules:
 # ---- tests ------------------------------------------------------------------
 - {id: test.bracket, status: translated, scripts: ["[ a = a ] && echo yes", "test -d / && echo yes"]}
 - {id: test.logic, status: translated, scripts: ["[[ ! ( a == b || 1 -gt 2 ) ]] && echo yes"]}
-- {id: test.pattern, status: translated, scripts: ["[[ x.txt == *.txt ]] && echo yes", "[[ x != y* ]] && echo yes"]}
+- {id: test.pattern, status: translated, scripts: ["[[ x.txt == *.txt ]] && echo yes", "[[ x != y* ]] && echo yes", "q='a*'; [[ abc == $q ]] && echo m; [[ abc == \"$q\" ]] || echo n"]}
 - {id: test.regular_expression, status: refused, names: "`=~`", scripts: ["[[ a =~ ^a$ ]]"]}
 - {id: test.text_order, status: refused, names: "comparing text", scripts: ["[[ a < b ]]", "[[ a > b ]]"]}
 - {id: test.owner, status: refused, names: "the test", scripts: ["[[ -O / ]]", "[[ -G / ]]", "[[ -N / ]]"]}
@@ -90,15 +90,15 @@ rules:
 - {id: redirect.duplicate, status: translated, scripts: ["{ echo a >&2; } 2>&1", "exec 3>&1; echo a >&3; exec 3>&-"]}
 - {id: redirect.read_write, status: translated, scripts: ["echo a >f; cat <>f"]}
 - {id: redirect.both, status: translated, scripts: ["{ echo a; echo b >&2; } &>f; cat f", "echo a &>>f; cat f"]}
-- {id: redirect.here_document, status: translated, scripts: ["x=1; cat <<EOF\na $x\nEOF", "cat <<'EOF'\na $x\nEOF", "cat <<-EOF\n\ta\n\tEOF"]}
-- {id: redirect.here_string, status: translated, scripts: ["x='a  b'; cat <<<$x", "cat <<<\"a b\"", "cat <<<~; cat <<<~/a\"$n\""]}
+- {id: redirect.here_document, status: translated, scripts: ["x=1; cat <<EOF\na $x\nEOF", "cat <<'EOF'\na $x\nEOF", "cat <<-EOF\n\ta\n\tEOF", "cat <<'EOF'\n\" \\\nb\nEOF"]}
+- {id: redirect.here_string, status: translated, scripts: ["x='a  b'; cat <<<$x", "cat <<<\"a b\"", "cat <<<~; cat <<<~/a\"$n\"", "y=1; cat <<<\"d $y\"a; cat <<<$y\"\"'b'\"$y\"_; cat <<<\"$y\"$'c'\"$y\"-$y; cat <<<\"\\$y\"a; set -- p; cat <<<\"$1\"7\"$1\"a"]}
 - {id: redirect.network, status: refused, names: "/dev/tcp", scripts: ["echo a >/dev/tcp/localhost/1"]}
 - {id: redirect.high_descriptor, status: refused, names: "above 9", scripts: ["exec 10>f"]}
 - {id: redirect.named_descriptor, status: unparsed, names: "named file-descriptor redirect", scripts: ["exec {fd}>f"]}
 # ---- builtins ---------------------------------------------------------------
 - {id: builtin.source, status: translated, scripts: ["echo 'echo a' >f; source ./f"]}
 - {id: builtin.echo_escapes, status: translated, scripts: ["echo -e 'a\\tb'", "echo -n a"]}
-- {id: builtin.echo_values, status: translated, scripts: ["x='a\\tb'; echo \"$x\"; echo -n \"$x\"", "f() { echo \"$1\" \"$@\"; }; f 'a\\nb' c", "echo \"$(printf '%s' 'a\\tb')\""]}
+- {id: builtin.echo_values, status: translated, scripts: ["x='a\\tb'; echo \"$x\"; echo -n \"$x\"", "f() { echo \"$1\" \"$@\"; }; f 'a\\nb' c", "f() { echo \"$@\" \"$x\" \"$*\"; echo \"$x\" \"$@\"; echo -n \"$@\" \"$@\"; }; x='a\\tb'; f; f ''; f 1 2", "echo \"$(printf '%s' 'a\\tb')\""]}
 - {id: builtin.failure, status: translated, scripts: ["{ shift 9 || echo no; } 2>/dev/null; echo on", "{ . ./none || echo no; } 2>/dev/null; echo on", "{ : >none/f || echo no; } 2>/dev/null; echo on", "{ exec 3<none || echo no; } 2>/dev/null; echo on"]}
 - {id: builtin.errexit_in_substitution, status: translated, scripts: ["set -e; x=$(false; echo on); echo \"$x\"", "set -e; f() { false; echo on; }; echo \"$(f)\""]}
 - {id: builtin.printf_escapes, status: translated, scripts: ["printf '%b%s' 'a\\x41' '\\x41'"]}

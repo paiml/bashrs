@@ -329,8 +329,61 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ -d "$D" || -d "$D" && -f "$D" ]]"#,
     r#"[[ ( -d "$D" || -d "$D" ) && -f "$D" ]]"#,
     r#"[[ ! ( -f "$D" ) ]]"#,
+    r#"[[ -z x && ! ! ( -n a || -n b ) ]]"#,
+    r#"[[ -n x || ! ! ( -z a && -z b ) ]]"#,
+    r#"[[ -n x || ! ( ! ( -z a && -z b ) ) ]]"#,
+    r#"[[ ! ( -n x || ! ! ( -z a && -z b ) ) ]]"#,
     r#"[[ ! ( -f "$D" && -d "$D" ) ]]"#,
     r#"[[ -n "$W" && ( -f "$D" || -d "$D" ) ]]"#,
+    r#"[[ "-f" == x ]]"#,
+    r#"[[ "-z" == "-z" ]]"#,
+    r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
+    r#"[ "-n" = "-n" ]"#,
+    r#"[ ! "-f" = x ]"#,
+    r#"[ -n "$W" -a "-z" != "" ]"#,
+    r#"[ "{a,b}" = x ]"#,
+    r#"[[ -5 -eq -5 ]]"#,
+    r#"[[ ! -5 -gt 3 && ( -5 == -5 ) ]]"#,
+    r#"[[ -q == x || -5 -lt "$#" ]]"#,
+    r#"[ -5 -eq -5 ]"#,
+    r#"[ ! -5 -gt 3 -a -5 = -5 ]"#,
+    r#"[ -f *.txt ]"#,
+    r#"[ ! -f *.txt ]"#,
+    r#"[ -e *.txt ]"#,
+    r#"[ -r x.tx? ]"#,
+    r#"[ -w *.txt ]"#,
+    r#"[ -x *.txt ]"#,
+    r#"[ -s [x].txt ]"#,
+    r#"[ -d *.txt ]"#,
+    r#"[ -f *.txt -a ! -f "*.txt" ]"#,
+    r#"[ ! "" -a "" ]"#,
+    r#"[ ! "$W" -o "$W" ]"#,
+    r#"[ ! "$W" -a "" ]"#,
+    r#"[ ! -n "$W" -o "$W" ]"#,
+    r#"[ ! "" -a "" -a "" ]"#,
+    r#"[[ ! "" && "" ]]"#,
+    r#"[ '$(echo x)' = x ]"#,
+    r#"[ '$HOME' = "$HOME" ]"#,
+    r#"[ '$`echo x`' = '$x' ]"#,
+    r#"[ '\$W' = '$W' ]"#,
+    r#"[ '$"' = '$"' ]"#,
+    r#"[[ '$(echo x)' == x ]]"#,
+    r#"[[ '$W' != "$W" ]]"#,
+    r#"[ 'c\' = c ]"#,
+    r#"[ 'a b\' = 'a b\' ]"#,
+    r#"[[ 'c\' == 'c\' ]]"#,
+];
+
+/// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
+const BARE_WORD_TESTS: &[&str] = &[
+    r#"[[ -n * ]]"#,
+    r#"[[ ! * || -f * ]]"#,
+    r#"[[ * == "*" && ?[a-z]* != x ]]"#,
+    r#"[[ ~/* == "$HOME/*" ]]"#,
+    r#"[[ {a,b}* == "{a,b}*" ]]"#,
+    r#"[[ "$W"* == "*" ]]"#,
+    r#"[[ -q ]]"#,
+    r#"[[ ! -q"$W" ]]"#,
 ];
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
@@ -388,6 +441,7 @@ impl ShellFixture {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "hi\n").unwrap();
         std::fs::write(dir.path().join("empty"), "").unwrap();
+        std::fs::write(dir.path().join("x.txt"), "hi\n").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("file"), dir.path().join("link")).unwrap();
         Self(dir)
@@ -398,6 +452,7 @@ impl ShellFixture {
         let at = |name: &str| self.0.path().join(name);
         let output = std::process::Command::new(shell)
             .args(["-c", script])
+            .current_dir(self.0.path())
             .env("F", at("file"))
             .env("E", at("empty"))
             .env("D", at("dir"))
@@ -421,7 +476,7 @@ impl ShellFixture {
 fn falsify_PURIFY_012_test_expressions_keep_their_meaning() {
     let fixture = ShellFixture::new();
     let mut wrong = Vec::new();
-    for test in TRANSLATED_TESTS {
+    for test in TRANSLATED_TESTS.iter().chain(BARE_WORD_TESTS) {
         for body in scripts_covering_every_position(test) {
             let source = format!("#!/bin/bash\n{body}\n");
             match purify_like_the_cli(&source) {
@@ -463,7 +518,8 @@ fn falsify_PURIFY_013_format_keeps_test_expressions() {
 
     let fixture = ShellFixture::new();
     let mut wrong = Vec::new();
-    for test in TRANSLATED_TESTS.iter().chain(REFUSED_TESTS) {
+    let tests = TRANSLATED_TESTS.iter().chain(BARE_WORD_TESTS);
+    for test in tests.chain(REFUSED_TESTS) {
         for body in scripts_covering_every_position(test) {
             let source = format!("#!/bin/bash\n{body}\n");
             let formatted = Formatter::new().format_source(&source).unwrap();
@@ -515,6 +571,8 @@ fn compound_test() -> impl proptest::strategy::Strategy<Value = String> {
         prop_oneof![
             inner.clone().prop_map(|a| format!("! {a}")),
             inner.clone().prop_map(|a| format!("( {a} )")),
+            inner.clone().prop_map(|a| format!("! ( {a} )")),
+            inner.clone().prop_map(|a| format!("! ! ( {a} )")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("{a} && {b}")),
             (inner.clone(), inner).prop_map(|(a, b)| format!("{a} || {b}")),
         ]
@@ -554,6 +612,11 @@ const WORD_SCRIPTS: &[&str] = &[
     r"printf '%s\n' $'a\tb $x'",
     r#"printf '%s\n' "$(printf '%s' "in $x")""#,
     r#"echo "`echo bt`""#,
+    // `sh` takes `$((` for arithmetic, whatever follows
+    r#"echo "$((echo a); echo b)" "$((echo "$x") | cat)""#,
+    r#"y=$((echo a); echo b); echo "$y" "$(((echo c); echo d); echo e)""#,
+    r#"set -e; echo "$((echo a); echo b)"; [[ $((echo 3) | cat) -eq 3 ]] && echo three"#,
+    "cat <<EOF\n$((echo a); echo b)\nEOF",
     "echo 007 08 a#b 1a",
     "echo ~ '~' \"~\"",
     r#"echo f* 'f*' "f*""#,
@@ -589,6 +652,15 @@ const REDIRECT_SCRIPTS: &[&str] = &[
     "cat <<EOF > out\nv\nEOF\ncat out",
     "cat <<EOF | tr v w\nv\nEOF",
     "cat <<< \"a $x\"",
+    // The body of the outer one starts after the whole `$( )`
+    "cat <<EOF && echo \"$(cat <<EOF\nin $x\nEOF\n)\"\nout $x\nEOF\necho after",
+    "cat <<EOF; echo \"$(echo in\necho two)\"\nout $x\nEOF\necho after",
+    "cat <<EOF; (echo in\nout $x\nEOF\necho two)\necho after",
+    "cat <<A; echo \"$(cat <<B; echo \"$(cat <<C\nc\nC\n)\"\nb\nB\n)\"\na\nA\necho after",
+    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
+    "echo \"$(cat <<< \"i $x\")\" && cat <<< \"o $x\"; echo after",
+    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
+    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
     "{ sleep 0.3; echo late; } & echo first; wait",
     "sleep 0.3 && echo late & echo first; wait",
 ];
@@ -637,6 +709,25 @@ fn falsify_PURIFY_014_words_keep_their_meaning() {
 #[test]
 fn falsify_PURIFY_015_redirects_and_background_keep_their_meaning() {
     assert_none_changed(REDIRECT_SCRIPTS);
+}
+
+/// #1358: `format` keeps the same words, redirects, here-documents and `&`.
+#[test]
+fn test_1358_format_keeps_words_and_redirects() {
+    let mut wrong = Vec::new();
+    for body in WORD_SCRIPTS.iter().chain(REDIRECT_SCRIPTS) {
+        let source = format!("#!/bin/bash\nx=1\n{body}\n");
+        let formatted = bashrs::bash_quality::Formatter::new()
+            .format_source(&source)
+            .unwrap_or_else(|e| panic!("{e}: {body}"));
+        let (before, after) = (run_alone("bash", &source), run_alone("bash", &formatted));
+        if before != after {
+            wrong.push(format!(
+                "{body}\n  {before:?} became {after:?}\n{formatted}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// One word made of adjacent parts with different quoting.

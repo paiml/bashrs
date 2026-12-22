@@ -121,6 +121,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: binary-${{ matrix.target }}${{ endsWith(matrix.target, '-gnu') && '-zig' || '' }}
+          # Keep the runner's own ~/.cargo/bin (rustup) on a cache miss.
+          cache-bin: "false"
 
       # gnu legs link against a glibc 2.31 symbol set via zig (#527), so the
       # asset runs on older distros. v7.6.0 run 47851410339 failed on X64

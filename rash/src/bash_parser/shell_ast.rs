@@ -411,6 +411,27 @@ mod tests {
     }
 
     #[test]
+    fn word_is_static_only_when_every_part_is_static() {
+        let dynamic_last = word(vec![lit("a", false), param("$x")]);
+        assert!(!dynamic_last.is_static());
+        assert_eq!(dynamic_last.value(), None);
+
+        let dynamic_first = word(vec![param("$y"), lit("b", false)]);
+        assert!(!dynamic_first.is_static());
+        assert_eq!(dynamic_first.value(), None);
+
+        let all_static = word(vec![
+            lit("a", false),
+            Part::Single {
+                value: "b".to_string(),
+                span: Span::default(),
+            },
+        ]);
+        assert!(all_static.is_static());
+        assert_eq!(all_static.value(), Some("ab".to_string()));
+    }
+
+    #[test]
     fn template_keeps_expansions_as_written() {
         let w = word(vec![lit("a", false), param("$x")]);
         assert_eq!(w.template(), "a$x");
