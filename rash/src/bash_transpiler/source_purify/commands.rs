@@ -182,26 +182,8 @@ impl Editor {
         let flags: String = options.iter().filter_map(Word::value).collect();
         let escapes = flags.rfind('e') > flags.rfind('E');
         let backslash = words.iter().any(|w| static_text(&w.parts).contains('\\'));
-        if options.is_empty() && !backslash {
-            // In a script for sh, its `echo` is what the author sees
-            if self.facts.is_sh
-                || !words
-                    .iter()
-                    .any(|w| self.facts.may_hold_backslash(&w.parts))
-            {
-                return Ok(());
-            }
-            if let Some(word) = words.iter().find(|w| self.is_several(&w.parts)) {
-                self.warn_at(
-                    word.span,
-                    format!(
-                        "`echo` in sh reads a backslash in a value as an escape, and `{}` \
-                         keeps this one from becoming a `printf`",
-                        word.text
-                    ),
-                );
-                return Ok(());
-            }
+        if options.is_empty() && !backslash && self.stays_echo(words) {
+            return Ok(());
         }
         for word in words {
             self.one_field(word)?;
@@ -218,6 +200,26 @@ impl Editor {
         };
         self.replace(replaced, format!("printf '{format}{newline}'"));
         Ok(())
+    }
+
+    /// Whether an `echo` without options or escapes is left as it is. Warns if a
+    /// value could then print differently.
+    fn stays_echo(&mut self, words: &[Word]) -> bool {
+        let may_hold = |w: &Word| self.facts.may_hold_backslash(&w.parts);
+        // In a script for sh, its `echo` is what the author sees
+        if self.facts.is_sh || !words.iter().any(may_hold) {
+            return true;
+        }
+        let Some(word) = words.iter().find(|w| self.is_several(&w.parts)) else {
+            return false;
+        };
+        let what = format!(
+            "`echo` in sh reads a backslash in a value as an escape, and `{}` keeps this \
+             one from becoming a `printf`",
+            word.text
+        );
+        self.warn_at(word.span, what);
+        true
     }
 
     /// Whether how many words these are, or what is between them, is only known

@@ -4,6 +4,7 @@
 
 use super::{PurificationError, PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
+use crate::bash_parser::parser_expr::is_extended_glob;
 
 impl Purifier {
     pub(super) fn purify_test_expr(&mut self, test: &TestExpr) -> PurificationResult<TestExpr> {
@@ -187,12 +188,6 @@ fn is_name(text: &str) -> bool {
     !text.starts_with(|c: char| c.is_ascii_digit())
         && !text.is_empty()
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn is_extended_glob(pattern: &str) -> bool {
-    ["@(", "+(", "?(", "*(", "!("]
-        .iter()
-        .any(|opener| pattern.contains(opener))
 }
 
 /// Fixed text that `[ ]` would reject as an integer. Text holding an expansion

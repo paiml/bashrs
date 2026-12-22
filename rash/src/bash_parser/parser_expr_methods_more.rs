@@ -1,5 +1,4 @@
 impl BashParser {
-
     /// Issue #93: Parse a command used as a condition in if/while statements
     /// Similar to parse_command but stops at `then`, `do`, and doesn't include redirections
     pub(crate) fn parse_condition_command(&mut self) -> ParseResult<BashStmt> {
@@ -348,11 +347,26 @@ impl BashParser {
         double: bool,
     ) -> ParseResult<TestExpr> {
         self.advance(); // consume the operator
-        Ok(match (self.parse_expression()?, equal) {
+
+        // An unquoted `@(a|b)` is a pattern, but the lexer reads it as a plain word.
+        let extended =
+            matches!(self.peek(), Some(Token::Identifier(word)) if is_extended_glob(word));
+        let right = match self.parse_expression()? {
+            BashExpr::Literal(word) if extended => BashExpr::Glob(word),
+            other => other,
+        };
+        Ok(match (right, equal) {
             (BashExpr::Glob(pattern), true) if double => TestExpr::PatternEq(left, pattern),
             (BashExpr::Glob(pattern), false) if double => TestExpr::PatternNe(left, pattern),
             (right, true) => TestExpr::StringEq(left, right),
             (right, false) => TestExpr::StringNe(left, right),
         })
     }
+}
+
+/// Whether a pattern uses bash's `@(…)`, `+(…)`, `?(…)`, `*(…)` or `!(…)`.
+pub(crate) fn is_extended_glob(pattern: &str) -> bool {
+    ["@(", "+(", "?(", "*(", "!("]
+        .iter()
+        .any(|opener| pattern.contains(opener))
 }
