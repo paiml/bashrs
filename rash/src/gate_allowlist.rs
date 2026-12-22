@@ -62,6 +62,14 @@ const RUNNERS: &[&str] = &[
     "unbuffer",
 ];
 
+/// Programs whose purpose is to write files. An action may use one only where
+/// the allowlist says how it writes. A mark on `mv` should cover all operands,
+/// because the source goes away.
+const WRITERS: &[&str] = &[
+    "cp", "csplit", "dd", "install", "ln", "mkdir", "mkfifo", "mv", "rm", "rmdir", "rsync",
+    "shred", "split", "tee", "touch", "truncate", "unlink",
+];
+
 /// Verbs that run a program named in their arguments: (bin, subcommand, verb).
 /// A subcommand of `None` means the verb may appear anywhere in the bin's words.
 const PROGRAM_VERBS: &[(&str, Option<&str>, &str)] = &[
@@ -117,6 +125,24 @@ pub enum AllowlistError {
         bin: String,
         verb: String,
     },
+    #[error("allowlist: `{bin}`: `writes` must name at least one flag, prefix or operand")]
+    EmptyWrites { bin: String },
+    #[error("allowlist: `{bin}`: `writes` flag `{flag}` is not in `flags_with_value`")]
+    WritesFlag { bin: String, flag: String },
+    #[error("step `{step}`: `{bin}` writes files, but the allowlist does not mark how (`writes`)")]
+    UnmarkedWrite { step: String, bin: String },
+    #[error("step `{step}`: `{bin}` writes `{path}`, which is not declared in side_effects.paths")]
+    UndeclaredWrite {
+        step: String,
+        bin: String,
+        path: String,
+    },
+    #[error("step `{step}`: `{bin}` would write `{path}`, but a gate only measures")]
+    GateWrite {
+        step: String,
+        bin: String,
+        path: String,
+    },
 }
 
 use AllowlistError as E;
@@ -130,6 +156,27 @@ struct Spec {
     #[serde(default)]
     flags_with_value: BTreeSet<String>,
     subcommands: Option<BTreeMap<String, Sub>>,
+    writes: Option<Writes>,
+}
+
+/// Where a program's arguments name the files it writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Writes {
+    /// Flags whose value is written, such as `-o`.
+    #[serde(default)]
+    flags: BTreeSet<String>,
+    /// Starts of operands whose rest is written, such as `of=`.
+    #[serde(default)]
+    prefixes: BTreeSet<String>,
+    operands: Option<Operands>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Operands {
+    All,
+    Last,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -138,6 +185,7 @@ struct Sub {
     flags: BTreeSet<String>,
     #[serde(default)]
     flags_with_value: BTreeSet<String>,
+    writes: Option<Writes>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -164,20 +212,149 @@ pub fn parse_allowlist(text: &str) -> Result<Allowlist, AllowlistError> {
         return Err(E::Empty);
     }
     for (bin, s) in &list.bins {
-        if RUNNERS.contains(&bin.as_str()) {
+        if RUNNERS.contains(&file_name(bin)) {
             return Err(E::Runner { bin: bin.clone() });
         }
         let own = s.flags.is_some() || !s.flags_with_value.is_empty();
-        if own == s.subcommands.is_some() {
+        if own == s.subcommands.is_some() || (s.subcommands.is_some() && s.writes.is_some()) {
             return Err(E::BinShape { bin: bin.clone() });
+        }
+        check_mark(bin, s.writes.as_ref(), &s.flags_with_value)?;
+        for (name, sub) in s.subcommands.iter().flatten() {
+            let name = format!("{bin} {name}");
+            check_mark(&name, sub.writes.as_ref(), &sub.flags_with_value)?;
         }
     }
     Ok(list)
 }
 
-/// Check every measure step of a contract; the first refusal names step and index.
+/// The program a bin names, without its directory.
+fn file_name(bin: &str) -> &str {
+    bin.rsplit('/').next().unwrap_or(bin)
+}
+
+/// A mark that can never match would turn the check off without a word.
+fn check_mark(
+    bin: &str,
+    writes: Option<&Writes>,
+    with_value: &BTreeSet<String>,
+) -> Result<(), AllowlistError> {
+    let Some(w) = writes else {
+        return Ok(());
+    };
+    let bin = bin.to_string();
+    if let Some(flag) = w.flags.difference(with_value).next().cloned() {
+        return Err(E::WritesFlag { bin, flag });
+    }
+    let empty = w.flags.is_empty() && w.prefixes.is_empty() && w.operands.is_none();
+    if empty || w.prefixes.contains("") {
+        return Err(E::EmptyWrites { bin });
+    }
+    Ok(())
+}
+
+/// Check every measure step of a gate; the first refusal names step and index.
+/// A gate measures, so a step that names a marked output is refused.
+#[contract("action-outputs-v1", equation = "gate_step")]
 pub fn check_contract(c: &GateContract, list: &Allowlist) -> Result<(), AllowlistError> {
-    check_steps(&c.measure, list)
+    check_steps(&c.measure, list)?;
+    for s in &c.measure {
+        if let Some(path) = step_outputs(s, list).into_iter().next() {
+            let (step, bin) = (s.id.clone(), s.bin.clone());
+            return Err(E::GateWrite { step, bin, path });
+        }
+    }
+    Ok(())
+}
+
+/// Check every step of an action: it is listed, a program that writes is marked,
+/// and each output it names is one of `declared`.
+#[contract("action-outputs-v1", equation = "action_step")]
+pub fn check_action(
+    steps: &[Step],
+    declared: &[String],
+    list: &Allowlist,
+) -> Result<(), AllowlistError> {
+    for s in steps {
+        check_step(s, list)?;
+        let (step, bin) = (s.id.clone(), s.bin.clone());
+        if WRITERS.contains(&file_name(&s.bin)) && mark_of(s, list).is_none() {
+            return Err(E::UnmarkedWrite { step, bin });
+        }
+        let mut outputs = step_outputs(s, list).into_iter();
+        if let Some(path) = outputs.find(|p| !declared.contains(p)) {
+            return Err(E::UndeclaredWrite { step, bin, path });
+        }
+    }
+    Ok(())
+}
+
+/// The `writes` mark that applies to a step.
+fn mark_of<'a>(s: &Step, list: &'a Allowlist) -> Option<&'a Writes> {
+    let spec = list.bins.get(&s.bin)?;
+    match (&spec.subcommands, s.args.first()) {
+        (Some(subs), Some(Arg::Literal(a))) => subs.get(a)?.writes.as_ref(),
+        (Some(_), _) => None,
+        (None, _) => spec.writes.as_ref(),
+    }
+}
+
+/// The words of a listed step that name a file it writes, by the step's mark.
+#[contract("action-outputs-v1", equation = "step_outputs")]
+fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
+    let (Some(mark), Some(spec)) = (mark_of(s, list), list.bins.get(&s.bin)) else {
+        return Vec::new();
+    };
+    let Ok((start, (_, with_value))) = flag_sets(s, spec) else {
+        return Vec::new();
+    };
+    let words: Vec<String> = s.args[start..].iter().map(|a| arg_text(Some(a))).collect();
+    let mut outputs = Vec::new();
+    let mut operands = Vec::new();
+    let mut after_dd = false;
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i].as_str();
+        i += 1;
+        if after_dd || !word.starts_with('-') || word == "-" {
+            operands.push(word);
+        } else if word == "--" {
+            after_dd = true;
+        } else if with_value.contains(word) {
+            let value = words.get(i).filter(|_| mark.flags.contains(word));
+            outputs.extend(value.cloned());
+            i += 1;
+        } else {
+            outputs.extend(mark.inline_value(word));
+        }
+    }
+    let written = operands.iter().filter_map(|word| mark.after_prefix(word));
+    outputs.extend(written);
+    match mark.operands {
+        Some(Operands::All) => outputs.extend(operands.iter().map(|w| w.to_string())),
+        Some(Operands::Last) => outputs.extend(operands.last().map(|w| w.to_string())),
+        None => {}
+    }
+    outputs
+}
+
+impl Writes {
+    /// The output in `-oV`, `-o=V` or `--output=V`.
+    fn inline_value(&self, word: &str) -> Option<String> {
+        self.flags.iter().find_map(|flag| {
+            let rest = word.strip_prefix(flag.as_str())?;
+            let short = !flag.starts_with("--");
+            match rest.strip_prefix('=') {
+                Some(value) => Some(value.to_string()),
+                None => short.then(|| rest.to_string()),
+            }
+        })
+    }
+
+    fn after_prefix(&self, word: &str) -> Option<String> {
+        let mut starts = self.prefixes.iter();
+        starts.find_map(|p| word.strip_prefix(p.as_str()).map(str::to_string))
+    }
 }
 
 /// Check a list of steps (a gate's measure steps, or an action's steps) against
@@ -530,6 +707,194 @@ mod tests {
                     bin: bin.to_string()
                 }),
                 "{bin} must be refused as a runner"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use crate::action_contract;
+    use crate::gate_contract;
+    use proptest::prelude::*;
+
+    const MARKED: &str = "schema: gate-allowlist/v1
+bins:
+  cp: {flags: ['-r', '--'], flags_with_value: ['-t', '-S'], writes: {flags: ['-t'], operands: last}}
+  tee: {flags: ['-a'], writes: {operands: all}}
+  dd: {flags: [], writes: {prefixes: ['of=']}}
+  sort: {flags: ['-r', '-oout/file', '-oout/other'], flags_with_value: ['-o', '--output', '-k'], writes: {flags: ['-o', '--output']}}
+  grep: {flags: ['-oE', '-o']}
+  tool: {flags: ['--output-file=out/file', '--output-file=out/other', '--output-format=json']}
+  git:
+    subcommands:
+      archive: {flags: [], flags_with_value: ['--output'], writes: {flags: ['--output']}}
+      status: {flags: []}
+";
+
+    /// The first refusal of an action with one step that declares out/file.
+    fn action(list: &str, bin: &str, args: &str) -> Result<(), String> {
+        let text = format!("schema: action-contract/v1\ndoes: d\nsteps:\n  - {{id: s, bin: {bin}, args: {args}, timeout_s: 5}}\nside_effects: {{paths: [out/file]}}\nguarded_by: [g]\n");
+        let c = action_contract::parse(&text).map_err(|e| e.to_string())?;
+        let list = parse_allowlist(list).map_err(|e| e.to_string())?;
+        check_action(&c.steps, &c.side_effects.paths, &list).map_err(|e| e.to_string())
+    }
+
+    fn gate(bin: &str, args: &str) -> Result<(), AllowlistError> {
+        let text = format!("schema: gate-contract/v1\nid: g\nasks: q?\nparams: [{{name: p, type: string}}]\nmeasure:\n  - {{id: s, bin: {bin}, args: {args}, timeout_s: 5}}\nextract:\n  - {{id: o, from: s, source: stdout, as: string}}\npredicate: {{id: ok, left: o, op: eq, right: x}}\nunmeasured:\n  - when: step-nonzero-exit\nfalsifier: {{target: f, patch: x}}\n");
+        let c = gate_contract::parse(&text).unwrap();
+        check_contract(&c, &parse_allowlist(MARKED).unwrap())
+    }
+
+    #[test]
+    fn falsify_ACTOUT_001_an_unmarked_writer_is_refused() {
+        for bin in WRITERS {
+            for name in [bin.to_string(), format!("/usr/bin/{bin}")] {
+                let list = format!("schema: gate-allowlist/v1\nbins:\n  {name}: {{flags: []}}\n");
+                let refusal = action(&list, &name, "[out/file]").unwrap_err();
+                assert!(
+                    refusal.contains(&name) && refusal.contains("`s`"),
+                    "{refusal}"
+                );
+                assert!(refusal.contains("does not mark"), "{refusal}");
+            }
+        }
+        // A subcommand without a mark is not covered by its neighbour's mark.
+        assert_eq!(action(MARKED, "git", "[status]"), Ok(()));
+    }
+
+    #[test]
+    fn falsify_ACTOUT_002_marked_outputs_must_be_declared() {
+        for (bin, args) in [
+            ("cp", "[a, OUT]"),
+            ("cp", "['-r', '--', a, OUT]"),
+            ("cp", "['-S', x, a, OUT]"),
+            ("cp", "['-t', OUT]"),
+            ("tee", "['-a', OUT]"),
+            ("tee", "[out/file, OUT, out/file]"),
+            ("dd", "['if=a', 'of=OUT', 'bs=1']"),
+            ("sort", "['-k', '1', '-o', OUT, a]"),
+            ("sort", "['-o=OUT', a]"),
+            ("sort", "['-oOUT', a]"),
+            ("sort", "['--output=OUT', a]"),
+            ("git", "[archive, '--output', OUT, HEAD]"),
+        ] {
+            let declared = args.replace("OUT", "out/file");
+            assert_eq!(action(MARKED, bin, &declared), Ok(()), "{bin} {declared}");
+            let other = args.replace("OUT", "out/other");
+            let refusal = action(MARKED, bin, &other).unwrap_err();
+            assert!(refusal.contains("`out/other`"), "{bin} {other}: {refusal}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        #[test]
+        fn falsify_ACTOUT_003_accepted_exactly_when_every_output_is_declared(
+            picks in proptest::collection::vec((0usize..8, any::<bool>()), 0..7),
+        ) {
+            let list = parse_allowlist("schema: gate-allowlist/v1\nbins:\n  w: {flags: ['-r', '--'], flags_with_value: ['-w', '--write', '-k'], writes: {flags: ['-w', '--write'], prefixes: ['of=']}}\n").unwrap();
+            let mut args: Vec<String> = Vec::new();
+            let mut all_declared = true;
+            let mut only_operands = false;
+            for (shape, declared) in picks {
+                let path = if declared { "yes" } else { "no" };
+                let (words, writes): (Vec<String>, bool) = match shape {
+                    0 => (vec!["-w".into(), path.into()], true),
+                    1 => (vec![format!("--write={path}")], true),
+                    2 => (vec![format!("of={path}")], true),
+                    3 => (vec!["-k".into(), format!("of={path}")], false),
+                    4 => (vec!["-r".into()], false),
+                    5 => (vec![path.into()], false),
+                    6 => (vec![format!("-w={path}")], true),
+                    _ => (vec!["--".into()], false),
+                };
+                // After `--` only an `of=` operand still names an output, also
+                // where it would otherwise be the value of `-k`.
+                let writes = if only_operands { shape == 2 || shape == 3 } else { writes };
+                only_operands |= shape == 7;
+                all_declared &= declared || !writes;
+                args.extend(words);
+            }
+            let step = Step {
+                id: "s".into(),
+                bin: "w".into(),
+                args: args.iter().cloned().map(Arg::Literal).collect(),
+                timeout_s: 5,
+            };
+            let done = check_action(&[step], &["yes".to_string()], &list);
+            prop_assert_eq!(done.is_ok(), all_declared, "{:?}: {:?}", args, done);
+        }
+    }
+
+    #[test]
+    fn falsify_ACTOUT_004_a_gate_step_may_not_write() {
+        assert_eq!(gate("sort", "['-r', a]"), Ok(()));
+        for (bin, args) in [
+            ("sort", "['-o', a, a]"),
+            ("sort", "['-o', {param: p}]"),
+            ("tee", "[a]"),
+            ("cp", "['--', a, {param: p}]"),
+        ] {
+            let refusal = gate(bin, args).unwrap_err();
+            assert!(
+                matches!(refusal, E::GateWrite { .. }),
+                "{bin} {args}: {refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn falsify_ACTOUT_005_a_mark_without_effect_is_refused() {
+        let list = |spec: &str| {
+            parse_allowlist(&format!("schema: gate-allowlist/v1\nbins:\n  m: {spec}\n"))
+        };
+        for (spec, flag) in [
+            ("{flags: ['-o'], writes: {flags: ['-o']}}", "-o"),
+            (
+                "{subcommands: {a: {flags: [], writes: {flags: ['-x']}}}}",
+                "-x",
+            ),
+        ] {
+            let refusal = list(spec).unwrap_err();
+            assert!(
+                matches!(&refusal, E::WritesFlag { flag: f, .. } if f == flag),
+                "{refusal}"
+            );
+        }
+        for spec in [
+            "{flags: [], writes: {}}",
+            "{flags: [], writes: {prefixes: ['']}}",
+            "{subcommands: {a: {flags: [], writes: {}}}}",
+        ] {
+            assert!(matches!(list(spec), Err(E::EmptyWrites { .. })), "{spec}");
+        }
+        let both = "{subcommands: {a: {flags: []}}, writes: {operands: all}}";
+        assert!(matches!(list(both), Err(E::BinShape { .. })));
+        assert!(matches!(
+            list("{flags: [], writes: {operands: first}}"),
+            Err(E::Syntax(_))
+        ));
+    }
+
+    #[test]
+    fn falsify_ACTOUT_006_output_options_are_told_from_look_alikes() {
+        assert_eq!(action(MARKED, "grep", "['-oE', x, f]"), Ok(()));
+        assert_eq!(action(MARKED, "grep", "['-o', x, f]"), Ok(()));
+        assert_eq!(action(MARKED, "tool", "['--output-format=json']"), Ok(()));
+        assert_eq!(action(MARKED, "tool", "['--output-file=out/file']"), Ok(()));
+        let refusal = action(MARKED, "tool", "['--output-file=out/other']").unwrap_err();
+        assert!(refusal.contains("`out/other`"), "{refusal}");
+    }
+
+    #[test]
+    fn a_program_runner_is_refused_with_its_directory_too() {
+        for bin in ["/bin/sh", "./bash", "sh"] {
+            let list = format!("schema: gate-allowlist/v1\nbins:\n  {bin}: {{flags: []}}\n");
+            assert!(
+                matches!(parse_allowlist(&list), Err(E::Runner { .. })),
+                "{bin}"
             );
         }
     }

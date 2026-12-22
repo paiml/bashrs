@@ -1,0 +1,86 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  kind: pattern
+  description: 'What a step may write. A program that writes files is accepted in an action only where the allowlist
+    says how it writes (`writes`), and every path it would write is declared in side_effects.paths. A gate only
+    measures, so a gate step that would write through a marked output is refused. The check reads argv; it does not
+    run the program, and it does not know what an unmarked, unknown program writes.'
+  verification_command: cargo test -p bashrs --lib -- gate_allowlist action_contract
+  references:
+  - 'GH-1099: output paths the step check does not read'
+  - 'GH-1129: allowlist and argument schema for action steps'
+equations:
+  step_outputs:
+    formula: 'outputs(argv, w) == values(w.flags, argv) ++ rests(w.prefixes, argv) ++ (all operands, the last operand or none, by w.operands)'
+    domain: 'argv: the arguments of a step that already passed the flag scan; w: the `writes` mark of its bin or subcommand'
+    codomain: 'list of the words that name an output, in argv order'
+    invariants:
+    - An operand is a word that is neither a flag nor the value of a flag; every word after `--` is an operand
+    - A marked flag gives its value whether written `-o V`, `-o=V`, `-oV` or `--output=V`
+  action_step:
+    formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
+    domain: 'step: a step of an action-contract/v1; D: its side_effects.paths; writer: the fixed list of programs whose purpose is to write, by file name'
+    codomain: 'Result<(), AllowlistError>'
+    invariants:
+    - The first refusal names the step id and the program or the path
+    - A refused step leaves no script behind
+  gate_step:
+    formula: 'check_contract(gate) == Ok => forall step in gate.measure: outputs(step) == []'
+    domain: 'gate: a gate-contract/v1'
+    codomain: 'Result<(), AllowlistError>'
+    invariants:
+    - A marked program is still accepted in a gate when the step names no output
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: every marked output of an accepted action is declared
+  formal: 'check_action(s, D) == Ok => outputs(s) subset D'
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: a program that writes is refused without a mark
+  formal: 'writer(bin) and not marked(s) => check_action(s, D) is Err'
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: a gate step never writes through a marked output
+  formal: 'outputs(s) != [] => check_contract is Err'
+  applies_to: all
+falsification_tests:
+- id: F-ACTOUT-001
+  obligation: PO-002
+  rule: A writing program without a `writes` mark is refused in an action
+  prediction: 'each program of WRITERS, listed without `writes`, is refused and the message names it'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_001_an_unmarked_writer_is_refused
+  if_fails: 'Contract violation: `cp a out/file` builds once `cp` is listed, and nothing says it writes'
+- id: F-ACTOUT-002
+  obligation: PO-001
+  rule: An undeclared output is refused in every spelling, and a declared one is accepted
+  prediction: 'cp, tee, dd of=, -t DIR, -o V, -o=V and `--` operands each refuse out/other and accept out/file'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_002_marked_outputs_must_be_declared
+  if_fails: 'Contract violation: an action writes a file its contract does not mention'
+- id: F-ACTOUT-003
+  obligation: PO-001
+  rule: For any argv, an accepted step has only declared outputs
+  prediction: 'random argv over marked flags, prefixes and operands: accepted exactly when every planted output is declared'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_003_accepted_exactly_when_every_output_is_declared
+  if_fails: 'Contract violation: some order of flags and operands hides an output from the check'
+- id: F-ACTOUT-004
+  obligation: PO-003
+  rule: A gate step may not write
+  prediction: 'sort -o f is refused in a gate and sort f is accepted, with the same mark'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_004_a_gate_step_may_not_write
+  if_fails: 'Contract violation: a measurement changes the tree it measures'
+- id: F-ACTOUT-005
+  obligation: PO-002
+  rule: A mark that cannot take effect is refused when the allowlist is read
+  prediction: 'a `writes` flag that is not in flags_with_value, and an empty `writes`, are both refused'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_005_a_mark_without_effect_is_refused
+  if_fails: 'Contract violation: a typo in the allowlist turns the check off in silence'
+- id: F-ACTOUT-006
+  obligation: PO-001
+  rule: grep -o is not an output option, and --output-file is one
+  prediction: 'grep -oE builds; --output-file=out/other is refused; --output-format=json is accepted'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_006_output_options_are_told_from_look_alikes
+  if_fails: 'Contract violation: a search is refused as a write, or a written file is missed'

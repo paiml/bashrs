@@ -124,9 +124,20 @@ fn check_args(s: &Step) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// Long-option names that are an abbreviation of `output` (3+ letters).
+/// Long options that name an output.
+const OUTPUT_NAMES: [&str; 4] = [
+    "output",
+    "output-file",
+    "output-document",
+    "output-directory",
+];
+
+/// Programs whose `-o` prints only the match; none of them writes a file.
+const MATCHERS: [&str; 4] = ["grep", "egrep", "fgrep", "rg"];
+
+/// Long-option names that are an output name or an abbreviation of one (3+ letters).
 fn is_output_long_name(name: &str) -> bool {
-    name.len() >= 3 && "output".starts_with(name)
+    name.len() >= 3 && OUTPUT_NAMES.iter().any(|full| full.starts_with(name))
 }
 
 /// A short-option cluster whose last letter is `o`, such as `-ro`. The next
@@ -143,9 +154,6 @@ fn is_clustered_o(a: &str) -> bool {
 /// any) and how many words the option uses, or `None` when it is not one.
 /// `-o`, `-oPATH`, `-o=PATH`, `--output`/`--out`/... and `--out=PATH` forms
 /// are read; so is a clustered `-ro` whose value is the next word.
-///
-/// Left open (#1099): an argument starting with `-o` is always an output
-/// option, so `grep -oE` is refused as an output path `E`.
 fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a str>, usize)> {
     if let Some(rest) = a.strip_prefix("--") {
         let (name, inline) = match rest.split_once('=') {
@@ -172,8 +180,12 @@ fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a st
 /// An output path passed in argv (`-oPATH`, `-o=PATH`, `--output=PATH`,
 /// `-o`/`--output` followed by PATH, a clustered `-ro PATH`, or an
 /// abbreviated `--out=PATH` / `--out PATH`) must be declared in
-/// `side_effects.paths`.
+/// `side_effects.paths`. Outputs a program names in its own way are read from
+/// the allowlist (`gate_allowlist::check_action`).
 fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
+    if MATCHERS.contains(&s.bin.as_str()) {
+        return Ok(());
+    }
     let lits: Vec<&str> = s
         .args
         .iter()
@@ -429,8 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn grep_style_dash_o_cluster_stays_refused() {
-        // Open question in #1099: `-oE` is read as an inline output path `E`.
+    fn an_unknown_programs_dash_o_cluster_is_an_output() {
+        // Only programs known to print matches may use `-oE` freely (#1099).
         // Not changed by the clustered rule; this pins the current refusal.
         let text = BASE.replacen("[-r, .a]", "[-oE, out/bundle.txt]", 1);
         let e = parse(&text).unwrap_err();

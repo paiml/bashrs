@@ -136,3 +136,51 @@ fn test_1129_missing_allowlist_refused_with_no_file() {
         .stderr(predicates::str::contains("allowlist.yaml"));
     assert!(!out.exists());
 }
+
+const MARKED: &str = "schema: gate-allowlist/v1\nbins:\n  cp: {flags: [], writes: {operands: last}}\n  dd: {flags: [], writes: {prefixes: [\"of=\"]}}\n  touch: {flags: []}\n  grep: {flags: [\"-oE\"]}\n";
+
+/// Build one step with `side_effects.paths: [out/file]`; the script is written or stderr is returned.
+fn build_declared(step: (&str, &str)) -> Result<(), String> {
+    let r = root(Some(MARKED));
+    let d = TempDir::new().unwrap();
+    let c = contract(d.path(), &[step]);
+    let text = std::fs::read_to_string(&c).unwrap();
+    std::fs::write(&c, text + "side_effects: {paths: [out/file]}\n").unwrap();
+    let out = d.path().join("bundle.sh");
+    let done = build(r.path(), &c, &out);
+    let done = done.get_output();
+    assert_eq!(done.status.success(), out.exists());
+    if done.status.success() {
+        return Ok(());
+    }
+    assert_eq!(done.status.code(), Some(1));
+    assert_eq!(entries(d.path()), ["bundle.yaml"]);
+    Err(String::from_utf8_lossy(&done.stderr).into_owned())
+}
+
+#[test]
+fn test_1129_marked_write_builds_only_when_declared() {
+    for (bin, args) in [("cp", "[a, OUT]"), ("dd", "[if=a, of=OUT]")] {
+        assert_eq!(
+            build_declared((bin, &args.replace("OUT", "out/file"))),
+            Ok(())
+        );
+        let refusal = build_declared((bin, &args.replace("OUT", "out/other"))).unwrap_err();
+        assert!(
+            refusal.contains("`out/other`, which is not declared"),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn test_1129_unmarked_writer_refused_and_writes_nothing() {
+    let refusal = build_declared(("touch", "[out/file]")).unwrap_err();
+    assert!(refusal.contains("`touch` writes files"), "{refusal}");
+}
+
+/// #1099: `-o` of `grep` prints the match; it does not name an output file.
+#[test]
+fn test_1099_grep_only_matching_is_not_an_output() {
+    assert_eq!(build_declared(("grep", "[\"-oE\", x, out/other]")), Ok(()));
+}

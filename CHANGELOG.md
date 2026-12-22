@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The allowlist can say which arguments a program writes** (#1129, #1099). A program or subcommand takes an optional `writes:` with `flags` (`-t`), `prefixes` (`of=`) and `operands` (`last` or `all`). `bashrs action build` refuses a step whose marked output is not in the contract's `side_effects.paths`. A gate step may not name a marked output at all. Contract `action-outputs-v1`.
+
+### Fixed
+
+- **`bashrs action build` no longer accepts undeclared writes by `cp`, `tee`, `dd of=` and similar programs** (#1129). A listed program that exists to write files, such as `cp`, `mv`, `rm`, `tee`, `dd`, `install` or `touch`, now needs a `writes:` mark in the allowlist before an action may use it. An existing allowlist that lists one without a mark stops building.
+- **`grep -oE` is no longer read as an output file named `E`** (#1099). For `grep`, `egrep`, `fgrep` and `rg`, `-o` means print only the match. Other programs keep the strict reading, and `--output-file`, `--output-document` and `--output-directory` are now checked like `--output`.
+- **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused.
+
 ## [8.0.0] - 2026-12-21
 
 A major release (174 commits since `v7.6.0`). Ships the `bashrs self-play` teacher/student purification loop with multi-shell oracle, no-network sandbox, reward gates, deterministic bandit policy, hash-sealed bundle admission, and Lean 4 reward/promotion proofs; the `bashrs-oracle` lint-triage feature extractor, `corpus export-triage`, and `corpus train-triage` pipeline; `bashrs gate build` and `bashrs action build` contract-driven script generators; compile-time and CI enforcement of `contracts/binding.yaml` with `#[contract]` and Lean 4 purifier model proofs; RA-2 purify equivalence namespace isolation; and the `BRS0038` rename (replacing retired `SC1117`).
