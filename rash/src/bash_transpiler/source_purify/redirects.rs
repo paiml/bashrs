@@ -33,6 +33,20 @@ impl Editor {
         Ok(())
     }
 
+    /// When a script stops inside `{ ...; } >f`, bash runs the EXIT trap with
+    /// the redirect still in place. dash undoes the redirect first.
+    pub(super) fn warn_of_trap_output(&mut self, body: &Node, redirects: &[Redirect]) {
+        // The trap of a script does not run when a subshell of it stops
+        let same_shell = !matches!(body.kind, Kind::Subshell { .. });
+        let output = redirects.iter().find(|r| r.op.contains('>'));
+        if let Some(redirect) = output.filter(|_| same_shell && self.facts.may_print_when_stopped())
+        {
+            let message = "if the script stops inside this block, what the EXIT trap prints \
+                           goes to the output of the script, not to this redirect";
+            self.warn_at(redirect.span, message);
+        }
+    }
+
     fn check_target(&self, target: &Word) -> Res<()> {
         let path = target.template();
         if path.starts_with("/dev/tcp/") || path.starts_with("/dev/udp/") {
@@ -109,26 +123,64 @@ impl Editor {
     /// The parts as a here-document that expands variables has them.
     fn here_text(&mut self, parts: &[Part]) -> Res<String> {
         let mut out = String::new();
-        for part in parts {
-            match part {
-                Part::Lit { value, .. } | Part::Single { value, .. } => {
-                    out.push_str(&text::in_here_document(value));
-                }
-                Part::Double { parts, .. } => out.push_str(&self.here_text(parts)?),
-                Part::AnsiC { raw, span } => {
-                    out.push_str(&text::in_here_document(&self.ansi_c(raw, *span)?));
-                }
-                Part::ProcSubst { raw, span, .. } => {
-                    return self.refuse_at(*span, format!("process substitution, `{raw}`"));
-                }
-                Part::Param { raw, .. } if raw == "$@" || raw == "${@}" => out.push_str("$*"),
-                other => {
-                    self.part_in_quotes(other)?;
-                    out.push_str(&self.render(other.span()));
-                }
+        // Where the last part starts, and whether a character would join its name
+        let mut last: (usize, fn(char) -> bool) = (0, |_| false);
+        for part in unquoted(parts) {
+            let text = self.here_part(part)?;
+            if text.is_empty() {
+                continue;
             }
+            // `"$y"a` has no quotes here to end the name
+            let (dollar, joins) = last;
+            if text.starts_with(joins) {
+                out.insert(dollar + 1, '{');
+                out.push('}');
+            }
+            last = (out.len(), joins_name(&text));
+            out.push_str(&text);
         }
         Ok(out)
+    }
+
+    fn here_part(&mut self, part: &Part) -> Res<String> {
+        match part {
+            Part::Lit { value, .. } | Part::Single { value, .. } => {
+                Ok(text::in_here_document(value))
+            }
+            Part::AnsiC { raw, span } => Ok(text::in_here_document(&self.ansi_c(raw, *span)?)),
+            Part::ProcSubst { raw, span, .. } => {
+                self.refuse_at(*span, format!("process substitution, `{raw}`"))
+            }
+            Part::Param { raw, .. } if raw == "$@" || raw == "${@}" => Ok("$*".to_string()),
+            other => {
+                self.part_in_quotes(other)?;
+                Ok(self.render(other.span()))
+            }
+        }
+    }
+}
+
+/// The parts, with those inside double quotes in place of the quotes.
+fn unquoted<'a>(parts: &'a [Part]) -> Vec<&'a Part> {
+    let inner = |part: &'a Part| match part {
+        Part::Double { parts, .. } => unquoted(parts),
+        other => vec![other],
+    };
+    parts.iter().flat_map(inner).collect()
+}
+
+fn is_name_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric()
+}
+
+/// Which characters after this expansion would be read as more of its name: `$ya` is
+/// another variable. `$17` is `$1` and a 7, but is written `${1}7` everywhere.
+pub(super) fn joins_name(text: &str) -> fn(char) -> bool {
+    let name = text.strip_prefix('$').unwrap_or_default();
+    match name.chars().next() {
+        Some('0'..='9') => |c| c.is_ascii_digit(),
+        Some('_' | 'a'..='z' | 'A'..='Z') => is_name_char,
+        _ => |_| false,
     }
 }
 

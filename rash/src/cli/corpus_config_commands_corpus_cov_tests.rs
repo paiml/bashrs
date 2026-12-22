@@ -143,6 +143,26 @@ mod pmat257_cov_tests {
         assert!(out.join("training_config.yaml").exists());
     }
 
+    /// #1360: the card and the config come from one corpus walk and equal the standalone generators.
+    #[test]
+    fn test_1360_publish_dataset_card_and_config_match_the_standalone_generators() {
+        use crate::corpus::{model_card, training_config};
+        let registry = CorpusRegistry::load_tier1();
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        corpus_publish_dataset_with(&registry, dir.path().to_path_buf()).expect("publish dataset");
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).expect(name);
+        assert_eq!(
+            read("README.md"),
+            model_card::generate_model_card_from(&registry)
+        );
+        assert_eq!(
+            read("training_config.yaml"),
+            training_config::format_yaml(&training_config::generate_training_config_from(
+                &registry
+            ))
+        );
+    }
+
     #[test]
     fn test_PMAT257_cov_publish_conversations_with_tiny_registry() {
         let dir = tempfile::TempDir::new().expect("tempdir");

@@ -1,0 +1,27 @@
+{
+  "ticket": "1360",
+  "contract": "build and test cycle: less repeated work, same results",
+  "claim": "A build reruns rash/build.rs only for changes of its own worktree, checks the files of its own worktree, and tests and corpus generators do each piece of work once; no test, assertion or output changes.",
+  "inputs": [
+    "rash/build.rs",
+    "rash/build_support/rerun_paths.rs",
+    "rash/src/cli/corpus_config_commands_corpus.rs",
+    "rash/src/corpus/model_card.rs",
+    "rash/src/corpus/training_config.rs",
+    "rash/src/linter/rules/sc2086.rs",
+    "rash/src/linter/rules/sc2154.rs",
+    "rash/src/linter/rules/sc2154_logic.rs",
+    "rash/tests/e2e_pipeline_test.rs"
+  ],
+  "obligations": [
+    "FALS-001: test_speed_005_reflog_replaces_refs_shared_by_other_worktrees fails if the build watches refs that other worktrees write",
+    "FALS-002: test_speed_006_without_reflog_shared_refs_are_still_watched fails if a checkout without a reflog stops watching its refs",
+    "FALS-003: test_speed_007_build_rs_reads_its_worktree_at_run_time fails if build.rs takes its directory from env! again",
+    "FALS-004: test_1360_publish_dataset_card_and_config_match_the_standalone_generators fails if the shared walk changes the model card or the training configuration",
+    "FALS-005: the list of tests in the workspace only gains names"
+  ],
+  "limits": [
+    "Reading the directory at run time helps only when cargo runs the script; worktrees must not share or copy a target directory.",
+    "An own commit still rebuilds the bashrs crate, because the binary embeds its commit."
+  ]
+}

@@ -224,6 +224,16 @@ impl BashParser {
     /// Parse the inside of `[ ]` or `[[ ]]`, up to but not including the
     /// closing bracket. AND (`&&`, `-a`) binds tighter than OR (`||`, `-o`).
     pub(crate) fn parse_test_body(&mut self, double: bool) -> ParseResult<TestExpr> {
+        if !double && self.at_negated_pair() {
+            self.advance(); // consume '!'
+            // `! (a -a b)` is `! a -o ! b`, which needs no parentheses
+            let not = |test: Box<TestExpr>| Box::new(TestExpr::Not(test));
+            return Ok(match self.parse_test_body(double)? {
+                TestExpr::And(a, b) => TestExpr::Or(not(a), not(b)),
+                TestExpr::Or(a, b) => TestExpr::And(not(a), not(b)),
+                other => TestExpr::Not(Box::new(other)),
+            });
+        }
         let mut expr = self.parse_test_and(double)?;
         while self.at_test_connective(double, &Token::Or, "-o") {
             self.advance();
@@ -241,6 +251,14 @@ impl BashParser {
             expr = TestExpr::And(Box::new(expr), Box::new(right));
         }
         Ok(expr)
+    }
+
+    /// `[ ! a -a b ]`: with exactly four words, `[` negates the whole pair.
+    /// With more words `!` belongs to the first test only.
+    fn at_negated_pair(&self) -> bool {
+        self.check(&Token::Not)
+            && matches!(self.peek_ahead(2), Some(Token::Identifier(s)) if s == "-a" || s == "-o")
+            && self.peek_ahead(4) == Some(&Token::RightBracket)
     }
 
     /// `[[ ]]` joins tests with `&&` and `||`; `[ ]` joins them with `-a` and `-o`.
