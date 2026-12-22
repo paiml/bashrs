@@ -83,10 +83,20 @@ fn pattern_match(word: &BashExpr, pattern: &str, on_match: &str, otherwise: &str
     format!("case {word} in {pattern}) {on_match} ;; *) {otherwise} ;; esac")
 }
 
+/// One side of a test. `[[ ]]` takes the output of a command as one word, but
+/// `[ ]` splits it and expands its wildcards unless it is quoted.
+fn operand(expr: &BashExpr) -> String {
+    match expr {
+        BashExpr::CommandSubst(_) => format!("\"{}\"", generate_expr(expr)),
+        BashExpr::Concat(parts) => parts.iter().map(operand).collect(),
+        _ => generate_expr(expr),
+    }
+}
+
 /// The words between `[` and `]`, for tests that POSIX `[` can do alone.
 fn test_words(test: &TestExpr) -> Option<String> {
-    let binary = |a, op, b| Some(format!("{} {op} {}", generate_expr(a), generate_expr(b)));
-    let unary = |op, a| Some(format!("-{op} {}", generate_expr(a)));
+    let binary = |a, op, b| Some(format!("{} {op} {}", operand(a), operand(b)));
+    let unary = |op, a| Some(format!("-{op} {}", operand(a)));
     match test {
         TestExpr::StringEq(a, b) => binary(a, "=", b),
         TestExpr::StringNe(a, b) => binary(a, "!=", b),
