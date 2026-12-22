@@ -100,3 +100,57 @@ fn test_335_net_still_applies_a_fix_that_inserts_a_flag() {
     assert_eq!(fixed.fixes_applied, 1);
     assert_eq!(fixed.modified_source.as_deref(), Some("mkdir -p build\n"));
 }
+
+/// `is_nested` decides which commands count as top-level. A command that starts
+/// inside another command's word (here a backquoted substitution, whose body
+/// starts one byte after the backtick) is nested; a later `;`-separated command
+/// is top-level.
+#[test]
+fn test_335_is_nested_marks_a_backquoted_body_only() {
+    use crate::linter::shell_words::simple_commands;
+    let cmds = simple_commands("echo `date`; printf done\n");
+    let named = |name: &str| {
+        cmds.iter()
+            .find(|c| c.words.first().map(|w| w.literal.as_str()) == Some(name))
+            .unwrap_or_else(|| panic!("no command named {name}"))
+    };
+    // The body starts at column 7, one byte past the backtick at column 6.
+    assert_eq!(named("date").words[0].col, 7);
+    assert!(
+        is_nested(named("date"), &cmds),
+        "backquoted body is not nested"
+    );
+    assert!(!is_nested(named("echo"), &cmds), "outer echo is nested");
+    assert!(
+        !is_nested(named("printf"), &cmds),
+        "command after ';' is nested"
+    );
+}
+
+/// A fix that removes a substitution (SC2116 shape) keeps the top-level shape,
+/// so the net must not refuse it. Two inputs: a `$( … )` and a backquoted one.
+#[test]
+fn test_335_removing_a_substitution_is_not_a_word_merge() {
+    assert!(!rewrite_changes_program(
+        "echo $(echo $x)\n",
+        "echo $x\n",
+        1
+    ));
+    assert!(!rewrite_changes_program(
+        "echo `echo $x` y\n",
+        "echo $x y\n",
+        1
+    ));
+}
+
+/// Skipping nested commands must not hide a real top-level merge. Control:
+/// `echo a b` -> `echo ab` is a merge, and the nested `$(echo $x)` is skipped.
+#[test]
+fn test_335_a_top_level_merge_is_still_refused_beside_a_substitution() {
+    assert!(rewrite_changes_program("echo a b\n", "echo ab\n", 1));
+    assert!(rewrite_changes_program(
+        "echo $(echo $x) a b\n",
+        "echo $(echo $x) ab\n",
+        1
+    ));
+}
