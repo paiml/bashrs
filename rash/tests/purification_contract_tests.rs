@@ -343,6 +343,31 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ -q == x || -5 -lt "$#" ]]"#,
     r#"[ -5 -eq -5 ]"#,
     r#"[ ! -5 -gt 3 -a -5 = -5 ]"#,
+    r#"[ -f *.txt ]"#,
+    r#"[ ! -f *.txt ]"#,
+    r#"[ -e *.txt ]"#,
+    r#"[ -r x.tx? ]"#,
+    r#"[ -w *.txt ]"#,
+    r#"[ -x *.txt ]"#,
+    r#"[ -s [x].txt ]"#,
+    r#"[ -d *.txt ]"#,
+    r#"[ -f *.txt -a ! -f "*.txt" ]"#,
+    r#"[ ! "" -a "" ]"#,
+    r#"[ ! "$W" -o "$W" ]"#,
+    r#"[ ! "$W" -a "" ]"#,
+    r#"[ ! -n "$W" -o "$W" ]"#,
+    r#"[ ! "" -a "" -a "" ]"#,
+    r#"[[ ! "" && "" ]]"#,
+    r#"[ '$(echo x)' = x ]"#,
+    r#"[ '$HOME' = "$HOME" ]"#,
+    r#"[ '$`echo x`' = '$x' ]"#,
+    r#"[ '\$W' = '$W' ]"#,
+    r#"[ '$"' = '$"' ]"#,
+    r#"[[ '$(echo x)' == x ]]"#,
+    r#"[[ '$W' != "$W" ]]"#,
+    r#"[ 'c\' = c ]"#,
+    r#"[ 'a b\' = 'a b\' ]"#,
+    r#"[[ 'c\' == 'c\' ]]"#,
 ];
 
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
@@ -413,6 +438,7 @@ impl ShellFixture {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "hi\n").unwrap();
         std::fs::write(dir.path().join("empty"), "").unwrap();
+        std::fs::write(dir.path().join("x.txt"), "hi\n").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("file"), dir.path().join("link")).unwrap();
         Self(dir)
@@ -423,6 +449,7 @@ impl ShellFixture {
         let at = |name: &str| self.0.path().join(name);
         let output = std::process::Command::new(shell)
             .args(["-c", script])
+            .current_dir(self.0.path())
             .env("F", at("file"))
             .env("E", at("empty"))
             .env("D", at("dir"))
@@ -579,6 +606,11 @@ const WORD_SCRIPTS: &[&str] = &[
     r"printf '%s\n' $'a\tb $x'",
     r#"printf '%s\n' "$(printf '%s' "in $x")""#,
     r#"echo "`echo bt`""#,
+    // `sh` takes `$((` for arithmetic, whatever follows
+    r#"echo "$((echo a); echo b)" "$((echo "$x") | cat)""#,
+    r#"y=$((echo a); echo b); echo "$y" "$(((echo c); echo d); echo e)""#,
+    r#"set -e; echo "$((echo a); echo b)"; [[ $((echo 3) | cat) -eq 3 ]] && echo three"#,
+    "cat <<EOF\n$((echo a); echo b)\nEOF",
     "echo 007 08 a#b 1a",
     "echo ~ '~' \"~\"",
     r#"echo f* 'f*' "f*""#,
@@ -614,6 +646,15 @@ const REDIRECT_SCRIPTS: &[&str] = &[
     "cat <<EOF > out\nv\nEOF\ncat out",
     "cat <<EOF | tr v w\nv\nEOF",
     "cat <<< \"a $x\"",
+    // The body of the outer one starts after the whole `$( )`
+    "cat <<EOF && echo \"$(cat <<EOF\nin $x\nEOF\n)\"\nout $x\nEOF\necho after",
+    "cat <<EOF; echo \"$(echo in\necho two)\"\nout $x\nEOF\necho after",
+    "cat <<EOF; (echo in\nout $x\nEOF\necho two)\necho after",
+    "cat <<A; echo \"$(cat <<B; echo \"$(cat <<C\nc\nC\n)\"\nb\nB\n)\"\na\nA\necho after",
+    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
+    "echo \"$(cat <<< \"i $x\")\" && cat <<< \"o $x\"; echo after",
+    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
+    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
     "{ sleep 0.3; echo late; } & echo first; wait",
     "sleep 0.3 && echo late & echo first; wait",
 ];

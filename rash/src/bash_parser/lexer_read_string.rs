@@ -245,7 +245,35 @@ impl Lexer {
         }
     }
 
+    /// Read `'text'`, in which the shell gives no character a special meaning.
+    ///
+    /// A string token holds text as it would stand in double quotes once it has
+    /// a `$` in it, so a literal `$` is escaped. Without that, `'$(cmd)'` would
+    /// be written back as `"$(cmd)"` and run the command.
+    fn read_single_quoted(&mut self) -> Result<Token, LexerError> {
+        let (start_line, start_col) = (self.line, self.column);
+        self.advance(); // skip opening quote
+        let mut text = String::new();
+        while !self.is_at_end() && self.current_char() != '\'' {
+            text.push(self.advance());
+        }
+        if self.is_at_end() {
+            return Err(LexerError::UnterminatedString(start_line, start_col));
+        }
+        self.advance(); // skip closing quote
+        if text.contains('$') {
+            text = text
+                .replace('\\', "\\\\")
+                .replace('$', "\\$")
+                .replace('`', "\\`");
+        }
+        Ok(Token::String(text))
+    }
+
     fn read_string(&mut self, quote: char) -> Result<Token, LexerError> {
+        if quote == '\'' {
+            return self.read_single_quoted();
+        }
         let start_line = self.line;
         let start_col = self.column;
 

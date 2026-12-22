@@ -9,6 +9,9 @@ impl Formatter {
     pub(crate) fn format_expr(&self, expr: &BashExpr) -> String {
         match expr {
             BashExpr::Literal(s) => {
+                if ends_in_lone_backslash(s) && !s.contains('\'') {
+                    return format!("'{s}'");
+                }
                 // Quote literals if they contain special characters
                 if s.contains(' ') || s.contains('$') || s.contains('*') {
                     format!("\"{}\"", s)
@@ -258,9 +261,26 @@ fn fits_double_brackets(test: &TestExpr) -> bool {
             fits_double_brackets(a) && fits_double_brackets(b)
         }
         TestExpr::Not(inner) => fits_double_brackets(inner),
-        TestExpr::StringEq(a, b) | TestExpr::StringNe(a, b) => plain(a) && plain(b),
-        TestExpr::StringNonEmpty(a) => plain(a),
-        _ => true,
+        TestExpr::StringEq(a, b)
+        | TestExpr::StringNe(a, b)
+        | TestExpr::StringLt(a, b)
+        | TestExpr::StringGt(a, b)
+        | TestExpr::IntEq(a, b)
+        | TestExpr::IntNe(a, b)
+        | TestExpr::IntLt(a, b)
+        | TestExpr::IntLe(a, b)
+        | TestExpr::IntGt(a, b)
+        | TestExpr::IntGe(a, b) => plain(a) && plain(b),
+        TestExpr::StringNonEmpty(a)
+        | TestExpr::StringEmpty(a)
+        | TestExpr::FileExists(a)
+        | TestExpr::FileReadable(a)
+        | TestExpr::FileWritable(a)
+        | TestExpr::FileExecutable(a)
+        | TestExpr::FileDirectory(a)
+        | TestExpr::UnaryOp(_, a) => plain(a),
+        // Only `[[ ]]` has these
+        TestExpr::PatternEq(..) | TestExpr::PatternNe(..) | TestExpr::RegexMatch(..) => true,
     }
 }
 
@@ -274,6 +294,13 @@ fn needs_double_brackets(test: &TestExpr) -> bool {
             | TestExpr::StringLt(..)
             | TestExpr::StringGt(..)
     )
+}
+
+/// `c\` is written `'c\'`: bare or in double quotes, its last backslash would
+/// take the next character with it.
+fn ends_in_lone_backslash(text: &str) -> bool {
+    let backslashes = text.chars().rev().take_while(|c| *c == '\\').count();
+    backslashes % 2 == 1
 }
 
 #[cfg(test)]

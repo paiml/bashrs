@@ -150,9 +150,13 @@ pub(crate) fn corpus_publish_dataset_with(
     std::fs::create_dir_all(&output)
         .map_err(|e| Error::Validation(format!("Cannot create {}: {e}", output.display())))?;
 
-    // Step 1: Split dataset
+    // Transpile and lint every entry once; the card and the config are derived from the result.
     let owned = corpus_baseline_entries_from(registry);
     let total = owned.len();
+    let config = training_config::training_config_from_entries(&owned);
+    let card = model_card::model_card_from_entries(owned.clone());
+
+    // Step 1: Split dataset
     let rows: Vec<ClassificationRow> = owned
         .into_iter()
         .map(|(input, label)| ClassificationRow { input, label })
@@ -165,14 +169,12 @@ pub(crate) fn corpus_publish_dataset_with(
     write_split_file(&output, "test", &result.test)?;
 
     // Step 3: Write model card (README.md)
-    let card = model_card::generate_model_card_from(registry);
     let readme_path = output.join("README.md");
     std::fs::write(&readme_path, &card).map_err(|e| {
         Error::Validation(format!("Failed to write {}: {e}", readme_path.display()))
     })?;
 
     // Step 4: Write training config
-    let config = training_config::generate_training_config_from(registry);
     let config_path = output.join("training_config.yaml");
     std::fs::write(&config_path, training_config::format_yaml(&config)).map_err(|e| {
         Error::Validation(format!("Failed to write {}: {e}", config_path.display()))

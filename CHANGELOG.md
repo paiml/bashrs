@@ -7,20 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run every form in eight positions under `bash` and `sh` and compare the results.
-- **`format` writes the closing `))` of an arithmetic expansion** (#1356). `$((1 + 2))` came out as `$((1 + 2)`.
-- **Purifying twice gives the same bytes as purifying once** (#1261). The library function `generate_purified_bash` left an empty line where the old shebang was, and moved every comment one column to the right on each pass.
-- **The REPL gives POSIX `sh`** (#1262). `purify_bash` kept `#!/bin/bash` and `[[ ]]`. It now gives the output of `bashrs purify`.
-
 ### Changed
 
+- **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
+- **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
+- **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
 - **`purify` edits your script instead of rewriting it** (#1357). The old version rebuilt the script from a simplified tree, and could drop redirects, quoting, comments and here-documents, or change what a command did. It now replaces only the text that has to change. Bash features with a POSIX equivalent are translated (`[[ ]]`, `(( ))`, `for ((…))`, `{a,b}`, `<<<`, `&>`, `|&`, `echo -e`, `echo -n`, `function f`). `local` is kept. `echo "$x"` becomes `printf '%s\n' "$x"` when the value may hold a backslash, which the `echo` of `sh` can read as an escape. An error in `shift`, `.`, `:` or `exec` ends an `sh` script but not a bash script, so these get `command` in front (`command shift`). bash turns `set -e` off inside `$(…)`, so `x=$(a; b)` in a `set -e` script becomes `x=$(set +e; a; b)`.
 - **`purify` refuses what POSIX `sh` cannot do** (#1357). Arrays, `${x//a/b}`, `${x:1:2}`, `${x^^}`, `<(cmd)`, `select`, `coproc`, `;&`, `$x{a,b}` (bash reads it as `$xa $xb`) and `set -o pipefail` before a pipeline now stop with an error that names the line and the feature, and nothing is written. Scripts that used to be purified incorrectly may now be refused.
 - **`purify` warns when an edit can change the result** (#1357). Quoting an argument and replacing `$RANDOM` with 0 each print a warning with the line number. So does an `EXIT` trap that prints when the script can end inside a redirected block: bash sends that output to the block's file, `sh` does not. A variable in the list of a `for` loop stays unquoted.
 - **`purify --report` lists the lines it changed** (#1357). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
 - **`purify --learned` compares its output with the original** (#1357). When no learned rewrite passes, it runs the normal output against the original script and stops with an error if they behave differently.
+
+### Fixed
+
+- **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run each listed form in eight positions and compare the results: the original under `bash`, the purified script under `sh`, the formatted script under `bash`. A number test on a variable that holds no number can still differ.
+- **Text in single quotes stays text** (#1356). `purify` and `format` wrote `'$(cmd)'` back as `"$(cmd)"`, which runs the command. The `$` is now escaped. `format` keeps the quotes of text that ends in a backslash, such as `'c\'`.
+- **`format` writes the closing `))` of an arithmetic expansion** (#1356). `$((1 + 2))` came out as `$((1 + 2)`.
+- **Purifying twice gives the same bytes as purifying once** (#1261). The library function `generate_purified_bash` left an empty line where the old shebang was, and moved every comment one column to the right on each pass.
+- **`$((cmd); cmd2)` stays a command** (#1357). `sh` reads every `$((` as arithmetic, so `purify` now writes `$( (cmd); cmd2)`.
+- **A here-document can hold `$( )` with its own here-document** (#1357). `purify` read the inner text as part of the outer one.
+- **The REPL gives POSIX `sh`** (#1262). `purify_bash` kept `#!/bin/bash` and `[[ ]]`. It now gives the output of `bashrs purify`.
+- **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
 
 ## [8.0.0] - 2026-12-21
 

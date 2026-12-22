@@ -74,6 +74,20 @@ fn read_source(input: &Path) -> Result<String> {
     }
 }
 
+/// What the older parser says is wrong, when it can say where: it points at the column.
+fn older_diagnostic(source: &str, file: &str) -> Option<crate::models::diagnostic::Diagnostic> {
+    use crate::bash_parser::parser::{format_parse_diagnostic, BashParser};
+
+    let diagnostic = match BashParser::new(source) {
+        Err(error) => format_parse_diagnostic(&error, source, Some(file)),
+        Ok(mut parser) => {
+            let error = parser.parse().err()?;
+            format_parse_diagnostic(&error, parser.source(), Some(file))
+        }
+    };
+    diagnostic.line.is_some().then_some(diagnostic)
+}
+
 fn parse_bash_source(
     source: &str,
     file_str: &str,
@@ -175,6 +189,7 @@ fn purify_text(
 }
 
 fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
+    use crate::bash_transpiler::source_purify::{check_syntax, SourceError};
     use std::time::Instant;
 
     let start = Instant::now();
@@ -182,9 +197,14 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
     let read_time = start.elapsed();
 
     let parse_start = Instant::now();
-    if let Err(error) = crate::bash_transpiler::source_purify::check_syntax(&source) {
-        // The older parser points at the column, so prefer its message.
-        parse_bash_source(&source, &opts.input.display().to_string())?;
+    if let Err(error) = check_syntax(&source) {
+        if matches!(error, SourceError::Unparsed { .. }) {
+            let file = opts.input.display().to_string();
+            if let Some(diagnostic) = older_diagnostic(&source, &file) {
+                let message = diagnostic.to_string();
+                return Err(Error::CommandFailed { message });
+            }
+        }
         return Err(error.into());
     }
     let parse_time = parse_start.elapsed();

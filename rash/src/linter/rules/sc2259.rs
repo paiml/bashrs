@@ -85,4 +85,38 @@ mod redirect_override_tests {
     fn test_sc2259_pipe_without_redirect_ok() {
         assert_eq!(check(r#"echo "$x" | grep -q a"#).diagnostics.len(), 0);
     }
+    #[test]
+    fn test_sc2259_indented_comment_is_skipped() {
+        // trim_start() makes an indented comment skip too, not only a column-0 one.
+        assert_eq!(
+            check("    # echo x | grep -q a < file").diagnostics.len(),
+            0
+        );
+        assert_eq!(check("\t# echo y | grep -q bb < data").diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2259_pipe_then_redirect_after_comment_text_fires() {
+        // Not a comment line: the trailing "# note" does not stop the match.
+        assert_eq!(
+            check("echo x | grep -q a < file # note").diagnostics.len(),
+            1
+        );
+    }
+    #[test]
+    fn test_sc2259_heredoc_after_pipe_is_not_flagged() {
+        assert_eq!(check("echo x | cat <<EOF").diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2259_span_pins_line_and_columns_per_hit() {
+        // Line 1 is 25 chars, line 2 is a non-hit, line 3 is 30 chars.
+        let source = "echo x | grep -q a < file\necho ok\necho y | grep -q bb < data.txt";
+        let result = check(source);
+        assert_eq!(result.diagnostics.len(), 2);
+        let first = result.diagnostics[0].span;
+        assert_eq!((first.start_line, first.start_col), (1, 1));
+        assert_eq!((first.end_line, first.end_col), (1, 26));
+        let second = result.diagnostics[1].span;
+        assert_eq!((second.start_line, second.start_col), (3, 1));
+        assert_eq!((second.end_line, second.end_col), (3, 31));
+    }
 }
