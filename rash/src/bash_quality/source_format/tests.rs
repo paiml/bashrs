@@ -243,7 +243,7 @@ fn untidy(source: &str, noise: &[u8]) -> String {
         out.push_str(line);
         if free(i) && free(i + 1) && !line.ends_with('\\') {
             out.push_str(&" ".repeat(usize::from(noise / 64)));
-            out.push_str(&"\n".repeat(usize::from(noise % 7 == 0) * 3));
+            out.push_str(&"\n".repeat(usize::from(noise.is_multiple_of(7)) * 3));
         }
         out.push('\n');
     }
