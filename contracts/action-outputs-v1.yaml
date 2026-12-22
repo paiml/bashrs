@@ -23,6 +23,7 @@ equations:
     - '`-o=V` gives both `V` and `=V`, because programs differ in which of the two they write'
     - 'A param operand of a program with a prefix mark is an output, because its value may start with the prefix'
     - 'No listed flag goes around a marked one: `-rt` (holds `-t`) and `--targ` (short for `--target-directory`) are refused when the list is read, unless they are marked too'
+    - 'A longer option that starts with a marked name is another option, as `--output-format` is beside `--output`; a mark on `--targ` alone does not cover `--target-directory`'
   action_step:
     formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
     domain: 'step: a step of an action-contract/v1; D: its side_effects.paths; writer: the fixed list of programs whose purpose is to write, by file name'

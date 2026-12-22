@@ -62,4 +62,5 @@ Three forms are read strictly:
 
 - Paths are compared as written. `cp a out/dir` needs `out/dir` declared, not `out/dir/a`.
 - An entry that marks the wrong argument is not noticed.
+- Mark a flag by its full name. A longer option that starts with a marked name is taken for a different option (`--output-format` beside `--output`), so marking only `--targ` does not cover `--target-directory`.
 - A gate does not require a `writes` entry. A program listed for a gate without one, such as `touch`, is accepted.
