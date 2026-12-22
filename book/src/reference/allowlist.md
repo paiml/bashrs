@@ -52,6 +52,8 @@ In an action, a program that exists to write files, such as `cp`, `mv`, `rm`, `t
 step `copy`: `cp` writes files, but the allowlist does not mark how (`writes`)
 ```
 
+A flag in both `flags` and `flags_with_value`, such as `--backup[=TYPE]`, takes no next word: `--backup FILE` is a flag and an operand. A flag marked in `writes` may be in `flags_with_value` only.
+
 Three forms are read strictly:
 
 - For a marked option with one dash, `-o=FILE` or `-ro=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead. Without a mark it is read as `FILE` only.

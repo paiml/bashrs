@@ -127,7 +127,7 @@ pub enum AllowlistError {
     },
     #[error("allowlist: `{bin}`: `writes` must name at least one flag, prefix or operand")]
     EmptyWrites { bin: String },
-    #[error("allowlist: `{bin}`: `writes` flag `{flag}` is not in `flags_with_value`")]
+    #[error("allowlist: `{bin}`: `writes` flag `{flag}` must be in `flags_with_value` and not in `flags`")]
     WritesFlag { bin: String, flag: String },
     #[error("allowlist: `{bin}`: flag `{flag}` may stand for `{marked}`, which `writes` marks; list `{marked}` on its own")]
     HiddenWrite {
@@ -261,7 +261,8 @@ fn check_mark(
         return Ok(());
     };
     let bin = bin.to_string();
-    if let Some(flag) = w.output_flags().find(|f| !with_value.contains(*f)).cloned() {
+    let always_has_value = |f: &String| with_value.contains(f) && !plain.contains(f);
+    if let Some(flag) = w.output_flags().find(|f| !always_has_value(f)).cloned() {
         return Err(E::WritesFlag { bin, flag });
     }
     let empty = w.output_flags().next().is_none() && w.prefixes.is_empty() && w.operands.is_none();
@@ -333,7 +334,7 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
     let (Some(mark), Some(spec)) = (mark_of(s, list), list.bins.get(&s.bin)) else {
         return Vec::new();
     };
-    let Ok((start, (_, with_value))) = flag_sets(s, spec) else {
+    let Ok((start, sets)) = flag_sets(s, spec) else {
         return Vec::new();
     };
     let words: Vec<String> = s.args[start..].iter().map(|a| arg_text(Some(a))).collect();
@@ -344,12 +345,17 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
     let mut i = 0;
     while i < words.len() {
         let word = words[i].as_str();
+        let index = start + i;
         i += 1;
         if after_dd || !word.starts_with('-') || word == "-" {
-            operands.push(&s.args[start + i - 1]);
-        } else if word == "--" {
+            operands.push(&s.args[index]);
+            continue;
+        }
+        // The reading that accepted the step, so that no word is seen two ways
+        let seen = check_flag(s, index, word, sets);
+        if matches!(seen, Ok(Seen::DashDash)) {
             after_dd = true;
-        } else if with_value.contains(word) {
+        } else if matches!(seen, Ok(Seen::TakesNext)) {
             let value = words
                 .get(i)
                 .filter(|_| mark.output_flags().any(|f| f == word));
@@ -898,9 +904,9 @@ bins:
         #![proptest_config(ProptestConfig::with_cases(512))]
         #[test]
         fn falsify_ACTOUT_003_accepted_exactly_when_every_output_is_declared(
-            picks in proptest::collection::vec((0usize..8, any::<bool>()), 0..7),
+            picks in proptest::collection::vec((0usize..9, any::<bool>()), 0..7),
         ) {
-            let list = parse_allowlist("schema: gate-allowlist/v1\nbins:\n  w: {flags: ['-r', '--'], flags_with_value: ['-w', '--write', '-k'], writes: {flags: ['-w', '--write'], prefixes: ['of=']}}\n").unwrap();
+            let list = parse_allowlist("schema: gate-allowlist/v1\nbins:\n  w: {flags: ['-r', '-b', '--'], flags_with_value: ['-w', '--write', '-k', '-b'], writes: {flags: ['-w', '--write'], prefixes: ['of=']}}\n").unwrap();
             let mut args: Vec<String> = Vec::new();
             let mut all_declared = true;
             let mut only_operands = false;
@@ -914,12 +920,14 @@ bins:
                     4 => (vec!["-r".into()], false),
                     5 => (vec![path.into()], false),
                     6 => (vec![format!("-w{path}")], true),
+                    // `-b` is listed with and without a value; on its own it has none
+                    7 => (vec!["-b".into(), format!("of={path}")], true),
                     _ => (vec!["--".into()], false),
                 };
                 // After `--` only an `of=` operand still names an output, also
                 // where it would otherwise be the value of `-k`.
-                let writes = if only_operands { shape == 2 || shape == 3 } else { writes };
-                only_operands |= shape == 7;
+                let writes = if only_operands { [2, 3, 7].contains(&shape) } else { writes };
+                only_operands |= shape == 8;
                 // The flag list never accepts a value glued to `-w`
                 all_declared &= (declared && shape != 6) || !writes;
                 args.extend(words);
@@ -965,6 +973,11 @@ bins:
         for (spec, flag) in [
             ("{flags: ['-o'], writes: {flags: ['-o']}}", "-o"),
             ("{flags: ['-t'], writes: {target_flags: ['-t']}}", "-t"),
+            // Bare `-o` would be read as a flag without a value
+            (
+                "{flags: ['-o'], flags_with_value: ['-o'], writes: {flags: ['-o']}}",
+                "-o",
+            ),
             (
                 "{subcommands: {a: {flags: [], writes: {flags: ['-x']}}}}",
                 "-x",
@@ -1094,6 +1107,9 @@ bins:
         for (bin, args) in [
             ("tool", "['--output-file=out/other']"),
             ("grep", "['--output=out/other', x]"),
+            ("tool", "['--output-document', out/other]"),
+            ("tool", "['--output-directory=out/other']"),
+            ("tool", "['--output-dir=out/other']"),
             ("/bin/grep", "['-o', '--output-file', out/other]"),
         ] {
             let refusal = action(MARKED, bin, args).unwrap_err();

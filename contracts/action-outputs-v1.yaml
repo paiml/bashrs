@@ -69,7 +69,7 @@ falsification_tests:
 - id: F-ACTOUT-003
   obligation: PO-001
   rule: For any argv, an accepted step has only declared outputs
-  prediction: 'random argv over marked flags, prefixes and operands: accepted exactly when every planted output is declared'
+  prediction: 'random argv over marked flags, a flag listed with and without a value, prefixes and operands: accepted exactly when every planted output is declared'
   test: cargo test -p bashrs --lib falsify_ACTOUT_003_accepted_exactly_when_every_output_is_declared
   if_fails: 'Contract violation: some order of flags and operands hides an output from the check'
 - id: F-ACTOUT-004
@@ -81,7 +81,7 @@ falsification_tests:
 - id: F-ACTOUT-005
   obligation: PO-002
   rule: A mark that cannot take effect is refused when the allowlist is read
-  prediction: 'a flag in `writes` that is not in flags_with_value, and an empty `writes`, are both refused'
+  prediction: 'a flag in `writes` that is not in flags_with_value or is also in flags, and an empty `writes`, are both refused'
   test: cargo test -p bashrs --lib falsify_ACTOUT_005_a_mark_without_effect_is_refused
   if_fails: 'Contract violation: a typo in the allowlist turns the check off in silence'
 - id: F-ACTOUT-006
