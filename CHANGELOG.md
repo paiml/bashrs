@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`bashrs showcase`, a browser page that purifies as you type** (#1361). It shows the changed lines with their reasons, the warnings and the refusals, and for each example the recorded output of `bash` and `sh`. `--serve` serves it to this computer only; without it the page is written to a folder. Scripts stay in the browser.
 - **A bash corpus for `purify`, with its own score** (#1362). `bashrs corpus purify` runs each script under `bash` as written and under `sh` after `purify`, and reports same behaviour, refused or wrong. The existing corpus score is unchanged. Of the 68 scripts, 20 are held out, so a learner can be measured on scripts it never saw.
 
 ### Fixed

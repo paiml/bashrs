@@ -17,6 +17,7 @@
 ## Core Concepts
 
 - [What is Purification?](./concepts/purification.md)
+- [Try Purify in a Browser](./concepts/showcase.md)
 - [Determinism](./concepts/determinism.md)
 - [Idempotency](./concepts/idempotency.md)
 - [POSIX Compliance](./concepts/posix.md)

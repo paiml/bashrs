@@ -1,0 +1,46 @@
+[package]
+name = "bashrs-showcase"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The browser page of `bashrs showcase`"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "bashrs-showcase-page"
+path = "src/main.rs"
+
+[dependencies]
+bashrs = { path = "../rash", version = "8.0.0", default-features = false, features = ["minimal"] }
+presentar-core = { package = "aprender-present-core", version = "=0.82.0", default-features = false }
+presentar-widgets = { package = "aprender-present-widgets", version = "=0.82.0", default-features = false, features = ["input-widgets"] }
+aprender-contracts-macros = "=0.82.0"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde-saphyr = "1.3.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Clipboard",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "Navigator",
+    "Window",
+] }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -321,6 +321,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-present-widgets"
+version = "0.82.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcce555bb8a766e167413ad2b1cd078b3089e1cd662ed333e8871bf8c3dd5648"
+dependencies = [
+ "aprender-present-core",
+ "aprender-present-yaml",
+ "serde",
+]
+
+[[package]]
+name = "aprender-present-yaml"
+version = "0.82.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee3627a4605173b6b0677d3cf5dfc46318a5c8117e874ce450d2de58ddb1e236"
+dependencies = [
+ "aprender-present-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+]
+
+[[package]]
 name = "aprender-pv-grade"
 version = "0.82.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -612,6 +635,23 @@ name = "bashrs-runtime"
 version = "8.0.0"
 dependencies = [
  "anyhow",
+]
+
+[[package]]
+name = "bashrs-showcase"
+version = "8.0.0"
+dependencies = [
+ "aprender-contracts-macros",
+ "aprender-present-core",
+ "aprender-present-widgets",
+ "bashrs",
+ "proptest",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

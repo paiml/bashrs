@@ -1471,3 +1471,13 @@ runner-labels-test:
 gate-truth-test:
 	bash scripts/gate-truth-test.sh
 	bash scripts/gate-verdict-test.sh
+
+# The browser page of `bashrs showcase` (#1361). Build it again for each release.
+.PHONY: showcase-bundle showcase-e2e
+showcase-bundle:
+	@sh bashrs-showcase/bundle.sh
+
+# Needs Chrome, Firefox and geckodriver.
+showcase-e2e:
+	cargo build -p bashrs --bin bashrs
+	BASHRS="$${CARGO_TARGET_DIR:-$(CURDIR)/target}/debug/bashrs" cargo test --manifest-path bashrs-showcase/e2e/Cargo.toml -- --test-threads 1 --nocapture

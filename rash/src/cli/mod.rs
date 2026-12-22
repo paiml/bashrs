@@ -17,6 +17,8 @@ pub mod dockerfile_profile_commands;
 pub mod dockerfile_validate_commands;
 pub mod installer_commands;
 pub mod logic;
+#[cfg(feature = "showcase")]
+mod showcase;
 pub mod surface_commands;
 pub mod update_check;
 

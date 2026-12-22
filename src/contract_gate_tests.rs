@@ -293,10 +293,11 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, Item, Lit, Meta, Token};
 
 /// Cargo package name and its directory; the packages whose `--lib` target `ci / test` runs.
-const PACKAGES: [(&str, &str); 3] = [
+const PACKAGES: [(&str, &str); 4] = [
     ("bashrs", "rash"),
     ("bashrs-specs", "."),
     ("bashrs-oracle", "bashrs-oracle"),
+    ("bashrs-showcase", "bashrs-showcase"),
 ];
 
 /// The test functions of one `--lib` test target: name -> number of definitions.
