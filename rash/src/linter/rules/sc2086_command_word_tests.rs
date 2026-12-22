@@ -72,3 +72,28 @@ fn redirection_target_before_a_semicolon_still_fires() {
     assert_eq!(sc2086_at("b=$1\necho x >&$b; echo y\n"), vec![(2, 10)]);
     assert_eq!(sc2086_at("b=$1\necho x >|$b; echo y\n"), vec![(2, 10)]);
 }
+
+#[test]
+fn starter_word_that_is_itself_a_command_name_or_argument_keeps_its_arguments_reported() {
+    // shellcheck 0.8.0 reports SC2086 at each of these columns.
+    assert_eq!(sc2086_at("b=$1\necho ok; x=1 then $b\n"), vec![(2, 19)]);
+    assert_eq!(sc2086_at("b=$1\necho ok; x=1 if $b\n"), vec![(2, 17)]);
+    assert_eq!(sc2086_at("b=$1\necho a | then $b\n"), vec![(2, 15)]);
+    assert_eq!(sc2086_at("b=$1\nexec x=1 $b\n"), vec![(2, 10)]);
+    assert_eq!(sc2086_at("b=$1\nexec then $b\n"), vec![(2, 11)]);
+    assert_eq!(sc2086_at("b=$1\nexec exec $b\n"), vec![(2, 11)]);
+}
+
+#[test]
+fn starters_in_command_position_are_followed_by_a_command_name() {
+    // shellcheck 0.8.0: no SC2086 on any of these.
+    for src in [
+        "b=$1\necho ok; x=1 exec $b\n",
+        "b=$1\nif x=1 $b; then :; fi\n",
+        "b=$1\necho a | if $b; then :; fi\n",
+        "b=$1\nif true; then if $b; then :; fi; fi\n",
+        "b=$1\nif true; then exec $b; fi\n",
+    ] {
+        assert_eq!(sc2086_at(src), vec![], "{src:?}");
+    }
+}

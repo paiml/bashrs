@@ -374,24 +374,49 @@ fn mask_quoted(text: &str) -> String {
 const LINE_COMMAND_STARTERS: [&str; 8] =
     ["then", "do", "else", "elif", "if", "while", "until", "exec"];
 
+/// True if `word` is one of `LINE_COMMAND_STARTERS` other than `exec`; `word` is a starter or empty.
+fn is_reserved(word: &str) -> bool {
+    !word.is_empty() && word != "exec"
+}
+
+/// True for a word that goes on with an open clause: none can come after a pipe, so `a | then` is
+/// not shell.
+fn continues_clause(word: &str) -> bool {
+    ["then", "do", "else", "elif"].contains(&word)
+}
+
+/// True if the word after `word` is a command name. `exec` runs its next word whatever it is, so
+/// with a `plain_word` there (`exec x=1 $arg`, `exec exec $arg`) `$arg` is an argument.
+fn runs_next_word(word: &str, plain_word: bool) -> bool {
+    LINE_COMMAND_STARTERS.contains(&word) && !(word == "exec" && plain_word)
+}
+
 /// True if the word after `text` (the bytes before it on this line, quotes masked) is a command
 /// name: nothing precedes it, or a `;` `&` `|` ends the command before it, or the last word is one
 /// of `LINE_COMMAND_STARTERS` that is itself in command position (`if x; then $cmd`, `exec $cmd`,
 /// `x=1 exec $cmd`). In `echo then $cmd` the `then` is an argument, so `$cmd` is one too.
 fn leads_command(text: &str) -> bool {
-    let mut text = text;
+    let mut text = trim_blank_end(text);
+    // The starter to the right of `text`; empty while that is the variable itself.
+    let mut next = "";
     // A run of starters is short; past this many hops the word is judged as an argument, which
     // keeps a long line of repeated keywords from costing a walk per variable.
     for _ in 0..8 {
         let rest = without_prefix_assignments(text);
-        if rest.is_empty() || rest.ends_with([';', '&', '|']) {
-            return true;
-        }
-        let word = last_word(rest);
-        if !LINE_COMMAND_STARTERS.contains(&word) {
+        let assigned = rest.len() < text.len();
+        // In `x=1 then $arg` the `then` is a plain command name, not a reserved word.
+        if assigned && is_reserved(next) {
             return false;
         }
-        text = &rest[..rest.len() - word.len()];
+        if rest.is_empty() || rest.ends_with([';', '&', '|']) {
+            return !(rest.ends_with('|') && continues_clause(next));
+        }
+        let word = last_word(rest);
+        if !runs_next_word(word, assigned || !next.is_empty()) {
+            return false;
+        }
+        next = word;
+        text = trim_blank_end(&rest[..rest.len() - word.len()]);
     }
     false
 }
