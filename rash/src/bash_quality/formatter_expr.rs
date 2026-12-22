@@ -250,9 +250,10 @@ impl Formatter {
             {
                 generate_expr(expr)
             }
-            // Bare, `-f` is an operator; `-5` is not
+            // Bare, `-f` is an operator; `-5` is not. With a `$` it gets double quotes below.
             BashExpr::Literal(text)
                 if text.starts_with('-')
+                    && !text.contains('$')
                     && !text[1..].starts_with(|c: char| c.is_ascii_digit()) =>
             {
                 format!("'{text}'")
