@@ -576,3 +576,45 @@ bindings:
   file: bashrs-oracle/src/selfplay_loop.rs
   function: select_verified_rewrite
   module_path: bashrs_oracle::selfplay_loop
+- contract: selfplay-codegen-v1.yaml
+  equation: tokenize
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: tokenize
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: forward
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: forward_last_logits
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: propose
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: propose
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: serialize
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: from_bytes
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: train
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: train_codegen
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: isolation
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: pinned_training_corpus
+  module_path: bashrs_oracle::selfplay_codegen
+- contract: selfplay-codegen-v1.yaml
+  equation: kill_criterion
+  status: implemented
+  file: bashrs-oracle/src/selfplay_codegen.rs
+  function: evaluate_heldout_kill_criterion
+  module_path: bashrs_oracle::selfplay_codegen
