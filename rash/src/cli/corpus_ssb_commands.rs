@@ -217,210 +217,187 @@ pub(crate) fn corpus_eval_benchmark(
     Ok(())
 }
 
-/// Validate pipeline tooling availability (SSC v12 S14 preflight)
-pub(crate) fn corpus_pipeline_check(json: bool) -> Result<()> {
-    use std::process::Command;
+/// A program the SSC pipeline runs.
+struct ToolCheck {
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+    required: bool,
+}
 
-    const GREEN: &str = "\x1b[32m";
-    const RED: &str = "\x1b[31m";
-    const YELLOW: &str = "\x1b[33m";
-    const BOLD: &str = "\x1b[1m";
-    const RESET: &str = "\x1b[0m";
+const PIPELINE_TOOLS: [ToolCheck; 6] = [
+    ToolCheck {
+        name: "bashrs",
+        command: "bashrs",
+        args: &["--version"],
+        required: true,
+    },
+    ToolCheck {
+        name: "aprender-verify",
+        command: "aprender-verify",
+        args: &["--version"],
+        required: true,
+    },
+    ToolCheck {
+        name: "aprender-data",
+        command: "aprender-data",
+        args: &["--version"],
+        required: true,
+    },
+    ToolCheck {
+        name: "shellcheck",
+        command: "shellcheck",
+        args: &["--version"],
+        required: true,
+    },
+    ToolCheck {
+        name: "entrenar",
+        command: "entrenar",
+        args: &["--version"],
+        required: false,
+    },
+    ToolCheck {
+        name: "apr-cli",
+        command: "apr",
+        args: &["--version"],
+        required: false,
+    },
+];
 
-    struct ToolCheck {
-        name: &'static str,
-        command: &'static str,
-        args: &'static [&'static str],
-        required: bool,
+/// Config files the pipeline cannot run without.
+const PIPELINE_CONFIGS: [&str; 5] = [
+    "configs/pipeline/ssc.yaml",
+    "configs/train/ssc-qwen3-4b-qlora.yaml",
+    "configs/qa/ssc-release-v1.yaml",
+    "configs/cwe-mapping.yaml",
+    "provable-contracts/contracts/shellsafetybench-v1.yaml",
+];
+
+/// Data files the pipeline can create, so a missing one does not fail the check.
+const PIPELINE_ARTIFACTS: [&str; 2] = [
+    "training/shellsafetybench/conversations.jsonl",
+    "training/shellsafetybench/benchmark.jsonl",
+];
+
+/// The first line `tool` prints for its version, or `None` when it does not run.
+fn tool_version(tool: &ToolCheck) -> Option<String> {
+    let output = std::process::Command::new(tool.command)
+        .args(tool.args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.lines().next().unwrap_or("unknown").trim().to_string())
+}
+
+/// What the preflight check found.
+struct PipelineReport {
+    tools: Vec<(&'static ToolCheck, Option<String>)>,
+    configs: Vec<(&'static str, bool)>,
+    artifacts: Vec<(&'static str, bool)>,
+}
+
+impl PipelineReport {
+    fn collect() -> Self {
+        let present = |path: &&'static str| (*path, std::path::Path::new(path).exists());
+        Self {
+            tools: PIPELINE_TOOLS
+                .iter()
+                .map(|t| (t, tool_version(t)))
+                .collect(),
+            configs: PIPELINE_CONFIGS.iter().map(present).collect(),
+            artifacts: PIPELINE_ARTIFACTS.iter().map(present).collect(),
+        }
     }
 
-    let checks = [
-        ToolCheck {
-            name: "bashrs",
-            command: "bashrs",
-            args: &["--version"],
-            required: true,
-        },
-        ToolCheck {
-            name: "verificar",
-            command: "verificar",
-            args: &["--version"],
-            required: true,
-        },
-        ToolCheck {
-            name: "alimentar",
-            command: "alimentar",
-            args: &["--version"],
-            required: true,
-        },
-        ToolCheck {
-            name: "shellcheck",
-            command: "shellcheck",
-            args: &["--version"],
-            required: true,
-        },
-        ToolCheck {
-            name: "entrenar",
-            command: "entrenar",
-            args: &["--version"],
-            required: false,
-        },
-        ToolCheck {
-            name: "apr-cli",
-            command: "apr",
-            args: &["--version"],
-            required: false,
-        },
-    ];
+    fn ready(&self) -> bool {
+        self.tools
+            .iter()
+            .all(|(tool, version)| version.is_some() || !tool.required)
+            && self.configs.iter().all(|(_, exists)| *exists)
+    }
 
-    let mut results = Vec::new();
-    let mut all_required_pass = true;
+    fn to_json(&self) -> serde_json::Value {
+        let files = |files: &[(&str, bool)]| -> Vec<serde_json::Value> {
+            files
+                .iter()
+                .map(|(path, exists)| serde_json::json!({ "path": path, "exists": exists }))
+                .collect()
+        };
+        let tools: Vec<_> = self
+            .tools
+            .iter()
+            .map(|(tool, version)| {
+                serde_json::json!({
+                    "tool": tool.name,
+                    "available": version.is_some(),
+                    "version": version.as_deref().unwrap_or("not found"),
+                    "required": tool.required,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "pipeline_ready": self.ready(),
+            "tools": tools,
+            "configs": files(&self.configs),
+            "artifacts": files(&self.artifacts),
+        })
+    }
 
-    for check in &checks {
-        let status = Command::new(check.command).args(check.args).output();
-
-        let (pass, version) = match status {
-            Ok(output) if output.status.success() => {
-                let ver = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("unknown")
-                    .trim()
-                    .to_string();
-                (true, ver)
-            }
-            _ => {
-                if check.required {
-                    all_required_pass = false;
-                }
-                (false, "not found".to_string())
-            }
+    fn to_text(&self) -> String {
+        const GREEN: &str = "\x1b[32m";
+        const RED: &str = "\x1b[31m";
+        const YELLOW: &str = "\x1b[33m";
+        const BOLD: &str = "\x1b[1m";
+        const RESET: &str = "\x1b[0m";
+        let icon = |found: bool, required: bool| match (found, required) {
+            (true, _) => format!("{GREEN}\u{2713}{RESET}"),
+            (false, true) => format!("{RED}\u{2717}{RESET}"),
+            (false, false) => format!("{YELLOW}\u{25cb}{RESET}"),
         };
 
-        results.push((check.name, pass, version, check.required));
-    }
-
-    // Check config files
-    let configs = [
-        ("configs/pipeline/ssc.yaml", true),
-        ("configs/train/ssc-qwen3-4b-qlora.yaml", true),
-        ("configs/qa/ssc-release-v1.yaml", true),
-        ("configs/cwe-mapping.yaml", true),
-        (
-            "provable-contracts/contracts/shellsafetybench-v1.yaml",
-            true,
-        ),
-    ];
-
-    let mut config_results = Vec::new();
-    for (path, required) in &configs {
-        let exists = std::path::Path::new(path).exists();
-        if *required && !exists {
-            all_required_pass = false;
-        }
-        config_results.push((*path, exists));
-    }
-
-    // Check data artifacts
-    let artifacts = [
-        "training/shellsafetybench/conversations.jsonl",
-        "training/shellsafetybench/benchmark.jsonl",
-    ];
-
-    let mut artifact_results = Vec::new();
-    for path in &artifacts {
-        let exists = std::path::Path::new(path).exists();
-        artifact_results.push((*path, exists));
-    }
-
-    if json {
-        let tool_json: Vec<_> = results
-            .iter()
-            .map(|(name, pass, ver, req)| {
-                serde_json::json!({
-                    "tool": name,
-                    "available": pass,
-                    "version": ver,
-                    "required": req,
-                })
-            })
-            .collect();
-
-        let config_json: Vec<_> = config_results
-            .iter()
-            .map(|(path, exists)| {
-                serde_json::json!({
-                    "path": path,
-                    "exists": exists,
-                })
-            })
-            .collect();
-
-        let artifact_json: Vec<_> = artifact_results
-            .iter()
-            .map(|(path, exists)| {
-                serde_json::json!({
-                    "path": path,
-                    "exists": exists,
-                })
-            })
-            .collect();
-
-        let report = serde_json::json!({
-            "pipeline_ready": all_required_pass,
-            "tools": tool_json,
-            "configs": config_json,
-            "artifacts": artifact_json,
+        let mut lines = vec![format!("{BOLD}SSC Pipeline Preflight Check{RESET}\n")];
+        lines.push(format!("{BOLD}Tools:{RESET}"));
+        lines.extend(self.tools.iter().map(|(tool, version)| {
+            let mark = icon(version.is_some(), tool.required);
+            let tag = if tool.required { "" } else { " (optional)" };
+            let version = version.as_deref().unwrap_or("not found");
+            format!("  {mark} {}: {version}{tag}", tool.name)
+        }));
+        lines.push(format!("\n{BOLD}Config files:{RESET}"));
+        lines.extend(
+            self.configs
+                .iter()
+                .map(|(p, found)| format!("  {} {p}", icon(*found, true))),
+        );
+        lines.push(format!("\n{BOLD}Data artifacts:{RESET}"));
+        lines.extend(
+            self.artifacts
+                .iter()
+                .map(|(p, found)| format!("  {} {p}", icon(*found, false))),
+        );
+        lines.push(if self.ready() {
+            format!("\n{GREEN}\u{2713}{RESET} {BOLD}Pipeline ready{RESET}")
+        } else {
+            format!("\n{RED}\u{2717}{RESET} {BOLD}Missing required tools or configs{RESET}")
         });
+        lines.join("\n")
+    }
+}
 
+/// Validate pipeline tooling availability (SSC v12 S14 preflight)
+pub(crate) fn corpus_pipeline_check(json: bool) -> Result<()> {
+    let report = PipelineReport::collect();
+    if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
+            serde_json::to_string_pretty(&report.to_json()).unwrap_or_default()
         );
     } else {
-        eprintln!("{BOLD}SSC Pipeline Preflight Check{RESET}\n");
-
-        eprintln!("{BOLD}Tools:{RESET}");
-        for (name, pass, version, required) in &results {
-            let icon = if *pass {
-                format!("{GREEN}\u{2713}")
-            } else if *required {
-                format!("{RED}\u{2717}")
-            } else {
-                format!("{YELLOW}\u{25cb}")
-            };
-            let req_tag = if *required { "" } else { " (optional)" };
-            eprintln!("  {icon}{RESET} {name}: {version}{req_tag}");
-        }
-
-        eprintln!("\n{BOLD}Config files:{RESET}");
-        for (path, exists) in &config_results {
-            let icon = if *exists {
-                format!("{GREEN}\u{2713}")
-            } else {
-                format!("{RED}\u{2717}")
-            };
-            eprintln!("  {icon}{RESET} {path}");
-        }
-
-        eprintln!("\n{BOLD}Data artifacts:{RESET}");
-        for (path, exists) in &artifact_results {
-            let icon = if *exists {
-                format!("{GREEN}\u{2713}")
-            } else {
-                format!("{YELLOW}\u{25cb}")
-            };
-            eprintln!("  {icon}{RESET} {path}");
-        }
-
-        if all_required_pass {
-            eprintln!("\n{GREEN}\u{2713}{RESET} {BOLD}Pipeline ready{RESET}");
-        } else {
-            eprintln!("\n{RED}\u{2717}{RESET} {BOLD}Missing required tools or configs{RESET}");
-        }
+        eprintln!("{}", report.to_text());
     }
 
-    if all_required_pass {
+    if report.ready() {
         Ok(())
     } else {
         Err(crate::Error::Validation(

@@ -1,7 +1,5 @@
-//! PMAT-257 coverage tests for `corpus_ssb_commands`, kept in a sibling file:
-//! the source file holds legacy functions above the pre-commit complexity gate
-//! (corpus_pipeline_check, cognitive 39), so staging it fails the hook even for
-//! a tests-only change. This file is wired from `commands.rs`.
+//! PMAT-257 coverage tests for `corpus_ssb_commands`, kept in a sibling file
+//! that is wired from `commands.rs`.
 
 // PMAT-257: coverage for the SSB pipeline handlers. This file has no
 // CorpusRunner references, but `corpus_shellcheck_validate` falls back to
@@ -59,7 +57,7 @@ mod pmat257_cov_tests {
 
     #[test]
     fn test_PMAT257_cov_pipeline_check_both_json_values() {
-        // verificar/alimentar are required tools that are not installed in
+        // aprender-verify/aprender-data are required tools that are not installed in
         // this sandbox, so the preflight check is expected to fail overall;
         // both branches (text and json) still exercise every print path.
         let json_result = corpus_pipeline_check(true);

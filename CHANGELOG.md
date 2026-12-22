@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Deprecated crates replaced** (#1365). The `verificar` dev-dependency is now `aprender-verify-ml` 0.29, the same code that `verificar` 0.6 re-exported, and `bashrs-oracle` no longer lists it because nothing there used it. The `golden-*` Makefile targets, `docs/GOLDEN_TRACE.md` and the golden trace test helper now use `aprender-profile` instead of `renacer`. The SSC pipeline pre-check looks for `aprender-verify` and `aprender-data`, the names the current crates install, instead of `verificar` and `alimentar`.
+
 ## [8.0.0] - 2026-12-21
 
 A major release (174 commits since `v7.6.0`). Ships the `bashrs self-play` teacher/student purification loop with multi-shell oracle, no-network sandbox, reward gates, deterministic bandit policy, hash-sealed bundle admission, and Lean 4 reward/promotion proofs; the `bashrs-oracle` lint-triage feature extractor, `corpus export-triage`, and `corpus train-triage` pipeline; `bashrs gate build` and `bashrs action build` contract-driven script generators; compile-time and CI enforcement of `contracts/binding.yaml` with `#[contract]` and Lean 4 purifier model proofs; RA-2 purify equivalence namespace isolation; and the `BRS0038` rename (replacing retired `SC1117`).

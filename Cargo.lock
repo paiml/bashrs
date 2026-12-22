@@ -542,6 +542,7 @@ dependencies = [
  "aprender-core",
  "aprender-train",
  "aprender-update",
+ "aprender-verify-ml",
  "assert_cmd",
  "base64 0.23.1",
  "bashrs-oracle",
@@ -583,7 +584,6 @@ dependencies = [
  "tower-lsp",
  "tracing",
  "tracing-subscriber",
- "verificar",
  "zstd",
 ]
 
@@ -604,7 +604,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "verificar",
 ]
 
 [[package]]
@@ -5224,15 +5223,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "verificar"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8120baefba69ff5b38c435bacb40242afa6590d9f3550bdc9aa0ab62d5a3ad6"
-dependencies = [
- "aprender-verify-ml",
-]
 
 [[package]]
 name = "version_check"
