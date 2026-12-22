@@ -214,7 +214,9 @@ fn command() -> impl Strategy<Value = String> {
             // Quotes and escapes mean something else in a here-document.
             format!("cat <<EOF\nA '{}' $y\n  $(echo \"$x\") \\$x\nEOF", w.iter().map(|w| in_here_document(w)).collect::<Vec<_>>().join("|"))
         }),
-        1 => Just("cat <<'EOF' | sort\n$x `no` \\\n\"\nEOF".to_string()),
+        // With a `case` in the same `$(...)`, bash 5.1 cannot read a lone quote here,
+        // and drops a backslash that ends a line; `redirect.here_document` has both
+        1 => Just("cat <<'EOF' | sort\n$x `no` \\ \n\"q\"\nEOF".to_string()),
         1 => Just("cat <<-EOF\n\ttab $x\n\tEOF".to_string()),
         1 => select(FAILURES).prop_map(str::to_string),
         2 => select(ECHOES).prop_map(|args| format!("echo {args}")),
@@ -273,8 +275,13 @@ fn in_here_document(word: &str) -> String {
 
 fn script() -> impl Strategy<Value = String> {
     let options = select(&["", "", "", "set -u\n", "set -eu\n", "set -f\n"][..]);
-    (options, list(command()))
-        .prop_map(|(options, body)| format!("#!/bin/bash\n{SETUP}{options}{body}\n"))
+    (options, list(command())).prop_map(|(options, mut body)| {
+        if options.contains('u') {
+            // Without arguments `$1` ends such a script, with 127 in bash and 2 in sh
+            body = body.replace("$1", "${1-}");
+        }
+        format!("#!/bin/bash\n{SETUP}{options}{body}\n")
+    })
 }
 
 /// What a script does: its output, its exit status and the files it leaves.
@@ -286,14 +293,25 @@ struct Outcome {
     files: BTreeMap<String, String>,
 }
 
-fn run(shell: &str, script: &str) -> Outcome {
-    let dir = tempfile::tempdir().unwrap();
-    let output = Command::new("timeout")
+/// bash 5.1 cannot read some here-documents next to a `case` in the same `$(...)`.
+/// It says so only when it gets there, and `sh` has no trouble with them.
+fn bash_cannot_read(script: &str) -> bool {
+    let output = shell("bash", script, tempfile::tempdir().unwrap().path());
+    String::from_utf8_lossy(&output.stderr).contains("command substitution: line ")
+}
+
+fn shell(shell: &str, script: &str, dir: &std::path::Path) -> std::process::Output {
+    Command::new("timeout")
         .args(["10", shell, "-c", script])
-        .current_dir(dir.path())
+        .current_dir(dir)
         .stdin(Stdio::null())
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn run(name: &str, script: &str) -> Outcome {
+    let dir = tempfile::tempdir().unwrap();
+    let output = shell(name, script, dir.path());
     let read = |entry: std::io::Result<std::fs::DirEntry>| {
         let entry = entry.unwrap();
         let bytes = std::fs::read(entry.path()).unwrap_or_default();
@@ -338,13 +356,27 @@ fn falsify_PURIFY_017_random_scripts_keep_their_meaning() {
         ..Config::default()
     };
     let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
+    let unread = std::cell::Cell::new(0);
     let result = TestRunner::new_with_rng(config, rng).run(&script(), |source| {
-        check_same(&source).map_err(TestCaseError::fail)
+        let Err(difference) = check_same(&source) else {
+            return Ok(());
+        };
+        if bash_cannot_read(&source) {
+            unread.set(unread.get() + 1);
+            return Ok(());
+        }
+        Err(TestCaseError::fail(difference))
     });
     if let Err(proptest::test_runner::TestError::Fail(reason, _)) = &result {
         panic!("{reason}");
     }
     result.unwrap();
+    // A generator that writes broken scripts would test nothing
+    assert!(
+        unread.get() * 50 <= cases,
+        "bash cannot read {} of {cases}",
+        unread.get()
+    );
 }
 
 /// The places a command can stand in. `HOLE` is on a line of its own.

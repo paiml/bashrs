@@ -1,6 +1,7 @@
 //! Arithmetic: `$(( ))`, `(( ))`, and the operators only bash has.
 
 use super::params::CHANGING_VARIABLES;
+use super::redirects::joins_name;
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -85,6 +86,13 @@ impl Editor {
             } else {
                 let token = self.plain_token(at, content.end);
                 at += token.text().chars().count();
+                if let Some(Token::Expansion(before)) = tokens.last_mut() {
+                    // `"$n"1` has no quotes here to end the name
+                    if token.text().starts_with(joins_name(before)) {
+                        before.insert(1, '{');
+                        before.push('}');
+                    }
+                }
                 tokens.push(token);
             }
         }

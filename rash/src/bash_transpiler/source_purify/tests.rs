@@ -77,6 +77,18 @@ fn test_1357_echo_of_a_value_that_may_hold_a_backslash() {
         ("echo -n \"$1\"\n", "printf '%s' \"$1\"\n"),
         ("echo \"$1\" ~\n", "printf '%s %s\\n' \"$1\" ~\n"),
         ("echo \"$@\"\n", "printf '%s\\n' \"$*\"\n"),
+        // Without arguments there is no blank either
+        ("echo \"$@\" a\n", "printf '%s%s\\n' \"$*${1+ }\" a\n"),
+        ("echo a $*\n", "printf '%s%s\\n' a \"${1+ }$*\"\n"),
+        ("echo a \"$*\"\n", "printf '%s %s\\n' a \"$*\"\n"),
+        (
+            "echo -n \"$@\" \"$@\" a \"x$@\" \"$@\"\n",
+            "printf '%s%s%s %s%s' \"$*${1+ }\" \"$*${1+ }\" a \"x$*\" \"${1+ }$*\"\n",
+        ),
+        (
+            "echo -n \"$@\" \"$@\"\n",
+            "printf '%s%s' \"$*\" \"${1+ }$*\"\n",
+        ),
         (
             "x='a\\b'\necho \"$x\"\n",
             "x='a\\b'\nprintf '%s\\n' \"$x\"\n",
