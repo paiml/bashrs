@@ -249,4 +249,35 @@ mod tests {
         let line = "[ -f file.txt";
         assert_eq!(close_of(line, openers(line)[0]), None);
     }
+
+    #[test]
+    fn test_close_of_accepts_each_control_operator_after_bracket() {
+        // Each operator that may follow a closing `]` is its own case.
+        assert_eq!(close_of("[ -f x];", 0), Some(6));
+        assert_eq!(close_of("[ -n y]&", 0), Some(6));
+        assert_eq!(close_of("[ -z abc]|", 0), Some(8));
+        assert_eq!(close_of("( [ -f x])", 2), Some(8));
+    }
+
+    #[test]
+    fn test_close_of_accepts_blank_or_tab_after_bracket() {
+        assert_eq!(close_of("[ -f x ] echo", 0), Some(7));
+        assert_eq!(close_of("[ -n yy ]\tz", 0), Some(8));
+    }
+
+    #[test]
+    fn test_close_of_rejects_word_character_after_bracket() {
+        // One step over the boundary: a word character after `]` does not end a word.
+        assert_eq!(close_of("[ -f x]y", 0), None);
+        assert_eq!(close_of("[ -f x]_", 0), None);
+        // The other side of the boundary: end of line does end it.
+        assert_eq!(close_of("[ -f x]", 0), Some(6));
+    }
+
+    #[test]
+    fn test_double_close_of_accepts_operator_and_rejects_word_after_pair() {
+        assert_eq!(double_close_of("[[ -f x]];", 0), Some(7));
+        assert_eq!(double_close_of("[[ -n yy]]&&", 0), Some(8));
+        assert_eq!(double_close_of("[[ -f x]]y", 0), None);
+    }
 }
