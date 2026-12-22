@@ -87,6 +87,16 @@ fn collect_existing_git_paths(git_dir: &Path, common_dir: &Path) -> Vec<PathBuf>
         }
         paths.push(head);
     }
+    // Every commit, checkout, reset and rebase in this checkout appends to its own HEAD reflog.
+    // `refs/heads` and `packed-refs` are shared by all worktrees of the repository, so watching
+    // them rebuilds this checkout whenever any other branch moves; use them only without a reflog.
+    // Not seen: a packed-only branch ref moved from another worktree (`git update-ref`), which
+    // leaves the previous commit in the version string until the next rebuild.
+    let head_log = git_dir.join("logs").join("HEAD");
+    if head_log.exists() {
+        paths.push(head_log);
+        return paths;
+    }
     let refs_heads = common_dir.join("refs").join("heads");
     if refs_heads.exists() {
         paths.push(refs_heads);

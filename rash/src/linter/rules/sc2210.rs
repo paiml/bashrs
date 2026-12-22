@@ -109,6 +109,24 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
     }
+    #[test]
+    fn test_sc2210_operator_without_operand_ok() {
+        // Boundary: the operator alone has no operand byte after it.
+        assert_eq!(check("x=++").diagnostics.len(), 0);
+        assert_eq!(check("y=--").diagnostics.len(), 0);
+    }
+    #[test]
+    fn test_sc2210_digit_operand_flagged() {
+        // Digits are identifier bytes, so `++5` is a prefix operator.
+        assert_eq!(check("x=++5").diagnostics.len(), 1);
+        assert_eq!(check("total=--10").diagnostics.len(), 1);
+    }
+    #[test]
+    fn test_sc2210_non_identifier_operand_ok() {
+        // `-` and `.` after the operator are not identifier bytes.
+        assert_eq!(check("x=++-y").diagnostics.len(), 0);
+        assert_eq!(check("y=--.z").diagnostics.len(), 0);
+    }
 }
 
 /// GH-370: an assignment is a property of a word's POSITION in a simple

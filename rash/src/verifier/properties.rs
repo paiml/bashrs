@@ -303,4 +303,29 @@ mod tests {
         assert!(is_nondeterministic_command("random"));
         assert!(!is_nondeterministic_command("echo"));
     }
+
+    #[test]
+    fn test_is_network_command_known_tools() {
+        // Every listed program is a network command; other programs are not.
+        assert!(is_network_command("curl"));
+        assert!(is_network_command("telnet"));
+        assert!(is_network_command("ssh"));
+        assert!(is_network_command("scp"));
+        assert!(is_network_command("rsync"));
+        assert!(is_network_command("nc"));
+        assert!(!is_network_command("mkdir"));
+        assert!(!is_network_command("echo"));
+    }
+
+    #[test]
+    fn test_is_network_command_exact_match_boundary() {
+        // The match is on the whole program name: one character more or
+        // fewer than a listed name is not a network command.
+        assert!(is_network_command("nc"));
+        assert!(!is_network_command("ncat"));
+        assert!(!is_network_command("n"));
+        assert!(is_network_command("wget"));
+        assert!(!is_network_command("wgetx"));
+        assert!(!is_network_command("CURL"));
+    }
 }

@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
+- **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
+- **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
+
 ### Fixed
 
 - **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run every form in eight positions under `bash` and `sh` and compare the results.
 - **`format` writes the closing `))` of an arithmetic expansion** (#1356). `$((1 + 2))` came out as `$((1 + 2)`.
+- **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
 
 ## [8.0.0] - 2026-12-21
 

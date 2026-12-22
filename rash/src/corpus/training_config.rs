@@ -89,7 +89,14 @@ pub fn generate_training_config() -> TrainingConfig {
 pub fn generate_training_config_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> TrainingConfig {
-    let owned = crate::corpus::baselines::corpus_baseline_entries_from(registry);
+    training_config_from_entries(&crate::corpus::baselines::corpus_baseline_entries_from(
+        registry,
+    ))
+}
+
+/// The training configuration for already-labelled `(script, label)` entries, so a caller that
+/// also needs the entries walks the corpus once.
+pub(crate) fn training_config_from_entries(owned: &[(String, u8)]) -> TrainingConfig {
     let total = owned.len();
     let safe_count = owned.iter().filter(|(_, l)| *l == 0).count();
     let unsafe_count = owned.iter().filter(|(_, l)| *l == 1).count();
