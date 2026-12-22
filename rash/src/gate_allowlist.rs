@@ -1021,33 +1021,52 @@ bins:
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
-        /// Reads a cluster the way getopt does, where `-o` and `-t` take a value.
-        #[test]
-        fn falsify_ACTOUT_009_an_accepted_cluster_hides_no_output(
-            cluster in "-[raot]{2,5}",
-            marked in any::<bool>(),
-        ) {
-            let entry = if marked {
-                format!("{{flags_with_value: ['-o', '-t', '{cluster}'], writes: {{flags: ['-o', '{cluster}'], target_flags: ['-t']}}}}")
-            } else {
-                format!("{{flags: ['{cluster}'], flags_with_value: ['-o', '-t'], writes: {{flags: ['-o'], target_flags: ['-t']}}}}")
-            };
-            let list = parse_allowlist(&format!("schema: gate-allowlist/v1\nbins:\n  w: {entry}\n"));
-            let step = Step {
-                id: "s".into(),
-                bin: "w".into(),
-                args: vec![Arg::Literal(cluster.clone()), Arg::Literal("next".into())],
-                timeout_s: 5,
-            };
-            if let (Ok(list), Some(at)) = (list, cluster.find(['o', 't'])) {
+    /// Reads every cluster of two to five of `r`, `a`, `o` and `t` the way getopt does, where
+    /// `-o` and `-t` take a value: it is refused, or the file it writes is found.
+    #[test]
+    fn falsify_ACTOUT_009_an_accepted_cluster_hides_no_output() {
+        let mut clusters = vec![String::from("-")];
+        let mut start = 0;
+        for _ in 0..5 {
+            let end = clusters.len();
+            for i in start..end {
+                for letter in ['r', 'a', 'o', 't'] {
+                    clusters.push(format!("{}{letter}", clusters[i]));
+                }
+            }
+            start = end;
+        }
+        clusters.retain(|c| c.len() > 2 && c.contains(['o', 't']));
+        let mut accepted = [0, 0];
+        for cluster in &clusters {
+            for (marked, entry) in [
+                format!("{{flags: ['{cluster}'], flags_with_value: ['-o', '-t'], writes: {{flags: ['-o'], target_flags: ['-t']}}}}"),
+                format!("{{flags_with_value: ['-o', '-t', '{cluster}'], writes: {{flags: ['-o', '{cluster}'], target_flags: ['-t']}}}}"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let list = parse_allowlist(&format!("schema: gate-allowlist/v1\nbins:\n  w: {entry}\n"));
+                let Ok(list) = list else { continue };
+                accepted[marked] += 1;
+                let step = Step {
+                    id: "s".into(),
+                    bin: "w".into(),
+                    args: vec![Arg::Literal(cluster.clone()), Arg::Literal("next".into())],
+                    timeout_s: 5,
+                };
+                let at = cluster.find(['o', 't']).expect("retained above");
                 let glued = &cluster[at + 1..];
                 let written = if glued.is_empty() { "next" } else { glued };
                 let outputs = step_outputs(&step, &list);
-                prop_assert!(outputs.iter().any(|o| o == written), "{cluster}: {outputs:?}");
+                assert!(outputs.iter().any(|o| o == written), "{entry}: {outputs:?}");
             }
         }
+        assert_eq!(
+            (clusters.len(), accepted),
+            (1300, [240, 60]),
+            "clusters, accepted unmarked and marked"
+        );
     }
 
     #[test]
@@ -1057,8 +1076,14 @@ bins:
         assert_eq!(action(MARKED, "grep", "['-o', x, f]"), Ok(()));
         assert_eq!(action(MARKED, "tool", "['--output-format=json']"), Ok(()));
         assert_eq!(action(MARKED, "tool", "['--output-file=out/file']"), Ok(()));
-        let refusal = action(MARKED, "tool", "['--output-file=out/other']").unwrap_err();
-        assert!(refusal.contains("`out/other`"), "{refusal}");
+        for (bin, args) in [
+            ("tool", "['--output-file=out/other']"),
+            ("grep", "['--output=out/other', x]"),
+            ("/bin/grep", "['-o', '--output-file', out/other]"),
+        ] {
+            let refusal = action(MARKED, bin, args).unwrap_err();
+            assert!(refusal.contains("`out/other`"), "{bin} {args}: {refusal}");
+        }
     }
 
     #[test]

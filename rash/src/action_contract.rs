@@ -182,11 +182,10 @@ fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a st
 /// `-o`/`--output` followed by PATH, a clustered `-ro PATH`, or an
 /// abbreviated `--out=PATH` / `--out PATH`) must be declared in
 /// `side_effects.paths`. Outputs a program names in its own way are read from
-/// the allowlist (`gate_allowlist::check_action`).
+/// the allowlist (`gate_allowlist::check_action`). The one-letter forms of a
+/// matcher are skipped, because its `-o` prints; its long options are not.
 fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
-    if MATCHERS.contains(&file_name(&s.bin)) {
-        return Ok(());
-    }
+    let prints_with_o = MATCHERS.contains(&file_name(&s.bin));
     let lits: Vec<&str> = s
         .args
         .iter()
@@ -198,7 +197,9 @@ fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
     let mut i = 0;
     while i < lits.len() {
         let next = lits.get(i + 1).copied();
-        let Some((path, step)) = output_option(lits[i], next) else {
+        let option = output_option(lits[i], next);
+        let Some((path, step)) = option.filter(|_| !prints_with_o || lits[i].starts_with("--"))
+        else {
             i += 1;
             continue;
         };

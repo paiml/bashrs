@@ -20,7 +20,7 @@ equations:
     - An operand is a word that is neither a flag nor the value of a flag; every word after `--` is an operand
     - With a target flag, such as `-t` of cp, the operands are only read
     - A marked flag gives its value whether written `-o V`, `-oV` or `--output=V`
-    - '`-o=V` gives both `V` and `=V`, because programs differ in which of the two they write'
+    - 'A marked `-o` written as `-o=V` gives both `V` and `=V`, because programs differ in which of the two they write. An unmarked one is read as `V`'
     - 'A param operand of a program with a prefix mark is an output, because its value may start with the prefix'
     - 'No listed flag goes around a marked one: `-rt` (holds `-t`) and `--targ` (short for `--target-directory`) are refused when the list is read, unless they are marked too'
     - 'A longer option that starts with a marked name is another option, as `--output-format` is beside `--output`; a mark on `--targ` alone does not cover `--target-directory`'
@@ -86,7 +86,7 @@ falsification_tests:
   if_fails: 'Contract violation: a typo in the allowlist turns the check off in silence'
 - id: F-ACTOUT-006
   obligation: PO-001
-  rule: grep -o is not an output option, and --output-file is one
+  rule: grep -o is not an output option, and --output-file is one, also for grep
   prediction: 'grep -oE builds; --output-file=out/other is refused; --output-format=json is accepted'
   test: cargo test -p bashrs --lib falsify_ACTOUT_006_output_options_are_told_from_look_alikes
   if_fails: 'Contract violation: a search is refused as a write, or a written file is missed'
@@ -105,6 +105,6 @@ falsification_tests:
 - id: F-ACTOUT-009
   obligation: PO-001
   rule: Any accepted cluster of one-letter flags shows its output, read the way getopt reads it
-  prediction: 'for random clusters of flags with and without values, the word getopt would write is among the outputs'
+  prediction: 'for every cluster of two to five flags with and without values, the word getopt would write is among the outputs'
   test: cargo test -p bashrs --lib falsify_ACTOUT_009_an_accepted_cluster_hides_no_output
   if_fails: 'Contract violation: some cluster of flags hides an output from the check'

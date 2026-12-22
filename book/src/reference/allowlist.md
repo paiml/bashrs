@@ -54,7 +54,7 @@ step `copy`: `cp` writes files, but the allowlist does not mark how (`writes`)
 
 Three forms are read strictly:
 
-- `-o=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead.
+- For a marked `-o`, `-o=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead. Without a mark it is read as `FILE` only.
 - A listed flag may not go around a marked one. With `-t` marked, `-rt` is refused when the list is read, because `cp -rt DIR` writes to `DIR`; so is `--targ`, which is short for `--target-directory`. Write `-r -t DIR` instead, or mark `-rt` too.
 - A parameter used as an operand of a program with `prefixes` counts as a write, because its value could start with the prefix.
 
