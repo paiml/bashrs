@@ -106,7 +106,8 @@ impl Editor {
         match name {
             "echo" => self.echo(argv),
             "printf" => self.printf(arguments, span),
-            "[" | "test" => self.bracket(arguments),
+            "[" => self.bracket(&arguments[..arguments.len().saturating_sub(1)]),
+            "test" => self.bracket(arguments),
             "source" | "." => self.source_file(&argv[0], arguments),
             "read" => self.read(argv, span),
             "trap" => self.trap(arguments, span),

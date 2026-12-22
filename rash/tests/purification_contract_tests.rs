@@ -344,6 +344,8 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ "-z" == "-z" ]]"#,
     r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
     r#"[ "-n" = "-n" ]"#,
+    r#"[ ! "<" = "-1" ]"#,
+    r#"[[ ! "<" == "-1" ]]"#,
     r#"[ ! "-f" = x ]"#,
     r#"[ -n "$W" -a "-z" != "" ]"#,
     r#"[ "{a,b}" = x ]"#,
@@ -394,6 +396,10 @@ const TRANSLATED_TESTS: &[&str] = &[
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
 /// `format` cannot parse all of them yet (#1358), so only the purify test uses this list.
 const BARE_WORD_TESTS: &[&str] = &[
+    r#"[ "$W" = == ]"#,
+    r#"[ "==" = == ]"#,
+    r#"[ ! == = "==" ]"#,
+    r#"[[ "==" == == ]]"#,
     r#"[[ "a b c d" == "$@"* ]]"#,
     r#"[[ -n "x${N:-"$@"}" ]]"#,
     r#"[[ -n * ]]"#,
