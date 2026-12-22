@@ -61,10 +61,9 @@ echo "hello"
 
     // Verify file was formatted
     let formatted = fs::read_to_string(&script).expect("Failed to read formatted file");
-    // Formatter removes unnecessary quotes from simple literals
-    assert!(formatted.contains("  echo test")); // Consistent indentation
-    assert!(formatted.contains("  echo inconsistent"));
-    assert!(formatted.contains("  echo hello")); // Function body formatted
+    // Quotes stay as written (#1358)
+    assert!(formatted.contains("\n  echo \"test\"\n  echo \"inconsistent\"\nfi\n"));
+    assert!(formatted.contains("greet() {\n  echo \"hello\"\n}\n"));
 }
 
 // RED TEST 3: Check mode - should detect unformatted code
@@ -129,7 +128,58 @@ echo $VAR
     rash_cmd().arg("format").arg(&script).assert().success();
 
     let formatted = fs::read_to_string(&script).expect("Failed to read formatted file");
-    assert!(formatted.contains("\"$VAR\"") || formatted.contains("${VAR}"));
+    // Quoting changes what a script does, so it is left to `purify` (#1358)
+    assert_eq!(formatted, "#!/bin/bash\nVAR=value\necho $VAR\n");
+}
+
+/// #1358: a script that cannot be read is left as it is, and the exit code says so
+#[test]
+fn test_1358_format_unreadable_script_is_untouched() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let source = "#!/bin/bash\n   echo a\nif true; then\n";
+    let script = create_test_script(&temp_dir, "broken.sh", source);
+    rash_cmd()
+        .arg("format")
+        .arg(&script)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Parse error: line"));
+    assert_eq!(fs::read_to_string(&script).expect("read"), source);
+}
+
+/// #1358: only the layout changes; the old `format` dropped most of these
+#[test]
+fn test_1358_format_keeps_redirects_and_here_documents() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let source = "if true; then\necho '$x' >f 2>&1 &\ncat <<EOF\n  $x\nEOF\n(cd /tmp; ls)\nfi\n";
+    let script = create_test_script(&temp_dir, "all.sh", source);
+    rash_cmd().arg("format").arg(&script).assert().success();
+    assert_eq!(
+        fs::read_to_string(&script).expect("read"),
+        "if true; then\n  echo '$x' >f 2>&1 &\n  cat <<EOF\n  $x\nEOF\n  (cd /tmp; ls)\nfi\n"
+    );
+}
+
+/// #1358: settings that no longer do anything are named
+#[test]
+fn test_1358_format_names_settings_without_effect() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let script = create_test_script(&temp_dir, "a.sh", "echo $VAR\n");
+    let config = temp_dir.path().join(".bashrs-fmt.toml");
+    fs::write(&config, "quote_variables = true\n").expect("write config");
+    rash_cmd()
+        .arg("format")
+        .arg(&script)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("`quote_variables` has no effect"));
+    fs::write(&config, "use_tabs = true\n").expect("write config");
+    rash_cmd()
+        .arg("format")
+        .arg(&script)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("has no effect").not());
 }
 
 // RED TEST 6: Normalize function syntax
@@ -431,6 +481,6 @@ fi
     rash_cmd().arg("format").arg(&script).assert().success();
 
     let formatted = fs::read_to_string(&script).expect("Failed to read formatted file");
-    // Should use 4 spaces for indentation (formatter removes unnecessary quotes)
-    assert!(formatted.contains("    echo test"));
+    // Quotes stay as written (#1358)
+    assert!(formatted.contains("\n    echo \"test\"\nfi\n"));
 }

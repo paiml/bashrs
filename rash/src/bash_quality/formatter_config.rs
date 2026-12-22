@@ -23,10 +23,12 @@ pub struct FormatterConfig {
     /// Use tabs instead of spaces for indentation (default: false)
     pub use_tabs: bool,
 
-    /// Quote all variable expansions (default: true)
+    /// Quote all variable expansions (default: true). `bashrs format` does not
+    /// use it: quoting changes what a script does, so `bashrs purify` does that.
     pub quote_variables: bool,
 
-    /// Use [[ ]] instead of [ ] for tests (default: true)
+    /// Use [[ ]] instead of [ ] for tests (default: true). `bashrs format` does
+    /// not use it, as the two compare unquoted words differently.
     pub use_double_brackets: bool,
 
     /// Normalize function syntax to name() { } (default: true)
@@ -66,6 +68,14 @@ impl Default for FormatterConfig {
 }
 
 impl FormatterConfig {
+    /// The settings a TOML text turns on that `bashrs format` does not use
+    pub(crate) fn unused_settings(toml_str: &str) -> Vec<&'static str> {
+        let table: toml::Table = toml::from_str(toml_str).unwrap_or_default();
+        let is_on = |name: &&str| table.get(*name).and_then(toml::Value::as_bool) == Some(true);
+        let settings = ["quote_variables", "use_double_brackets"];
+        settings.into_iter().filter(is_on).collect()
+    }
+
     /// Create a new configuration with default values
     ///
     /// # Examples
@@ -361,6 +371,17 @@ mod tests {
         let result = FormatterConfig::from_file("/nonexistent/path/config.toml");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Failed to read"));
+    }
+
+    #[test]
+    fn test_1358_unused_settings_are_those_turned_on() {
+        let both = "quote_variables = true\nuse_double_brackets = true\nuse_tabs = true\n";
+        assert_eq!(
+            FormatterConfig::unused_settings(both),
+            ["quote_variables", "use_double_brackets"]
+        );
+        assert!(FormatterConfig::unused_settings("quote_variables = false\n").is_empty());
+        assert!(FormatterConfig::unused_settings("not toml").is_empty());
     }
 
     #[test]

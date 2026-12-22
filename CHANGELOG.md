@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run every form in eight positions under `bash` and `sh` and compare the results.
+- **`format` changes the layout and nothing else** (#1358). It rebuilt the script from a simplified tree, and dropped redirects, here-documents, `&`, subshells and quotes. It now moves only indentation, blanks, blank lines, function headers and `then`/`do`, then parses the result and refuses to write it if it is not the same script.
 - **`format` writes the closing `))` of an arithmetic expansion** (#1356). `$((1 + 2))` came out as `$((1 + 2)`.
 
 ### Changed
@@ -18,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`purify` refuses what POSIX `sh` cannot do** (#1357). Arrays, `${x//a/b}`, `${x:1:2}`, `${x^^}`, `<(cmd)`, `select`, `coproc`, `;&` and `set -o pipefail` before a pipeline now stop with an error that names the line and the feature, and nothing is written. Scripts that used to be purified incorrectly may now be refused.
 - **`purify` warns when an edit can change the result** (#1357). Quoting an argument and replacing `$RANDOM` with 0 each print a warning with the line number. A variable in the list of a `for` loop stays unquoted.
 - **`purify --report` lists the lines it changed** (#1357). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
+- **`format` no longer quotes variables or turns `[ ]` into `[[ ]]`** (#1358). Both change what a script does. `quote_variables` and `use_double_brackets` in `.bashrs-fmt.toml` have no effect, and `format` prints a note when a file turns them on. Use `bashrs purify` to quote variables.
 - **`purify --learned` compares its output with the original** (#1357). When no learned rewrite passes, it runs the normal output against the original script and stops with an error if they behave differently.
 
 ## [8.0.0] - 2026-12-21

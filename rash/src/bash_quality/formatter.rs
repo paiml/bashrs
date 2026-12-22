@@ -3,6 +3,7 @@
 use crate::bash_parser::ast::{BashAst, BashExpr, BashStmt};
 use crate::bash_parser::codegen::bracket_test;
 use crate::bash_quality::formatter_config::FormatterConfig;
+use crate::bash_quality::source_format;
 use anyhow::Result;
 
 pub struct Formatter {
@@ -30,6 +31,9 @@ impl Formatter {
     }
 
     /// Format a bash AST
+    ///
+    /// The AST does not hold redirects, here-documents and other parts of a script,
+    /// so the text can do something else. Use [`Formatter::format_source`] for files.
     pub fn format(&self, ast: &BashAst) -> Result<String> {
         // `[[ ]]` is not in POSIX sh, so a `#!/bin/sh` script keeps `[ ]`
         if self.config.use_double_brackets && is_posix_script(ast) {
@@ -50,22 +54,15 @@ impl Formatter {
         Ok(result)
     }
 
-    /// Format a bash script from source text
+    /// Lay out a script again. Only its layout changes: `quote_variables` and
+    /// `use_double_brackets` have no effect here, as they change what a script does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the script has syntax that bashrs cannot read.
     pub fn format_source(&mut self, source: &str) -> Result<String> {
-        use crate::bash_parser::BashParser;
-
         self.set_source(source);
-        let mut parser = BashParser::new(source)?;
-        let ast = parser
-            .parse()
-            .map_err(|e| anyhow::anyhow!("Parse error: {}", e))?;
-
-        // Issue #776: a non-empty formatted script ends with exactly one newline.
-        let mut formatted = self.format(&ast)?;
-        if !formatted.is_empty() {
-            formatted.push('\n');
-        }
-        Ok(formatted)
+        Ok(source_format::format_source(source, &self.config)?)
     }
 
     /// Format a statement (thin dispatcher)

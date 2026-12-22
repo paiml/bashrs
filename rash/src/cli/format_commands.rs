@@ -71,11 +71,26 @@ pub(crate) fn format_load_config(
 
     for path in candidates {
         if path.exists() {
-            return FormatterConfig::from_file(&path)
-                .map_err(|e| Error::Internal(format!("Invalid config {}: {}", path.display(), e)));
+            let config = FormatterConfig::from_file(&path).map_err(|e| {
+                Error::Internal(format!("Invalid config {}: {}", path.display(), e))
+            })?;
+            format_note_unused_settings(&path);
+            return Ok(config);
         }
     }
     Ok(FormatterConfig::default())
+}
+
+/// `format` changes the layout only (#1358), so say which settings do nothing.
+fn format_note_unused_settings(path: &Path) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    for name in crate::bash_quality::FormatterConfig::unused_settings(&text) {
+        eprintln!(
+            "note: {}: `{name}` has no effect: `bashrs format` only changes layout. \
+             `bashrs purify` quotes variables.",
+            path.display()
+        );
+    }
 }
 
 pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str) -> bool {

@@ -226,7 +226,7 @@ fn command() -> impl Strategy<Value = String> {
     })
 }
 
-fn script() -> impl Strategy<Value = String> {
+pub(crate) fn script() -> impl Strategy<Value = String> {
     let options = select(&["", "", "", "set -u\n", "set -eu\n", "set -f\n"][..]);
     (options, list(command()))
         .prop_map(|(options, body)| format!("#!/bin/bash\n{SETUP}{options}{body}\n"))
@@ -235,13 +235,13 @@ fn script() -> impl Strategy<Value = String> {
 /// What a script does: its output, its exit status and the files it leaves.
 /// Error text is left out, as each shell words it differently.
 #[derive(Debug, PartialEq, Eq)]
-struct Outcome {
+pub(crate) struct Outcome {
     stdout: String,
     status: Option<i32>,
     files: BTreeMap<String, String>,
 }
 
-fn run(shell: &str, script: &str) -> Outcome {
+pub(crate) fn run(shell: &str, script: &str) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new("timeout")
         .args(["10", shell, "-c", script])

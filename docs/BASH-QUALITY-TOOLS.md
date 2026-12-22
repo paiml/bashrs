@@ -193,7 +193,7 @@ bash -x script.sh 2> trace.log
 ### Requirements
 
 **Functional**:
-- Format bash scripts consistently
+- Format bash scripts consistently, changing layout only (`contracts/format-layout-v1.yaml`)
 - Integration with shfmt (if available)
 - Built-in formatter (fallback)
 - Configurable style (Google, K&R, etc.)

@@ -35,7 +35,7 @@ mod grammar_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
-mod grammar_generator;
+pub(crate) mod grammar_generator;
 
 use facts::Facts;
 
