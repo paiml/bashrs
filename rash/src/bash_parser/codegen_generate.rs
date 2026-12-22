@@ -241,12 +241,30 @@ fn generate_literal_expr(s: &str) -> String {
 
     let needs_double_quotes = s.contains("$(") || s.contains("${") || s.contains('$');
     if needs_double_quotes {
-        let escaped = s.replace('"', "\\\"");
-        format!("\"{}\"", escaped)
+        in_double_quotes(s)
     } else {
         let escaped = s.replace('\'', "'\\''");
         format!("'{}'", escaped)
     }
+}
+
+/// Text that has no expansion in it can still have a `"`, which would end the
+/// quotes. With an expansion, a `"` may belong to a command inside `$( )`.
+pub(crate) fn in_double_quotes(text: &str) -> String {
+    let mut quoted = String::from('"');
+    let mut escaped = false;
+    for c in text.chars() {
+        if !escaped {
+            match c {
+                '$' | '`' => return format!("\"{text}\""),
+                '"' => quoted.push('\\'),
+                _ => {}
+            }
+        }
+        escaped = c == '\\' && !escaped;
+        quoted.push(c);
+    }
+    quoted + "\""
 }
 
 /// Format a parameter expansion like ${VAR:-default}, ${VAR%pattern}, etc.

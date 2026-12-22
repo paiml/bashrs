@@ -377,6 +377,18 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ 'c\' = c ]"#,
     r#"[ 'a b\' = 'a b\' ]"#,
     r#"[[ 'c\' == 'c\' ]]"#,
+    r#"[[ -n $(echo "a b") ]]"#,
+    r#"[[ $(echo) == "" ]]"#,
+    r#"[[ -z $(echo) ]]"#,
+    r#"[[ $(echo '*') == '*' ]]"#,
+    r#"[[ -n $(cat "$F" "$F") ]]"#,
+    r#"[[ -d $(echo "$D") ]]"#,
+    r#"[[ $(echo "a b") == "$(echo "a b")" ]]"#,
+    r#"[ "$(printf %s "a b")" = "a b" ]"#,
+    r#"[ "${W##*.}" = txt ]"#,
+    r#"[[ ${W##*.} == txt ]]"#,
+    r#"[[ ${W%.*} == x ]]"#,
+    r#"[[ ${W#"x."} == txt ]]"#,
 ];
 
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
