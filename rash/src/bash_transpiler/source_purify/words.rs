@@ -236,6 +236,14 @@ impl Editor {
                 format!("$(set +e; {}", code[2..].trim_start_matches(' ')),
                 ERREXIT_STAYS_ON,
             );
+        } else if raw.starts_with("$((") {
+            // sh reads `$((` as arithmetic, even in `$((a); b)`
+            let code = self.render(*span);
+            self.replace(
+                *span,
+                format!("$( {}", &code[2..]),
+                "sh reads `$((` as the start of arithmetic",
+            );
         }
         Ok(())
     }

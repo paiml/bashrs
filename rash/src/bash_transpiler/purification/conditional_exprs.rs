@@ -179,7 +179,7 @@ fn unsupported_in_posix(test: &TestExpr) -> Option<String> {
         | TestExpr::IntGe(a, b) => [a, b]
             .into_iter()
             .find_map(|side| non_integer_text(side))
-            .map(|text| format!("`{text}` as an integer (`[[ ]]` evaluates it as arithmetic)")),
+            .map(|text| format!("`{text}` as an integer (`[ ]` rejects it, and `[[ ]]` evaluates it as arithmetic)")),
         _ => None,
     }
 }

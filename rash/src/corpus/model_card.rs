@@ -31,7 +31,12 @@ pub fn generate_model_card() -> String {
 /// a function of the registry it is given, so tests use the tier-1 set.
 #[contract("corpus-derived-generators-v1", equation = "injection")]
 pub fn generate_model_card_from(registry: &CorpusRegistry) -> String {
-    let owned = corpus_baseline_entries_from(registry);
+    model_card_from_entries(corpus_baseline_entries_from(registry))
+}
+
+/// The model card for already-labelled `(script, label)` entries, so a caller that also needs the
+/// entries walks the corpus once.
+pub(crate) fn model_card_from_entries(owned: Vec<(String, u8)>) -> String {
     let total = owned.len();
     let safe_count = owned.iter().filter(|(_, l)| *l == 0).count();
     let unsafe_count = owned.iter().filter(|(_, l)| *l == 1).count();

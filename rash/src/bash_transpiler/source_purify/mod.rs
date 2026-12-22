@@ -289,14 +289,7 @@ impl Editor {
         }
         let changes = groups.into_iter().map(|span| {
             let mut after = self.render(span);
-            for (at, text) in &self.inserts {
-                if *at == span.end + 1 {
-                    after.push('\n');
-                }
-                if *at == span.end || *at == span.end + 1 {
-                    after.push_str(text.trim_end_matches('\n'));
-                }
-            }
+            after.push_str(self.added_after(span).trim_end_matches('\n'));
             Change {
                 line: self.line_at(span.start),
                 before: self.source(span),
@@ -319,6 +312,21 @@ impl Editor {
             }
         }
         reasons
+    }
+
+    /// The here-document bodies added after the whole lines of `span`. One line can
+    /// open several.
+    fn added_after(&self, span: Span) -> String {
+        let mut added = String::new();
+        for (at, text) in &self.inserts {
+            if *at == span.end + 1 && added.is_empty() {
+                added.push('\n');
+            }
+            if *at == span.end || *at == span.end + 1 {
+                added.push_str(text);
+            }
+        }
+        added
     }
 
     /// `span` widened to whole lines, without the last newline.
@@ -487,6 +495,7 @@ impl Editor {
             Kind::Function { name, body, header } => self.function(name, body, *header),
             Kind::Redirected { body, redirects } => {
                 self.node(body, place)?;
+                self.warn_of_trap_output(body, redirects);
                 redirects.iter().try_for_each(|r| self.redirect(r))
             }
             Kind::Select { .. } => self.refuse_at(node.span, "a `select` loop"),

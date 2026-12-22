@@ -21,6 +21,8 @@ enum Test {
 const NUMERIC: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
 const FILE_AGE: [&str; 3] = ["-nt", "-ot", "-ef"];
 const POSIX_UNARY: &str = "bcdefghLnprsStuwxz";
+const BASH_UNARY: &str = "abcdefghknoprstuvwxzGLNORS";
+const PLAIN_IN_TEST: &str = "`[ ]` expands wildcards and reads `-f` as an operator, unlike `[[ ]]`";
 
 struct Words<'a> {
     words: &'a [Word],
@@ -96,7 +98,7 @@ impl Editor {
         }
         let (operator, second) = (words.peek(0), words.peek(1));
         let ends = ["", "&&", "||", ")"].contains(&second);
-        let is_unary = operator.len() == 2 && operator.starts_with('-') && !ends;
+        let is_unary = is_unary_operator(operator) && !ends;
         let Some(first) = words.next() else {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         };
@@ -105,7 +107,13 @@ impl Editor {
             return self.unary(operator, operand.unwrap_or(first));
         }
         if ends {
-            return Ok(Test::Bracket(format!("-n {}", self.whole(first)?)));
+            let word = self.whole(first)?;
+            // shellcheck cannot read `[ -n -5 ]`
+            return Ok(Test::Bracket(if first.text.starts_with('-') {
+                format!("{word} != ''")
+            } else {
+                format!("-n {word}")
+            }));
         }
         let (operator, right) = (words.next(), words.next());
         match (operator, right) {
@@ -116,7 +124,34 @@ impl Editor {
 
     fn whole(&mut self, word: &Word) -> Res<String> {
         self.unsplit_word(word)?;
+        for (i, part) in word.parts.iter().enumerate() {
+            if let Part::Lit { value, span, .. } = part {
+                self.quote_literal(value, *span, i == 0);
+            }
+        }
         Ok(self.render(word.span))
+    }
+
+    /// `[[` expands no wildcard and no brace list, but `[` does. shellcheck
+    /// takes a bare `-q` for an operator.
+    fn quote_literal(&mut self, value: &str, span: Span, is_first: bool) {
+        let source = self.source(span);
+        // Quotes would stop `~` from expanding
+        let tilde = match source.find('/') {
+            Some(end) if is_first && source.starts_with('~') => end + 1,
+            _ => 0,
+        };
+        let rest = &value[tilde..];
+        let like_operator = is_first
+            && rest.starts_with('-')
+            && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic());
+        if like_operator || rest.contains(['*', '?', '[', '{']) {
+            let span = Span {
+                start: span.start + tilde,
+                end: span.end,
+            };
+            self.replace(span, super::text::single_quoted(rest), PLAIN_IN_TEST);
+        }
     }
 
     fn unary(&mut self, operator: &str, operand: &Word) -> Res<Test> {
@@ -363,12 +398,17 @@ fn is_not_arithmetic(value: &str) -> bool {
         && !super::text::is_name(value)
 }
 
+/// `-f` is an operator; `-5` and `-q` are words.
+fn is_unary_operator(text: &str) -> bool {
+    text.strip_prefix('-')
+        .is_some_and(|letter| letter.len() == 1 && BASH_UNARY.contains(letter))
+}
+
 /// Whether word `i` between the brackets is an operator such as `-f`, applied to the next word.
 fn is_unary_test(words: &[Word], i: usize) -> bool {
     let text = |at: usize| words.get(at).map_or("", |w| w.text.as_str());
-    let is_option = text(i).len() == 2 && text(i).starts_with('-');
     let starts = i == 0 || ["!", "(", "\\(", "-a", "-o"].contains(&text(i - 1));
     // `[ -a = x ]` compares; `[ -a x ]` tests a file
     let compares = i + 2 < words.len() && ["=", "==", "!="].contains(&text(i + 1));
-    is_option && starts && i + 1 < words.len() && !compares
+    is_unary_operator(text(i)) && starts && i + 1 < words.len() && !compares
 }

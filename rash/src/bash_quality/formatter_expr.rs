@@ -5,13 +5,27 @@ use crate::bash_parser::ast::{ArithExpr, BashExpr, TestExpr};
 use crate::bash_parser::codegen::{bracket_test, generate_expr};
 
 impl Formatter {
+    /// The words after `for x in` or `select x in`, which take no parentheses
+    pub(crate) fn format_word_list(&self, items: &BashExpr) -> String {
+        match items {
+            BashExpr::Array(words) => {
+                let words: Vec<String> = words.iter().map(|word| self.format_expr(word)).collect();
+                words.join(" ")
+            }
+            _ => self.format_expr(items),
+        }
+    }
+
     /// Format an expression
     pub(crate) fn format_expr(&self, expr: &BashExpr) -> String {
         match expr {
             BashExpr::Literal(s) => {
+                if ends_in_lone_backslash(s) && !s.contains('\'') {
+                    return format!("'{s}'");
+                }
                 // Quote literals if they contain special characters
-                if s.contains(' ') || s.contains('$') || s.contains('*') {
-                    format!("\"{}\"", s)
+                if s.contains([' ', '$', '*', '"']) {
+                    in_double_quotes(s)
                 } else {
                     s.clone()
                 }
@@ -223,9 +237,16 @@ impl Formatter {
         match expr {
             BashExpr::Literal(text)
                 if text.is_empty()
-                    || text.contains(|c: char| "?[]()<>|&;'\"\\`#!\t\n".contains(c)) =>
+                    || text.contains(|c: char| "?[](){}<>|&;'\"\\`#!\t\n".contains(c)) =>
             {
                 generate_expr(expr)
+            }
+            // Bare, `-f` is an operator; `-5` is not
+            BashExpr::Literal(text)
+                if text.starts_with('-')
+                    && !text[1..].starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                format!("'{text}'")
             }
             _ => self.format_expr(expr),
         }
@@ -251,9 +272,26 @@ fn fits_double_brackets(test: &TestExpr) -> bool {
             fits_double_brackets(a) && fits_double_brackets(b)
         }
         TestExpr::Not(inner) => fits_double_brackets(inner),
-        TestExpr::StringEq(a, b) | TestExpr::StringNe(a, b) => plain(a) && plain(b),
-        TestExpr::StringNonEmpty(a) => plain(a),
-        _ => true,
+        TestExpr::StringEq(a, b)
+        | TestExpr::StringNe(a, b)
+        | TestExpr::StringLt(a, b)
+        | TestExpr::StringGt(a, b)
+        | TestExpr::IntEq(a, b)
+        | TestExpr::IntNe(a, b)
+        | TestExpr::IntLt(a, b)
+        | TestExpr::IntLe(a, b)
+        | TestExpr::IntGt(a, b)
+        | TestExpr::IntGe(a, b) => plain(a) && plain(b),
+        TestExpr::StringNonEmpty(a)
+        | TestExpr::StringEmpty(a)
+        | TestExpr::FileExists(a)
+        | TestExpr::FileReadable(a)
+        | TestExpr::FileWritable(a)
+        | TestExpr::FileExecutable(a)
+        | TestExpr::FileDirectory(a)
+        | TestExpr::UnaryOp(_, a) => plain(a),
+        // Only `[[ ]]` has these
+        TestExpr::PatternEq(..) | TestExpr::PatternNe(..) | TestExpr::RegexMatch(..) => true,
     }
 }
 
@@ -267,6 +305,32 @@ fn needs_double_brackets(test: &TestExpr) -> bool {
             | TestExpr::StringLt(..)
             | TestExpr::StringGt(..)
     )
+}
+
+/// Text that has no expansion in it can still have a `"`, which would end the
+/// quotes. With an expansion, a `"` may belong to a command inside `$( )`.
+fn in_double_quotes(text: &str) -> String {
+    let mut quoted = String::from('"');
+    let mut escaped = false;
+    for c in text.chars() {
+        if !escaped {
+            match c {
+                '$' | '`' => return format!("\"{text}\""),
+                '"' => quoted.push('\\'),
+                _ => {}
+            }
+        }
+        escaped = c == '\\' && !escaped;
+        quoted.push(c);
+    }
+    quoted + "\""
+}
+
+/// `c\` is written `'c\'`: bare or in double quotes, its last backslash would
+/// take the next character with it.
+fn ends_in_lone_backslash(text: &str) -> bool {
+    let backslashes = text.chars().rev().take_while(|c| *c == '\\').count();
+    backslashes % 2 == 1
 }
 
 #[cfg(test)]
