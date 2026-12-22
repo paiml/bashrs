@@ -329,6 +329,14 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ ! ( -f "$D" ) ]]"#,
     r#"[[ ! ( -f "$D" && -d "$D" ) ]]"#,
     r#"[[ -n "$W" && ( -f "$D" || -d "$D" ) ]]"#,
+    r#"[[ "-f" == x ]]"#,
+    r#"[[ "-z" == "-z" ]]"#,
+    r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
+    r#"[ "-n" = "-n" ]"#,
+    r#"[ ! "-f" = x ]"#,
+    r#"[ -n "$W" -a "-z" != "" ]"#,
+    r#"[ "{a,b}" = x ]"#,
+    r#"[[ -5 -eq -5 ]]"#,
 ];
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.

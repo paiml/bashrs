@@ -223,9 +223,16 @@ impl Formatter {
         match expr {
             BashExpr::Literal(text)
                 if text.is_empty()
-                    || text.contains(|c: char| "?[]()<>|&;'\"\\`#!\t\n".contains(c)) =>
+                    || text.contains(|c: char| "?[](){}<>|&;'\"\\`#!\t\n".contains(c)) =>
             {
                 generate_expr(expr)
+            }
+            // Bare, `-f` is an operator; `-5` is not
+            BashExpr::Literal(text)
+                if text.starts_with('-')
+                    && !text[1..].starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                format!("'{text}'")
             }
             _ => self.format_expr(expr),
         }
