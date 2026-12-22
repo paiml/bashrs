@@ -44,7 +44,7 @@ Programs that run other programs, such as `sh`, `xargs` or `env`, cannot be list
 | `prefixes` | The rest of an operand that starts with the prefix | `dd of=FILE` |
 | `operands` | `last` or `all` operands | `cp SRC FILE`, `tee FILE FILE` |
 
-An **action** is refused if a step writes a path that its contract does not list in `side_effects.paths`. A **gate** only measures, so a step that writes is always refused.
+An **action** is refused if a step writes a path that its contract does not list in `side_effects.paths`. A **gate** only measures, so a step that names a marked output is always refused. A gate does not need marks, so a program without one is not checked there.
 
 In an action, a program that exists to write files, such as `cp`, `mv`, `rm`, `tee`, `dd`, `install` or `touch`, needs a `writes` entry. Without one the build stops:
 

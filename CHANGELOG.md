@@ -9,13 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **The allowlist can say which arguments a program writes** (#1129, #1099). A program or subcommand takes an optional `writes:` with `flags` (`-o`), `target_flags` (`-t` of `cp`: its value is written and the operands are only read), `prefixes` (`of=`) and `operands` (`last` or `all`). `bashrs action build` refuses a step whose marked output is not in the contract's `side_effects.paths`. A gate step may not name a marked output at all. `-o=V` counts as writing both `V` and `=V`, and a param operand of a program with `prefixes` counts as a write. A listed flag that goes around a marked one, such as `-rt` beside `-t`, is refused. Contract `action-outputs-v1`.
+- **The allowlist can say which arguments a program writes** (#1129, #1099). A program or subcommand takes an optional `writes:` with `flags` (`-o`), `target_flags` (`-t` of `cp`: its value is written and the operands are only read), `prefixes` (`of=`) and `operands` (`last` or `all`). `bashrs action build` refuses a step whose marked output is not in the contract's `side_effects.paths`. A gate step may not name a marked output at all. `-o=V` counts as writing both `V` and `=V`, and a param operand of a program with `prefixes` counts as a write. A listed flag that goes around a marked one is refused: `-rt` beside `-t`, or `--targ`, which is short for `--target-directory`. Contract `action-outputs-v1`.
 
 ### Fixed
 
 - **`bashrs action build` no longer accepts undeclared writes by `cp`, `tee`, `dd of=` and similar programs** (#1129). A listed program that exists to write files, such as `cp`, `mv`, `rm`, `tee`, `dd`, `install` or `touch`, now needs a `writes:` mark in the allowlist before an action may use it. An existing allowlist that lists one without a mark stops building.
 - **`grep -oE` is no longer read as an output file named `E`** (#1099). For `grep`, `egrep`, `fgrep` and `rg`, `-o` means print only the match. Other programs keep the strict reading, and `--output-file`, `--output-document` and `--output-directory` are now checked like `--output`.
-- **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused.
+- **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused, and `/usr/bin/git bisect run` where `git bisect run` was refused.
 
 ## [8.0.0] - 2026-12-21
 

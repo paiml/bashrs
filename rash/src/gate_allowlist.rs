@@ -518,7 +518,7 @@ fn check_verbs(s: &Step) -> Result<(), AllowlistError> {
         })
         .collect();
     for (bin, sub, verb) in PROGRAM_VERBS {
-        if *bin == s.bin && verb_follows(&words, *sub, verb) {
+        if *bin == file_name(&s.bin) && verb_follows(&words, *sub, verb) {
             return Err(E::ProgramVerb {
                 step: s.id.clone(),
                 bin: s.bin.clone(),
@@ -1059,6 +1059,32 @@ bins:
         assert_eq!(action(MARKED, "tool", "['--output-file=out/file']"), Ok(()));
         let refusal = action(MARKED, "tool", "['--output-file=out/other']").unwrap_err();
         assert!(refusal.contains("`out/other`"), "{refusal}");
+    }
+
+    #[test]
+    fn a_verb_that_runs_programs_is_refused_with_its_directory_too() {
+        for (bin, args) in [
+            ("/usr/bin/git", "[bisect, run, curl]"),
+            ("./git", "[submodule, foreach, curl]"),
+            ("/usr/bin/cargo", "[run]"),
+            ("/usr/bin/docker", "[exec, x, curl]"),
+        ] {
+            let word = args
+                .trim_start_matches('[')
+                .split([',', ']'])
+                .next()
+                .unwrap();
+            let list = format!(
+                "schema: gate-allowlist/v1\nbins:\n  {bin}: {{subcommands: {{{word}: {{flags: []}}}}}}\n"
+            );
+            let refusal = action(&list, bin, args).unwrap_err();
+            assert!(
+                refusal.contains("runs the program named"),
+                "{bin}: {refusal}"
+            );
+        }
+        let list = "schema: gate-allowlist/v1\nbins:\n  /usr/bin/git: {subcommands: {bisect: {flags: []}}}\n";
+        assert_eq!(action(list, "/usr/bin/git", "[bisect, start]"), Ok(()));
     }
 
     #[test]
