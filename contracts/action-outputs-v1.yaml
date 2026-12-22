@@ -20,10 +20,10 @@ equations:
     - An operand is a word that is neither a flag nor the value of a flag; every word after `--` is an operand
     - With a target flag, such as `-t` of cp, the operands are only read
     - A marked flag gives its value whether written `-o V`, `-oV` or `--output=V`
-    - 'A marked `-o` written as `-o=V` gives both `V` and `=V`, because programs differ in which of the two they write. An unmarked one is read as `V`'
+    - 'A marked option with one dash, written `-o=V` or `-ro=V`, gives both `V` and `=V`, because programs differ in which of the two they write. An unmarked one is read as `V`'
     - 'A param operand of a program with a prefix mark is an output, because its value may start with the prefix'
-    - 'No listed flag goes around a marked one: `-rt` (holds `-t`) and `--targ` (short for `--target-directory`) are refused when the list is read, unless they are marked too'
-    - 'A longer option that starts with a marked name is another option, as `--output-format` is beside `--output`; a mark on `--targ` alone does not cover `--target-directory`'
+    - 'No listed flag goes around a marked one: `-rt` beside a marked `-t` and `--targ` beside a marked `--target-directory` are refused when the list is read, unless they are marked too'
+    - 'A longer option that starts with a marked name is another option, as `--output-format` is beside `--output`; a mark on `--targ` alone does not cover `--target-directory`, and neither does a mark on `-t`'
   action_step:
     formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
     domain: 'step: a step of an action-contract/v1; D: its side_effects.paths; writer: the fixed list of programs whose purpose is to write, by file name'

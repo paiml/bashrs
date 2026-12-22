@@ -370,19 +370,22 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
     outputs
 }
 
-/// The value in `-oV` or `--output=V`, if the word is one of the flags. `-o=V`
-/// gives both `V` and `=V`: programs differ in which of the two they write.
-fn inline_value<'a>(mut flags: impl Iterator<Item = &'a String>, word: &str) -> Vec<String> {
-    let found = flags.find_map(|flag| {
-        let rest = word.strip_prefix(flag.as_str())?;
-        let one_letter = flag.len() == 2;
-        match rest.strip_prefix('=') {
-            Some(value) if one_letter => Some(vec![value.to_string(), rest.to_string()]),
-            Some(value) => Some(vec![value.to_string()]),
-            None => (!flag.starts_with("--")).then(|| vec![rest.to_string()]),
-        }
-    });
-    found.unwrap_or_default()
+/// The value in `-oV` or `--output=V`, if the word is one of the flags. `-o=V` and
+/// `-ro=V` give both `V` and `=V`: programs differ in which of the two they write.
+fn inline_value<'a>(flags: impl Iterator<Item = &'a String>, word: &str) -> Vec<String> {
+    flags
+        .filter_map(|flag| {
+            let rest = word.strip_prefix(flag.as_str())?;
+            let is_long = flag.starts_with("--");
+            let value = rest.strip_prefix('=').map(str::to_string);
+            Some(
+                value
+                    .into_iter()
+                    .chain((!is_long).then(|| rest.to_string())),
+            )
+        })
+        .flatten()
+        .collect()
 }
 
 impl Writes {
@@ -1060,6 +1063,14 @@ bins:
                 let written = if glued.is_empty() { "next" } else { glued };
                 let outputs = step_outputs(&step, &list);
                 assert!(outputs.iter().any(|o| o == written), "{entry}: {outputs:?}");
+                if marked == 1 {
+                    // getopt takes `-ro=f` for `=f`; other programs take it for `f`
+                    let args = vec![Arg::Literal(format!("{cluster}=f"))];
+                    let outputs = step_outputs(&Step { args, ..step }, &list);
+                    for written in ["f", "=f"] {
+                        assert!(outputs.iter().any(|o| o == written), "{entry}: {outputs:?}");
+                    }
+                }
             }
         }
         assert_eq!(
@@ -1074,6 +1085,10 @@ bins:
         assert_eq!(action(MARKED, "grep", "['-oE', x, f]"), Ok(()));
         assert_eq!(action(MARKED, "/bin/grep", "['-oE', x, f]"), Ok(()));
         assert_eq!(action(MARKED, "grep", "['-o', x, f]"), Ok(()));
+        for bin in ["egrep", "fgrep", "rg"] {
+            let list = format!("schema: gate-allowlist/v1\nbins:\n  {bin}: {{flags: ['-oE']}}\n");
+            assert_eq!(action(&list, bin, "['-oE', x, f]"), Ok(()), "{bin}");
+        }
         assert_eq!(action(MARKED, "tool", "['--output-format=json']"), Ok(()));
         assert_eq!(action(MARKED, "tool", "['--output-file=out/file']"), Ok(()));
         for (bin, args) in [

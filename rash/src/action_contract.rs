@@ -554,7 +554,7 @@ mod output_option_reads {
     #[test]
     fn dash_o_followed_by_letters_is_read_as_a_path() {
         // Right for a program that writes; `grep` and its kin are left out by the
-        // caller, `step_outputs` (#1099).
+        // caller, `check_outputs` (#1099).
         assert_eq!(output_option("-oE", None), Some((Some("E"), 1)));
     }
 }

@@ -54,13 +54,14 @@ step `copy`: `cp` writes files, but the allowlist does not mark how (`writes`)
 
 Three forms are read strictly:
 
-- For a marked `-o`, `-o=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead. Without a mark it is read as `FILE` only.
-- A listed flag may not go around a marked one. With `-t` marked, `-rt` is refused when the list is read, because `cp -rt DIR` writes to `DIR`; so is `--targ`, which is short for `--target-directory`. Write `-r -t DIR` instead, or mark `-rt` too.
+- For a marked option with one dash, `-o=FILE` or `-ro=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead. Without a mark it is read as `FILE` only.
+- A listed flag may not go around a marked one. With `-t` marked, `-rt` is refused when the list is read, because `cp -rt DIR` writes to `DIR`. Write `-r -t DIR` instead, or mark `-rt` too. With `--target-directory` marked, `--targ` is refused, because it is short for it.
 - A parameter used as an operand of a program with `prefixes` counts as a write, because its value could start with the prefix.
 
 ## Limits
 
 - Paths are compared as written. `cp a out/dir` needs `out/dir` declared, not `out/dir/a`.
 - An entry that marks the wrong argument is not noticed.
+- Mark every spelling of a flag that you list. `-t` and `--target-directory` are two flags here: a mark on `-t` alone covers neither `--target-directory` nor `--targ`.
 - Mark a flag by its full name. A longer option that starts with a marked name is taken for a different option (`--output-format` beside `--output`), so marking only `--targ` does not cover `--target-directory`.
 - A gate does not require a `writes` entry. A program listed for a gate without one, such as `touch`, is accepted.
