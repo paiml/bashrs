@@ -22,6 +22,7 @@ equations:
     - A marked flag gives its value whether written `-o V`, `-oV` or `--output=V`
     - '`-o=V` gives both `V` and `=V`, because programs differ in which of the two they write'
     - 'A param operand of a program with a prefix mark is an output, because its value may start with the prefix'
+    - 'No listed flag goes around a marked one: `-rt` (holds `-t`) and `--targ` (short for `--target-directory`) are refused when the list is read, unless they are marked too'
   action_step:
     formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
     domain: 'step: a step of an action-contract/v1; D: its side_effects.paths; writer: the fixed list of programs whose purpose is to write, by file name'
@@ -94,3 +95,15 @@ falsification_tests:
   prediction: 'sort -o=f is accepted when f and =f are both declared, and refused when only one is'
   test: cargo test -p bashrs --lib falsify_ACTOUT_007_a_short_flag_with_an_equals_sign_needs_both_names
   if_fails: 'Contract violation: GNU sort writes a file named =f that its contract does not mention'
+- id: F-ACTOUT-008
+  obligation: PO-001
+  rule: A listed flag that goes around a marked one is refused when the allowlist is read
+  prediction: '-rt beside a marked -t, and --targ beside a marked --target, are refused'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_008_a_flag_that_goes_around_a_mark_is_refused
+  if_fails: 'Contract violation: cp -rt DIR writes to a directory its contract does not mention'
+- id: F-ACTOUT-009
+  obligation: PO-001
+  rule: Any accepted cluster of one-letter flags shows its output, read the way getopt reads it
+  prediction: 'for random clusters of flags with and without values, the word getopt would write is among the outputs'
+  test: cargo test -p bashrs --lib falsify_ACTOUT_009_an_accepted_cluster_hides_no_output
+  if_fails: 'Contract violation: some cluster of flags hides an output from the check'

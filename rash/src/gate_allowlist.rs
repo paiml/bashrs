@@ -129,6 +129,12 @@ pub enum AllowlistError {
     EmptyWrites { bin: String },
     #[error("allowlist: `{bin}`: `writes` flag `{flag}` is not in `flags_with_value`")]
     WritesFlag { bin: String, flag: String },
+    #[error("allowlist: `{bin}`: flag `{flag}` may stand for `{marked}`, which `writes` marks; list `{marked}` on its own")]
+    HiddenWrite {
+        bin: String,
+        flag: String,
+        marked: String,
+    },
     #[error("step `{step}`: `{bin}` writes files, but the allowlist does not mark how (`writes`)")]
     UnmarkedWrite { step: String, bin: String },
     #[error("step `{step}`: `{bin}` writes `{path}`, which is not declared in side_effects.paths")]
@@ -223,10 +229,16 @@ pub fn parse_allowlist(text: &str) -> Result<Allowlist, AllowlistError> {
         if own == s.subcommands.is_some() || (s.subcommands.is_some() && s.writes.is_some()) {
             return Err(E::BinShape { bin: bin.clone() });
         }
-        check_mark(bin, s.writes.as_ref(), &s.flags_with_value)?;
+        let plain = s.flags.as_ref().unwrap_or(&NO_FLAGS);
+        check_mark(bin, s.writes.as_ref(), plain, &s.flags_with_value)?;
         for (name, sub) in s.subcommands.iter().flatten() {
             let name = format!("{bin} {name}");
-            check_mark(&name, sub.writes.as_ref(), &sub.flags_with_value)?;
+            check_mark(
+                &name,
+                sub.writes.as_ref(),
+                &sub.flags,
+                &sub.flags_with_value,
+            )?;
         }
     }
     Ok(list)
@@ -237,10 +249,12 @@ pub(crate) fn file_name(bin: &str) -> &str {
     bin.rsplit('/').next().unwrap_or(bin)
 }
 
-/// A mark that can never match would turn the check off without a word.
+/// A mark that can never match, or that a listed flag goes around, would turn the
+/// check off without a word.
 fn check_mark(
     bin: &str,
     writes: Option<&Writes>,
+    plain: &BTreeSet<String>,
     with_value: &BTreeSet<String>,
 ) -> Result<(), AllowlistError> {
     let Some(w) = writes else {
@@ -253,6 +267,16 @@ fn check_mark(
     let empty = w.output_flags().next().is_none() && w.prefixes.is_empty() && w.operands.is_none();
     if empty || w.prefixes.contains("") {
         return Err(E::EmptyWrites { bin });
+    }
+    let listed = plain.iter().map(|f| (f, false));
+    for (flag, takes_next) in listed.chain(with_value.iter().map(|f| (f, true))) {
+        if let Some(marked) = w
+            .output_flags()
+            .find(|m| w.goes_around(flag, takes_next, m))
+        {
+            let (flag, marked) = (flag.clone(), marked.clone());
+            return Err(E::HiddenWrite { bin, flag, marked });
+        }
     }
     Ok(())
 }
@@ -365,6 +389,39 @@ impl Writes {
     /// Every flag whose value is written.
     fn output_flags(&self) -> impl Iterator<Item = &String> {
         self.flags.iter().chain(&self.target_flags)
+    }
+
+    /// Whether the program may read the listed `flag` as the output flag `marked`
+    /// while the output check does not: `-rt` holds `-t`, and `--targ` is short for
+    /// `--target-directory`. The check does read `-tDIR` and `--target-directory=DIR`,
+    /// unless they are listed as flags that take the next word (`takes_next`).
+    fn goes_around(&self, flag: &str, takes_next: bool, marked: &str) -> bool {
+        if flag == marked {
+            return false;
+        }
+        let is_marked = self.output_flags().any(|m| m == flag);
+        if let Some(long) = flag.strip_prefix("--") {
+            let (name, glued) = long
+                .split_once('=')
+                .map_or((long, false), |(n, _)| (n, true));
+            let Some(full) = marked.strip_prefix("--").filter(|_| !name.is_empty()) else {
+                return false;
+            };
+            return if name == full {
+                takes_next
+            } else {
+                full.starts_with(name) && (glued || !is_marked)
+            };
+        }
+        let mut marked = marked.chars().skip(1);
+        let (Some(letter), None) = (marked.next(), marked.next()) else {
+            return false;
+        };
+        match flag.chars().skip(1).position(|c| c == letter) {
+            None => false,
+            Some(0) => takes_next,
+            Some(at) => at + 2 != flag.chars().count() || !is_marked,
+        }
     }
 
     /// What the operand writes through a prefix. A param may hold the prefix, so it
@@ -929,6 +986,68 @@ bins:
             list("{flags: [], writes: {operands: first}}"),
             Err(E::Syntax(_))
         ));
+    }
+
+    #[test]
+    fn falsify_ACTOUT_008_a_flag_that_goes_around_a_mark_is_refused() {
+        let list = |spec: &str| {
+            parse_allowlist(&format!("schema: gate-allowlist/v1\nbins:\n  m: {spec}\n"))
+        };
+        for (listed, hidden, marked) in [
+            ("flags: ['-rt'], flags_with_value: ['-t'], writes: {target_flags: ['-t']}", "-rt", "-t"),
+            ("flags: ['-ro'], flags_with_value: ['-o'], writes: {flags: ['-o']}", "-ro", "-o"),
+            ("flags_with_value: ['-o', '-ro'], writes: {flags: ['-o']}", "-ro", "-o"),
+            ("flags_with_value: ['-o', '-rok'], writes: {flags: ['-o', '-rok']}", "-rok", "-o"),
+            ("flags_with_value: ['-o', '-or'], writes: {flags: ['-o', '-or']}", "-or", "-o"),
+            ("flags: ['--targ'], flags_with_value: ['--target'], writes: {target_flags: ['--target']}", "--targ", "--target"),
+            ("flags: ['--ou=a'], flags_with_value: ['--out'], writes: {flags: ['--out']}", "--ou=a", "--out"),
+        ] {
+            let refusal = list(&format!("{{{listed}}}")).unwrap_err();
+            assert!(
+                matches!(&refusal, E::HiddenWrite { flag, marked: m, .. } if flag == hidden && m == marked),
+                "{listed}: {refusal}"
+            );
+        }
+        let sub = "{subcommands: {a: {flags: ['-rt'], flags_with_value: ['-t'], writes: {flags: ['-t']}}}}";
+        assert!(matches!(list(sub), Err(E::HiddenWrite { .. })));
+        for listed in [
+            "flags: ['-r', '--', '-oa', '--out=a', '--output-format'], flags_with_value: ['-o', '--out'], writes: {flags: ['-o', '--out']}",
+            "flags_with_value: ['-o', '-ro'], writes: {flags: ['-o', '-ro']}",
+            "flags_with_value: ['--out', '--ou'], writes: {flags: ['--out', '--ou']}",
+            "flags: ['-noout'], flags_with_value: ['-out'], writes: {flags: ['-out']}",
+            "flags: ['-ro']",
+        ] {
+            assert!(list(&format!("{{{listed}}}")).is_ok(), "{listed}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        /// Reads a cluster the way getopt does, where `-o` and `-t` take a value.
+        #[test]
+        fn falsify_ACTOUT_009_an_accepted_cluster_hides_no_output(
+            cluster in "-[raot]{2,5}",
+            marked in any::<bool>(),
+        ) {
+            let entry = if marked {
+                format!("{{flags_with_value: ['-o', '-t', '{cluster}'], writes: {{flags: ['-o', '{cluster}'], target_flags: ['-t']}}}}")
+            } else {
+                format!("{{flags: ['{cluster}'], flags_with_value: ['-o', '-t'], writes: {{flags: ['-o'], target_flags: ['-t']}}}}")
+            };
+            let list = parse_allowlist(&format!("schema: gate-allowlist/v1\nbins:\n  w: {entry}\n"));
+            let step = Step {
+                id: "s".into(),
+                bin: "w".into(),
+                args: vec![Arg::Literal(cluster.clone()), Arg::Literal("next".into())],
+                timeout_s: 5,
+            };
+            if let (Ok(list), Some(at)) = (list, cluster.find(['o', 't'])) {
+                let glued = &cluster[at + 1..];
+                let written = if glued.is_empty() { "next" } else { glued };
+                let outputs = step_outputs(&step, &list);
+                prop_assert!(outputs.iter().any(|o| o == written), "{cluster}: {outputs:?}");
+            }
+        }
     }
 
     #[test]

@@ -52,9 +52,10 @@ In an action, a program that exists to write files, such as `cp`, `mv`, `rm`, `t
 step `copy`: `cp` writes files, but the allowlist does not mark how (`writes`)
 ```
 
-Two forms are read strictly:
+Three forms are read strictly:
 
 - `-o=FILE` counts as writing both `FILE` and `=FILE`, because programs differ. Write `-o FILE` instead.
+- A listed flag may not go around a marked one. With `-t` marked, `-rt` is refused when the list is read, because `cp -rt DIR` writes to `DIR`; so is `--targ`, which is short for `--target-directory`. Write `-r -t DIR` instead, or mark `-rt` too.
 - A parameter used as an operand of a program with `prefixes` counts as a write, because its value could start with the prefix.
 
 ## Limits
