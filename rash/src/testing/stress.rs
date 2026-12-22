@@ -31,11 +31,21 @@ impl StressTestResults {
 
 pub struct StressTester {
     config: Config,
+    sustained_load: Duration,
 }
 
 impl StressTester {
     pub fn new(config: Config) -> Self {
-        Self { config }
+        Self {
+            config,
+            sustained_load: Duration::from_secs(10),
+        }
+    }
+
+    /// How long the sustained-load phase runs; 10 seconds unless set here.
+    pub fn with_sustained_load(mut self, duration: Duration) -> Self {
+        self.sustained_load = duration;
+        self
     }
 
     pub fn run_stress_tests(&self) -> Result<StressTestResults> {
@@ -200,14 +210,13 @@ impl StressTester {
 
     fn test_sustained_load(&self, results: &mut StressTestResults) -> Result<()> {
         // Run continuous operations for a sustained period
-        let test_duration = Duration::from_secs(10);
         let start_time = Instant::now();
 
         let mut operations = 0;
         let mut successes = 0;
         let mut failures = 0;
 
-        while start_time.elapsed() < test_duration {
+        while start_time.elapsed() < self.sustained_load {
             let test_code = format!("fn main() {{ let x = {}; }}", operations % 1000);
 
             match crate::transpile(&test_code, &self.config) {
@@ -273,6 +282,33 @@ impl StressTester {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_1360_sustained_load_is_ten_seconds_unless_set() {
+        let tester = StressTester::new(Config::default());
+        assert_eq!(tester.sustained_load, Duration::from_secs(10));
+        let short = tester.with_sustained_load(Duration::from_millis(20));
+        assert_eq!(short.sustained_load, Duration::from_millis(20));
+
+        let mut results = StressTestResults {
+            total_operations: 0,
+            successful_operations: 0,
+            failed_operations: 0,
+            average_latency_ms: 0.0,
+            max_latency_ms: 0.0,
+            min_latency_ms: 0.0,
+            memory_usage_mb: 0.0,
+            concurrent_threads: 0,
+            test_duration_secs: 0.0,
+            operations_per_second: 0.0,
+            error_details: Vec::new(),
+        };
+        let start = Instant::now();
+        short.test_sustained_load(&mut results).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(20));
+        assert!(results.total_operations > 0);
+        assert_eq!(results.failed_operations, 0);
+    }
 
     #[test]
     fn test_stress_test_results_success_rate_zero_operations() {

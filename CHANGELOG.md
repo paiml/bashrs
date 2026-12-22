@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
 - **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
 - **Development builds of `bashrs` no longer record the commit** (Refs #1360). `bashrs --version` says `commit: not recorded in development builds`, and a commit or checkout alone no longer rebuilds the crate. Release builds still record it. A development build records it too when `GIT_COMMIT` or `BASHRS_REQUIRE_COMMIT=1` is set.
+- **The library tests take about half as long** (Refs #1360). The sampled corpus entries run on all cores, and the stress tests run their sustained load for 1 second instead of 10. The tests and what they check are the same. `StressTester::with_sustained_load` sets the time; the default is still 10 seconds.
 - **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
 
 ### Fixed
