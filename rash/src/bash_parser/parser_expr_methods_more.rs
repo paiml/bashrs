@@ -222,115 +222,137 @@ impl BashParser {
         Ok(Redirect::Duplicate { from_fd: 1, to_fd })
     }
 
-    pub(crate) fn parse_test_condition(&mut self) -> ParseResult<TestExpr> {
+    /// Parse the inside of `[ ]` or `[[ ]]`, up to but not including the
+    /// closing bracket. AND (`&&`, `-a`) binds tighter than OR (`||`, `-o`).
+    pub(crate) fn parse_test_body(&mut self, double: bool) -> ParseResult<TestExpr> {
+        let mut expr = self.parse_test_and(double)?;
+        while self.at_test_connective(double, &Token::Or, "-o") {
+            self.advance();
+            let right = self.parse_test_and(double)?;
+            expr = TestExpr::Or(Box::new(expr), Box::new(right));
+        }
+        Ok(expr)
+    }
+
+    fn parse_test_and(&mut self, double: bool) -> ParseResult<TestExpr> {
+        let mut expr = self.parse_test_condition(double)?;
+        while self.at_test_connective(double, &Token::And, "-a") {
+            self.advance();
+            let right = self.parse_test_condition(double)?;
+            expr = TestExpr::And(Box::new(expr), Box::new(right));
+        }
+        Ok(expr)
+    }
+
+    /// `[[ ]]` joins tests with `&&` and `||`; `[ ]` joins them with `-a` and `-o`.
+    fn at_test_connective(&self, double: bool, token: &Token, flag: &str) -> bool {
+        if double {
+            self.check(token)
+        } else {
+            matches!(self.peek(), Some(Token::Identifier(s)) if s == flag)
+        }
+    }
+
+    /// Parse one test: a negation, a `( )` group, a unary test or a comparison.
+    fn parse_test_condition(&mut self, double: bool) -> ParseResult<TestExpr> {
         // Issue #62: Handle negation operator ! at the start of test condition
         if self.check(&Token::Not) {
             self.advance(); // consume '!'
-            let inner = self.parse_test_condition()?;
+            let inner = self.parse_test_condition(double)?;
             return Ok(TestExpr::Not(Box::new(inner)));
         }
-
-        // Check for unary test operators first (operators are tokenized as Identifier)
-        if let Some(Token::Identifier(op)) = self.peek() {
-            let operator = op.clone();
-
-            match operator.as_str() {
-                "-n" => {
-                    self.advance(); // consume operator
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::StringNonEmpty(expr));
-                }
-                "-z" => {
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::StringEmpty(expr));
-                }
-                "-f" | "-e" | "-s" | "-v" | "-L" | "-h" | "-p" | "-b" | "-c" | "-g" | "-k"
-                | "-u" | "-t" | "-O" | "-G" | "-N" => {
-                    // File test operators: -f, -e, -s, -L/-h, -p, -b, -c,
-                    // -g, -k, -u, -t, -O, -G, -N, -v
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::FileExists(expr));
-                }
-                "-d" => {
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::FileDirectory(expr));
-                }
-                "-r" => {
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::FileReadable(expr));
-                }
-                "-w" => {
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::FileWritable(expr));
-                }
-                "-x" => {
-                    self.advance();
-                    let expr = self.parse_expression()?;
-                    return Ok(TestExpr::FileExecutable(expr));
-                }
-                _ => {
-                    // Not a unary operator, continue with binary operator parsing
-                }
-            }
+        if double && self.check(&Token::LeftParen) {
+            self.advance(); // consume '('
+            let inner = self.parse_test_body(double)?;
+            self.expect(Token::RightParen)?;
+            return Ok(inner);
         }
-
-        // Parse left operand for binary operators
-        let left = self.parse_expression()?;
-
-        // Check for binary operators
-        match self.peek() {
-            Some(Token::Assign | Token::Eq) => {
-                // Both = (Token::Assign) and == (Token::Eq) are string equality in tests
-                self.advance();
-                let right = self.parse_expression()?;
-                Ok(TestExpr::StringEq(left, right))
-            }
-            Some(Token::Ne) => {
-                self.advance();
-                let right = self.parse_expression()?;
-                Ok(TestExpr::StringNe(left, right))
-            }
-            Some(Token::Lt) => {
-                self.advance();
-                let right = self.parse_expression()?;
-                Ok(TestExpr::IntLt(left, right))
-            }
-            Some(Token::Gt) => {
-                self.advance();
-                let right = self.parse_expression()?;
-                Ok(TestExpr::IntGt(left, right))
-            }
-            // =~ regex match: [[ str =~ pattern ]] — pattern is embedded in token
-            Some(Token::Identifier(op)) if op.starts_with("=~ ") => {
-                let pattern = op.strip_prefix("=~ ").unwrap_or("").to_string();
-                self.advance();
-                // Treat as string equality test with the regex pattern as literal
-                // (bash regex semantics can't be fully represented in POSIX)
-                Ok(TestExpr::StringEq(left, BashExpr::Literal(pattern)))
-            }
-            Some(Token::Identifier(op))
-                if matches!(op.as_str(), "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge") =>
-            {
-                let operator = op.clone();
-                self.advance();
-                let right = self.parse_expression()?;
-
-                match operator.as_str() {
-                    "-eq" => Ok(TestExpr::IntEq(left, right)),
-                    "-ne" => Ok(TestExpr::IntNe(left, right)),
-                    "-lt" => Ok(TestExpr::IntLt(left, right)),
-                    "-le" => Ok(TestExpr::IntLe(left, right)),
-                    "-gt" => Ok(TestExpr::IntGt(left, right)),
-                    "-ge" => Ok(TestExpr::IntGe(left, right)),
-                    _ => unreachable!(),
-                }
-            }
-            _ => Ok(TestExpr::StringNonEmpty(left)),
+        if let Some(op) = self.peek_unary_test_operator() {
+            self.advance(); // consume operator
+            let operand = self.parse_test_operand(double)?;
+            return Ok(Self::unary_test(op, operand));
         }
+        let left = self.parse_test_operand(double)?;
+        self.parse_binary_test(left, double)
+    }
+
+    /// The letter of the unary operator at the current token, if there is one.
+    fn peek_unary_test_operator(&self) -> Option<char> {
+        let Some(Token::Identifier(word)) = self.peek() else {
+            return None;
+        };
+        let mut letters = word.strip_prefix('-')?.chars();
+        let op = letters.next()?;
+        let known = "nzefdrwxsvLhpbcgkutOGNS".contains(op);
+        (known && letters.next().is_none()).then_some(op)
+    }
+
+    fn unary_test(op: char, operand: BashExpr) -> TestExpr {
+        match op {
+            'n' => TestExpr::StringNonEmpty(operand),
+            'z' => TestExpr::StringEmpty(operand),
+            'e' => TestExpr::FileExists(operand),
+            'd' => TestExpr::FileDirectory(operand),
+            'r' => TestExpr::FileReadable(operand),
+            'w' => TestExpr::FileWritable(operand),
+            'x' => TestExpr::FileExecutable(operand),
+            _ => TestExpr::UnaryOp(op, operand),
+        }
+    }
+
+    /// Parse an operand. `[[ ]]` does no filename expansion, so a glob there is
+    /// plain text unless it is the right side of `==` or `!=`.
+    fn parse_test_operand(&mut self, double: bool) -> ParseResult<BashExpr> {
+        match self.parse_expression()? {
+            BashExpr::Glob(text) if double => Ok(BashExpr::Literal(text)),
+            other => Ok(other),
+        }
+    }
+
+    /// Parse what follows the left operand: a comparison, or nothing, in which
+    /// case the test is "is this string non-empty".
+    fn parse_binary_test(&mut self, left: BashExpr, double: bool) -> ParseResult<TestExpr> {
+        let op = match self.peek() {
+            Some(Token::Assign | Token::Eq) => "=".to_string(),
+            Some(Token::Ne) => "!=".to_string(),
+            Some(Token::Lt) => "<".to_string(),
+            Some(Token::Gt) => ">".to_string(),
+            Some(Token::Identifier(word)) => word.clone(),
+            _ => return Ok(TestExpr::StringNonEmpty(left)),
+        };
+        // The lexer puts the whole regex in the operator token.
+        if let Some(regex) = op.strip_prefix("=~ ") {
+            self.advance();
+            return Ok(TestExpr::RegexMatch(left, regex.to_string()));
+        }
+        let build: fn(BashExpr, BashExpr) -> TestExpr = match op.as_str() {
+            "=" | "!=" => return self.parse_string_equality(left, op == "=", double),
+            "<" => TestExpr::StringLt,
+            ">" => TestExpr::StringGt,
+            "-eq" => TestExpr::IntEq,
+            "-ne" => TestExpr::IntNe,
+            "-lt" => TestExpr::IntLt,
+            "-le" => TestExpr::IntLe,
+            "-gt" => TestExpr::IntGt,
+            "-ge" => TestExpr::IntGe,
+            _ => return Ok(TestExpr::StringNonEmpty(left)),
+        };
+        self.advance();
+        Ok(build(left, self.parse_test_operand(double)?))
+    }
+
+    fn parse_string_equality(
+        &mut self,
+        left: BashExpr,
+        equal: bool,
+        double: bool,
+    ) -> ParseResult<TestExpr> {
+        self.advance(); // consume the operator
+        Ok(match (self.parse_expression()?, equal) {
+            (BashExpr::Glob(pattern), true) if double => TestExpr::PatternEq(left, pattern),
+            (BashExpr::Glob(pattern), false) if double => TestExpr::PatternNe(left, pattern),
+            (right, true) => TestExpr::StringEq(left, right),
+            (right, false) => TestExpr::StringNe(left, right),
+        })
     }
 }

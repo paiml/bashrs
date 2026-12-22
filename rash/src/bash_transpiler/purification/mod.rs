@@ -38,6 +38,10 @@ pub enum PurificationError {
 
     #[error("Side effect cannot be made idempotent: {0}")]
     NonIdempotentSideEffect(String),
+
+    /// Purifying would change what the script does, so it is refused
+    #[error("No POSIX sh equivalent: {0}")]
+    UnsupportedInPosix(String),
 }
 
 pub type PurificationResult<T> = Result<T, PurificationError>;

@@ -151,8 +151,8 @@ fn test_parse_test_negation() {
     match test {
         TestExpr::Not(inner) => {
             assert!(
-                matches!(*inner, TestExpr::FileExists(_)),
-                "expected Not(FileExists), got inner: {inner:?}"
+                matches!(*inner, TestExpr::UnaryOp('f', _)),
+                "expected Not(UnaryOp('f')), got inner: {inner:?}"
             );
         }
         other => panic!("expected Not, got: {other:?}"),
@@ -194,8 +194,8 @@ fn test_parse_test_combined_and() {
     match test {
         TestExpr::And(left, right) => {
             assert!(
-                matches!(*left, TestExpr::FileExists(_)),
-                "expected left FileExists, got: {left:?}"
+                matches!(*left, TestExpr::UnaryOp('f', _)),
+                "expected left UnaryOp('f'), got: {left:?}"
             );
             assert!(
                 matches!(*right, TestExpr::FileReadable(_)),
@@ -213,12 +213,12 @@ fn test_parse_test_combined_or() {
     match test {
         TestExpr::Or(left, right) => {
             assert!(
-                matches!(*left, TestExpr::FileExists(_)),
-                "expected left FileExists, got: {left:?}"
+                matches!(*left, TestExpr::UnaryOp('f', _)),
+                "expected left UnaryOp('f'), got: {left:?}"
             );
             assert!(
-                matches!(*right, TestExpr::FileExists(_)),
-                "expected right FileExists, got: {right:?}"
+                matches!(*right, TestExpr::UnaryOp('f', _)),
+                "expected right UnaryOp('f'), got: {right:?}"
             );
         }
         other => panic!("expected Or, got: {other:?}"),
@@ -235,7 +235,7 @@ fn test_parse_test_double_bracket_and() {
     let test = unwrap_test(expr);
     match test {
         TestExpr::And(left, right) => {
-            assert!(matches!(*left, TestExpr::FileExists(_)));
+            assert!(matches!(*left, TestExpr::UnaryOp('f', _)));
             assert!(matches!(*right, TestExpr::FileDirectory(_)));
         }
         other => panic!("expected And from [[ && ]], got: {other:?}"),

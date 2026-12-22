@@ -166,10 +166,7 @@ fn generate_coproc(pad: &str, name: &Option<String>, body: &[BashStmt]) -> Strin
 /// Negate a condition for until → while transformation
 fn negate_condition(condition: &BashExpr) -> String {
     match condition {
-        BashExpr::Test(test) => {
-            // Wrap the test in negation
-            format!("[ ! {} ]", generate_test_condition(test))
-        }
+        BashExpr::Test(test) => super::codegen_test_expr::negated(test),
         _ => {
             // For other expressions, use ! prefix
             format!("! {}", generate_condition(condition))
@@ -177,84 +174,16 @@ fn negate_condition(condition: &BashExpr) -> String {
     }
 }
 
-/// Generate the inner part of a test condition (without brackets)
-fn generate_test_condition(expr: &TestExpr) -> String {
-    match expr {
-        TestExpr::StringEq(left, right) => {
-            format!("{} = {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::StringNe(left, right) => {
-            format!("{} != {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntEq(left, right) => {
-            format!("{} -eq {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntNe(left, right) => {
-            format!("{} -ne {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntLt(left, right) => {
-            format!("{} -lt {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntLe(left, right) => {
-            format!("{} -le {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntGt(left, right) => {
-            format!("{} -gt {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntGe(left, right) => {
-            format!("{} -ge {}", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::FileExists(path) => {
-            format!("-e {}", generate_expr(path))
-        }
-        TestExpr::FileReadable(path) => {
-            format!("-r {}", generate_expr(path))
-        }
-        TestExpr::FileWritable(path) => {
-            format!("-w {}", generate_expr(path))
-        }
-        TestExpr::FileExecutable(path) => {
-            format!("-x {}", generate_expr(path))
-        }
-        TestExpr::FileDirectory(path) => {
-            format!("-d {}", generate_expr(path))
-        }
-        TestExpr::StringEmpty(expr) => {
-            format!("-z {}", generate_expr(expr))
-        }
-        TestExpr::StringNonEmpty(expr) => {
-            format!("-n {}", generate_expr(expr))
-        }
-        TestExpr::And(left, right) => {
-            format!(
-                "{} && {}",
-                generate_test_expr(left),
-                generate_test_expr(right)
-            )
-        }
-        TestExpr::Or(left, right) => {
-            format!(
-                "{} || {}",
-                generate_test_expr(left),
-                generate_test_expr(right)
-            )
-        }
-        TestExpr::Not(expr) => {
-            format!("! {}", generate_test_expr(expr))
-        }
-    }
-}
-
 /// Generate a condition expression (for if/while statements)
 fn generate_condition(expr: &BashExpr) -> String {
     match expr {
-        BashExpr::Test(test) => generate_test_expr(test),
+        BashExpr::Test(test) => super::codegen_test_expr::condition(test),
         _ => generate_expr(expr),
     }
 }
 
 /// Generate an expression
-fn generate_expr(expr: &BashExpr) -> String {
+pub(crate) fn generate_expr(expr: &BashExpr) -> String {
     match expr {
         BashExpr::Literal(s) => generate_literal_expr(s),
         BashExpr::Variable(name) => format!("\"${}\"", name),
@@ -264,7 +193,7 @@ fn generate_expr(expr: &BashExpr) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         BashExpr::Arithmetic(arith) => format!("$(({}))", generate_arith_expr(arith)),
-        BashExpr::Test(test) => generate_test_expr(test),
+        BashExpr::Test(test) => super::codegen_test_expr::condition(test),
         BashExpr::CommandSubst(cmd) => format!("$({})", generate_statement(cmd)),
         BashExpr::Concat(exprs) => exprs.iter().map(generate_expr).collect::<String>(),
         BashExpr::Glob(pattern) => pattern.clone(),

@@ -2,6 +2,7 @@
 
 use super::formatter::Formatter;
 use crate::bash_parser::ast::{ArithExpr, BashExpr, TestExpr};
+use crate::bash_parser::codegen::{bracket_test, generate_expr};
 
 impl Formatter {
     /// Format an expression
@@ -29,7 +30,7 @@ impl Formatter {
             }
 
             BashExpr::Arithmetic(arith) => {
-                format!("$(({})", self.format_arith(arith))
+                format!("$(({}))", self.format_arith(arith))
             }
 
             BashExpr::Array(items) => {
@@ -43,13 +44,7 @@ impl Formatter {
                 .map(|e| self.format_expr(e))
                 .collect::<String>(),
 
-            BashExpr::Test(test) => {
-                if self.config.use_double_brackets {
-                    format!("[[ {} ]]", self.format_test(test))
-                } else {
-                    format!("[ {} ]", self.format_test(test))
-                }
-            }
+            BashExpr::Test(test) => self.format_condition(test),
 
             BashExpr::Glob(pattern) => pattern.clone(),
 
@@ -122,63 +117,117 @@ impl Formatter {
         }
     }
 
-    /// Format test expression
-    pub(crate) fn format_test(&self, test: &TestExpr) -> String {
+    /// Format a `[ ]` or `[[ ]]` command, keeping the brackets it was written with
+    pub(crate) fn format_bracket_command(&self, name: &str, args: &[BashExpr]) -> String {
+        match bracket_test(name, args) {
+            Some(test) if name == "[[" => format!("[[ {} ]]", self.format_test(test)),
+            Some(test) => format!("[ {} ]", self.format_test_joined(test, "-a", "-o")),
+            None => name.to_string(),
+        }
+    }
+
+    /// Format a condition, which may join tests and commands with `&&` and `||`
+    fn format_condition(&self, test: &TestExpr) -> String {
+        if self.config.use_double_brackets && fits_double_brackets(test) {
+            return format!("[[ {} ]]", self.format_test(test));
+        }
         match test {
-            TestExpr::StringEq(left, right) => {
-                format!("{} = {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::StringNe(left, right) => {
-                format!("{} != {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntEq(left, right) => {
-                format!("{} -eq {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntNe(left, right) => {
-                format!("{} -ne {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntLt(left, right) => {
-                format!("{} -lt {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntLe(left, right) => {
-                format!("{} -le {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntGt(left, right) => {
-                format!("{} -gt {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::IntGe(left, right) => {
-                format!("{} -ge {}", self.format_expr(left), self.format_expr(right))
-            }
-            TestExpr::FileExists(expr) => {
-                format!("-e {}", self.format_expr(expr))
-            }
-            TestExpr::FileReadable(expr) => {
-                format!("-r {}", self.format_expr(expr))
-            }
-            TestExpr::FileWritable(expr) => {
-                format!("-w {}", self.format_expr(expr))
-            }
-            TestExpr::FileExecutable(expr) => {
-                format!("-x {}", self.format_expr(expr))
-            }
-            TestExpr::FileDirectory(expr) => {
-                format!("-d {}", self.format_expr(expr))
-            }
-            TestExpr::StringEmpty(expr) => {
-                format!("-z {}", self.format_expr(expr))
-            }
-            TestExpr::StringNonEmpty(expr) => {
-                format!("-n {}", self.format_expr(expr))
-            }
             TestExpr::And(left, right) => {
-                format!("{} && {}", self.format_test(left), self.format_test(right))
+                let left = self.format_condition(left);
+                format!("{} && {}", left, self.format_condition_operand(right))
             }
             TestExpr::Or(left, right) => {
-                format!("{} || {}", self.format_test(left), self.format_test(right))
+                let left = self.format_condition(left);
+                format!("{} || {}", left, self.format_condition_operand(right))
             }
-            TestExpr::Not(test) => {
-                format!("! {}", self.format_test(test))
+            TestExpr::Not(inner) => format!("! {}", self.format_condition_operand(inner)),
+            TestExpr::StringNonEmpty(BashExpr::CommandCondition(command)) => {
+                self.format_stmt(command, 0).trim().to_string()
             }
+            _ if needs_double_brackets(test) => format!("[[ {} ]]", self.format_test(test)),
+            _ => format!("[ {} ]", self.format_test(test)),
+        }
+    }
+
+    fn format_condition_operand(&self, test: &TestExpr) -> String {
+        match test {
+            TestExpr::And(..) | TestExpr::Or(..) => {
+                format!("{{ {}; }}", self.format_condition(test))
+            }
+            _ => self.format_condition(test),
+        }
+    }
+
+    /// Format test expression, as written inside `[[ ]]`
+    pub(crate) fn format_test(&self, test: &TestExpr) -> String {
+        self.format_test_joined(test, "&&", "||")
+    }
+
+    fn format_test_joined(&self, test: &TestExpr, and: &str, or: &str) -> String {
+        let inside = |t: &TestExpr| self.format_test_joined(t, and, or);
+        let parens = |t: &TestExpr| format!("( {} )", inside(t));
+        let binary = |a: &BashExpr, op: &str, b: &BashExpr| {
+            format!("{} {op} {}", self.format_operand(a), self.format_operand(b))
+        };
+        let unary = |op: char, a: &BashExpr| format!("-{op} {}", self.format_operand(a));
+        match test {
+            TestExpr::StringEq(a, b) => binary(a, "=", b),
+            TestExpr::StringNe(a, b) => binary(a, "!=", b),
+            TestExpr::StringLt(a, b) => binary(a, "<", b),
+            TestExpr::StringGt(a, b) => binary(a, ">", b),
+            TestExpr::IntEq(a, b) => binary(a, "-eq", b),
+            TestExpr::IntNe(a, b) => binary(a, "-ne", b),
+            TestExpr::IntLt(a, b) => binary(a, "-lt", b),
+            TestExpr::IntLe(a, b) => binary(a, "-le", b),
+            TestExpr::IntGt(a, b) => binary(a, "-gt", b),
+            TestExpr::IntGe(a, b) => binary(a, "-ge", b),
+            TestExpr::PatternEq(a, pattern) => format!("{} == {pattern}", self.format_operand(a)),
+            TestExpr::PatternNe(a, pattern) => format!("{} != {pattern}", self.format_operand(a)),
+            TestExpr::RegexMatch(a, regex) => format!("{} =~ {regex}", self.format_operand(a)),
+            TestExpr::FileExists(a) => unary('e', a),
+            TestExpr::FileReadable(a) => unary('r', a),
+            TestExpr::FileWritable(a) => unary('w', a),
+            TestExpr::FileExecutable(a) => unary('x', a),
+            TestExpr::FileDirectory(a) => unary('d', a),
+            TestExpr::StringEmpty(a) => unary('z', a),
+            TestExpr::StringNonEmpty(a) => unary('n', a),
+            TestExpr::UnaryOp(op, a) => unary(*op, a),
+            TestExpr::And(a, b) => {
+                let left = match **a {
+                    TestExpr::Or(..) => parens(a),
+                    _ => inside(a),
+                };
+                let right = match **b {
+                    TestExpr::And(..) | TestExpr::Or(..) => parens(b),
+                    _ => inside(b),
+                };
+                format!("{left} {and} {right}")
+            }
+            TestExpr::Or(a, b) => {
+                let right = match **b {
+                    TestExpr::Or(..) => parens(b),
+                    _ => inside(b),
+                };
+                format!("{} {or} {right}", inside(a))
+            }
+            TestExpr::Not(inner) => match **inner {
+                TestExpr::And(..) | TestExpr::Or(..) => format!("! {}", parens(inner)),
+                _ => format!("! {}", inside(inner)),
+            },
+        }
+    }
+
+    /// Format one side of a test. Text that would read as a pattern or as shell
+    /// syntax without its quotes keeps them.
+    fn format_operand(&self, expr: &BashExpr) -> String {
+        match expr {
+            BashExpr::Literal(text)
+                if text.is_empty()
+                    || text.contains(|c: char| "?[]()<>|&;'\"\\`#!\t\n".contains(c)) =>
+            {
+                generate_expr(expr)
+            }
+            _ => self.format_expr(expr),
         }
     }
 
@@ -190,6 +239,34 @@ impl Formatter {
             " ".repeat(indent * self.config.indent_width)
         }
     }
+}
+
+/// Can the whole condition sit in one `[[ ]]`? Not if it runs a command, and
+/// not if it has an unquoted glob, which `[ ]` expands and `[[ ]]` matches.
+fn fits_double_brackets(test: &TestExpr) -> bool {
+    let plain =
+        |side: &BashExpr| !matches!(side, BashExpr::CommandCondition(_) | BashExpr::Glob(_));
+    match test {
+        TestExpr::And(a, b) | TestExpr::Or(a, b) => {
+            fits_double_brackets(a) && fits_double_brackets(b)
+        }
+        TestExpr::Not(inner) => fits_double_brackets(inner),
+        TestExpr::StringEq(a, b) | TestExpr::StringNe(a, b) => plain(a) && plain(b),
+        TestExpr::StringNonEmpty(a) => plain(a),
+        _ => true,
+    }
+}
+
+/// Tests that `[ ]` cannot express
+fn needs_double_brackets(test: &TestExpr) -> bool {
+    matches!(
+        test,
+        TestExpr::PatternEq(..)
+            | TestExpr::PatternNe(..)
+            | TestExpr::RegexMatch(..)
+            | TestExpr::StringLt(..)
+            | TestExpr::StringGt(..)
+    )
 }
 
 #[cfg(test)]

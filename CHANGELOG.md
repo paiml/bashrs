@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`purify` and `format` no longer change what a `[ ]` or `[[ ]]` test means** (#1356). In 8.0.0 and earlier, `-f`, `-s`, `-L` and other file operators became `-e`, `=~` and `==` patterns became plain string comparisons, `[[ a < b ]]` became `-lt`, and `[ -d x ] && cmd` or `until a && b` as a condition produced broken shell. `purify` now translates each test to a POSIX equivalent (a `==` pattern becomes a `case`). It stops with an error for a test that POSIX sh does not have: `=~`, `<` and `>` inside `[[ ]]`, `-k`, `-O`, `-G`, `-N`, and extended globs. `format` keeps each operator, pattern and grouping, and no longer adds `[[ ]]` to a `#!/bin/sh` script. Contracts F-PURIFY-012 and F-PURIFY-013 run every form in eight positions under `bash` and `sh` and compare the results.
+- **`format` writes the closing `))` of an arithmetic expansion** (#1356). `$((1 + 2))` came out as `$((1 + 2)`.
+
 ## [8.0.0] - 2026-12-21
 
 A major release (174 commits since `v7.6.0`). Ships the `bashrs self-play` teacher/student purification loop with multi-shell oracle, no-network sandbox, reward gates, deterministic bandit policy, hash-sealed bundle admission, and Lean 4 reward/promotion proofs; the `bashrs-oracle` lint-triage feature extractor, `corpus export-triage`, and `corpus train-triage` pipeline; `bashrs gate build` and `bashrs action build` contract-driven script generators; compile-time and CI enforcement of `contracts/binding.yaml` with `#[contract]` and Lean 4 purifier model proofs; RA-2 purify equivalence namespace isolation; and the `BRS0038` rename (replacing retired `SC1117`).

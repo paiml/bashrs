@@ -352,6 +352,21 @@ pub enum TestExpr {
     StringEmpty(BashExpr),
     StringNonEmpty(BashExpr),
 
+    /// `<` and `>` inside `[[ ]]`: string order, not integer order
+    StringLt(BashExpr, BashExpr),
+    StringGt(BashExpr, BashExpr),
+
+    /// `==` and `!=` inside `[[ ]]` with an unquoted glob on the right.
+    /// The pattern is kept in shell syntax, for example `*.txt`.
+    PatternEq(BashExpr, String),
+    PatternNe(BashExpr, String),
+
+    /// `=~` inside `[[ ]]`, with the regex as written
+    RegexMatch(BashExpr, String),
+
+    /// Any other unary operator, by letter: `UnaryOp('f', path)` is `-f path`
+    UnaryOp(char, BashExpr),
+
     /// Logical operations
     And(Box<TestExpr>, Box<TestExpr>),
     Or(Box<TestExpr>, Box<TestExpr>),

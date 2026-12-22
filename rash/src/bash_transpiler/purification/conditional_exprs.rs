@@ -2,12 +2,39 @@
 //
 // Handles: TestExpr (comparisons, file tests, logical ops) and ArithExpr
 
-use super::{PurificationResult, Purifier};
+use super::{PurificationError, PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
 
 impl Purifier {
     pub(super) fn purify_test_expr(&mut self, test: &TestExpr) -> PurificationResult<TestExpr> {
+        if let Some(reason) = unsupported_in_posix(test) {
+            return Err(PurificationError::UnsupportedInPosix(reason));
+        }
         match test {
+            TestExpr::StringLt(a, b) => Ok(TestExpr::StringLt(
+                self.purify_expression(a)?,
+                self.purify_expression(b)?,
+            )),
+            TestExpr::StringGt(a, b) => Ok(TestExpr::StringGt(
+                self.purify_expression(a)?,
+                self.purify_expression(b)?,
+            )),
+            TestExpr::PatternEq(word, pattern) => Ok(TestExpr::PatternEq(
+                self.purify_expression(word)?,
+                pattern.clone(),
+            )),
+            TestExpr::PatternNe(word, pattern) => Ok(TestExpr::PatternNe(
+                self.purify_expression(word)?,
+                pattern.clone(),
+            )),
+            TestExpr::RegexMatch(word, regex) => Ok(TestExpr::RegexMatch(
+                self.purify_expression(word)?,
+                regex.clone(),
+            )),
+            TestExpr::UnaryOp(op, operand) => {
+                Ok(TestExpr::UnaryOp(*op, self.purify_expression(operand)?))
+            }
+
             TestExpr::StringEq(a, b)
             | TestExpr::StringNe(a, b)
             | TestExpr::IntEq(a, b)
@@ -124,5 +151,59 @@ impl Purifier {
 
             ArithExpr::Number(_) => Ok(arith.clone()),
         }
+    }
+}
+
+/// Why POSIX sh cannot run this test, or `None` if it can.
+fn unsupported_in_posix(test: &TestExpr) -> Option<String> {
+    match test {
+        TestExpr::RegexMatch(..) => Some("the regex match `=~`".to_string()),
+        TestExpr::StringLt(..) => Some("the string comparison `<`".to_string()),
+        TestExpr::StringGt(..) => Some("the string comparison `>`".to_string()),
+        TestExpr::UnaryOp('v', BashExpr::Literal(name)) if is_name(name) => None,
+        TestExpr::UnaryOp('v', _) => Some("`-v` on anything but a plain name".to_string()),
+        TestExpr::UnaryOp(op @ ('k' | 'O' | 'G' | 'N'), _) => {
+            Some(format!("the file test `-{op}`"))
+        }
+        TestExpr::PatternEq(_, pattern) | TestExpr::PatternNe(_, pattern)
+            if is_extended_glob(pattern) =>
+        {
+            Some(format!("the extended glob `{pattern}`"))
+        }
+        TestExpr::IntEq(a, b)
+        | TestExpr::IntNe(a, b)
+        | TestExpr::IntLt(a, b)
+        | TestExpr::IntLe(a, b)
+        | TestExpr::IntGt(a, b)
+        | TestExpr::IntGe(a, b) => [a, b]
+            .into_iter()
+            .find_map(|side| non_integer_text(side))
+            .map(|text| format!("`{text}` as an integer (`[[ ]]` evaluates it as arithmetic)")),
+        _ => None,
+    }
+}
+
+fn is_name(text: &str) -> bool {
+    !text.starts_with(|c: char| c.is_ascii_digit())
+        && !text.is_empty()
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_extended_glob(pattern: &str) -> bool {
+    ["@(", "+(", "?(", "*(", "!("]
+        .iter()
+        .any(|opener| pattern.contains(opener))
+}
+
+/// Fixed text that `[ ]` would reject as an integer. Text holding an expansion
+/// is only known at run time, so it passes.
+fn non_integer_text(side: &BashExpr) -> Option<&str> {
+    match side {
+        BashExpr::Literal(text)
+            if !text.contains(['$', '`']) && text.trim().parse::<i64>().is_err() =>
+        {
+            Some(text)
+        }
+        _ => None,
     }
 }

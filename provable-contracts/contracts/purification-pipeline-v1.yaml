@@ -147,6 +147,17 @@ falsification_tests:
   test: cargo test -p bashrs --lib falsify_PURIFY_011_purified_output_passes_shellcheck_sh
   scope: 'Runs the path bashrs purify uses (parse, Purifier, generate_purified_bash); the repl purify_bash helper keeps #!/bin/bash and [[ and is not that path. Needs shellcheck installed; the test fails if it is missing'
   if_fails: 'Contract violation: purified output is not POSIX-clean under shellcheck'
+- id: F-PURIFY-012
+  rule: A test expression means the same after purify, or purify refuses it
+  prediction: for every test operator in five positions (if, and-list, or-list, plain statement, while), the purified script run by sh prints what the original prints under bash, or purify returns UnsupportedInPosix
+  test: cargo test -p bashrs --lib falsify_PURIFY_012_test_expressions_keep_their_meaning
+  scope: 'Needs bash and a POSIX sh. An unquoted variable on the right of == is compared as a string, because purify quotes every variable'
+  if_fails: 'Contract violation: purify changed the result of a test expression without an error'
+- id: F-PURIFY-013
+  rule: format keeps every test operator and pattern
+  prediction: for every accepted test expression, the formatted script prints what the original prints, and a #!/bin/sh script gains no [[
+  test: cargo test -p bashrs --lib falsify_PURIFY_013_format_keeps_test_expressions
+  if_fails: 'Contract violation: bashrs format changed the result of a test expression'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Purified output passes shellcheck -s sh

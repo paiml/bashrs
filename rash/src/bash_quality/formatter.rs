@@ -1,6 +1,7 @@
 // formatter.rs - Bash script formatter
 // Following ruchy design patterns for code formatting
 use crate::bash_parser::ast::{BashAst, BashExpr, BashStmt};
+use crate::bash_parser::codegen::bracket_test;
 use crate::bash_quality::formatter_config::FormatterConfig;
 use anyhow::Result;
 
@@ -30,6 +31,13 @@ impl Formatter {
 
     /// Format a bash AST
     pub fn format(&self, ast: &BashAst) -> Result<String> {
+        // `[[ ]]` is not in POSIX sh, so a `#!/bin/sh` script keeps `[ ]`
+        if self.config.use_double_brackets && is_posix_script(ast) {
+            let mut config = self.config.clone();
+            config.use_double_brackets = false;
+            return Self::with_config(config).format(ast);
+        }
+
         let mut result = String::new();
 
         for (i, stmt) in ast.statements.iter().enumerate() {
@@ -83,6 +91,10 @@ impl Formatter {
                     name,
                     self.format_expr(value)
                 )
+            }
+
+            BashStmt::Command { name, args, .. } if bracket_test(name, args).is_some() => {
+                format!("{}{}", indent_str, self.format_bracket_command(name, args))
             }
 
             BashStmt::Command { name, args, .. } => {
@@ -435,6 +447,21 @@ impl Formatter {
         }
     }
 }
+/// Does the script's shebang name a POSIX shell?
+fn is_posix_script(ast: &BashAst) -> bool {
+    let Some(BashStmt::Comment { text, .. }) = ast.statements.first() else {
+        return false;
+    };
+    let Some(command) = text.trim_start().strip_prefix('!') else {
+        return false;
+    };
+    command
+        .split_whitespace()
+        .filter_map(|word| word.rsplit('/').next())
+        .find(|word| *word != "env" && !word.starts_with('-'))
+        .is_some_and(|shell| matches!(shell, "sh" | "dash" | "ash"))
+}
+
 impl Default for Formatter {
     fn default() -> Self {
         Self::new()
