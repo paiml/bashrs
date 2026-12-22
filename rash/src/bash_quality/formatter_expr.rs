@@ -5,6 +5,17 @@ use crate::bash_parser::ast::{ArithExpr, BashExpr, TestExpr};
 use crate::bash_parser::codegen::{bracket_test, generate_expr};
 
 impl Formatter {
+    /// The words after `for x in` or `select x in`, which take no parentheses
+    pub(crate) fn format_word_list(&self, items: &BashExpr) -> String {
+        match items {
+            BashExpr::Array(words) => {
+                let words: Vec<String> = words.iter().map(|word| self.format_expr(word)).collect();
+                words.join(" ")
+            }
+            _ => self.format_expr(items),
+        }
+    }
+
     /// Format an expression
     pub(crate) fn format_expr(&self, expr: &BashExpr) -> String {
         match expr {
@@ -13,8 +24,8 @@ impl Formatter {
                     return format!("'{s}'");
                 }
                 // Quote literals if they contain special characters
-                if s.contains(' ') || s.contains('$') || s.contains('*') {
-                    format!("\"{}\"", s)
+                if s.contains([' ', '$', '*', '"']) {
+                    in_double_quotes(s)
                 } else {
                     s.clone()
                 }
@@ -294,6 +305,25 @@ fn needs_double_brackets(test: &TestExpr) -> bool {
             | TestExpr::StringLt(..)
             | TestExpr::StringGt(..)
     )
+}
+
+/// Text that has no expansion in it can still have a `"`, which would end the
+/// quotes. With an expansion, a `"` may belong to a command inside `$( )`.
+fn in_double_quotes(text: &str) -> String {
+    let mut quoted = String::from('"');
+    let mut escaped = false;
+    for c in text.chars() {
+        if !escaped {
+            match c {
+                '$' | '`' => return format!("\"{text}\""),
+                '"' => quoted.push('\\'),
+                _ => {}
+            }
+        }
+        escaped = c == '\\' && !escaped;
+        quoted.push(c);
+    }
+    quoted + "\""
 }
 
 /// `c\` is written `'c\'`: bare or in double quotes, its last backslash would
