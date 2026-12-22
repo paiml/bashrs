@@ -435,3 +435,21 @@ proptest! {
         }
     }
 }
+
+/// #1262: the REPL gives the POSIX sh that `bashrs purify` gives.
+#[test]
+fn test_1262_repl_output_is_posix() {
+    let purified =
+        purify_bash("#!/bin/bash\nif [[ $x == a* ]]; then echo yes; fi\n").expect("purifies");
+    assert!(purified.starts_with("#!/bin/sh\n"), "got: {purified}");
+    assert!(!purified.contains("[["), "got: {purified}");
+    assert!(purified.contains("case"), "got: {purified}");
+}
+
+/// #1261: a second purify changes nothing, blank lines and comments included.
+#[test]
+fn test_1261_second_purify_is_byte_identical() {
+    let source = "#!/bin/bash\n\n# note\nmkdir /tmp/a\n\n\necho $x\n";
+    let once = purify_bash(source).expect("purifies");
+    assert_eq!(purify_bash(&once).expect("purifies again"), once);
+}

@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 
 /// Variables, arguments and files that every random script can use.
 const SETUP: &str = "\
-x=one y='two  three' n=2 p=a/b.c e= v=
+x=one y='two  three' n=2 p=a/b.c e= v= b='a\\tb\\\\c'
 set -- 'p q' r
 : >a.txt; : >b.txt
 printf 'l2\\nl1\\n' >in
@@ -57,14 +57,42 @@ const PIECES: &[&str] = &[
     "{1..3}",
     "*.txt",
     "[ab].txt",
-    "$1x",
+    "\"$1x\"",
     "\"$1\"",
     "$#",
     "\"$*\"",
 ];
 
+/// Arguments of `echo`: a backslash in a value is text to bash.
+const ECHOES: &[&str] = &[
+    "\"$b\"",
+    "-n \"$b\"",
+    "\"$x\" \"<$b>\"",
+    "\"$x $n\"",
+    "-n \"$x\"",
+    "\"$@\" \"$b\"",
+    "\"$(printf '%s' \"$b\")\"",
+    "\"${u:-$b}\"",
+    "'a\tb' \"$x\"",
+    "-e \"a\tb$x\"",
+];
+
+/// Failures that end a script in sh, but not in bash. Not here: `\x41`. A script
+/// that has it may not print a variable with `echo -e`, so the rules test it.
+const FAILURES: &[&str] = &[
+    // Each shell words these errors in its own way
+    "{ shift 9 || echo no; } 2>/dev/null",
+    "{ source ./none || echo no; } 2>/dev/null",
+    "{ : >none/f || echo no; } 2>/dev/null",
+    "{ exec 3<none || echo no; } 2>/dev/null",
+    "v=$(false; echo on); printf '%s' \"$v\"",
+    "v=$( (exit 3); echo $?) || echo no",
+];
+
 /// Words that only make sense alone.
-const WHOLE_WORDS: &[&str] = &["\"$@\"", "~", "$x", "$n", "-", "--", "\"$y\"", "''", "in"];
+const WHOLE_WORDS: &[&str] = &[
+    "\"$@\"", "~", "$x", "$x{,.b}", "$n", "-", "--", "\"$y\"", "''", "in",
+];
 
 const PATTERNS: &[&str] = &[
     "a*",
@@ -144,7 +172,12 @@ fn simple() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => words().prop_map(|w| format!("printf '[%s]' {w}")),
         2 => word().prop_map(|w| format!("echo {w}").replace("\\$", "'$'")),
-        1 => words().prop_map(|w| format!("echo -n {w}")),
+        // `echo -n` with a pattern is refused
+        1 => words().prop_map(|w| {
+            let one = |w: String, pattern| w.replace(pattern, "t");
+            let w = ["$x{,.b}", "*.txt", "[ab].txt", "{1,2}", "{1..3}"].into_iter().fold(w, one);
+            format!("echo -n {w}")
+        }),
         1 => Just("echo -e 'a\\tb\\\\c'".to_string()),
         2 => word().prop_map(|w| format!("v={w}; printf '%s' \"$v\"")),
         1 => single().prop_map(|w| format!("v=k; v+={w}; printf '%s' \"$v\"")),
@@ -152,7 +185,7 @@ fn simple() -> impl Strategy<Value = String> {
         1 => single().prop_map(|w| format!("export v={w}; sh -c 'printf %s \"$v\"'")),
         1 => single().prop_map(|w| format!("declare v={w}; printf '%s' \"$v\"")),
         1 => select(ARITHMETIC).prop_map(|a| format!("(( {a} ))")),
-        1 => select(ARITHMETIC).prop_map(|a| format!("let '{a}'; echo $n")),
+        1 => select(ARITHMETIC).prop_map(|a| format!("let \"{a}\"; echo $n")),
         1 => condition().prop_map(|c| format!("[[ {c} ]]")),
         1 => Just("[ \"$x\" = one -a -n \"$y\" ]".to_string()),
         1 => word().prop_map(|w| format!("cat <<<{w}")),
@@ -179,10 +212,12 @@ fn command() -> impl Strategy<Value = String> {
         1 => simple().prop_map(|a| format!("{a} | sort")),
         1 => vec(single(), 1..4).prop_map(|w| {
             // Quotes and escapes mean something else in a here-document.
-            format!("cat <<EOF\nA '{}' $y\n  $(echo \"$x\") \\$x\nEOF", w.join("|").replace('"', ""))
+            format!("cat <<EOF\nA '{}' $y\n  $(echo \"$x\") \\$x\nEOF", w.iter().map(|w| in_here_document(w)).collect::<Vec<_>>().join("|"))
         }),
         1 => Just("cat <<'EOF' | sort\n$x `no` \\\n\"\nEOF".to_string()),
         1 => Just("cat <<-EOF\n\ttab $x\n\tEOF".to_string()),
+        1 => select(FAILURES).prop_map(str::to_string),
+        2 => select(ECHOES).prop_map(|args| format!("echo {args}")),
     ];
     leaf.prop_recursive(3, 24, 3, |inner| {
         let body = || list(inner.clone());
@@ -224,6 +259,16 @@ fn command() -> impl Strategy<Value = String> {
             }),
         ]
     })
+}
+
+/// A word as text of a here-document. Quotes would be printed there, but those
+/// inside `$(...)` belong to its command.
+fn in_here_document(word: &str) -> String {
+    if word.contains("$(") {
+        word.trim_matches('"').to_string()
+    } else {
+        word.replace('"', "")
+    }
 }
 
 fn script() -> impl Strategy<Value = String> {
@@ -336,7 +381,7 @@ fn falsify_PURIFY_018_every_rule_holds_in_every_nesting() {
                 continue;
             }
             let hole = nesting.lines().position(|l| l == "HOLE").unwrap();
-            let prefix = format!("No POSIX sh equivalent: line {}: ", hole + 2);
+            let prefix = rule.error_prefix(hole + 2);
             let names = rule.names.as_deref().unwrap_or_default();
             match purify_source(&source).map_err(|e| e.to_string()) {
                 Err(e) if e.starts_with(&prefix) && e.contains(names) => {}

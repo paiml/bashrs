@@ -25,7 +25,7 @@ pub fn generate_purified_bash(ast: &BashAst) -> String {
     output.push_str("#!/bin/sh\n");
 
     // Generate statements
-    for stmt in &ast.statements {
+    for stmt in ast.statements.iter().filter(|s| !is_shebang(s)) {
         output.push_str(&generate_stmt(stmt, 0));
         output.push('\n');
     }
@@ -208,12 +208,30 @@ fn generate_assignment_stmt(pad: &str, name: &str, value: &BashExpr, exported: b
     assign
 }
 
+/// Is this comment text the rest of a `#!/bin/…` line?
+fn is_shebang_text(text: &str) -> bool {
+    text.starts_with("!/bin/") || text.starts_with(" !/bin/")
+}
+
+/// Is this statement a `#!/bin/…` line? The output has its own, so it gets no line at all.
+fn is_shebang(stmt: &BashStmt) -> bool {
+    matches!(stmt, BashStmt::Comment { text, .. } if is_shebang_text(text))
+}
+
 /// Generate a comment statement (skipping shebangs)
+///
+/// The text of a parsed comment keeps the space after `#`, so a space is added only when there
+/// is none. Otherwise every pass would move the comment one column to the right.
 fn generate_comment_stmt(pad: &str, text: &str) -> String {
-    if text.starts_with("!/bin/") || text.starts_with(" !/bin/") {
+    if is_shebang_text(text) {
         return String::new();
     }
-    format!("{}# {}", pad, text)
+    let gap = if text.starts_with([' ', '\t']) {
+        ""
+    } else {
+        " "
+    };
+    format!("{pad}#{gap}{text}")
 }
 
 /// Generate a function definition
@@ -233,6 +251,25 @@ mod comment_stmt_tests {
     fn shebang_comments_are_skipped_with_or_without_leading_space() {
         assert_eq!(generate_comment_stmt("", "!/bin/bash"), "");
         assert_eq!(generate_comment_stmt("", " !/bin/sh"), "");
+    }
+
+    #[test]
+    fn test_1261_comment_keeps_the_space_it_has() {
+        assert_eq!(generate_comment_stmt("", " hello"), "# hello");
+        assert_eq!(generate_comment_stmt("", "\thello"), "#\thello");
+    }
+
+    #[test]
+    fn test_1261_second_pass_changes_nothing() {
+        let pass = |source: &str| {
+            let ast = crate::bash_parser::BashParser::new(source)
+                .and_then(|mut parser| parser.parse())
+                .expect("the script parses");
+            super::generate_purified_bash(&ast)
+        };
+        let once = pass("#!/bin/bash\n# note\n#tight\necho \"hi\"\n");
+        assert_eq!(once, "#!/bin/sh\n# note\n# tight\necho hi\n");
+        assert_eq!(pass(&once), once);
     }
 
     #[test]

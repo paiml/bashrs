@@ -19,6 +19,14 @@ impl Declared {
             self.value.as_deref().unwrap_or_default()
         )
     }
+
+    /// As an argument of `local`; the names in `fresh` get an empty value.
+    fn local(&self, fresh: &[&str]) -> String {
+        if self.value.is_some() || fresh.contains(&self.name.as_str()) {
+            return self.text();
+        }
+        self.name.clone()
+    }
 }
 
 impl Editor {
@@ -55,9 +63,15 @@ impl Editor {
         let line = simple.argv[0].span;
         if matches!(keyword, "export" | "readonly") {
             return match flags.as_str() {
-                "" | "-p" => Ok(()),
+                "" | "-p" => {
+                    self.survive_errors(keyword, simple);
+                    Ok(())
+                }
                 _ => self.refuse_at(line, format!("`{keyword} {flags}`")),
             };
+        }
+        if keyword == "local" && !self.in_function {
+            return self.refuse_at(line, "`local` outside a function");
         }
         if keyword == "local" && !flags.is_empty() {
             return self.refuse_at(line, format!("`local {flags}`"));
@@ -103,7 +117,6 @@ impl Editor {
         let rest: String = flags.chars().filter(|c| !matches!(c, '-' | 'g')).collect();
         match (rest.as_str(), self.in_function && !global) {
             ("", true) => Ok("local"),
-            ("", false) if keyword == "local" => Ok("local"),
             ("", false) => Ok(""),
             ("x", false) => Ok("export"),
             ("r", false) => Ok("readonly"),
@@ -130,29 +143,65 @@ impl Editor {
                 (None, _) => words.push(one.name.clone()),
             }
         }
-        let mut text = [&[keyword.to_string()], &words[..]].concat().join(" ");
         if words.is_empty() {
-            text = ":".to_string();
-        } else if keyword.is_empty() && declared.iter().any(|d| d.runs_command) {
-            text = format!("{{ {} || :; }}", text.trim());
+            self.replace(all_words(simple), ":");
+            return Ok(());
         }
-        self.replace(all_words(simple), text.trim());
+        // Not trimmed: the last value can end in an escaped space
+        let mut text = words.join(" ");
+        if !keyword.is_empty() {
+            text = format!("{keyword} {text}");
+        } else if declared.iter().any(|d| d.runs_command) {
+            text = format!("{{ {text} || :; }}");
+        }
+        self.replace(all_words(simple), text);
         Ok(())
     }
 
     /// In dash `local x` keeps the value of the outer `x`; in bash it is unset.
+    /// Both keep the value of an `x` that is local already.
     fn declare_local(&mut self, declared: &[Declared], simple: &Simple) -> Res<()> {
+        let fresh = self.fresh_locals(declared, simple.argv[0].span);
+        let mut unset = fresh.clone();
+        unset.retain(|name| self.facts.tested_for_unset.contains(*name));
+        if !unset.is_empty() {
+            let words: Vec<String> = declared.iter().map(|d| d.local(&fresh)).collect();
+            let (words, unset) = (words.join(" "), unset.join(" "));
+            self.replace(
+                all_words(simple),
+                format!("{{ local {words}; unset {unset}; }}"),
+            );
+            return Ok(());
+        }
         if simple.argv[0].text != "local" || simple.argv.len() != declared.len() + 1 {
-            let words: Vec<String> = declared.iter().map(Declared::text).collect();
+            let words: Vec<String> = declared.iter().map(|d| d.local(&fresh)).collect();
             self.replace(all_words(simple), format!("local {}", words.join(" ")));
             return Ok(());
         }
         for (one, word) in declared.iter().zip(&simple.argv[1..]) {
-            if one.value.is_none() && text::is_name(&one.name) {
-                self.replace(word.span, one.text());
+            if fresh.contains(&one.name.as_str()) {
+                self.replace(word.span, one.local(&fresh));
             }
         }
         Ok(())
+    }
+}
+
+impl Editor {
+    /// The names that become local here and get no value.
+    fn fresh_locals<'d>(&mut self, declared: &'d [Declared], span: Span) -> Vec<&'d str> {
+        let mut fresh = Vec::new();
+        for one in declared.iter().filter(|d| text::is_name(&d.name)) {
+            if self.locals.insert(one.name.clone()) && one.value.is_none() {
+                fresh.push(one.name.as_str());
+            }
+        }
+        if self.in_loop && !fresh.is_empty() {
+            let names = fresh.join(" ");
+            let message = format!("`local {names}` in a loop empties it each time round; bash does so only the first time. Declare it before the loop");
+            self.warn_at(span, message);
+        }
+        fresh
     }
 }
 
