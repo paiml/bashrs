@@ -539,3 +539,146 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&before, &fixture.run("bash", &formatted), "{}", formatted);
     }
 }
+
+/// Words whose quoting or boundaries purify once changed (bashrs#1357).
+const WORD_SCRIPTS: &[&str] = &[
+    r#"awk 'BEGIN { x = 5; print $1 "a" }'"#,
+    r#"echo '$x' '$(echo run)' '`echo run`' '${x}'"#,
+    r#"echo 'it'"'"'s'"#,
+    r#"echo "$x"/f a"$x"b pre'$x' "a"'b'"c""#,
+    r#"echo --opt="$x" --opt='a b' k=v"$x" k='$x' a=b=c"#,
+    r#"echo ${x}y "${x}y" $x$x"#,
+    r"echo a\ b \$x \\ \'",
+    r#"printf '%s\n' 'a\nb' "a\nb" 'back\\slash' "back\\slash""#,
+    r#"printf '%s\n' "a \" b" "\$x \`y\` \"z\"" "it's""#,
+    r"printf '%s\n' $'a\tb $x'",
+    r#"printf '%s\n' "$(printf '%s' "in $x")""#,
+    r#"echo "`echo bt`""#,
+    "echo 007 08 a#b 1a",
+    "echo ~ '~' \"~\"",
+    r#"echo f* 'f*' "f*""#,
+    r#"echo "" '' x; set -- "" '' 'a b'; echo $#"#,
+    r#"v=a"$x"c; w='a $x'; echo "$v" "$w""#,
+    r#"export V='a $x'; echo "$V""#,
+    r#"V='a $x' sh -c 'echo "$V"'; echo "[$V]""#,
+    r#"for i in 'a b' "$x"c '$x'; do echo "$i"; done"#,
+    r"case '$x' in '$x') echo m ;; *) echo n ;; esac",
+    r#"case "a b" in "a b") echo m ;; *) echo n ;; esac"#,
+    r#"case abc in "a*") echo quoted ;; a*) echo glob ;; esac"#,
+    r#"[ "$x" = '$x' ] && echo eq || echo ne"#,
+    r#"f() { echo "$1"; }; f 'a $x'"#,
+];
+
+/// Redirects, heredocs and background commands purify once dropped or changed.
+const REDIRECT_SCRIPTS: &[&str] = &[
+    "echo a 1> out; echo b 1>> out; cat out",
+    "sh -c 'echo e >&3' 3> out; cat out",
+    "sh -c 'echo e >&2' 2> out; cat out",
+    r#"echo a > pre"$x"; cat pre1; cat < "$F""#,
+    r#"echo a > 'a b'; cat 'a b'"#,
+    r#"while read -r l; do echo "got $l"; done < file"#,
+    "if true; then echo hi; fi > out; echo then; cat out",
+    "{ echo hi; } > out; echo then; cat out",
+    "( echo sub ) > out; echo then; cat out",
+    "for i in 1 2; do echo \"$i\"; done > out; echo then; cat out",
+    "case a in a) echo hi ;; esac > out; echo then; cat out",
+    "cat <<EOF\nv $x \"q\" 'r' \\$x\nEOF\necho after",
+    "cat <<'EOF'\nv $x \"q\" 'r' \\$x\nEOF\necho after",
+    "cat <<-EOF\n\tv $x\n\tEOF\necho after",
+    "if true; then\ncat <<EOF\n  in $x\nEOF\nfi",
+    "cat <<EOF > out\nv\nEOF\ncat out",
+    "cat <<EOF | tr v w\nv\nEOF",
+    "cat <<< \"a $x\"",
+    "{ sleep 0.3; echo late; } & echo first; wait",
+    "sleep 0.3 && echo late & echo first; wait",
+];
+
+/// Run `script` in a directory of its own, so no run sees another's files.
+fn run_alone(shell: &str, script: &str) -> (String, bool) {
+    let fixture = ShellFixture::new();
+    let script = format!("cd \"$D/..\" || exit 9\n{script}");
+    let (text, ok) = fixture.run(shell, &script);
+    let dir = fixture.0.path().display().to_string();
+    (text.replace(&dir, "DIR"), ok)
+}
+
+/// Why `body` does not mean the same after purify, if it does not.
+fn changed_by_purify(body: &str) -> Option<String> {
+    let source = format!("#!/bin/bash\nx=1\n{body}\n");
+    let purified = match purify_like_the_cli(&source) {
+        Ok(purified) => purified,
+        Err(e) => return Some(format!("refused: {body}\n  {e}")),
+    };
+    let before = run_alone("bash", &source);
+    let after = run_alone("sh", &purified);
+    (before != after).then(|| format!("{body}\n  {before:?} became {after:?}\n{purified}"))
+}
+
+fn assert_none_changed(scripts: &[&str]) {
+    let wrong: Vec<_> = scripts
+        .iter()
+        .filter_map(|s| changed_by_purify(s))
+        .collect();
+    let (n, all) = (wrong.len(), scripts.len());
+    assert!(
+        wrong.is_empty(),
+        "{n} of {all} wrong:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// F-PURIFY-014: commands receive the words the author wrote.
+#[test]
+fn falsify_PURIFY_014_words_keep_their_meaning() {
+    assert_none_changed(WORD_SCRIPTS);
+}
+
+/// F-PURIFY-015: redirects, heredocs and `&` are kept.
+#[test]
+fn falsify_PURIFY_015_redirects_and_background_keep_their_meaning() {
+    assert_none_changed(REDIRECT_SCRIPTS);
+}
+
+/// One word made of adjacent parts with different quoting.
+fn compound_word() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    let part = prop_oneof![
+        "[a-z0-9_.,:/-]{1,4}",
+        "[a-z0-9 $`\"\\\\*#;&|()<>!~=-]{0,6}".prop_map(|s| format!("'{s}'")),
+        "[a-z0-9 '*#;&|()<>~=-]{0,6}".prop_map(|s| format!("\"{s}\"")),
+        prop::sample::select(vec![
+            "$x",
+            "${x}",
+            "\"$x\"",
+            "\"${x}z\"",
+            "\\ ",
+            "\\$",
+            "\\\\",
+            "\\\"",
+            "\"\\$\"",
+            "\"\\\\\"",
+            "\"\\\"\"",
+            "\"$(echo s)\"",
+        ])
+        .prop_map(str::to_string),
+    ];
+    prop::collection::vec(part, 1..5).prop_map(|parts| format!("w{}", parts.concat()))
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    /// F-PURIFY-014: any mix of quoting reaches the command unchanged.
+    #[test]
+    fn falsify_PURIFY_014_any_words_keep_their_meaning(
+        words in proptest::collection::vec(compound_word(), 1..4)
+    ) {
+        let body = format!(
+            "printf '[%s]\\n' {}\nv={}\nprintf '%s\\n' \"$v\"",
+            words.join(" "),
+            words[0]
+        );
+        let wrong = changed_by_purify(&body);
+        proptest::prop_assert!(wrong.is_none(), "{}", wrong.unwrap_or_default());
+    }
+}

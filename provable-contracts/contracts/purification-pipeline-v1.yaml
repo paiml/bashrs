@@ -158,6 +158,17 @@ falsification_tests:
   prediction: for every accepted test expression, the formatted script prints what the original prints, and a #!/bin/sh script gains no [[
   test: cargo test -p bashrs --lib falsify_PURIFY_013_format_keeps_test_expressions
   if_fails: 'Contract violation: bashrs format changed the result of a test expression'
+- id: F-PURIFY-014
+  rule: A command receives the same words after purify, or purify refuses the script
+  prediction: for words built from adjacent bare, single-quoted, double-quoted, escaped and expanded parts, as arguments, assignments, loop items, case words and redirect targets, the purified script run by sh prints what the original prints under bash
+  test: cargo test -p bashrs --lib falsify_PURIFY_014_words_keep_their_meaning
+  scope: 'Needs bash and a POSIX sh. Unquoted expansions of values that contain spaces or glob characters are outside the rule, because purify quotes every variable'
+  if_fails: 'Contract violation: purify changed the arguments a command receives without an error'
+- id: F-PURIFY-015
+  rule: Redirects, heredocs and background commands survive purify, or purify refuses the script
+  prediction: for redirects of any descriptor on simple and compound commands, heredocs with quoted and unquoted delimiters, and commands ended by &, the purified script run by sh prints and writes what the original does under bash
+  test: cargo test -p bashrs --lib falsify_PURIFY_015_redirects_and_background_keep_their_meaning
+  if_fails: 'Contract violation: purify dropped or changed a redirect, a heredoc or a background command without an error'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Purified output passes shellcheck -s sh
