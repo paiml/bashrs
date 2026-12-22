@@ -166,6 +166,10 @@ struct Writes {
     /// Flags whose value is written, such as `-o`.
     #[serde(default)]
     flags: BTreeSet<String>,
+    /// Flags whose value is written instead of the operands, such as `-t` of
+    /// `cp`. A step with one of them only reads its operands.
+    #[serde(default)]
+    target_flags: BTreeSet<String>,
     /// Starts of operands whose rest is written, such as `of=`.
     #[serde(default)]
     prefixes: BTreeSet<String>,
@@ -229,7 +233,7 @@ pub fn parse_allowlist(text: &str) -> Result<Allowlist, AllowlistError> {
 }
 
 /// The program a bin names, without its directory.
-fn file_name(bin: &str) -> &str {
+pub(crate) fn file_name(bin: &str) -> &str {
     bin.rsplit('/').next().unwrap_or(bin)
 }
 
@@ -243,10 +247,10 @@ fn check_mark(
         return Ok(());
     };
     let bin = bin.to_string();
-    if let Some(flag) = w.flags.difference(with_value).next().cloned() {
+    if let Some(flag) = w.output_flags().find(|f| !with_value.contains(*f)).cloned() {
         return Err(E::WritesFlag { bin, flag });
     }
-    let empty = w.flags.is_empty() && w.prefixes.is_empty() && w.operands.is_none();
+    let empty = w.output_flags().next().is_none() && w.prefixes.is_empty() && w.operands.is_none();
     if empty || w.prefixes.contains("") {
         return Err(E::EmptyWrites { bin });
     }
@@ -312,6 +316,7 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
     let mut outputs = Vec::new();
     let mut operands = Vec::new();
     let mut after_dd = false;
+    let mut has_target = false;
     let mut i = 0;
     while i < words.len() {
         let word = words[i].as_str();
@@ -321,16 +326,20 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
         } else if word == "--" {
             after_dd = true;
         } else if with_value.contains(word) {
-            let value = words.get(i).filter(|_| mark.flags.contains(word));
+            let value = words
+                .get(i)
+                .filter(|_| mark.output_flags().any(|f| f == word));
             outputs.extend(value.cloned());
+            has_target |= mark.target_flags.contains(word);
             i += 1;
         } else {
-            outputs.extend(mark.inline_value(word));
+            outputs.extend(inline_value(mark.output_flags(), word));
+            has_target |= inline_value(mark.target_flags.iter(), word).is_some();
         }
     }
     let written = operands.iter().filter_map(|word| mark.after_prefix(word));
     outputs.extend(written);
-    match mark.operands {
+    match mark.operands.filter(|_| !has_target) {
         Some(Operands::All) => outputs.extend(operands.iter().map(|w| w.to_string())),
         Some(Operands::Last) => outputs.extend(operands.last().map(|w| w.to_string())),
         None => {}
@@ -338,17 +347,22 @@ fn step_outputs(s: &Step, list: &Allowlist) -> Vec<String> {
     outputs
 }
 
+/// The value in `-oV`, `-o=V` or `--output=V`, if the word is one of the flags.
+fn inline_value<'a>(mut flags: impl Iterator<Item = &'a String>, word: &str) -> Option<String> {
+    flags.find_map(|flag| {
+        let rest = word.strip_prefix(flag.as_str())?;
+        let short = !flag.starts_with("--");
+        match rest.strip_prefix('=') {
+            Some(value) => Some(value.to_string()),
+            None => short.then(|| rest.to_string()),
+        }
+    })
+}
+
 impl Writes {
-    /// The output in `-oV`, `-o=V` or `--output=V`.
-    fn inline_value(&self, word: &str) -> Option<String> {
-        self.flags.iter().find_map(|flag| {
-            let rest = word.strip_prefix(flag.as_str())?;
-            let short = !flag.starts_with("--");
-            match rest.strip_prefix('=') {
-                Some(value) => Some(value.to_string()),
-                None => short.then(|| rest.to_string()),
-            }
-        })
+    /// Every flag whose value is written.
+    fn output_flags(&self) -> impl Iterator<Item = &String> {
+        self.flags.iter().chain(&self.target_flags)
     }
 
     fn after_prefix(&self, word: &str) -> Option<String> {
@@ -721,11 +735,12 @@ mod output_tests {
 
     const MARKED: &str = "schema: gate-allowlist/v1
 bins:
-  cp: {flags: ['-r', '--'], flags_with_value: ['-t', '-S'], writes: {flags: ['-t'], operands: last}}
+  cp: {flags: ['-r', '--'], flags_with_value: ['-t', '-S', '--target-directory'], writes: {target_flags: ['-t', '--target-directory'], operands: last}}
   tee: {flags: ['-a'], writes: {operands: all}}
   dd: {flags: [], writes: {prefixes: ['of=']}}
   sort: {flags: ['-r', '-oout/file', '-oout/other'], flags_with_value: ['-o', '--output', '-k'], writes: {flags: ['-o', '--output']}}
   grep: {flags: ['-oE', '-o']}
+  /bin/grep: {flags: ['-oE']}
   tool: {flags: ['--output-file=out/file', '--output-file=out/other', '--output-format=json']}
   git:
     subcommands:
@@ -771,6 +786,9 @@ bins:
             ("cp", "['-r', '--', a, OUT]"),
             ("cp", "['-S', x, a, OUT]"),
             ("cp", "['-t', OUT]"),
+            ("cp", "['-t', OUT, a, b]"),
+            ("cp", "[a, '-t', OUT, '--', b]"),
+            ("cp", "['--target-directory=OUT', a, b]"),
             ("tee", "['-a', OUT]"),
             ("tee", "[out/file, OUT, out/file]"),
             ("dd", "['if=a', 'of=OUT', 'bs=1']"),
@@ -852,6 +870,7 @@ bins:
         };
         for (spec, flag) in [
             ("{flags: ['-o'], writes: {flags: ['-o']}}", "-o"),
+            ("{flags: ['-t'], writes: {target_flags: ['-t']}}", "-t"),
             (
                 "{subcommands: {a: {flags: [], writes: {flags: ['-x']}}}}",
                 "-x",
@@ -881,6 +900,7 @@ bins:
     #[test]
     fn falsify_ACTOUT_006_output_options_are_told_from_look_alikes() {
         assert_eq!(action(MARKED, "grep", "['-oE', x, f]"), Ok(()));
+        assert_eq!(action(MARKED, "/bin/grep", "['-oE', x, f]"), Ok(()));
         assert_eq!(action(MARKED, "grep", "['-o', x, f]"), Ok(()));
         assert_eq!(action(MARKED, "tool", "['--output-format=json']"), Ok(()));
         assert_eq!(action(MARKED, "tool", "['--output-file=out/file']"), Ok(()));

@@ -5,18 +5,20 @@ metadata:
   description: 'What a step may write. A program that writes files is accepted in an action only where the allowlist
     says how it writes (`writes`), and every path it would write is declared in side_effects.paths. A gate only
     measures, so a gate step that would write through a marked output is refused. The check reads argv; it does not
-    run the program, and it does not know what an unmarked, unknown program writes.'
+    run the program, and it does not know what an unmarked, unknown program writes. It compares the words of the
+    step: `cp a out/dir` needs `out/dir` declared, not `out/dir/a`.'
   verification_command: cargo test -p bashrs --lib -- gate_allowlist action_contract
   references:
   - 'GH-1099: output paths the step check does not read'
   - 'GH-1129: allowlist and argument schema for action steps'
 equations:
   step_outputs:
-    formula: 'outputs(argv, w) == values(w.flags, argv) ++ rests(w.prefixes, argv) ++ (all operands, the last operand or none, by w.operands)'
+    formula: 'outputs(argv, w) == values(w.flags + w.target_flags, argv) ++ rests(w.prefixes, argv) ++ (all operands, the last operand or none, by w.operands; none if argv has a flag of w.target_flags)'
     domain: 'argv: the arguments of a step that already passed the flag scan; w: the `writes` mark of its bin or subcommand'
     codomain: 'list of the words that name an output, in argv order'
     invariants:
     - An operand is a word that is neither a flag nor the value of a flag; every word after `--` is an operand
+    - With a target flag, such as `-t` of cp, the operands are only read
     - A marked flag gives its value whether written `-o V`, `-o=V`, `-oV` or `--output=V`
   action_step:
     formula: 'check_action(step, D) == Ok => step passes check_steps and outputs(step) is a subset of D and (writer(bin) => marked(step))'
@@ -57,7 +59,7 @@ falsification_tests:
 - id: F-ACTOUT-002
   obligation: PO-001
   rule: An undeclared output is refused in every spelling, and a declared one is accepted
-  prediction: 'cp, tee, dd of=, -t DIR, -o V, -o=V and `--` operands each refuse out/other and accept out/file'
+  prediction: 'cp, cp -t DIR SRC, tee, dd of=, -o V, -o=V and `--` operands each refuse out/other and accept out/file'
   test: cargo test -p bashrs --lib falsify_ACTOUT_002_marked_outputs_must_be_declared
   if_fails: 'Contract violation: an action writes a file its contract does not mention'
 - id: F-ACTOUT-003
@@ -75,7 +77,7 @@ falsification_tests:
 - id: F-ACTOUT-005
   obligation: PO-002
   rule: A mark that cannot take effect is refused when the allowlist is read
-  prediction: 'a `writes` flag that is not in flags_with_value, and an empty `writes`, are both refused'
+  prediction: 'a flag in `writes` that is not in flags_with_value, and an empty `writes`, are both refused'
   test: cargo test -p bashrs --lib falsify_ACTOUT_005_a_mark_without_effect_is_refused
   if_fails: 'Contract violation: a typo in the allowlist turns the check off in silence'
 - id: F-ACTOUT-006

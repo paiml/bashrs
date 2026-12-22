@@ -1,4 +1,5 @@
 //! Typed action contract (`action-contract/v1`): types, parser and validation.
+use crate::gate_allowlist::file_name;
 use crate::gate_contract::{valid_id, Arg, Step};
 use serde::{Deserialize, Serialize};
 
@@ -183,7 +184,7 @@ fn output_option<'a>(a: &'a str, next: Option<&'a str>) -> Option<(Option<&'a st
 /// `side_effects.paths`. Outputs a program names in its own way are read from
 /// the allowlist (`gate_allowlist::check_action`).
 fn check_outputs(s: &Step, declared: &[String]) -> Result<(), ActionError> {
-    if MATCHERS.contains(&s.bin.as_str()) {
+    if MATCHERS.contains(&file_name(&s.bin)) {
         return Ok(());
     }
     let lits: Vec<&str> = s
@@ -551,7 +552,8 @@ mod output_option_reads {
 
     #[test]
     fn dash_o_followed_by_letters_is_read_as_a_path() {
-        // Documented open case (#1099): `grep -oE` reads `E` as the output path.
+        // Right for a program that writes; `grep` and its kin are left out by the
+        // caller, `step_outputs` (#1099).
         assert_eq!(output_option("-oE", None), Some((Some("E"), 1)));
     }
 }
