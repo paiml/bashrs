@@ -337,6 +337,8 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ "-z" == "-z" ]]"#,
     r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
     r#"[ "-n" = "-n" ]"#,
+    r#"[[ "--$W" == "--x.txt" ]]"#,
+    r#"[ "-I$W" = "-Ix.txt" ]"#,
     r#"[ ! "-f" = x ]"#,
     r#"[ -n "$W" -a "-z" != "" ]"#,
     r#"[ "{a,b}" = x ]"#,
@@ -547,6 +549,47 @@ fn falsify_PURIFY_013_format_keeps_test_expressions() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Both sides of `=` in many shapes: what the text starts with, the variable in it, the quotes
+fn tests_of_every_operand() -> Vec<String> {
+    let starts = "|-|--|-f|-5|-n|!|(|)|*|?|[a]|{a,b}|~|#|a b|=|<|&|;|a/|%|:|,|@|+";
+    let mut tests = Vec::new();
+    for start in starts.split('|') {
+        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y"] {
+            for quote in ['"', '\''] {
+                let text = format!("{quote}{start}{variable}{quote}");
+                tests.extend([
+                    format!("[ {text} = {text} ]"),
+                    format!("[ {text} = \"{start}\" ]"),
+                    format!("[ {text} != x.txt ]"),
+                    format!("[ -n {text} ]"),
+                    format!("[[ {text} == \"{start}x.txt\" ]]"),
+                    format!("[[ {text} == -f ]]"),
+                    format!("[[ ! {text} == \"-1\" ]]"),
+                ]);
+            }
+        }
+    }
+    tests
+}
+
+/// F-PURIFY-012 and 013: the text of an operand stays as it is
+#[test]
+fn falsify_PURIFY_013_every_operand_keeps_its_text() {
+    use bashrs::bash_quality::Formatter;
+
+    let tests = tests_of_every_operand();
+    let mut source = "#!/bin/bash\nW=x.txt\nN=1\n".to_string();
+    for (number, test) in tests.iter().enumerate() {
+        source.push_str(&format!("{test} && echo {number}\n"));
+    }
+    let fixture = ShellFixture::new();
+    let before = fixture.run("bash", &source);
+    let formatted = Formatter::new().format_source(&source).unwrap();
+    assert_eq!(before, fixture.run("bash", &formatted), "format");
+    let purified = purify_like_the_cli(&source).unwrap();
+    assert_eq!(before, fixture.run("sh", &purified), "purify");
 }
 
 /// A `[[ ]]` body built from tests with both outcomes, joined every way
