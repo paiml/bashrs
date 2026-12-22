@@ -242,6 +242,13 @@ fn test_speed_008_only_development_builds_leave_out_the_commit() {
         assert!(rerun_paths::records_commit(profile, false), "{profile:?}");
         assert!(rerun_paths::records_commit(profile, true), "{profile:?}");
     }
+    // The build script must ask that function, about the profile cargo is building.
+    for line in [
+        "let profile = std::env::var(\"PROFILE\").unwrap_or_default();",
+        "if !rerun_paths::records_commit(&profile, from_env.is_some() || required) {",
+    ] {
+        assert!(RASH_BUILD_RS.contains(line), "rash/build.rs lacks {line:?}");
+    }
 }
 
 /// A compiled build script can be reused by another worktree (a copied target directory), so the

@@ -306,6 +306,8 @@ mod tests {
         let start = Instant::now();
         short.test_sustained_load(&mut results).unwrap();
         assert!(start.elapsed() >= Duration::from_millis(20));
+        // Far below the default, so a phase that ignores the setting fails here
+        assert!(start.elapsed() < Duration::from_secs(8));
         assert!(results.total_operations > 0);
         assert_eq!(results.failed_operations, 0);
     }
