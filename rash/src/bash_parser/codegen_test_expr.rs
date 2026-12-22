@@ -64,7 +64,7 @@ pub(crate) fn negated(test: &TestExpr) -> String {
 
 fn negation(inner: &TestExpr) -> String {
     match inner {
-        TestExpr::Not(twice) => condition(twice),
+        TestExpr::Not(twice) => grouped(twice),
         TestExpr::PatternEq(word, pattern) => pattern_match(word, pattern, "false", "true"),
         TestExpr::PatternNe(word, pattern) => pattern_match(word, pattern, "true", "false"),
         _ => format!("! {}", grouped(inner)),

@@ -329,6 +329,10 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ -d "$D" || -d "$D" && -f "$D" ]]"#,
     r#"[[ ( -d "$D" || -d "$D" ) && -f "$D" ]]"#,
     r#"[[ ! ( -f "$D" ) ]]"#,
+    r#"[[ -z x && ! ! ( -n a || -n b ) ]]"#,
+    r#"[[ -n x || ! ! ( -z a && -z b ) ]]"#,
+    r#"[[ -n x || ! ( ! ( -z a && -z b ) ) ]]"#,
+    r#"[[ ! ( -n x || ! ! ( -z a && -z b ) ) ]]"#,
     r#"[[ ! ( -f "$D" && -d "$D" ) ]]"#,
     r#"[[ -n "$W" && ( -f "$D" || -d "$D" ) ]]"#,
     r#"[[ "-f" == x ]]"#,
@@ -567,6 +571,8 @@ fn compound_test() -> impl proptest::strategy::Strategy<Value = String> {
         prop_oneof![
             inner.clone().prop_map(|a| format!("! {a}")),
             inner.clone().prop_map(|a| format!("( {a} )")),
+            inner.clone().prop_map(|a| format!("! ( {a} )")),
+            inner.clone().prop_map(|a| format!("! ! ( {a} )")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("{a} && {b}")),
             (inner.clone(), inner).prop_map(|(a, b)| format!("{a} || {b}")),
         ]
