@@ -607,3 +607,103 @@ scripts:
 - {id: found.octal_in_test, set: train, expect: same, from: 1357, script: "#!/bin/bash\n[[ 010 -eq 8 ]] && echo octal\n[[ 010 -eq 10 ]] || echo 'not ten'\n"}
 - {id: found.escape_before_value, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nname=1b\necho -e \"\\x41$name\"\necho -e \"\\e[1m$name\"\n"}
 - {id: found.pattern_in_a_variable, set: train, expect: same, from: 1357, script: "#!/bin/bash\nwanted='*.log'\nfor f in a.log b.txt; do\n  [[ $f == $wanted ]] && echo \"$f matches\"\n  [[ $f == \"$wanted\" ]] || echo \"$f is not literally $wanted\"\ndone\n"}
+- {id: found.echo_without_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$@\" \"$note\"; echo \"$note\" $*; }\nnote='a\\tb'\nsay\nsay ''\nsay 1 2\n"}
+- {id: found.here_string_name, set: train, expect: same, from: 1357, script: "#!/bin/bash\ny=1\nya=other\ncat <<< \"d $y\"a\ncat <<< $y\"\"'b'\"$y\"_\n"}
+- {id: found.quoted_part_of_a_number, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nn=2\nn1=5\nif (( \"$n\"1 == 21 )); then echo joined; else echo split; fi\necho \"$(( \"$n\"1 + 1 ))\"\n"}
+- id: found.grouping_under_two_negations
+  set: heldout
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    name=x
+    [[ -z $name && ! ! ( -n a || -n b ) ]] && echo kept || echo none
+    [[ -n $name || ! ( ! ( -z a && -n b ) ) ]] && echo any
+- id: found.wildcards_in_a_test
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo 1 > a.log; echo 2 > b.log
+    [[ -f *.log ]] && echo file || echo "no file has that name"
+    [[ *.log == "*.log" ]] && echo "taken as written"
+    [[ {a,b}.log == "{a,b}.log" ]] && echo "braces too"
+- id: found.word_like_an_operator_in_a_test
+  set: heldout
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    [[ -5 ]] && echo number
+    [[ -q ]] && echo word
+    [[ ! -verbose ]] || echo "not empty"
+- id: found.last_argument_in_here_string
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- a b
+    cat <<< $*7
+    cat <<< "$17"
+- id: found.quotes_and_commands_in_single_quotes
+  set: train
+  expect: same
+  from: 1356
+  script: |
+    #!/bin/bash
+    trap 'echo "bye $(echo now)"' EXIT
+    cmd='printf "%s\n" "$(echo later)"'
+    echo "$cmd" 'a"b'
+    eval "$cmd"
+- id: found.subshell_first_in_substitution
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    both=$((echo a; echo b) | tr a-z A-Z)
+    echo "$both"
+    echo "$((cd / && pwd); echo done)"
+- id: found.here_document_in_here_document
+  set: heldout
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    who=me
+    cat <<EOF && echo "$(cat <<EOF
+    inner $who
+    EOF
+    )"
+    outer $who
+    EOF
+    echo after
+- id: found.exit_trap_in_redirected_block
+  set: train
+  expect: same
+  from: 1357
+  script: |
+    #!/bin/bash
+    trap 'echo cleanup' EXIT
+    { echo work; } > out.txt
+    cat out.txt
+- id: found.regex_test
+  set: train
+  expect: refused
+  names: "=~"
+  from: 1356
+  script: |
+    #!/bin/bash
+    version=1.2.3
+    if [[ $version =~ ^[0-9]+\.[0-9]+ ]]; then echo ok; fi
+- id: found.shell_with_unknown_option
+  set: heldout
+  expect: refused
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    flag=-x
+    bash $flag -c 'echo "$1"' name value

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A bash corpus for `purify`, with its own score** (#1362). `bashrs corpus purify` runs each script under `bash` as written and under `sh` after `purify`, and reports same behaviour, refused or wrong. The existing corpus score is unchanged. Of the 68 scripts, 20 are held out, so a learner can be measured on scripts it never saw.
+- **A bash corpus for `purify`, with its own score** (#1362). `bashrs corpus purify` runs each script under `bash` as written and under `sh` after `purify`, and reports same behaviour, refused or wrong. The existing corpus score is unchanged. About a third of the scripts are held out, so a learner can be measured on scripts it never saw.
 
 ### Fixed
 
