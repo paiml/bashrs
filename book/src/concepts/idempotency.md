@@ -299,7 +299,7 @@ deploy.sh:6:1: IDEM004 [Error] Non-idempotent: append without duplicate check
 
 ## Purification Transforms
 
-Rash purification automatically fixes idempotency issues:
+`bashrs purify` fixes two of these, `mkdir` and `rm`. The others need a decision from you.
 
 ### Before: Non-Idempotent
 
@@ -314,39 +314,32 @@ ln -s /app/releases/v1.0.0 /app/current
 echo "export PATH=/app/bin:\$PATH" >> ~/.bashrc
 ```
 
-### After: Idempotent
+### After `bashrs purify`
 
 ```bash
 #!/bin/sh
-# Purified by Rash v6.30.1
+# Non-idempotent deployment
 
-deploy() {
-    _version="${1}"
-
-    # Idempotent: mkdir -p (safe to re-run)
-    mkdir -p "/app/releases/${_version}"
-    mkdir -p "/app/logs"
-
-    # Idempotent: rm -f (safe if file missing)
-    rm -f "/app/old-config.txt"
-
-    # Idempotent: remove old link, create new
-    rm -f "/app/current"
-    ln -s "/app/releases/${_version}" "/app/current"
-
-    # Idempotent: conditional append
-    grep -q "export PATH=/app/bin" ~/.bashrc || \
-        echo "export PATH=/app/bin:\$PATH" >> ~/.bashrc
-}
-
-deploy "${1}"
+mkdir -p /app/releases/v1.0.0
+mkdir -p /app/logs
+rm -f /app/old-config.txt
+ln -s /app/releases/v1.0.0 /app/current
+echo "export PATH=/app/bin:\$PATH" >> ~/.bashrc
 ```
 
-**Transformations**:
-- ✅ `mkdir` → `mkdir -p` (idempotent)
-- ✅ `rm` → `rm -f` (idempotent)
-- ✅ `ln -s` → `rm -f && ln -s` (idempotent)
-- ✅ `echo >>` → `grep -q || echo >>` (idempotent)
+`mkdir` became `mkdir -p`, and `rm` became `rm -f`. `ln -s` and `>>` are unchanged, and still not safe to run twice.
+
+### After Your Own Changes
+
+```bash
+# Remove the old link, then create the new one
+rm -f /app/current
+ln -s /app/releases/v1.0.0 /app/current
+
+# Append only if the line is not there yet
+grep -q "export PATH=/app/bin" ~/.bashrc || \
+    echo "export PATH=/app/bin:\$PATH" >> ~/.bashrc
+```
 
 ## Best Practices
 

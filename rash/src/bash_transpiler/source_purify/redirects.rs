@@ -71,16 +71,17 @@ impl Editor {
         let span = redirect.span;
         let rest = self.src[span.end..].iter().take_while(|c| **c != '\n');
         let rest: String = rest.collect::<String>().replace("<<<", "");
-        if word.text.starts_with('~') || rest.contains("<<") {
+        let home = is_home(word);
+        if (word.text.starts_with('~') && !home) || rest.contains("<<") {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         }
         let fd = redirect.fd.clone().unwrap_or_default();
         let is_fixed = |p: &Part| p.is_static() || matches!(p, Part::Lit { .. });
-        let fixed = word.parts.iter().all(is_fixed);
+        let fixed = !home && word.parts.iter().all(is_fixed);
         let body = if fixed {
             word.template()
         } else {
-            self.here_text(&word.parts)?
+            self.here_word(word, home)?
         };
         let delimiter = unused_delimiter(&body);
         let marker = if fixed {
@@ -96,6 +97,13 @@ impl Editor {
         self.inserts
             .push((place.at, format!("{before}{body}\n{delimiter}\n")));
         Ok(())
+    }
+
+    /// The shell does not expand `~` in a here-document.
+    fn here_word(&mut self, word: &Word, home: bool) -> Res<String> {
+        let text = self.here_text(&word.parts)?;
+        let rest = text.strip_prefix('~').filter(|_| home);
+        Ok(rest.map_or(text.clone(), |rest| format!("${{HOME}}{rest}")))
     }
 
     /// The parts as a here-document that expands variables has them.
@@ -130,4 +138,9 @@ fn unused_delimiter(body: &str) -> String {
         delimiter.push('_');
     }
     delimiter
+}
+
+/// `~` or `~/…`, but not `~name`
+fn is_home(word: &Word) -> bool {
+    word.text == "~" || word.text.starts_with("~/")
 }

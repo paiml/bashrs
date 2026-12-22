@@ -196,7 +196,7 @@ pub fn generate_purified_bash_with_guards(
     let mut output = String::new();
     output.push_str("#!/bin/sh\n");
 
-    for stmt in &ast.statements {
+    for stmt in ast.statements.iter().filter(|s| !is_shebang(s)) {
         let stmt_str = generate_statement(stmt);
         output.push_str(&stmt_str);
         output.push('\n');

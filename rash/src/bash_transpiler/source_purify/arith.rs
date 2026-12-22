@@ -169,13 +169,13 @@ impl Editor {
         if !known {
             return Ok(name.to_string());
         }
-        Ok(self.param(&format!("${name}"), &[], span, true).map(|p| {
+        self.param(&format!("${name}"), &[], span, true).map(|p| {
             if p.text.starts_with("$(") || p.text == "0" {
                 p.text
             } else {
                 name.to_string()
             }
-        })?)
+        })
     }
 }
 

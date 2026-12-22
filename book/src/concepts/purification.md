@@ -51,7 +51,7 @@ for part in bin lib; do
     mkdir -p "releases/$RELEASE/$part"
 done
 case "$VERSION" in *-rc*) true ;; *) false ;; esac && echo "release candidate"
-echo "Deployed $RELEASE"
+printf '%s\n' "Deployed $RELEASE"
 ```
 
 and this to standard error:
@@ -96,8 +96,14 @@ These keep their meaning in plain `sh`.
 | `cmd &> file` | `cmd >file 2>&1` |
 | `a \|& b` | `a 2>&1 \| b` |
 | `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |
+| `echo "$x"` | `printf '%s\n' "$x"`, when the value may hold a backslash |
 | `function f { …; }` | `f() { …; }` |
-| `source file` | `. file` |
+| `source ./file` | `command . ./file` |
+| `shift` | `command shift` |
+| `: >file` | `true >file` |
+| `x=$(a; b)` in a `set -e` script | `x=$(set +e; a; b)` |
+
+The last four keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:` or `exec` ends the whole script, for example a `shift` with no arguments left. In bash the script goes on, and `command` makes `sh` go on too. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these four are left out.
 
 `local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script carries a `# shellcheck disable=SC3043` line for it.
 
@@ -138,8 +144,7 @@ bashrs purify deploy.sh --verify    # also run shellcheck on the result
 
 The purified script can behave differently from the original in these cases, without a warning:
 
-- `echo "$x"` when the value has a backslash in it. Some `sh` versions, such as dash, interpret `\n` and `\t`; bash does not. Use `printf '%s\n' "$x"`.
-- `[[ $x -gt 1 ]]` when `x` is not a number. Bash evaluates it as an expression; `[` reports an error.
+- `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`.
 
 ## How It Is Checked

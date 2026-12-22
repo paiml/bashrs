@@ -195,7 +195,13 @@ impl Editor {
             let line = self.line_at(span.start);
             let code = self.nested(&command, line)?;
             let last = code.lines().last().unwrap_or_default();
-            let before = if code.starts_with('(') { " " } else { "" };
+            let before = if self.facts.errexit_cuts(body) {
+                "set +e; "
+            } else if code.starts_with('(') {
+                " "
+            } else {
+                ""
+            };
             let after = if last.contains('#') || last.ends_with('\\') {
                 "\n"
             } else {
@@ -206,6 +212,13 @@ impl Editor {
         }
         self.nodes(body, super::Place::List)?;
         self.file_contents(body);
+        if self.facts.errexit_cuts(body) && !raw.starts_with("$(set +e") {
+            let code = self.render(*span);
+            self.replace(
+                *span,
+                format!("$(set +e; {}", code[2..].trim_start_matches(' ')),
+            );
+        }
         Ok(())
     }
 
@@ -272,6 +285,9 @@ impl Editor {
             let text = self.render(part.span());
             match part {
                 Part::Lit { .. } => push_atoms(&mut atoms, &text),
+                Part::Param { raw, .. } if !raw.starts_with("${") => {
+                    atoms.push(Atom::Bare(raw.clone(), text));
+                }
                 _ => atoms.push(Atom::Fixed(text)),
             }
         }
@@ -281,9 +297,14 @@ impl Editor {
         if words.len() == 1 {
             return Ok(());
         }
+        // bash writes the list out before it looks for variables
+        if words.iter().any(|w| w.windows(2).any(joins_a_name)) {
+            let what = format!("`{}`, where the list becomes part of the name", word.text);
+            return self.refuse_at(word.span, what);
+        }
         let words: Vec<String> = words
             .iter()
-            .map(|w| w.iter().map(Atom::text).collect::<String>())
+            .map(|w| join(w))
             .filter(|w| !w.is_empty())
             .collect();
         self.replace(word.span, words.join(" "));
@@ -297,19 +318,46 @@ enum Atom {
     Char(char),
     /// Quoted text or an expansion, kept as it is
     Fixed(String),
+    /// `$x` or `$#` without braces, and its translation
+    Bare(String, String),
 }
 
 impl Atom {
     fn text(&self) -> String {
         match self {
             Atom::Char(c) => c.to_string(),
-            Atom::Fixed(text) => text.clone(),
+            Atom::Fixed(text) | Atom::Bare(_, text) => text.clone(),
         }
     }
 
     fn is(&self, wanted: char) -> bool {
         *self == Atom::Char(wanted)
     }
+}
+
+/// Whether the second atom would lengthen the name of the variable before it
+fn joins_a_name(pair: &[Atom]) -> bool {
+    let [Atom::Bare(raw, _), Atom::Char(next)] = pair else {
+        return false;
+    };
+    let is_name = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    text::is_name(&raw[1..]) && is_name(*next)
+}
+
+/// The text of a word. sh reads `$#1` in its own way, so it becomes `${#}1`.
+fn join(word: &[Atom]) -> String {
+    let mut out = String::new();
+    for (at, atom) in word.iter().enumerate() {
+        let next = word.get(at + 1);
+        let before_digit = matches!(next, Some(Atom::Char(c)) if c.is_ascii_digit());
+        match atom {
+            Atom::Bare(raw, text) if raw == text && before_digit => {
+                out.push_str(&format!("${{{}}}", &raw[1..]));
+            }
+            _ => out.push_str(&atom.text()),
+        }
+    }
+    out
 }
 
 fn push_atoms(atoms: &mut Vec<Atom>, literal: &str) {

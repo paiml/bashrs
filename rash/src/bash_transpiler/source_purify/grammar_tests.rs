@@ -30,6 +30,17 @@ pub(super) struct Rule {
 pub(super) enum Status {
     Translated,
     Refused,
+    Unparsed,
+}
+
+impl Rule {
+    /// How the error starts for a form on `line` that is not translated
+    pub(super) fn error_prefix(&self, line: usize) -> String {
+        match self.status {
+            Status::Unparsed => format!("line {line}: cannot parse: "),
+            _ => format!("No POSIX sh equivalent: line {line}: "),
+        }
+    }
 }
 
 pub(super) fn rules() -> Vec<Rule> {
@@ -105,7 +116,7 @@ fn test_1357_grammar_every_tree_node_has_a_rule_that_uses_it() {
 
 #[test]
 fn test_1357_grammar_node_names_match_the_json_of_the_tree() {
-    for rule in rules() {
+    for rule in rules().iter().filter(|r| r.status != Status::Unparsed) {
         for script in &rule.scripts {
             let (program, _) = parse_for_purify(script).unwrap();
             for node in &program {
@@ -127,7 +138,7 @@ fn test_1357_grammar_rule_ids_are_unique_and_refusals_name_the_form() {
         assert!(!rule.scripts.is_empty(), "{} has no script", rule.id);
         assert_eq!(
             rule.names.is_some(),
-            rule.status == Status::Refused,
+            rule.status != Status::Translated,
             "{}",
             rule.id
         );
@@ -169,10 +180,10 @@ fn falsify_PURIFY_016_every_grammar_rule_does_what_the_list_says() {
                         ));
                     }
                 }
-                (Status::Refused, Err(error)) => {
+                (Status::Refused | Status::Unparsed, Err(error)) => {
                     let names = rule.names.as_deref().unwrap_or_default();
-                    let prefix = "No POSIX sh equivalent: line 2: ";
-                    if !error.starts_with(prefix) || !error.contains(names) {
+                    let prefix = rule.error_prefix(2);
+                    if !error.starts_with(&prefix) || !error.contains(names) {
                         wrong.push(format!("{}: {script}\n  refused with: {error}", rule.id));
                     }
                 }

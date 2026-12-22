@@ -77,7 +77,28 @@ impl Editor {
             return self.refuse_at(span, format!("an assignment before `{name}`"));
         }
         self.idempotent(simple);
-        self.builtin(&name, &simple.argv, span)
+        self.builtin(&name, &simple.argv, span)?;
+        self.survive_errors(&name, simple);
+        Ok(())
+    }
+
+    /// An error in one of these ends the script in sh, but not in bash.
+    /// `command` in front of it makes sh go on too.
+    pub(super) fn survive_errors(&mut self, name: &str, simple: &Simple) {
+        let may_fail = match name {
+            "shift" | "." | "source" => true,
+            "exit" | "return" => false,
+            _ => SPECIAL_BUILTINS.contains(&name) && simple.redirects.iter().any(can_fail),
+        };
+        if !may_fail || self.facts.is_sh {
+            return;
+        }
+        let command = simple.argv[0].span;
+        let safe = match name {
+            ":" => "true".to_string(),
+            _ => format!("command {}", self.render(command)),
+        };
+        self.replace(command, safe);
     }
 
     fn builtin(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
@@ -94,7 +115,7 @@ impl Editor {
             "set" => self.set(argv, span),
             "let" => self.let_command(argv, span),
             "eval" => self.eval(arguments, span),
-            "command" if arguments.len() > 0 && !arguments[0].text.starts_with('-') => {
+            "command" if !arguments.is_empty() && !arguments[0].text.starts_with('-') => {
                 let inner = arguments[0].value().unwrap_or_default();
                 self.builtin(&inner, arguments, span)
             }
@@ -147,7 +168,8 @@ impl Editor {
 
     // ---- echo and printf ---------------------------------------------------
 
-    /// sh's `echo` reads escapes in any argument and has no `-e`.
+    /// sh's `echo` reads escapes in any argument, those in the value of a
+    /// variable too, and has neither `-e` nor `-n`. `printf` prints what bash does.
     fn echo(&mut self, argv: &[Word]) -> Res<()> {
         let is_option = |w: &&Word| {
             let letters = w
@@ -160,8 +182,7 @@ impl Editor {
         let flags: String = options.iter().filter_map(Word::value).collect();
         let escapes = flags.rfind('e') > flags.rfind('E');
         let backslash = words.iter().any(|w| static_text(&w.parts).contains('\\'));
-        let plain = options.is_empty() || (options.len() == 1 && flags == "-n");
-        if plain && !backslash {
+        if options.is_empty() && !backslash && self.stays_echo(words) {
             return Ok(());
         }
         for word in words {
@@ -181,17 +202,49 @@ impl Editor {
         Ok(())
     }
 
+    /// Whether an `echo` without options or escapes is left as it is. Warns if a
+    /// value could then print differently.
+    fn stays_echo(&mut self, words: &[Word]) -> bool {
+        let may_hold = |w: &Word| self.facts.may_hold_backslash(&w.parts);
+        // In a script for sh, its `echo` is what the author sees
+        if self.facts.is_sh || !words.iter().any(may_hold) {
+            return true;
+        }
+        let Some(word) = words.iter().find(|w| self.is_several(&w.parts)) else {
+            return false;
+        };
+        let what = format!(
+            "`echo` in sh reads a backslash in a value as an escape, and `{}` keeps this \
+             one from becoming a `printf`",
+            word.text
+        );
+        self.warn_at(word.span, what);
+        true
+    }
+
+    /// Whether how many words these are, or what is between them, is only known
+    /// when the script runs
+    fn is_several(&self, parts: &[Part]) -> bool {
+        parts.iter().any(|part| match part {
+            // A `~` is one word
+            Part::Lit { glob, value, .. } => *glob && value.contains(['*', '?', '[', '{']),
+            Part::Double { parts, .. } => self.is_several(parts),
+            Part::Param { raw, .. } => self.facts.sets_ifs && (raw == "$@" || raw == "${@}"),
+            _ => false,
+        })
+    }
+
     /// `printf` needs to know how many words it prints.
     fn one_field(&mut self, word: &Word) -> Res<()> {
+        if self.is_several(&word.parts) {
+            return self.refuse_at(
+                word.span,
+                format!("`{}` in an `echo` with options or escapes", word.text),
+            );
+        }
         for part in &word.parts {
             let all = |p: &Part| matches!(p, Part::Param { raw, .. } if raw == "$@" || raw == "${@}" || raw == "$*" || raw == "${*}");
             match part {
-                Part::Lit { glob: true, .. } => {
-                    return self.refuse_at(
-                        word.span,
-                        format!("`{}` in an `echo` with escapes", word.text),
-                    );
-                }
                 Part::Double { parts, .. } => {
                     for part in parts.iter().filter(|p| all(p)) {
                         self.replace(part.span(), "$*");
@@ -205,14 +258,33 @@ impl Editor {
     }
 
     fn echo_escapes(&mut self, word: &Word) -> Res<()> {
-        if !word.is_static() && self.facts.bash_escapes {
+        if self.facts.bash_escapes && self.value_may_add_escape(&word.parts) {
             return self.refuse_at(
                 word.span,
-                "`echo -e` with a variable, in a script that uses `\\e`, `\\x` or `\\u` (write `\\033`)",
+                "`echo -e` or `%b` with a variable, in a script that uses `\\e`, `\\x` or `\\u` (write `\\033`)",
             );
         }
         self.portable_parts(&word.parts, false, EscapeStyle::PercentB);
         Ok(())
+    }
+
+    /// Whether a value put into `parts` can hold an escape, or finish one.
+    fn value_may_add_escape(&self, parts: &[Part]) -> bool {
+        let mut open = false;
+        parts.iter().any(|part| match part {
+            Part::Lit { value, .. } | Part::Single { value, .. } => {
+                let finishes = open && value.starts_with(|c: char| c.is_ascii_hexdigit());
+                open = super::facts::ends_in_escape(value);
+                finishes
+            }
+            Part::Double { parts, .. } => {
+                let adds = open || self.value_may_add_escape(parts);
+                open = super::facts::ends_in_escape(&static_text(parts));
+                adds
+            }
+            Part::AnsiC { .. } => open || static_text(std::slice::from_ref(part)).contains('\\'),
+            _ => open || self.facts.may_hold_backslash(std::slice::from_ref(part)),
+        })
     }
 
     /// Write `\e` and `\x1b` in octal, wherever they are quoted.
@@ -250,6 +322,14 @@ impl Editor {
             return self.refuse_at(format.span, format!("the `printf` format {}", format.text));
         }
         self.portable_parts(&format.parts, false, EscapeStyle::Format);
+        let after = arguments.iter().skip_while(|w| w.span != format.span);
+        let values: Vec<&Word> = after.skip(1).collect();
+        let kinds = text::conversions(&text);
+        for (value, kind) in values.iter().zip(kinds.iter().cycle()) {
+            if *kind == 'b' {
+                self.echo_escapes(value)?;
+            }
+        }
         Ok(())
     }
 
@@ -354,11 +434,11 @@ impl Editor {
         Ok(())
     }
 
-    /// bash takes `exit -1` as 255.
+    /// bash takes `exit -1` as 255 and `return 256` as 0.
     fn status(&mut self, arguments: &[Word]) -> Res<()> {
         if let [word] = arguments {
             let number = word.value().and_then(|v| v.parse::<i64>().ok());
-            if let Some(n) = number.filter(|n| *n < 0) {
+            if let Some(n) = number.filter(|n| !(0..=255).contains(n)) {
                 self.replace(word.span, (n & 255).to_string());
             }
         }
@@ -369,17 +449,29 @@ impl Editor {
         let [_, expression] = argv else {
             return self.refuse_at(span, "`let` with several expressions");
         };
-        let parts: Vec<Part> = match &expression.parts[..] {
-            [Part::Double { parts, .. }] => parts.clone(),
-            parts => parts.to_vec(),
+        let (parts, whole_is_quoted) = match &expression.parts[..] {
+            [Part::Double { parts, .. }] => (parts.clone(), true),
+            parts => (parts.to_vec(), false),
         };
-        if parts.iter().any(|p| matches!(p, Part::Single { .. })) {
-            return self.refuse_at(span, "`let` with single quotes");
+        // bash does arithmetic on the text itself, where these are errors
+        let odd = |p: &Part| match p {
+            Part::Single { value, .. } => value.contains(['$', '`', '"', '\\', '\'']),
+            Part::Lit { span, .. } => self.source(*span).contains('\\'),
+            _ => false,
+        };
+        if parts.iter().any(odd) {
+            return self.refuse_at(span, "`let` with quoted special characters");
         }
+        let is_text = |p: &Part| matches!(p, Part::Single { .. } | Part::Lit { .. });
+        let expansions: Vec<Part> = parts.into_iter().filter(|p| !is_text(p)).collect();
         // Quotes put around the argument itself do not belong in arithmetic
         self.replace(expression.span, self.source(expression.span));
         self.edits.retain(|e| e.span != expression.span);
-        let text = self.expression(expression.span, &parts)?;
+        let mut tokens = self.arith_tokens(expression.span, &expansions)?;
+        if !whole_is_quoted {
+            tokens.retain(|t| !t.is("'"));
+        }
+        let text = self.posix_arith(&tokens, expression.span)?;
         let whole = Span {
             start: argv[0].span.start,
             end: expression.span.end,
@@ -441,16 +533,20 @@ impl Editor {
         Ok(())
     }
 
+    /// `at` is the line to blame, `pipeline` the line of the pipeline.
+    pub(super) fn refuse_pipefail<T>(&self, at: usize, pipeline: usize) -> Res<T> {
+        let what = format!("`set -o pipefail`, which the pipeline on line {pipeline} relies on");
+        self.refuse(at, what)
+    }
+
     /// Whether sh has the option; `false` drops one that does nothing here.
     fn keeps_option(&self, name: &str, sign: &str, span: Span) -> Res<bool> {
-        match (name, sign, self.facts.first_pipeline) {
-            ("pipefail", "-", Some(line)) => {
-                let line = line + self.first_line - 1;
-                self.refuse_at(
-                    span,
-                    format!("`set -o pipefail`, which the pipeline on line {line} relies on"),
-                )
-            }
+        match (
+            name,
+            sign,
+            self.facts.pipeline_outside(&self.inside_pipelines),
+        ) {
+            ("pipefail", "-", Some(line)) => self.refuse_pipefail(self.line_at(span.start), line),
             ("pipefail" | "errtrace" | "posix" | "braceexpand" | "hashall", _, _) => Ok(false),
             _ if SET_NAMES.contains(&name) => Ok(true),
             _ => self.refuse_at(span, format!("`set {sign}o {name}`")),
@@ -461,6 +557,16 @@ impl Editor {
 fn option_letters(word: &str) -> Option<&str> {
     let letters = word.strip_prefix(['-', '+'])?;
     (!letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())).then_some(letters)
+}
+
+/// Whether opening the file of a redirect can fail.
+fn can_fail(redirect: &Redirect) -> bool {
+    let target = redirect.target.as_ref().map_or("", |w| w.text.as_str());
+    match redirect.op.as_str() {
+        ">&" | "<&" => !["0", "1", "2", "-"].contains(&target),
+        "<<" | "<<-" | "<<<" => false,
+        _ => target != "/dev/null",
+    }
 }
 
 /// The text of a word that does not come from an expansion.

@@ -19,9 +19,9 @@ Welcome to **The Rash Book**! This guide will teach you how to write safe, deter
 | Feature | ShellCheck | Rash |
 |---------|------------|------|
 | **Mode** | Read-only (detect) | Read-write (transform) |
-| **Non-determinism** | ⚠️ Warns about `$RANDOM` | ✅ Rewrites to deterministic IDs |
+| **Non-determinism** | ⚠️ Warns about `$RANDOM` | ✅ Replaces with a fixed value, with a warning |
 | **Idempotency** | ⚠️ Warns about `mkdir` | ✅ Transforms to `mkdir -p` |
-| **Variable Quoting** | ⚠️ Suggests quoting | ✅ Automatically adds quotes |
+| **Variable Quoting** | ⚠️ Suggests quoting | ✅ Adds quotes, with a warning where that can change the result |
 | **PATH Duplicates** | ❌ Not detected | ✅ Detects and removes |
 | **Config Files** | ❌ No support | ✅ Analyzes .bashrc, .zshrc |
 | **Makefiles** | ❌ No support | ✅ Full linting support |
@@ -41,11 +41,12 @@ cd /tmp/deploy-$SESSION_ID
 
 ```bash
 #!/bin/sh
-# Purified by Rash v6.67.0
-SESSION_ID="${VERSION:-1.0.0}"
-mkdir -p "/tmp/deploy-${SESSION_ID}"
-cd "/tmp/deploy-${SESSION_ID}" || exit 1
+SESSION_ID=0
+mkdir -p /tmp/deploy-"$SESSION_ID"
+cd /tmp/deploy-"$SESSION_ID"
 ```
+
+`purify` warns that `$RANDOM` is now 0 and that `$SESSION_ID` is now quoted. A better value for `SESSION_ID`, such as a version passed in as an argument, is yours to choose.
 
 ### Design Philosophy: Toyota Way
 

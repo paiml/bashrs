@@ -258,7 +258,7 @@ deploy.sh:6:10: DET004 [Error] Non-deterministic: hostname command detected
 
 ## Purification Transforms
 
-Rash purification automatically fixes determinism issues:
+`bashrs purify` replaces `$RANDOM` and `$SECONDS` with 0, and warns about each one. It leaves `$(date)`, `$$` and `hostname` alone, because only you know what should take their place. `bashrs lint` finds them.
 
 ### Before: Non-Deterministic
 
@@ -271,29 +271,30 @@ LOCK="/var/run/deploy.$$"
 echo "Deploying $RELEASE (session $SESSION_ID, lock $LOCK)"
 ```
 
-### After: Deterministic
+### After `bashrs purify`
 
 ```bash
 #!/bin/sh
-# Purified by Rash v6.30.1
+SESSION_ID=0
+RELEASE="release-$(date +%s)"
+LOCK="/var/run/deploy.$$"
 
-deploy() {
-    _version="${1}"
-    _session="${2:-default-session}"
-
-    release="release-${_version}"
-    lock="/var/run/deploy-${_version}.lock"
-
-    echo "Deploying ${release} (session ${_session}, lock ${lock})"
-}
-
-deploy "${1}" "${2}"
+printf '%s\n' "Deploying $RELEASE (session $SESSION_ID, lock $LOCK)"
 ```
 
-**Transformations**:
-- ✅ $RANDOM → parameter `_session`
-- ✅ $(date +%s) → parameter `_version`
-- ✅ $$ → version-based `_version`
+### After Your Own Changes
+
+Pass in the values that used to change on every run:
+
+```bash
+#!/bin/sh
+version="$1"
+session="${2:-default-session}"
+release="release-$version"
+lock="/var/run/deploy-$version.lock"
+
+printf '%s\n' "Deploying $release (session $session, lock $lock)"
+```
 
 ## Best Practices
 
