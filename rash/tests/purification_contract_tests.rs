@@ -273,6 +273,11 @@ fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
 /// Tests that purify must translate. `$F` is a file, `$E` an empty older file,
 /// `$D` a directory, `$K` a symlink to `$F`, and `$W` is `x.txt`.
 const TRANSLATED_TESTS: &[&str] = &[
+    // bash joins `"$@"` into one text here, and `[` does not
+    r#"[[ -n "$@" ]]"#,
+    r#"[[ -z "${@:-}" ]]"#,
+    r#"[[ "a b c" == "$@" ]]"#,
+    r#"[[ "a b c" == $@ ]]"#,
     r#"[[ a -lt 1 ]]"#,
     r#"[[ a -gt 1 ]]"#,
     r#"[ -e "$F" ]"#,
@@ -377,6 +382,8 @@ const TRANSLATED_TESTS: &[&str] = &[
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
 /// `format` cannot parse all of them yet (#1358), so only the purify test uses this list.
 const BARE_WORD_TESTS: &[&str] = &[
+    r#"[[ "a b c d" == "$@"* ]]"#,
+    r#"[[ -n "x${N:-"$@"}" ]]"#,
     r#"[[ -n * ]]"#,
     r#"[[ ! * || -f * ]]"#,
     r#"[[ * == "*" && ?[a-z]* != x ]]"#,
@@ -452,7 +459,7 @@ impl ShellFixture {
     fn run(&self, shell: &str, script: &str) -> (String, bool) {
         let at = |name: &str| self.0.path().join(name);
         let output = std::process::Command::new(shell)
-            .args(["-c", script])
+            .args(["-c", script, "sh", "a b", "c"])
             .current_dir(self.0.path())
             .env("F", at("file"))
             .env("E", at("empty"))
@@ -630,6 +637,15 @@ const WORD_SCRIPTS: &[&str] = &[
     r#"case abc in "a*") echo quoted ;; a*) echo glob ;; esac"#,
     r#"[ "$x" = '$x' ] && echo eq || echo ne"#,
     r#"f() { echo "$1"; }; f 'a $x'"#,
+    r#"set -- 'a b' c; v="$@"; w="p${@}q"; u="${@:-z}"; echo "$v|$w|$u""#,
+    r#"set -- 'a b' c; export v="$@"; echo "$v""#,
+    r#"f() { local v="$@"; echo "$v"; }; f 'a b' c"#,
+    r#"set -- 'a b' c; case "$@" in "a b c") echo all ;; *) echo no ;; esac"#,
+    r#"set -- 'a b' c; case "a b c" in $@) echo all ;; *) echo no ;; esac"#,
+    r#"set -- 'a b' c; cat <<< "$@ ${@:-z}""#,
+    r#"set -- 'a b' c; IFS=,; v="$*"; echo "$v""#,
+    r#"set -- 'a b' c; IFS=,; printf '%s\n' "$@""#,
+    r#"set -- 'a b' c; v="$(printf '%s|' "$@")"; echo "$v""#,
 ];
 
 /// Redirects, heredocs and background commands purify once dropped or changed.

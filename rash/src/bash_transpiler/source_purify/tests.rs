@@ -132,6 +132,25 @@ fn test_1357_echo_that_cannot_become_printf() {
     );
 }
 
+/// bash joins these with a space whatever `IFS` is; sh cannot
+#[test]
+fn test_1357_all_arguments_as_one_text_are_refused_where_sh_differs() {
+    for (source, what) in [
+        ("IFS=,\nx=\"$@\"\n", "`$@` as one text"),
+        ("IFS=,\nx=$@\n", "`$@` as one text"),
+        ("IFS=,\n[[ -n \"${@:-a}\" ]]\n", "`${@:-a}` as one text"),
+        ("IFS=,; cat <<EOF\n$*\nEOF\n", "`$*` as one text"),
+        ("IFS=,\ncat <<< \"$@\"\n", "`$@` as one text"),
+        ("a\ncase a in \"$@\") b ;; esac\n", "the pattern `\"$@\"`"),
+    ] {
+        let error = purify_fragment(source).unwrap_err().to_string();
+        assert!(error.contains("line 2: "), "{source}: {error}");
+        assert!(error.contains(what), "{source}: {error}");
+    }
+    let kept = "IFS=,\nx=\"$*\"\nb \"$@\"\n";
+    assert_eq!(purify_fragment(kept).unwrap().code, kept);
+}
+
 /// An error in a special builtin ends an sh script, but not a bash script
 #[test]
 fn test_1357_an_error_in_a_builtin_does_not_end_the_script() {

@@ -1,6 +1,6 @@
 //! Words: quoting, brace lists, `$'...'`, backticks.
 
-use super::{text, Editor, Res};
+use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
 /// What the shell does with the word, which decides how it is quoted.
@@ -36,7 +36,7 @@ impl Editor {
     }
 
     pub(super) fn pattern_word(&mut self, word: &Word) -> Res<()> {
-        self.word(word, Use::AsWritten)?;
+        self.word_joining(word, Use::AsWritten, Joins::Word)?;
         for part in &word.parts {
             if let Part::Lit {
                 glob: true, span, ..
@@ -52,8 +52,18 @@ impl Editor {
     }
 
     fn word(&mut self, word: &Word, purpose: Use) -> Res<()> {
+        let joins = match purpose {
+            Use::Whole => Joins::Word,
+            _ => Joins::No,
+        };
+        self.word_joining(word, purpose, joins)
+    }
+
+    fn word_joining(&mut self, word: &Word, purpose: Use, joins: Joins) -> Res<()> {
         self.special_tilde(word);
-        word.parts.iter().try_for_each(|p| self.part(p, purpose))
+        self.joining(joins, |editor| {
+            word.parts.iter().try_for_each(|p| editor.part(p, purpose))
+        })
     }
 
     fn part(&mut self, part: &Part, purpose: Use) -> Res<()> {
