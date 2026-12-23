@@ -282,6 +282,14 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ "$(false || echo $?)" = 1 ]"#,
     r#"[ "`false || echo $?`" -eq 1 ]"#,
     r#"[[ -n a && a != '$?' ]]"#,
+    // A `\` at the end of a line joins the lines, but not in single quotes
+    "[ \"$W\" = \"x.\\\ntxt\" ]",
+    "[[ $W == \"x.\\\ntxt\" ]]",
+    "[ -d /\\\nusr/\\\nbin ]",
+    "[ \"$W\" = x.\\\nt\\\nxt ]",
+    "[[ $W == x\\\n.txt && 1\\\n0 -eq 10 ]]",
+    "[[ $W != 'x.\\\ntxt' ]]",
+    "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
     // A backquoted command in double quotes runs, and one in single quotes is text
     r#"[ "`printf x`" = x ]"#,
@@ -441,6 +449,12 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
     r#"[ "$(false)${#?}" = 1 ]"#,
     "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // the same with a line continuation in the `$?` or the `$(`
+    "[ \"$(false)$\\\n?\" = 1 ]",
+    "[ \"$(false)${\\\n?}\" = 1 ]",
+    "[ \"$\\\n(false)$?\" = 1 ]",
+    "[ \"`false`$\\\n?\" = 1 ]",
+    "[[ -z a || \"$\\\n?\" -eq 1 ]]",
     // `$?` after a substitution that has quoted brackets or separators in it
     r#"[ "`echo '('`$?" = "(0" ]"#,
     r#"[ "`echo '(0'`" = "($?" ]"#,
