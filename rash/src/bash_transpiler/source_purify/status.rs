@@ -17,20 +17,35 @@ const FIRST_TEST: &str = "after the first test of a `[[ ]]`, where sh has the st
 const LOOP_TEST: &str =
     "at the start of a `for ((...))` loop, where sh has the status of the loop's own test";
 
+const SET_E: &str =
+    "at the start of a `$(...)` under `set -e`, where sh has the status of an added `set +e`";
+
 impl Editor {
     /// Refuse a command that uses another `$?` in sh than in bash.
     pub(super) fn status_in_sh(&self, node: &Node) -> Res<()> {
         if self.facts.is_sh {
             return Ok(());
         }
-        let mut status = Status {
-            readers: Some(&self.facts.status_readers),
-            ..Status::default()
-        };
+        let mut status = self.status_now();
         status.first(from_ref(node));
         match status.changed {
             Some((span, what)) => self.refuse_at(span, what),
             None => Ok(()),
+        }
+    }
+
+    /// The commands of a `$(...)` that gets a `set +e` in front.
+    pub(super) fn status_after_set(&self, body: &[Node], span: Span) -> Res<()> {
+        match self.status_now().start(body) {
+            Some(what) => self.refuse_at(span, format!("{what} {SET_E}")),
+            None => Ok(()),
+        }
+    }
+
+    fn status_now(&self) -> Status<'_> {
+        Status {
+            readers: Some(&self.facts.status_readers),
+            ..Status::default()
         }
     }
 

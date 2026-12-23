@@ -160,6 +160,7 @@ const STATUS: &[&str] = &[
     "\"$?$(true)\"",
     "\"$(false; echo $?)\"",
     "\"$(seen)\"",
+    "\"$(echo $?; late)\"",
     "\"$(true)$(late)\"",
     "\"$(exit)\"",
 ];
@@ -511,7 +512,11 @@ fn with_changes(source: &str, changes: &[Change]) -> String {
 }
 
 fn check_reasons(source: &str) -> Result<(), String> {
-    let purified = purify_source(source).map_err(|e| format!("not purified: {e}\n{source}"))?;
+    let purified = match purify_source(source).map_err(|e| e.to_string()) {
+        // sh and bash set `$?` at different times, so some of these are refused
+        Err(e) if e.contains("`$?`") => return Ok(()),
+        other => other.map_err(|e| format!("not purified: {e}\n{source}"))?,
+    };
     for change in &purified.changes {
         if change.reasons.is_empty() {
             return Err(format!("no reason for {change:?} in\n{source}"));
