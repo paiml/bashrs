@@ -707,6 +707,39 @@ const WORD_SCRIPTS: &[&str] = &[
     r#"set -- 'a b' c; IFS=,; v="$*"; echo "$v""#,
     r#"set -- 'a b' c; IFS=,; printf '%s\n' "$@""#,
     r#"set -- 'a b' c; v="$(printf '%s|' "$@")"; echo "$v""#,
+    // Quotes inside `${...}`: bash reads `$'...'` there even between double quotes
+    r#"t="$(printf 'a\nb')"; echo "${t%%$'\n'*}" "${t#*$'\n'}"; echo ${t%%$'\n'*}"#,
+    r#"printf '%s\n' ${u:-$'z\x41'} ${x:+$'q r'} "${u:-$"loc"}""#,
+    r#"for w in ${u:-$'t\tu'} ${x:+$'a b' "c d" e}; do printf '<%s>' "$w"; done"#,
+    r#"x=1; printf '<%s>' ${x:+$'a\tb' c} ${x:+$'}"$x*' d} ${u-$'e\'f' g}"#,
+    r#"v=${u:-$'t\tu'}; echo "$v""#,
+    r#"x=1; v=${x:+'c  d' e}; export w=${u:-a 'b  c'}; echo "$v" "$w"; cat <<<${x:+a b}"#,
+    r#"x=1; [[ ${x:+a b} == 'a b' ]] && echo same; [[ -n ${u:+"$x"} ]] || echo unset"#,
+    r#"x=1 b='a\tb'; printf '<%s>' ${x:+"$b" c} ${u:+"$b"} ${x:+"$x"}; [ -n "${x:+a b}" ]"#,
+    r#"case ${u:-$'t\tu'} in $'t\tu') echo yes ;; esac; [[ ${u:-$'t u'} == 't u' ]] && echo same"#,
+    r#"t='a*b}c'; echo ${t%%$'*'*} ${t%%$'}'*} "${t%%'*'*}" "${t%%'}'*}" "${t%$'c'}""#,
+    r#"t='a"$y'; echo "${t%%'"'*}" "${t%%'$y'*}" "${u:-'it'}""#,
+    r#"printf '%s\n' ${u:-$'a"b$x`c'} "${u:-"a\\t \$x"}""#,
+    "t=ab; cat <<EOF\n${u:-$'\\t'} ${t%%'b'*}\n$(echo ${u:-$'\\x41'z})\nEOF",
+    // Backquotes and quotes inside `${...}`, and which of them count
+    r#"t='x"a b"y'; echo "${t%`echo \"a b\"y`}" `echo "a b"` "`echo \"c d\"`""#,
+    "cat <<X\n`echo \\\"a b\\\"`\nX",
+    r#"x=1; printf '<%s>' "${t%${u:-'a b'}}" ${x:+${u:-'a b'}} ${u:-${v:-"c  d"}}"#,
+    r#"t=abc; echo "${t%"c"}" "${t%'c'}" ${t%"${u:-'bc'}"} "${t%${u:-'bc'}}""#,
+    r#"x=1 xb=no; echo ${u:-"$x"b} ${u:-$x'b'} ${u:-$x\b} ${u:-$x"b"} "${u:-$x}b""#,
+    r#"t=x.a; set -- a; echo ${t%%$@} ${t%"$@"} ${t%$*} 'q\n'"#,
+    r#"x=1; echo ${v:-"\a"} "${x:+\\n}"; opt=-n; echo text $opt"#,
+    r#"echo "$(echo ${u:-$'a_b'})" "$(echo ${u:-$'\x41z'} k)"; v=$(echo ${u:-$'a\tb'}); echo "$v""#,
+    // `~` and here-strings
+    r#"HOME=/h; v=${u:-~}; w=${u:-~/b}; echo "$v" "$w" ${u:-~/c} ${u:-'~'/c} ${u:-~"/x"}"#,
+    r#"t=$PWD/a; echo ${t%~+/a}. "${t#~+}" ${t%~root} ${u:-~+/a}; unset OLDPWD; echo ${u:-~-} ~-/b"#,
+    r#"HOME=/h; cat <<<~/x; cat <<<${u:-~/x}; cat <<<"${u:-~/x}"; cat <<<"a:~""#,
+    r#"cat <<<${u:-'a b'}; cat <<<${u:-"a b"}; cat <<<"${u:-'a b'}"; cat <<<${u:-a\ b}"#,
+    // Values that are a pattern or a number in `[[ ]]`
+    r#"x=1; [[ aa == ${x:+'!(b)'} ]] || echo n; [[ aa == ${x:+a*} ]] && echo y"#,
+    r#"p='+(a)'; [[ aa == "$p" ]] || echo n; [[ '+(a)' == "$p" ]] && echo y"#,
+    r#"x=2; [[ ${u:-'3'} -eq 3 ]] && echo y; [[ ${u:-"$x"} -gt 1 ]] && echo z"#,
+    r#"x=2; [[ $x -gt ${u:-1}0 ]] || echo n; [[ "${u:-3}" -eq 3 ]] && echo y"#,
 ];
 
 /// Redirects, heredocs and background commands purify once dropped or changed.

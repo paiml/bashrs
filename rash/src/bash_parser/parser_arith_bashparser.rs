@@ -1,6 +1,7 @@
 impl BashParser {
     pub(crate) fn parse_arithmetic_expr(&mut self, input: &str) -> ParseResult<ArithExpr> {
         let tokens = self.tokenize_arithmetic(input)?;
+        check_arith_size(&tokens)?;
         let mut pos = 0;
         arith_prec::parse_comma(&tokens, &mut pos)
     }

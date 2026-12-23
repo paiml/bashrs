@@ -88,6 +88,9 @@ pub enum Part {
     CmdSubst {
         raw: String,
         backtick: bool,
+        /// What the backquotes hold, without the escapes. Empty for `$( )`.
+        #[serde(skip)]
+        command: String,
         body: Vec<Node>,
         #[serde(skip)]
         span: Span,

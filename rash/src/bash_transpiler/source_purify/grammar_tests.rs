@@ -20,6 +20,9 @@ pub(super) struct Rule {
     /// The syntax-tree node this rule stands for
     tree: Option<String>,
     pub(super) status: Status,
+    /// Refused only outside functions, translated in one
+    #[serde(default)]
+    pub(super) outside_functions: bool,
     /// What a refusal has to mention
     pub(super) names: Option<String>,
     pub(super) scripts: Vec<String>,
@@ -89,7 +92,7 @@ fn nodes_in(script: &str) -> BTreeSet<String> {
             _ => {}
         }
     }
-    let (program, _) = parse_for_purify(script).unwrap();
+    let (program, _) = parse_for_purify(script, false).unwrap();
     let mut out = BTreeSet::new();
     walk(&serde_json::to_value(&program).unwrap(), &mut out);
     out
@@ -118,7 +121,7 @@ fn test_1357_grammar_every_tree_node_has_a_rule_that_uses_it() {
 fn test_1357_grammar_node_names_match_the_json_of_the_tree() {
     for rule in rules().iter().filter(|r| r.status != Status::Unparsed) {
         for script in &rule.scripts {
-            let (program, _) = parse_for_purify(script).unwrap();
+            let (program, _) = parse_for_purify(script, false).unwrap();
             for node in &program {
                 assert!(nodes_in(script).contains(command_tag(&node.kind)));
                 if let Kind::Simple(simple) = &node.kind {

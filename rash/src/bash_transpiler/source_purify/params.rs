@@ -1,16 +1,16 @@
 //! `$x` and `${...}`: what POSIX sh has, what can be translated, what cannot.
 
-use super::{text, Editor, Joins, Res};
+use super::{Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
 /// A `${...}` split into its pieces.
-struct Expansion<'a> {
-    name: &'a str,
+pub(super) struct Expansion<'a> {
+    pub name: &'a str,
     /// `${#name}`
     length: bool,
     subscript: Option<&'a str>,
     /// From the operator to the end, such as `:-default`
-    operation: &'a str,
+    pub operation: &'a str,
 }
 
 /// How a parameter was written once translated.
@@ -19,40 +19,6 @@ pub(super) struct Param {
     /// Can hold blanks or glob characters, so it needs double quotes
     pub needs_quotes: bool,
 }
-
-/// Variables bash sets that sh does not, and the reason they are refused.
-const BASH_VARIABLES: [&str; 27] = [
-    "BASH",
-    "BASHOPTS",
-    "BASH_ALIASES",
-    "BASH_ARGC",
-    "BASH_ARGV",
-    "BASH_COMMAND",
-    "BASH_EXECUTION_STRING",
-    "BASH_LINENO",
-    "BASH_REMATCH",
-    "BASH_SUBSHELL",
-    "BASH_VERSINFO",
-    "BASH_VERSION",
-    "COMP_CWORD",
-    "COMP_LINE",
-    "COMP_WORDS",
-    "COPROC",
-    "DIRSTACK",
-    "EPOCHREALTIME",
-    "EPOCHSECONDS",
-    "FUNCNAME",
-    "GROUPS",
-    "HOSTTYPE",
-    "MACHTYPE",
-    "MAPFILE",
-    "OSTYPE",
-    "PIPESTATUS",
-    "SRANDOM",
-];
-
-/// Variables with another value on every run. Purify makes them 0.
-pub(super) const CHANGING_VARIABLES: [&str; 4] = ["RANDOM", "SECONDS", "BASHPID", "PPID"];
 
 fn split(raw: &str) -> Option<Expansion<'_>> {
     let Some(body) = raw.strip_prefix("${") else {
@@ -98,12 +64,27 @@ fn name_end(s: &str) -> usize {
 }
 
 /// The operator of `:-x`, `=x`, `%%x` and so on, if POSIX has it.
-fn posix_operator(operation: &str) -> Option<&str> {
+pub(super) fn posix_operator(operation: &str) -> Option<&str> {
     [
         ":-", ":=", ":?", ":+", "##", "%%", "-", "=", "?", "+", "#", "%",
     ]
     .into_iter()
     .find(|op| operation.starts_with(op))
+}
+
+/// The `:-y` of `${x:-y}`.
+pub(super) fn operation_of(raw: &str) -> &str {
+    split(raw).map(|e| e.operation).unwrap_or_default()
+}
+
+/// The `x` of `$x` and `${x:-y}`.
+pub(super) fn name_of(raw: &str) -> &str {
+    split(raw).map(|e| e.name).unwrap_or_default()
+}
+
+/// Whether this is a `${x%pattern}`, whose result is never several words.
+pub(super) fn cuts(raw: &str) -> bool {
+    operation_of(raw).starts_with(['#', '%'])
 }
 
 /// `$@`, `${@}` or `${@:-x}`
@@ -115,14 +96,27 @@ fn gives_default(operator: &str) -> bool {
     operator.contains(['-', '=', '?'])
 }
 
+/// Where a `${...}` stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Quoting {
+    /// Between double quotes, or in a here-document
+    InQuotes,
+    /// Outside quotes; `purify` puts it between double quotes
+    GetsQuotes,
+    /// Outside quotes, and it stays there
+    Unquoted,
+    /// In the pattern of a quoted `${x%pattern}`, where quotes work again
+    InPattern,
+}
+
 impl Editor {
-    /// Translate a parameter. `quoted` is true between double quotes.
+    /// Translate a parameter.
     pub(super) fn param(
         &mut self,
         raw: &str,
         inner: &[Part],
         span: Span,
-        quoted: bool,
+        quoting: Quoting,
     ) -> Res<Param> {
         let Some(expansion) = split(raw) else {
             return self.refuse_at(span, format!("`{raw}`"));
@@ -135,12 +129,7 @@ impl Editor {
         if expansion.length && matches!(expansion.name, "@" | "*") {
             return Ok(plain("$#"));
         }
-        if !quoted {
-            self.quoted_operand(&expansion, inner, span);
-        }
-        inner
-            .iter()
-            .try_for_each(|part| self.part_in_quotes(part))?;
+        self.operand(expansion.operation, inner, span, quoting)?;
         Ok(Param {
             text: self.joined_arguments(&expansion, raw, span)?,
             needs_quotes: !is_number(&expansion),
@@ -176,45 +165,6 @@ impl Editor {
         self.render(span)
     }
 
-    /// Variables that only bash sets, unless the script gives them a value.
-    fn replaced_variable(
-        &mut self,
-        e: &Expansion<'_>,
-        raw: &str,
-        span: Span,
-    ) -> Res<Option<String>> {
-        if let Some(text) = script_path(e) {
-            return Ok(Some(text));
-        }
-        let changes = CHANGING_VARIABLES.contains(&e.name);
-        if self.facts.assigned.contains(e.name) && !changes {
-            return Ok(None);
-        }
-        let operator = posix_operator(e.operation).unwrap_or_default();
-        let value = match e.name {
-            _ if changes => "0",
-            "UID" => "$(id -ru)",
-            "EUID" => "$(id -u)",
-            "HOSTNAME" => "$(hostname)",
-            // Asks whether bash is running; the answer in sh is no
-            "BASH_VERSION" if operator.contains(['-', '+']) => return Ok(None),
-            name if is_bash_only(name) => {
-                return self.refuse_at(span, format!("the bash variable `{raw}`"));
-            }
-            _ => return Ok(None),
-        };
-        if !is_plain_or_default(e) {
-            return self.refuse_at(span, format!("`{raw}`"));
-        }
-        if changes {
-            self.warn_at(
-                span,
-                format!("`{raw}` is now 0, so that every run gives the same result"),
-            );
-        }
-        Ok(Some(value.to_string()))
-    }
-
     fn check_operation(&self, e: &Expansion<'_>, raw: &str, span: Span) -> Res<()> {
         if e.subscript.is_some() {
             return self.refuse_at(span, format!("the array `{raw}`"));
@@ -238,76 +188,6 @@ impl Editor {
         };
         self.refuse_at(span, format!("{what}, `{raw}`"))
     }
-
-    /// Between double quotes, `'` is an ordinary character. So when quotes go
-    /// around `${x:-'a b'}`, its text must be written without them.
-    fn quoted_operand(&mut self, e: &Expansion<'_>, inner: &[Part], span: Span) {
-        let operator = posix_operator(e.operation).unwrap_or_default();
-        if operator.is_empty()
-            || operator.contains(['#', '%'])
-            || keeps_words(self, inner, span, operator)
-        {
-            return;
-        }
-        for piece in self.operand_quotes(inner, span) {
-            let source = self.source(piece);
-            let value = match source.strip_prefix('\\') {
-                Some(c) if ["$", "`", "\"", "\\", "\n", "}"].contains(&c) => continue,
-                Some(c) => c.to_string(),
-                None => source.trim_matches('\'').to_string(),
-            };
-            self.replace(piece, text::in_double_quotes(&value).replace('}', r"\}"));
-        }
-    }
-
-    /// The `'...'` strings and `\c` escapes that belong to `${...}` itself.
-    fn operand_quotes(&self, inner: &[Part], span: Span) -> Vec<Span> {
-        let mut found = Vec::new();
-        let mut at = span.start + 2;
-        while at < span.end {
-            if let Some(part) = inner.iter().find(|p| p.span().start == at) {
-                at = part.span().end;
-                continue;
-            }
-            let end = match self.src[at] {
-                '\\' => at + 2,
-                '\'' => {
-                    let close = self.src[at + 1..span.end].iter().position(|c| *c == '\'');
-                    close.map_or(span.end, |n| at + n + 2)
-                }
-                _ => {
-                    at += 1;
-                    continue;
-                }
-            };
-            found.push(Span { start: at, end });
-            at = end;
-        }
-        found
-    }
-
-    /// `${x:+"$x"}` and `${x:+-o "$x"}` give no word or several, by design.
-    pub(super) fn param_keeps_words(&self, raw: &str, inner: &[Part], span: Span) -> bool {
-        let operation = split(raw).map(|e| e.operation).unwrap_or_default();
-        let operator = posix_operator(operation).unwrap_or_default();
-        keeps_words(self, inner, span, operator)
-    }
-}
-
-fn keeps_words(editor: &Editor, inner: &[Part], span: Span, operator: &str) -> bool {
-    if !operator.contains(['+', '-']) {
-        return false;
-    }
-    let quotes = editor.operand_quotes(inner, span);
-    let covered = |at: usize| {
-        let within = |s: &Span| s.start <= at && at < s.end;
-        quotes.iter().any(within) || inner.iter().any(|p| within(&p.span()))
-    };
-    let has_blank = (span.start..span.end).any(|at| editor.src[at].is_whitespace() && !covered(at));
-    let whole_operand_quoted = operator.contains('+')
-        && matches!(inner, [Part::Double { span: quoted, .. }]
-            if quoted.end + 1 == span.end && editor.source(Span { start: span.start, end: quoted.start }).ends_with(operator));
-    has_blank || whole_operand_quoted
 }
 
 fn plain(text: &str) -> Param {
@@ -322,18 +202,14 @@ fn is_number(e: &Expansion<'_>) -> bool {
     e.length || matches!(e.name, "?" | "#" | "$" | "!") && e.operation.is_empty()
 }
 
-fn is_bash_only(name: &str) -> bool {
-    name.starts_with("BASH_") || BASH_VARIABLES.contains(&name)
-}
-
 /// `${x}` or an expansion with a default, not `${#x}` or `${x[0]}`.
-fn is_plain_or_default(e: &Expansion<'_>) -> bool {
+pub(super) fn is_plain_or_default(e: &Expansion<'_>) -> bool {
     let operator = posix_operator(e.operation).unwrap_or_default();
     !e.length && e.subscript.is_none() && (e.operation.is_empty() || gives_default(operator))
 }
 
 /// `$BASH_SOURCE` is `$0` in a script that runs on its own.
-fn script_path(e: &Expansion<'_>) -> Option<String> {
+pub(super) fn script_path(e: &Expansion<'_>) -> Option<String> {
     if e.name != "BASH_SOURCE" || !matches!(e.subscript, None | Some("0")) || e.length {
         return None;
     }

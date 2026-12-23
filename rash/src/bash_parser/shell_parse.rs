@@ -7,7 +7,11 @@
 use super::shell_ast::*;
 use super::shell_wrap;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
+
+mod operand;
+use operand::Text;
 
 pub type R<T> = Result<T, Unparsed>;
 
@@ -41,7 +45,25 @@ pub struct Parser {
     bash_only: Vec<BashOnly>,
     /// Offset of `s` in the whole script, for here-document bodies
     base: usize,
+    /// In the text of a here-document, where `$'...'` is not a string
+    heredoc: bool,
+    /// Where bash and sh read the same text differently, read it as sh does
+    sh: bool,
+    /// How many commands, `${...}` and arithmetic expressions we are inside
+    nesting: usize,
+    /// How many levels the tree has below the command being read
+    height: usize,
+    /// Where text that looks like arithmetic turned out to be a command. Without
+    /// this, each `$((` inside another one would double the work.
+    not_arith: HashSet<usize>,
 }
+
+/// More than any real script has, and few enough for a debug build on the 2 MB
+/// stack of a test thread.
+const MAX_NESTING: usize = 50;
+
+/// The same for the tree, where each `&&` or `||` of a chain adds a level.
+const MAX_HEIGHT: usize = 300;
 
 fn is_name(s: &str) -> bool {
     let mut it = s.chars();
@@ -59,6 +81,11 @@ impl Parser {
             here_strings: Vec::new(),
             bash_only: Vec::new(),
             base: 0,
+            heredoc: false,
+            sh: false,
+            nesting: 0,
+            height: 0,
+            not_arith: HashSet::new(),
         }
     }
 
@@ -292,6 +319,13 @@ impl Parser {
     }
 
     fn parse_and_or(&mut self) -> R<Node> {
+        let beside = std::mem::take(&mut self.height);
+        let node = self.parse_chain()?;
+        self.height = beside.max(self.height);
+        Ok(node)
+    }
+
+    fn parse_chain(&mut self) -> R<Node> {
         let mut left = self.parse_pipeline()?;
         loop {
             self.skip_blanks();
@@ -305,6 +339,10 @@ impl Parser {
             self.adv(2);
             self.skip_blanks_and_newlines()?;
             let right = self.parse_pipeline()?;
+            self.height += 1;
+            if self.height > MAX_HEIGHT {
+                return self.err(format!("a chain of more than {MAX_HEIGHT} commands"));
+            }
             let (line, start) = (left.line, left.span.start - self.base);
             left = Node {
                 kind: Kind::AndOr {
@@ -400,7 +438,25 @@ impl Parser {
 
     // ---- commands -------------------------------------------------------
 
+    /// Runs `parse` one level deeper. Deeper than the limit is an error, because
+    /// each level needs stack space.
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.nesting == MAX_NESTING {
+            return self.err(format!("nested more than {MAX_NESTING} levels deep"));
+        }
+        self.nesting += 1;
+        let beside = std::mem::take(&mut self.height);
+        let result = parse(self);
+        self.height = beside.max(self.height + 1);
+        self.nesting -= 1;
+        result
+    }
+
     fn parse_command(&mut self) -> R<Node> {
+        self.nested(Self::parse_command_here)
+    }
+
+    fn parse_command_here(&mut self) -> R<Node> {
         self.skip_blanks();
         let (line, start) = (self.line, self.i);
         let kind = if self.peek() == Some('(') {
@@ -1234,7 +1290,11 @@ impl Parser {
             let parts = if p.expand {
                 let mut sub = Parser::new(&text, start_line);
                 sub.base = self.base + start;
-                let parts = sub.read_dq(true)?;
+                sub.heredoc = true;
+                sub.sh = self.sh;
+                sub.nesting = self.nesting;
+                let parts = sub.read_dq(Text::HereDocument)?;
+                self.height = self.height.max(sub.height);
                 self.bash_only.append(&mut sub.bash_only);
                 parts
             } else {
@@ -1274,7 +1334,7 @@ impl Parser {
             }
             '"' => {
                 self.bump();
-                let parts = self.read_dq(false)?;
+                let parts = self.read_dq(Text::Quoted)?;
                 Part::Double {
                     parts,
                     span: self.span(start),
@@ -1354,7 +1414,8 @@ impl Parser {
 
     /// Reads double-quoted content. The opening quote is already consumed; for
     /// a here-document body there is no closing quote and EOF ends the text.
-    fn read_dq(&mut self, heredoc: bool) -> R<Vec<Part>> {
+    fn read_dq(&mut self, text: Text) -> R<Vec<Part>> {
+        let heredoc = text == Text::HereDocument;
         let mut parts = Vec::new();
         let mut lit = String::new();
         let mut lit_start = self.i;
@@ -1364,6 +1425,9 @@ impl Parser {
                 None => return self.err("unterminated double quote"),
                 Some('"') if !heredoc => {
                     push_lit(&mut parts, &mut lit, self.span(lit_start));
+                    if text == Text::QuotedInside {
+                        self.check_name_at_quote(self.i, self.i + 1);
+                    }
                     self.bump();
                     break;
                 }
@@ -1381,7 +1445,7 @@ impl Parser {
                 }
                 Some('`') => {
                     push_lit(&mut parts, &mut lit, self.span(lit_start));
-                    parts.push(self.parse_backtick(true)?);
+                    parts.push(self.backtick_in_quotes(text)?);
                     lit_start = self.i;
                 }
                 Some(c) => {
@@ -1429,25 +1493,29 @@ impl Parser {
         }
     }
 
+    /// `$((...))` or `$(...)`.
+    fn parse_dollar_paren(&mut self, start: usize) -> R<Part> {
+        if self.at(2) == Some('(') {
+            if let Some(arithmetic) = self.try_arith(start) {
+                return Ok(arithmetic);
+            }
+        }
+        self.adv(2);
+        let body = self.parse_paren_body()?;
+        Ok(Part::CmdSubst {
+            raw: self.slice(start),
+            backtick: false,
+            command: String::new(),
+            body,
+            span: self.span(start),
+        })
+    }
+
     /// At `$`. `None` means a lone `$` (already consumed) that is a literal.
     fn parse_dollar(&mut self, in_dq: bool) -> R<Option<Part>> {
         let start = self.i;
         match self.at(1) {
-            Some('(') => {
-                if self.at(2) == Some('(') {
-                    if let Some(p) = self.try_arith(start) {
-                        return Ok(Some(p));
-                    }
-                }
-                self.adv(2);
-                let body = self.parse_paren_body()?;
-                Ok(Some(Part::CmdSubst {
-                    raw: self.slice(start),
-                    backtick: false,
-                    body,
-                    span: self.span(start),
-                }))
-            }
+            Some('(') => Ok(Some(self.parse_dollar_paren(start)?)),
             Some('{') => {
                 self.adv(2);
                 let inner = self.scan_param_body(in_dq)?;
@@ -1460,7 +1528,7 @@ impl Parser {
             Some('\'') if !in_dq => Ok(Some(self.parse_ansi_c(start)?)),
             Some('"') if !in_dq => {
                 self.adv(2);
-                let parts = self.read_dq(false)?;
+                let parts = self.read_dq(Text::Quoted)?;
                 Ok(Some(Part::Double {
                     parts,
                     span: self.span(start),
@@ -1474,7 +1542,10 @@ impl Parser {
             {
                 Ok(Some(self.parse_simple_param(start, false)))
             }
-            _ => {
+            next => {
+                if next == Some('[') {
+                    self.note(operand::OLD_ARITHMETIC);
+                }
                 self.bump();
                 Ok(None)
             }
@@ -1515,7 +1586,13 @@ impl Parser {
                     inner.push(p);
                 }
             }
-            Some('`') => inner.push(self.parse_backtick(false)?),
+            Some('`') => inner.push(self.parse_backtick(self.sh)?),
+            Some('"') => {
+                self.bump();
+                let parts = self.read_dq(Text::Quoted)?;
+                let expansions = parts.into_iter().filter(|p| !matches!(p, Part::Lit { .. }));
+                inner.extend(expansions);
+            }
             Some(_) => {
                 self.bump();
             }
@@ -1526,18 +1603,19 @@ impl Parser {
     /// Skips `open` opening chars, then reads to the matching `))`. On failure
     /// the cursor is restored and `None` is returned.
     fn scan_arith(&mut self, open: usize) -> Option<Vec<Part>> {
+        if self.not_arith.contains(&self.i) {
+            return None;
+        }
         let save = (self.i, self.line, self.pending.len());
         let (strings, notes) = (self.here_strings.len(), self.bash_only.len());
         self.adv(open);
         let mut depth = 0usize;
         let mut inner = Vec::new();
-        let outcome: R<bool> = loop {
-            match self.arith_step(&mut depth, &mut inner) {
-                Ok(None) => continue,
-                Ok(Some(done)) => break Ok(done),
-                Err(e) => break Err(e),
+        let outcome = self.nested(|parser| loop {
+            if let Some(done) = parser.arith_step(&mut depth, &mut inner)? {
+                return Ok(done);
             }
-        };
+        });
         match outcome {
             Ok(true) => Some(inner),
             _ => {
@@ -1546,57 +1624,14 @@ impl Parser {
                 self.pending.truncate(save.2);
                 self.here_strings.truncate(strings);
                 self.bash_only.truncate(notes);
+                self.not_arith.insert(self.i);
                 None
             }
         }
     }
 
-    fn skip_single_in_param(&mut self) -> R<()> {
-        self.bump();
-        loop {
-            match self.bump() {
-                None => return self.err("unterminated single quote in `${`"),
-                Some('\'') => return Ok(()),
-                Some(_) => {}
-            }
-        }
-    }
-
-    /// After `${`: reads to the matching `}` and returns nested expansions.
-    fn scan_param_body(&mut self, in_dq: bool) -> R<Vec<Part>> {
-        let mut inner = Vec::new();
-        loop {
-            match self.peek() {
-                None => return self.err("unterminated `${`"),
-                Some('}') => {
-                    self.bump();
-                    return Ok(inner);
-                }
-                Some('\\') => self.adv(2),
-                Some('$') => {
-                    if let Some(p) = self.parse_dollar(in_dq)? {
-                        inner.push(p);
-                    }
-                }
-                Some('`') => inner.push(self.parse_backtick(in_dq)?),
-                Some('\'') if !in_dq => self.skip_single_in_param()?,
-                Some('"') => {
-                    self.bump();
-                    let start = self.i - 1;
-                    let parts = self.read_dq(false)?;
-                    inner.push(Part::Double {
-                        parts,
-                        span: self.span(start),
-                    });
-                }
-                Some(_) => {
-                    self.bump();
-                }
-            }
-        }
-    }
-
-    fn parse_backtick(&mut self, in_dq: bool) -> R<Part> {
+    /// `quote_escaped`: whether the command gets a `\"` without the backslash.
+    fn parse_backtick(&mut self, quote_escaped: bool) -> R<Part> {
         let start = self.i;
         let first_line = self.line;
         self.bump();
@@ -1606,7 +1641,7 @@ impl Parser {
                 None => return self.err("unterminated backtick command substitution"),
                 Some('`') => break,
                 Some('\\') => match self.peek() {
-                    Some(c) if matches!(c, '`' | '\\' | '$') || (in_dq && c == '"') => {
+                    Some(c) if matches!(c, '`' | '\\' | '$') || (quote_escaped && c == '"') => {
                         self.bump();
                         buf.push(c);
                     }
@@ -1616,10 +1651,14 @@ impl Parser {
             }
         }
         let mut sub = Parser::new(&buf, first_line);
+        sub.sh = self.sh;
+        sub.nesting = self.nesting;
         let body = sub.parse_program()?;
+        self.height = self.height.max(sub.height);
         Ok(Part::CmdSubst {
             raw: self.slice(start),
             backtick: true,
+            command: buf,
             body,
             span: self.span(start),
         })
@@ -1632,7 +1671,9 @@ impl Parser {
     fn parse_paren_body(&mut self) -> R<Vec<Node>> {
         let pending = std::mem::take(&mut self.pending);
         let here_strings = std::mem::take(&mut self.here_strings);
+        let heredoc = std::mem::take(&mut self.heredoc);
         let body = self.parse_to_paren();
+        self.heredoc = heredoc;
         self.pending.splice(0..0, pending);
         self.here_strings.splice(0..0, here_strings);
         body
@@ -1692,11 +1733,12 @@ fn flush(parts: &mut Vec<Part>, lit: &mut String, glob: &mut bool, span: Span) {
 /// Parses a whole script; any construct it cannot model is an `Unparsed` error.
 #[contract("bash-parse-json-v1", equation = "fail_closed")]
 pub fn parse_script(src: &str) -> R<Vec<Node>> {
-    parse_for_purify(src).map(|(program, _)| program)
+    parse_for_purify(src, false).map(|(program, _)| program)
 }
 
-/// The same, plus the bash-only syntax that the tree leaves out.
-pub(crate) fn parse_for_purify(src: &str) -> R<(Vec<Node>, Vec<BashOnly>)> {
+/// The same, plus the bash-only syntax that the tree leaves out. `sh` is for a
+/// script that sh runs and not bash.
+pub(crate) fn parse_for_purify(src: &str, sh: bool) -> R<(Vec<Node>, Vec<BashOnly>)> {
     if src.contains('\0') {
         return Err(Unparsed {
             line: 1,
@@ -1704,6 +1746,7 @@ pub(crate) fn parse_for_purify(src: &str) -> R<(Vec<Node>, Vec<BashOnly>)> {
         });
     }
     let mut parser = Parser::new(src, 1);
+    parser.sh = sh;
     let program = parser.parse_program()?;
     Ok((program, parser.bash_only))
 }
