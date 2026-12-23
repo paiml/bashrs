@@ -1,6 +1,6 @@
 {
-  "same": 92,
-  "refused": 26,
+  "same": 101,
+  "refused": 50,
   "wrong": 0,
   "unexpected": 0,
   "scripts": [
@@ -1241,6 +1241,273 @@
       "set": "train",
       "verdict": "refused",
       "detail": "No POSIX sh equivalent: line 3: `unset greet` for a function (write `unset -f greet`)",
+      "as_expected": true
+    },
+    {
+      "id": "found.continued_arithmetic",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "big\n0\n1\n6\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.continued_words",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "yes\nequal\n1 2 3\na\\\nb\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.split_brackets",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a `\\` at the end of a line, inside a token such as `$(`, `${...}` or `[[`",
+      "as_expected": true
+    },
+    {
+      "id": "found.split_append",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: a `\\` at the end of a line, inside a token such as `$(`, `${...}` or `[[`",
+      "as_expected": true
+    },
+    {
+      "id": "found.continued_backquotes",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a `\\` at the end of a line in backquotes, after a `'`, a `#` or `<<`, where the shells drop it",
+      "as_expected": true
+    },
+    {
+      "id": "found.last_argument",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: an indirect variable, `${!#}`",
+      "as_expected": true
+    },
+    {
+      "id": "found.quotes_in_a_quoted_command",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": ") a\\\nb\nc\\\nd e f\ng\\\nh\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.excluded_characters",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "12 ab\nafter w\nno a\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.excluded_characters_in_a_file_name",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: the file names `[^a]`, where sh can take `^` for a character of the set (write `[!...]`, or quote it if it is no file name)",
+      "as_expected": true
+    },
+    {
+      "id": "found.excluded_characters_in_a_value",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 4: `$digits` as a pattern with `[^...]`, where sh can take `^` for a character of the set (write `[!...]`)",
+      "as_expected": true
+    },
+    {
+      "id": "found.quotes_in_a_character_set",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "one\ntwo\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.equivalence_class",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: the pattern `[[=a=]]`",
+      "as_expected": true
+    },
+    {
+      "id": "found.array_index_with_spaces",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: the array `a[i + 1]`",
+      "as_expected": true
+    },
+    {
+      "id": "found.cd_option",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `cd -e`",
+      "as_expected": true
+    },
+    {
+      "id": "found.kill_by_number",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `kill -n` (write `kill -s`)",
+      "as_expected": true
+    },
+    {
+      "id": "found.getopts_dashes",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `getopts --`",
+      "as_expected": true
+    },
+    {
+      "id": "found.list_of_options",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `set -o`, a list that sh writes in another way",
+      "as_expected": true
+    },
+    {
+      "id": "found.unset_array_option",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `unset -a`",
+      "as_expected": true
+    },
+    {
+      "id": "found.no_arguments_without_colon",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a test for no arguments without a `:`, `${@-none}`",
+      "as_expected": true
+    },
+    {
+      "id": "found.no_arguments_with_colon",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "none\na b\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.job_control",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `set -m`, job control, which sh has only at a terminal",
+      "as_expected": true
+    },
+    {
+      "id": "found.continued_arithmetic_command",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "more\na1 a2\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.word_that_vanishes",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a word that bash leaves out without arguments, `\"${v}$@\"`",
+      "as_expected": true
+    },
+    {
+      "id": "found.extra_argument_that_vanishes",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: a word that bash leaves out without arguments, `${@:+extra}`",
+      "as_expected": true
+    },
+    {
+      "id": "found.default_for_all_arguments",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: a test for no arguments without quotes, `${*:-nobody}`",
+      "as_expected": true
+    },
+    {
+      "id": "found.arguments_in_a_pattern",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `${want:-$@}` in a pattern",
+      "as_expected": true
+    },
+    {
+      "id": "found.bare_arguments_with_separator",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 4: `$@` without quotes, in a script that sets `IFS`",
+      "as_expected": true
+    },
+    {
+      "id": "found.missing_value_in_a_here_string",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `${CONFIG_LINE:?}` in the text of a here-document, where sh goes on",
+      "as_expected": true
+    },
+    {
+      "id": "found.two_argument_lists_in_one_text",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 4: `$*` and `$@` in one here-document",
+      "as_expected": true
+    },
+    {
+      "id": "found.env_file",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "localhost:80\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.readonly_twice",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "root is /srv\nroot is /srv\ndone\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.name_with_a_dash",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `app-name` as the name of a variable",
+      "as_expected": true
+    },
+    {
+      "id": "found.leaving_no_loop",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `break 0`",
       "as_expected": true
     }
   ]
