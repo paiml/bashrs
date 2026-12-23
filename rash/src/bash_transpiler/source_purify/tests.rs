@@ -836,6 +836,27 @@ fn test_1357_a_script_for_sh_is_read_as_sh_reads_it() {
 }
 
 #[test]
+fn test_1357_a_here_document_with_its_text_after_the_substitution_is_refused() {
+    let what = "a here-document in `$( )` with its text after the `)`";
+    for (source, line) in [
+        ("x=$(cat <<E)\nbody\nE\n", 1),
+        ("echo a\necho \"$(cat <<E; echo b)\"\nbody\nE\n", 2),
+        ("cat <<A $(cat <<B)\na\nA\nb\nB\n", 1),
+    ] {
+        let error = purify_source(source).unwrap_err().to_string();
+        let expected = format!("No POSIX sh equivalent: line {line}: {what}");
+        assert!(error.starts_with(&expected), "{source}{error}");
+    }
+    for source in [
+        "x=$(cat <<E\nbody\nE\n)\n",
+        "( cat <<E )\nbody\nE\n",
+        "cat <<A $(echo b)\na\nA\n",
+    ] {
+        assert!(purify_source(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
 fn test_1357_odd_quotes_in_a_here_document_are_refused() {
     let refused = |text: &str| {
         let script = format!("#!/bin/bash\ncat <<EOF\n{text}\nEOF\n");

@@ -133,6 +133,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `"$@"` as one text, as in `x="$@"`, when the script sets `IFS`. Without an own `IFS`, both shells join the arguments with spaces.
 - `read x <<<"${y:?}"`, and the same for a function or a block. If `y` is not set, bash ends the script and `sh` goes on. Test the variable first: `: "${y:?}"`.
 - A redirect that sets a variable, as in `cat >out.$((n++))` or a here-document for `cat` with `${port:=80}`. bash makes the redirects of a program in a process of its own and forgets the new value, `sh` keeps it. Set the variable on a line before it. For a builtin, a function or a block, and inside a pipeline, both shells do the same.
+- `x=$(cat <<E)` with the text of the here-document after the `)`. bash reads it as that text from version 5.2 on, `dash` runs it as commands. Put the text and its end line inside the `$( )`.
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
 - job control (`set -m`, `fg` and `bg`), which `sh` has only at a terminal
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
