@@ -414,3 +414,89 @@ fn test_1357_purify_names_the_nesting_limit() {
         }
     }
 }
+
+/// The older parser shows the column, but often it names an earlier line
+#[test]
+fn test_1357_purify_names_the_line_of_a_syntax_error() {
+    for (text, message) in [
+        ("if\n", "line 3: cannot parse: expected `then`"),
+        (
+            "echo a\nfor\n",
+            "line 3: cannot parse: expected a loop variable name",
+        ),
+        ("echo a\n)\n", "line 3: cannot parse: unexpected `)`"),
+        ("echo a\nfi\n", "line 3: cannot parse: unexpected `fi`"),
+        (
+            "echo a\ncase x in\n",
+            "line 3: cannot parse: unterminated `case`",
+        ),
+        (
+            "echo a\necho \"b\nc\n",
+            "Unterminated string at line 3, column 6",
+        ),
+    ] {
+        bashrs_cmd()
+            .args(["purify", "-"])
+            .write_stdin(format!("#!/bin/bash\n{text}"))
+            .assert()
+            .code(1)
+            .stderr(predicates::str::contains(message));
+    }
+}
+
+/// `export port=$1` gets the guard that `port=$1` gets, right after it
+#[test]
+fn test_1357_emit_guards_after_a_declaration() {
+    let assignments = [
+        "port=$1",
+        "export port=$1",
+        "export a=1 port=$1",
+        "port=1\nreadonly port=$1",
+    ];
+    for assignment in assignments {
+        let script = create_temp_bash_script(&format!(
+            "#!/bin/bash\n# @type port: int\n{assignment}\necho \"port $port\"\n"
+        ));
+        let purified = bashrs_cmd()
+            .args(["purify", "--emit-guards"])
+            .arg(script.path())
+            .assert()
+            .success();
+        let code = String::from_utf8_lossy(&purified.get_output().stdout).into_owned();
+        let run = |value: &str| {
+            Command::new("sh")
+                .args(["-c", code.as_str(), "sh", value])
+                .assert()
+        };
+        run("80").success().stdout("port 80\n");
+        run("aa")
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("port must be integer"));
+    }
+}
+
+/// A refused file is missing from the output, so the exit status says so
+#[test]
+fn test_1357_recursive_fails_when_a_file_is_refused() {
+    let dir = TempDir::new().expect("a temporary directory");
+    fs::write(dir.path().join("good.sh"), "#!/bin/bash\necho good\n").expect("written");
+    let purify = || {
+        bashrs_cmd()
+            .args(["purify", "--recursive"])
+            .arg(dir.path())
+            .assert()
+    };
+    purify()
+        .success()
+        .stdout(predicate::str::contains("echo good"));
+
+    fs::write(dir.path().join("bad.sh"), "#!/bin/bash\na=(1 2)\n").expect("written");
+    purify()
+        .code(1)
+        .stdout(predicate::str::contains("echo good"))
+        .stderr(predicate::str::contains("bad.sh"))
+        .stderr(predicate::str::contains(
+            "1 of 2 shell script(s) had errors",
+        ));
+}

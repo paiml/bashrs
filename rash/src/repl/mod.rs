@@ -214,7 +214,7 @@ pub use parser::{format_parse_error, parse_bash};
 pub use purifier::{
     explain_purification_changes, format_purified_lint_result,
     format_purified_lint_result_with_context, purify_and_lint, purify_and_validate, purify_bash,
-    PurificationError, PurifiedLintResult,
+    purify_for_display, PurificationError, PurifiedLintResult,
 };
 pub use purifier_transforms::{
     explain_purification_changes_detailed, format_transformation_report, Alternative,

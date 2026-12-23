@@ -199,3 +199,101 @@ fn falsify_PURIFY_016_every_grammar_rule_does_what_the_list_says() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Where a line continuation can go: not in `'...'` or a comment, where it is
+/// text, and not after a `\`, which it would change.
+fn places_for_a_continuation(script: &str) -> Vec<usize> {
+    let mut places = Vec::new();
+    let (mut inside, mut escaped, mut before) = (None, false, '\n');
+    for (at, c) in script.char_indices() {
+        let is_text = matches!(inside, Some('\'' | '#'));
+        if at > 0 && !is_text && !escaped {
+            places.push(at);
+        }
+        if !escaped {
+            inside = inside_after(inside, before, c);
+        }
+        escaped = c == '\\' && !is_text && !escaped;
+        before = c;
+    }
+    places
+}
+
+/// The quote or the `#` of the comment that the text after `c` is in.
+fn inside_after(inside: Option<char>, before: char, c: char) -> Option<char> {
+    match (inside, c) {
+        (Some('#'), '\n') | (Some('\''), '\'') | (Some('"'), '"') => None,
+        (None, '\'' | '"') => Some(c),
+        (None, '#') if before.is_whitespace() => Some('#'),
+        _ => inside,
+    }
+}
+
+/// F-PURIFY-020: a `\` at the end of a line changes nothing, wherever it is. Either
+/// `purify` refuses the script, or it writes what it writes without the `\`.
+#[test]
+fn falsify_PURIFY_020_a_line_continuation_changes_no_rule() {
+    let purified = |script: &str| {
+        let purified = purify_source(&format!("#!/bin/bash\n{script}\n"));
+        // Blanks next to a `{` or a `)` have no meaning here
+        let without = [("\\\n", ""), ("(){", "() {"), ("\n)", ")")];
+        purified.map(|purified| {
+            let code = purified.code;
+            without
+                .iter()
+                .fold(code, |code, (from, to)| code.replace(from, to))
+        })
+    };
+    let translated = rules().into_iter().filter(|rule| {
+        // The end of a here-document is on a line of its own
+        rule.status == Status::Translated && !rule.scripts.iter().any(|s| s.contains("<<'"))
+    });
+    let (mut same, mut refused, mut wrong) = (0, 0, Vec::new());
+    for script in translated.flat_map(|rule| rule.scripts) {
+        let Ok(expected) = purified(&script) else {
+            continue;
+        };
+        for at in places_for_a_continuation(&script) {
+            let continued = format!("{}\\\n{}", &script[..at], &script[at..]);
+            match purified(&continued) {
+                Ok(code) if code == expected => same += 1,
+                Ok(code) => wrong.push(format!("{continued}\n  became\n{code}")),
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    eprintln!("{same} the same, {refused} refused, {} wrong", wrong.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(same > 3 * refused, "{same} the same, {refused} refused");
+}
+
+/// F-PURIFY-011: no translated rule leaves a feature that POSIX sh does not have,
+/// which shellcheck reports as SC3xxx. What else it reports is about style, and
+/// the original has it too.
+#[test]
+fn falsify_PURIFY_011_no_rule_leaves_a_bash_feature() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut files = Vec::new();
+    for rule in rules() {
+        for (n, script) in rule.scripts.iter().enumerate() {
+            // A refused rule gives no script
+            let Ok(purified) = purify_source(&format!("#!/bin/bash\n{script}\n")) else {
+                continue;
+            };
+            let file = dir.path().join(format!("{}.{n}", rule.id));
+            std::fs::write(&file, purified.code).expect("the script is written");
+            files.push(file);
+        }
+    }
+    assert!(files.len() > 100, "only {} purified scripts", files.len());
+
+    let found = assert_cmd::Command::new("shellcheck")
+        .args(["-s", "sh", "-f", "gcc"])
+        .args(&files)
+        .output()
+        .expect("shellcheck must be installed to check the contract");
+    let found = String::from_utf8_lossy(&found.stdout);
+    assert!(found.contains("[SC"), "shellcheck finds nothing at all");
+    let bash_only: Vec<&str> = found.lines().filter(|l| l.contains("[SC3")).collect();
+    assert!(bash_only.is_empty(), "{bash_only:#?}");
+}

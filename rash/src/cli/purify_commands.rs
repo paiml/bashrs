@@ -74,8 +74,13 @@ fn read_source(input: &Path) -> Result<String> {
     }
 }
 
-/// What the older parser says is wrong, when it can say where: it points at the column.
-fn older_diagnostic(source: &str, file: &str) -> Option<crate::models::diagnostic::Diagnostic> {
+/// What the older parser says is wrong, if it names the same line: it points at the column.
+/// Often it names an earlier line, or stops at something that is right.
+fn older_diagnostic(
+    source: &str,
+    file: &str,
+    line: usize,
+) -> Option<crate::models::diagnostic::Diagnostic> {
     use crate::bash_parser::parser::{format_parse_diagnostic, BashParser};
 
     let diagnostic = match BashParser::new(source) {
@@ -85,7 +90,7 @@ fn older_diagnostic(source: &str, file: &str) -> Option<crate::models::diagnosti
             format_parse_diagnostic(&error, parser.source(), Some(file))
         }
     };
-    diagnostic.line.is_some().then_some(diagnostic)
+    (diagnostic.line == Some(line)).then_some(diagnostic)
 }
 
 fn parse_bash_source(
@@ -199,11 +204,11 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
     let parse_start = Instant::now();
     if let Err(error) = check_syntax(&source) {
         return Err(match error {
-            SourceError::Unparsed { ref reason, .. } => {
+            SourceError::Unparsed { line, ref reason } => {
                 let file = opts.input.display().to_string();
                 // The older parser has other limits, so it would point at something else
                 let too_big = reason.contains(" more than ");
-                let older = (!too_big).then(|| older_diagnostic(&source, &file));
+                let older = (!too_big).then(|| older_diagnostic(&source, &file, line));
                 match older.flatten() {
                     Some(diagnostic) => Error::CommandFailed {
                         message: diagnostic.to_string(),
@@ -435,7 +440,10 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
 
     eprintln!("Processed {count} shell script(s)");
     if !errors.is_empty() {
-        eprintln!("{} file(s) had errors", errors.len());
+        return Err(Error::Validation(format!(
+            "{} of {count} shell script(s) had errors",
+            errors.len()
+        )));
     }
 
     Ok(())

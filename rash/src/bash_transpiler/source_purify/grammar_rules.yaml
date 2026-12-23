@@ -37,6 +37,9 @@ rules:
 - {id: command.redirected, tree: redirected, status: translated, scripts: ["{ echo a; echo b >&2; } 2>/dev/null"]}
 # ---- parts of words ---------------------------------------------------------
 - {id: word.literal, tree: lit, status: translated, scripts: ["echo a\\ b", "cd /; echo us*"]}
+- {id: word.continued, status: translated, scripts: ["ec\\\nho a\\\nb \\\n c", "x=a:\\\nb; echo $x \"$x \\\nc\"", "echo {1.\\\n.3}", "[[\\\n a == a\\\n ]] && echo y", "x=1; f() { local x\\\n; echo \"${x-unset}\"; x=2; }; f; echo $x", "x=1; cat <<E\\\nF\n$x\nEF"]}
+- {id: word.continued_in_backquotes, status: refused, names: "where the shells drop it", scripts: ["echo `echo 'a\\\nb'`", "echo \"`# a\\\nb\necho c`\""]}
+- {id: word.split_token, status: refused, names: "inside a token such as `$(`", scripts: ["x=1; echo \"$\\\n?\" $\\\nx", "echo $\\\n'a\\tb'", "ab=1; echo $a\\\nb", "[\\\n[ a == a ]]", "ti\\\nme true", "x=1; x+\\\n=2", "x\\\n=1", "a[0]\\\n=1", "echo $((1 + 2)\\\n)", "echo $(\\\n(echo a); echo b)", "(\\\n(3 > 2))"]}
 - {id: word.single_quotes, tree: single, status: translated, scripts: ["echo 'a  $b'"]}
 - {id: word.double_quotes, tree: double, status: translated, scripts: ["x='a  b'; echo \"$x\""]}
 - {id: word.ansi_c, tree: ansi_c, status: translated, scripts: ["printf '%s' $'a\\tb\\n'"]}
@@ -79,6 +82,7 @@ rules:
 - {id: parameter.replace, status: refused, names: "${x//a/b}", scripts: ["echo ${x//a/b}"]}
 - {id: parameter.change_case, status: refused, names: "${x", scripts: ["echo ${x^^}", "echo ${x,,}", "echo ${x^}"]}
 - {id: parameter.indirect, status: refused, names: "${!x", scripts: ["echo ${!x}", "echo ${!x@}"]}
+- {id: parameter.indirect_special, status: refused, names: "an indirect variable, `${!", scripts: ["set -- a b; echo \"${!#}\"", "echo \"${!?}\""]}
 - {id: parameter.transform, status: refused, names: "${x@Q}", scripts: ["echo ${x@Q}"]}
 - {id: parameter.array, status: refused, names: "array", scripts: ["echo ${a[0]}", "echo \"${a[@]}\""]}
 - {id: parameter.only_in_bash, status: refused, names: "the bash variable", scripts: ["echo \"$_\"", "echo \"$SHLVL\"", "export HOSTNAME", "unset HOSTNAME"]}
@@ -98,6 +102,8 @@ rules:
 - {id: declaration.attributes, status: refused, names: "declare", scripts: ["declare -A m", "declare -i n=1", "declare -n r=x"]}
 # ---- arithmetic -------------------------------------------------------------
 - {id: arithmetic.increment, status: translated, scripts: ["x=1; (( x++ )); echo $x"]}
+- {id: arithmetic.continued, status: translated, scripts: ["(( 3 > 2 \\\n)) && echo y", "for ((i = 0; i < 2 \\\n; i++)); do echo $i; done", "n=2; echo $((1 +\\\nn))"]}
+- {id: arithmetic.split_operator, status: refused, names: "inside a name or an operator in arithmetic", scripts: ["x=1; echo $((x +\\\n+))", "echo $((1\\\n2))"]}
 - {id: arithmetic.old_form, status: refused, names: "$[...]", scripts: ["echo $[1+2]", "echo \"$[1+2]\""]}
 - {id: arithmetic.set_a_bash_variable, status: refused, names: "in arithmetic", scripts: ["((SECONDS=0))", "((RANDOM++))"]}
 - {id: arithmetic.power, status: refused, names: "`**`", scripts: ["echo $((2 ** 3))"]}

@@ -11,6 +11,7 @@ const STATUS: [&str; 3] = ["$?", "${?", "${#?"];
 /// Whether the text of a test reads a `$?` that sh may set differently: any `$?` if
 /// `changed`, or one that comes after the first `$(...)` or backquoted command.
 pub(super) fn reads_status(text: &str, changed: bool) -> bool {
+    let text = &on_one_line(text);
     match end_of_substitution(text) {
         // `\$?` counts as well: backquotes and `eval` take the backslash away.
         Some(end) => {
@@ -19,6 +20,19 @@ pub(super) fn reads_status(text: &str, changed: bool) -> bool {
         }
         None => changed && first_live(text, &STATUS).is_some(),
     }
+}
+
+/// The text without its line continuations, as `$` and `?` may be on two lines. In
+/// backquotes `\\` before a newline is one too, so every backslash there goes.
+fn on_one_line(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        match line.strip_suffix("\\\n") {
+            Some(start) => joined.push_str(start.trim_end_matches('\\')),
+            None => joined.push_str(line),
+        }
+    }
+    joined
 }
 
 /// Where the first `$(...)` or backquoted command may have ended: at the next `)` or
@@ -78,6 +92,15 @@ mod tests {
             r#""$(b)" = "$(eval "echo \$?")""#,
             // an even number of backslashes
             r#""\\$(b)$?""#,
+            // line continuations, in backquotes with two backslashes
+            "\"$(b)$\\\n?\"",
+            "\"$(b)$\\\n\\\n?\"",
+            "\"$(b)${\\\n?}\"",
+            "\"$(b)${#\\\n?}\"",
+            "\"$\\\n(b)$?\"",
+            "\"`b`$\\\n?\"",
+            "\"`b; a``echo $\\\\\n?`\"",
+            "\"\\\\\n$(b)$?\"",
         ] {
             assert!(reads_status(text, false), "{text}");
             assert!(reads_status(text, true), "{text}");
@@ -97,6 +120,9 @@ mod tests {
             "\"$(a\necho $?)\"",
             r#""`grep -q "x" f; echo $?`""#,
             r#""`a; echo \$?`""#,
+            "$\\\n?",
+            "\"${#\\\n?}\"",
+            "\"\\\\\n$?\"",
         ] {
             assert!(!reads_status(text, false), "{text}");
             assert!(reads_status(text, true), "{text}");
@@ -114,6 +140,8 @@ mod tests {
             r#""\\\$(a)\\\$?""#,
             r#""$(a)" = "?""#,
             "\0$(a)",
+            "\"$(a)$\n?\"",
+            "\"$(a)\\\n?\"",
         ] {
             assert!(!reads_status(text, false), "{text}");
             assert!(!reads_status(text, true), "{text}");
@@ -128,7 +156,9 @@ mod tests {
         fn prop_1356_status_scan_after_a_substitution(
             inside in "[a();&|#'\"\\\\$`{}\n ]{0,12}",
             between in "[a();&|#'\"\\\\$`{}\n ]{0,12}",
-            status in prop::sample::select(vec!["$?", "\\$?", "${?}", "${#?}"]),
+            status in prop::sample::select(vec![
+                "$?", "\\$?", "${?}", "${#?}", "$\\\n?", "$\\\\\n?", "${\\\n?}",
+            ]),
         ) {
             for text in [
                 format!("\"$({inside}){between}{status}\""),

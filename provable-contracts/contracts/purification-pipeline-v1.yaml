@@ -15,37 +15,37 @@ kernel_structure:
   phases:
   - name: parse
     description: Parse non-deterministic bash script into AST
-    invariant: Valid bash always parses without error
+    invariant: A script is parsed as a whole or refused with a line number
   - name: detect_nondet
-    description: Identify $RANDOM, timestamps, and non-idempotent operations in AST
-    invariant: All non-deterministic constructs are detected
+    description: Find $RANDOM, $SECONDS, $BASHPID, $PPID, mkdir and rm in the tree
+    invariant: Each of them is found, also inside a substitution
   - name: rewrite
-    description: Apply determinism and idempotency transformations (mkdir -p, rm -f, ln -sf)
+    description: Apply determinism and idempotency transformations (mkdir -p, rm -f)
     invariant: Operations made idempotent with -p/-f flags
   - name: emit
     description: Emit purified POSIX sh script with quoted variables and shebang
-    invariant: Output passes shellcheck -s sh
+    invariant: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
 equations:
   purification:
     formula: purify(bash_script) -> posix_script where is_deterministic(posix_script) AND is_idempotent(posix_script)
-    domain: 'bash_script: non-deterministic bash with $RANDOM, timestamps'
+    domain: 'bash_script: bash that may use $RANDOM and the like'
     codomain: 'posix_script: deterministic, idempotent POSIX sh'
     lean_theorem: ProvableContracts.Purify.purify_deterministic_and_idempotent
     invariants:
-    - Purified output passes shellcheck -s sh
-    - All $RANDOM/timestamps removed
+    - shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+    - $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0
     - Operations made idempotent with -p/-f flags
 proof_obligations:
 - type: invariant
   id: PO-001
-  property: Purified output passes shellcheck -s sh
-  formal: Purified output passes shellcheck -s sh
+  property: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+  formal: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
   tolerance: 0.0
   applies_to: all
 - type: invariant
   id: PO-002
-  property: All $RANDOM/timestamps removed
-  formal: All $RANDOM/timestamps removed
+  property: $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0
+  formal: $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0
   tolerance: 0.0
   applies_to: all
   lean_theorem: ProvableContracts.Purify.purify_deterministic
@@ -53,7 +53,7 @@ proof_obligations:
     theorem: Purify.purify_deterministic
     module: ProvableContracts.Theorems.Purify.Determinism
     status: proved
-    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
+    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. bashrs purify now uses source_purify, with the same rewrites; the model follows the older library code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 - type: invariant
   id: PO-003
   property: Operations made idempotent with -p/-f flags
@@ -65,12 +65,12 @@ proof_obligations:
     theorem: Purify.purify_idempotent
     module: ProvableContracts.Theorems.Purify.Idempotence
     status: proved
-    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
+    notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. bashrs purify now uses source_purify, with the same rewrites; the model follows the older library code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 invariants:
 - 'Purified output is deterministic: same input produces identical output'
-- Non-deterministic constructs ($RANDOM, timestamps) are removed
-- 'Operations are idempotent: mkdir -p, rm -f, ln -sf'
-- Output is POSIX-compliant (#!/bin/sh, passes shellcheck)
+- $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0; dates and $$ are kept
+- 'mkdir becomes mkdir -p and rm becomes rm -f; other commands, such as ln -s, are kept'
+- Output starts with #!/bin/sh, and shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
 - Variables are double-quoted to prevent injection
 falsification_tests:
 - id: F-PURIFY-001
@@ -106,7 +106,7 @@ falsification_tests:
   prediction: 'CLI ''bashrs purify'' output starts with #!/bin/sh and does not contain #!/bin/bash'
   test: cargo test -p bashrs --lib falsify_PURIFY_005_posix_shebang_generated
   procedure: 'Given input, verify: CLI ''bashrs purify'' output starts with #!/bin/sh and does not contain #!/bin/bash'
-  scope: 'The bound test drives the same purify and generate path in process; the CLI invocation is falsify_PURIFY_005_posix_shebang_cli in rash/tests/purification_cli_contract_tests.rs, an integration target that needs the built binary'
+  scope: 'The bound test runs purify_source, which bashrs purify writes, in process; the CLI invocation is falsify_PURIFY_005_posix_shebang_cli in rash/tests/purification_cli_contract_tests.rs, an integration target that needs the built binary'
   if_fails: 'Contract violation: CLI purify replaces #!/bin/bash with #!/bin/sh (POSIX)'
 - id: F-PURIFY-006
   rule: Unquoted variables get double-quoted
@@ -142,11 +142,11 @@ falsification_tests:
   if_fails: 'Contract violation: echo with literal args is preserved unchanged'
 - id: F-PURIFY-011
   obligation: PO-001
-  rule: Purified output passes shellcheck -s sh
-  prediction: for four non-trivial bash inputs, the output of parse, purify and generate_purified_bash is accepted by shellcheck -s sh; shellcheck is shown to reject a [[ bashism as a control
+  rule: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+  prediction: for seventeen bash inputs that use the translated forms, the output of purify_source, which bashrs purify writes, is accepted by shellcheck -s sh; as a control, shellcheck rejects a [[
   test: cargo test -p bashrs --lib falsify_PURIFY_011_purified_output_passes_shellcheck_sh
-  scope: 'Runs the path bashrs purify uses (parse, Purifier, generate_purified_bash); the repl purify_bash helper keeps #!/bin/bash and [[ and is not that path. Needs shellcheck installed; the test fails if it is missing'
-  if_fails: 'Contract violation: purified output is not POSIX-clean under shellcheck'
+  scope: 'Style findings that the original has too, such as SC2116 for echo $(echo $x), can remain. falsify_PURIFY_011_no_rule_leaves_a_bash_feature looks for SC3xxx in the output of every rule of grammar_rules.yaml. Both need shellcheck and fail if it is missing'
+  if_fails: 'Contract violation: purified output uses a feature that POSIX sh lacks'
 - id: F-PURIFY-012
   rule: A test expression means the same after purify, or purify refuses it
   prediction: for every test operator in eight positions (if, and-list, or-list, plain statement, while, until, and a plain statement and an and-list under set -e), the purified script run by sh prints what the original prints under bash, or purify refuses the script and names the line
@@ -186,6 +186,12 @@ falsification_tests:
   prediction: each script of grammar_rules.yaml, placed in each of 13 nestings, is translated with the same meaning or refused with the line of the form itself
   test: cargo test -p bashrs --lib falsify_PURIFY_018_every_rule_holds_in_every_nesting
   if_fails: 'Contract violation: purify handles a form differently when it is nested'
+- id: F-PURIFY-020
+  rule: A backslash at the end of a line changes nothing, wherever it is
+  prediction: a line continuation at each place of each translated script of grammar_rules.yaml, outside single quotes and comments, gives the same translation as without it, or purify refuses the script
+  test: cargo test -p bashrs --lib falsify_PURIFY_020_a_line_continuation_changes_no_rule
+  scope: 'Without the scripts that have a here-document with a quoted delimiter'
+  if_fails: 'Contract violation: purify reads a token that is split over two lines as something else'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

@@ -117,7 +117,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 `purify` stops with an error like this one, and writes nothing, for:
 
 - arrays
-- `${x//a/b}`, `${x:1:2}`, `${x^^}`, `${!x}` and `${x@Q}`
+- `${x//a/b}`, `${x:1:2}`, `${x^^}`, `${!x}`, `${!#}` and `${x@Q}`
 - `<(cmd)` and `>(cmd)`
 - `=~`, `<` and `>` inside `[[ ]]`, and extended patterns such as `@(a|b)`
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
@@ -131,6 +131,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
 - `$?` where `sh` has another status: after a `$(...)` in the same command, as in `out=$(cmd) rc=$?`, after the first test of a `[[ ]]`, and at the start of a `for ((...))` loop. This includes a function that reads `$?` before it runs a command, as in `cmd || die "failed at $(date)"`, an `exit` or `return` without a number, and an `eval` of text with `$?`. Under `set -e` it also includes a `$(...)` that reads `$?` first and then runs more commands, because `sh` needs a `set +e` in front of them. Write `rc=$?` or `now=$(date)` on a line of its own.
 - numbers such as `16#ff`, and numbers above 9223372036854775807
+- a `\` at the end of a line in the middle of a token such as `$(`, `[[` or `+=`. Between words, inside a word and in arithmetic it is fine. In backquotes it is refused after a `'`, a `#` or `<<`: write `$(...)` there.
 - quotes inside `${...}` that bash and `sh`, or two versions of bash, read differently, such as `"${x:-'}'}"`
 - commands nested more than 50 levels deep, more than 300 commands joined with `&&` and `||`, and a test with more than 50 operators
 
@@ -147,7 +148,7 @@ When the first line names `sh` or `dash`, `purify` reads the script as dash read
 
 ## What Is Not Changed
 
-`purify` leaves these alone. Use [`bashrs lint`](../linting/determinism.md) to find them.
+`purify` leaves these alone. [`bashrs lint`](../linting/determinism.md) reports the common cases, such as a date in a file name and `ln -s`.
 
 - `$(date)` and `$$` still differ between runs.
 - `ln -s`, `cp`, `mv` and `>>` are kept as written, and may not be safe to run twice.

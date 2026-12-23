@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 mod operand;
+mod split_token;
 use operand::Text;
 
 pub type R<T> = Result<T, Unparsed>;
@@ -157,6 +158,14 @@ impl Parser {
         })
     }
 
+    /// The text ends before the end of what starts on `line`.
+    fn unterminated<T>(&self, line: usize, what: &str) -> R<T> {
+        Err(Unparsed {
+            line,
+            reason: format!("unterminated {what}"),
+        })
+    }
+
     fn peek(&self) -> Option<char> {
         self.s.get(self.i).copied()
     }
@@ -249,6 +258,9 @@ impl Parser {
             ) {
                 break;
             }
+            if c == '\\' && self.continuation_ends_word(j - self.i) {
+                break;
+            }
             if matches!(c, '\'' | '"' | '`' | '$' | '\\') {
                 return None;
             }
@@ -313,6 +325,7 @@ impl Parser {
                 node
             }
             Some('&') if !self.looking_at("&&") => {
+                self.note_split(1, |c| c == '>');
                 self.bump();
                 let (line, end_line) = (node.line, self.line);
                 Node {
@@ -504,6 +517,7 @@ impl Parser {
         self.skip_blanks();
         let (line, start) = (self.line, self.i);
         let kind = if self.peek() == Some('(') {
+            self.note_split(1, |c| c == '(');
             match if self.at(1) == Some('(') {
                 self.scan_arith(2)
             } else {
@@ -748,6 +762,7 @@ impl Parser {
     }
 
     fn parse_case(&mut self) -> R<Kind> {
+        let first_line = self.line;
         self.adv(4);
         self.skip_blanks();
         let start = self.i;
@@ -762,7 +777,7 @@ impl Parser {
         loop {
             self.skip_blanks_and_newlines()?;
             if self.eof() {
-                return self.err("unterminated `case`");
+                return self.unterminated(first_line, "`case`");
             }
             if self.at_esac(first) {
                 self.adv(4);
@@ -897,13 +912,14 @@ impl Parser {
     }
 
     fn parse_cond(&mut self) -> R<Kind> {
+        let first_line = self.line;
         self.adv(2);
         let mut words = Vec::new();
         loop {
             self.skip_blanks();
             let (line, start) = (self.line, self.i);
             match self.peek() {
-                None => return self.err("unterminated `[[`"),
+                None => return self.unterminated(first_line, "`[[`"),
                 Some('\n') => {
                     self.bump();
                     self.read_heredocs()?;
@@ -1036,6 +1052,9 @@ impl Parser {
         if argv.is_empty() && assigns.is_empty() && redirects.is_empty() {
             return self.err(format!("empty command before {}", self.describe()));
         }
+        if let Some(first) = argv.first() {
+            self.note_split_keyword(first);
+        }
         let analysis = shell_wrap::analyze(&argv)?;
         let simple = Simple {
             argv,
@@ -1058,12 +1077,13 @@ impl Parser {
 
     /// At `(`: reads `( word ... )` of an array assignment.
     fn read_array_elements(&mut self) -> R<Vec<Word>> {
+        let first_line = self.line;
         self.bump();
         let mut elements = Vec::new();
         loop {
             self.skip_blanks();
             match self.peek() {
-                None => return self.err("unterminated array assignment"),
+                None => return self.unterminated(first_line, "array assignment"),
                 Some('\n') => {
                     self.bump();
                     self.read_heredocs()?;
@@ -1231,6 +1251,7 @@ impl Parser {
 
     fn heredoc_redirect(&mut self, fd: Option<String>, op: &str, word: &Word) -> Redirect {
         let quoted = word.text.contains(['\'', '"', '\\']);
+
         let delim = Self::heredoc_delimiter(word, quoted);
         let slot = Shared(Rc::new(RefCell::new(None)));
         let strip = op == "<<-";
@@ -1310,13 +1331,15 @@ impl Parser {
     /// Called right after a newline was consumed: reads every pending body.
     fn read_heredocs(&mut self) -> R<()> {
         let pending = std::mem::take(&mut self.pending);
+        let first_line = self.line.saturating_sub(1);
         for p in pending {
             let (start_line, start) = (self.line, self.i);
             let mut text = String::new();
             let mut lines = 0;
             loop {
                 if self.eof() {
-                    return self.err(format!("unterminated here-document `{}`", p.delim));
+                    let what = format!("here-document `{}`", p.delim);
+                    return self.unterminated(first_line, &what);
                 }
                 let l = self.read_raw_line();
                 let cmp = if p.strip {
@@ -1358,7 +1381,7 @@ impl Parser {
 
     /// One quoting or expansion construct at `c`; `None` is a lone `$`.
     fn word_expansion(&mut self, c: char) -> R<Option<Part>> {
-        let start = self.i;
+        let (start, first_line) = (self.i, self.line);
         Ok(Some(match c {
             '<' | '>' => self.parse_procsub()?,
             '\'' => {
@@ -1366,7 +1389,7 @@ impl Parser {
                 let mut value = String::new();
                 loop {
                     match self.bump() {
-                        None => return self.err("unterminated single quote"),
+                        None => return self.unterminated(first_line, "single quote"),
                         Some('\'') => break,
                         Some(ch) => value.push(ch),
                     }
@@ -1398,19 +1421,18 @@ impl Parser {
         let mut open_brace = false;
         // Where the literal being read began
         let mut lit_start = start;
+        let mut joined = split_token::Joined::from(start);
         while let Some(c) = self.peek() {
             let ends = matches!(c, ' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')');
+            let ends = ends || self.continuation_ends_word(0);
             if ends || (matches!(c, '<' | '>') && self.at(1) != Some('(')) {
                 break;
             }
             match c {
+                '\\' if self.at(1) == Some('\n') => self.join_next_line(&mut joined),
                 '\\' => {
                     self.bump();
-                    match self.bump() {
-                        None => lit.push('\\'),
-                        Some('\n') => {}
-                        Some(ch) => lit.push(ch),
-                    }
+                    lit.push(self.bump().unwrap_or('\\'));
                 }
                 '<' | '>' | '\'' | '"' | '$' | '`' => {
                     flush(&mut parts, &mut lit, &mut glob, self.span(lit_start));
@@ -1433,8 +1455,9 @@ impl Parser {
             }
         }
         flush(&mut parts, &mut lit, &mut glob, self.span(lit_start));
+
         Ok(Word {
-            text: self.slice(start),
+            text: self.joined_text(joined, start, line),
             line,
             parts,
             span: self.span(start),
@@ -1460,13 +1483,14 @@ impl Parser {
     /// a here-document body there is no closing quote and EOF ends the text.
     fn read_dq(&mut self, text: Text) -> R<Vec<Part>> {
         let heredoc = text == Text::HereDocument;
+        let first_line = self.line;
         let mut parts = Vec::new();
         let mut lit = String::new();
         let mut lit_start = self.i;
         loop {
             match self.peek() {
                 None if heredoc => break,
-                None => return self.err("unterminated double quote"),
+                None => return self.unterminated(first_line, "double quote"),
                 Some('"') if !heredoc => {
                     push_lit(&mut parts, &mut lit, self.span(lit_start));
                     if text == Text::QuotedInside {
@@ -1503,10 +1527,11 @@ impl Parser {
     }
 
     fn parse_ansi_c(&mut self, start: usize) -> R<Part> {
+        let first_line = self.line;
         self.adv(2);
         loop {
             match self.bump() {
-                None => return self.err("unterminated $'...' string"),
+                None => return self.unterminated(first_line, "$'...' string"),
                 Some('\\') => {
                     self.bump();
                 }
@@ -1527,6 +1552,7 @@ impl Parser {
             while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == '_') {
                 self.bump();
             }
+            self.note_split(0, operand::is_name_char);
         } else {
             self.adv(2);
         }
@@ -1539,6 +1565,7 @@ impl Parser {
 
     /// `$((...))` or `$(...)`.
     fn parse_dollar_paren(&mut self, start: usize) -> R<Part> {
+        self.note_split(2, |c| c == '(');
         if self.at(2) == Some('(') {
             if let Some(arithmetic) = self.try_arith(start) {
                 return Ok(arithmetic);
@@ -1558,6 +1585,7 @@ impl Parser {
     /// At `$`. `None` means a lone `$` (already consumed) that is a literal.
     fn parse_dollar(&mut self, in_dq: bool) -> R<Option<Part>> {
         let start = self.i;
+        self.note_split_dollar(in_dq);
         match self.at(1) {
             Some('(') => Ok(Some(self.parse_dollar_paren(start)?)),
             Some('{') => {
@@ -1615,6 +1643,12 @@ impl Parser {
                 self.bump();
             }
             Some(')') if *depth == 0 => {
+                if self.after_continuation(1) == Some(')') {
+                    self.note(split_token::SPLIT);
+                    while self.at(1) != Some(')') {
+                        self.bump();
+                    }
+                }
                 if self.at(1) == Some(')') {
                     self.adv(2);
                     return Ok(Some(true));
@@ -1684,7 +1718,7 @@ impl Parser {
         let mut buf = String::new();
         loop {
             match self.bump() {
-                None => return self.err("unterminated backtick command substitution"),
+                None => return self.unterminated(first_line, "backtick command substitution"),
                 Some('`') => break,
                 Some('\\') => match self.peek() {
                     Some(c) if matches!(c, '`' | '\\' | '$') || (quote_escaped && c == '"') => {
@@ -1695,6 +1729,12 @@ impl Parser {
                 },
                 Some(c) => buf.push(c),
             }
+        }
+        if split_token::drops_text(&buf) {
+            self.bash_only.push(BashOnly {
+                line: first_line,
+                what: split_token::DROPPED,
+            });
         }
         let mut sub = Parser::new(&buf, first_line);
         sub.sh = self.sh;
