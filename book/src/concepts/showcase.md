@@ -1,6 +1,6 @@
 # Try Purify in a Browser
 
-`bashrs showcase` is a page that purifies a script as you type. It shows the changed lines, the reason for each change, the warnings, and the line and feature when `purify` refuses a script.
+`bashrs showcase` is a page that purifies a script as you type. The page of the latest release is at <https://paiml.github.io/bashrs/showcase/>. It shows the changed lines, the reason for each change, the warnings, and the line and feature when `purify` refuses a script.
 
 ```bash
 bashrs showcase --serve          # at http://127.0.0.1:8080/, until Ctrl-C

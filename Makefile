@@ -1477,6 +1477,12 @@ gate-truth-test:
 showcase-bundle:
 	@sh bashrs-showcase/bundle.sh
 
+# The public site, https://paiml.github.io/bashrs/: the book, and the purify page under showcase/ (#1386).
+.PHONY: site
+site:
+	mdbook build book -d "$(CURDIR)/target/site"
+	cargo run -q -p bashrs --bin bashrs -- showcase target/site/showcase
+
 # Needs Chrome, Firefox and geckodriver.
 showcase-e2e:
 	cargo build -p bashrs --bin bashrs
