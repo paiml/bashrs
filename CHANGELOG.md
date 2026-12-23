@@ -83,7 +83,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SC2317 no longer calls the line after a one-line block unreachable** (#1382). It took the `exit 1` of `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm for the end of the script, and so it did with `exit 1 | cat`, `sudo exit 1` and an `exit 1` in a here-document or an awk program. On 673 real scripts all of its 362 findings were wrong.
 - **Lint rules read `2>&1`, `>&2` and `>|` as redirections** (#1382). In `2>/dev/null rm $x` the shared command reader took `2` for the command, and `>&2` ended it.
 - **Lint rules find the command after `x+=1`, `a[0]=1`, `function f {` and `coproc c if`** (#1382). They took the assignment or `f` for the command, and what it runs for an argument.
-- **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Loops with a pipe or an unquoted `$` are reported as before.
 
 ## [8.0.0] - 2026-12-21
 
