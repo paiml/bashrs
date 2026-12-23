@@ -186,6 +186,12 @@ falsification_tests:
   prediction: each script of grammar_rules.yaml, placed in each of 13 nestings, is translated with the same meaning or refused with the line of the form itself
   test: cargo test -p bashrs --lib falsify_PURIFY_018_every_rule_holds_in_every_nesting
   if_fails: 'Contract violation: purify handles a form differently when it is nested'
+- id: F-PURIFY-020
+  rule: A backslash at the end of a line changes nothing, wherever it is
+  prediction: a line continuation at each place of each translated script of grammar_rules.yaml, outside single quotes and comments, gives the same translation as without it, or purify refuses the script
+  test: cargo test -p bashrs --lib falsify_PURIFY_020_a_line_continuation_changes_no_rule
+  scope: 'Without the scripts that have a here-document with a quoted delimiter'
+  if_fails: 'Contract violation: purify reads a token that is split over two lines as something else'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

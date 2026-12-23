@@ -362,7 +362,7 @@ impl Editor {
         for part in &word.parts {
             let text = self.render(part.span());
             match part {
-                Part::Lit { .. } => push_atoms(&mut atoms, &text),
+                Part::Lit { .. } => push_atoms(&mut atoms, &text.replace("\\\n", "")),
                 Part::Param { raw, .. } if !raw.starts_with("${") => {
                     atoms.push(Atom::Bare(raw.clone(), text));
                 }

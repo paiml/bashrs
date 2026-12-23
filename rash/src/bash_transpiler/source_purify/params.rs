@@ -176,6 +176,8 @@ impl Editor {
             Some(op) if op.contains(['#', '%']) && matches!(e.name, "@" | "*") => {
                 "a pattern on every argument"
             }
+            // `${!#}` is the last argument, not a pattern for `$!`
+            Some("#" | "##" | "?") if e.name == "!" => "an indirect variable",
             Some(_) => return Ok(()),
             None if e.name == "!" => "an indirect variable",
             None => match e.operation.chars().next() {
