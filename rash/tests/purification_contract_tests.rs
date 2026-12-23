@@ -419,7 +419,6 @@ const TRANSLATED_TESTS: &[&str] = &[
 ];
 
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
-/// `format` cannot parse all of them yet (#1358), so only the purify test uses this list.
 const BARE_WORD_TESTS: &[&str] = &[
     r#"[ "$W" = == ]"#,
     r#"[ "==" = == ]"#,
@@ -614,7 +613,8 @@ fn falsify_PURIFY_013_format_keeps_test_expressions() {
 
     let fixture = ShellFixture::new();
     let mut wrong = Vec::new();
-    for test in TRANSLATED_TESTS.iter().chain(REFUSED_TESTS) {
+    let tests = TRANSLATED_TESTS.iter().chain(BARE_WORD_TESTS);
+    for test in tests.chain(REFUSED_TESTS) {
         for body in scripts_covering_every_position(test) {
             let source = format!("#!/bin/bash\n{body}\n");
             let formatted = Formatter::new().format_source(&source).unwrap();
@@ -899,6 +899,25 @@ fn falsify_PURIFY_015_redirects_and_background_keep_their_meaning() {
         let error = result.expect_err(script);
         assert!(error.contains("gets a line break"), "{script}: {error}");
     }
+}
+
+/// #1358: `format` keeps the same words, redirects, here-documents and `&`.
+#[test]
+fn test_1358_format_keeps_words_and_redirects() {
+    let mut wrong = Vec::new();
+    for body in WORD_SCRIPTS.iter().chain(REDIRECT_SCRIPTS) {
+        let source = format!("#!/bin/bash\nx=1\n{body}\n");
+        let formatted = bashrs::bash_quality::Formatter::new()
+            .format_source(&source)
+            .unwrap_or_else(|e| panic!("{e}: {body}"));
+        let (before, after) = (run_alone("bash", &source), run_alone("bash", &formatted));
+        if before != after {
+            wrong.push(format!(
+                "{body}\n  {before:?} became {after:?}\n{formatted}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// One word made of adjacent parts with different quoting.
