@@ -276,9 +276,8 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ $? -eq 0 && -n "$W" ]]"#,
     r#"[ "$?$(false)" = 0 ]"#,
     r#"[ "$(echo $?)" -eq 0 ]"#,
-    r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
-    r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
-    r#"[[ -n a && "`(exit 3) || echo $?`" -eq 3 ]]"#,
+    r#"[ "$(false || echo $?)" = 1 ]"#,
+    r#"[ "`false || echo $?`" -eq 1 ]"#,
     r#"[[ -n a && a != '$?' ]]"#,
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
     // A backquoted command in double quotes runs, and one in single quotes is text
@@ -402,6 +401,23 @@ const TRANSLATED_TESTS: &[&str] = &[
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
 const REFUSED_TESTS: &[&str] = &[
+    // `$?` after a substitution, with something between that may pass for a command
+    "[ \"$(false)$(\necho $?)\" = 1 ]",
+    "[[ \"$(false)$(\necho $?)\" == 1 ]]",
+    "[ \"$(false)$(# c\necho $?)\" = 1 ]",
+    "[ \"`false``\necho $?`\" = 1 ]",
+    r#"[ "$(false)$(echo $((0 || $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo $((1 && $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo ${u:-a&&b} $?)" = "a&&b 1" ]"#,
+    r#"[ "$(false)$(echo ${u:-;} $?)" = "; 1" ]"#,
+    r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
+    r#"[ "$(false)${#?}" = 1 ]"#,
+    "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // both shells agree on these, but telling them apart takes a parser
+    r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
+    r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
+    r#"[[ -n a && "`(exit 3) || echo $?`" -eq 3 ]]"#,
+    r#"[ "$( (false) || echo $?)" -eq 1 ]"#,
     // `$?` after a substitution that has quoted brackets or separators in it
     r#"[ "`echo '('`$?" = "(0" ]"#,
     r#"[ "`echo '(0'`" = "($?" ]"#,

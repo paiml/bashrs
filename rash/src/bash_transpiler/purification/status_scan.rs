@@ -1,164 +1,45 @@
 //! Whether `$?` still means in sh what it means in the source.
 //!
 //! Bash sets `$?` after each `$(...)` in a command, and sh keeps the status of the
-//! command before. So a `$?` that comes after a `$(...)` in the same command cannot
-//! be translated, unless a command of its own ran between the two.
+//! command before. So a `$?` that comes after a `$(...)` in the same test cannot be
+//! translated. In `$(a)$(b; echo $?)` it could, as `b` has set it for both, but
+//! to see that takes a parser for the commands: here such a test is refused too.
 
-/// Whether the shell text reads a `$?` that sh would set differently: from the start
-/// if `changed`, and after the first `$(...)` or backquoted command.
+/// The status, and its length.
+const STATUS: [&str; 3] = ["$?", "${?", "${#?"];
+
+/// Whether the text of a test reads a `$?` that sh may set differently: any `$?` if
+/// `changed`, or one that comes after the first `$(...)` or backquoted command.
 pub(super) fn reads_status(text: &str, changed: bool) -> bool {
-    let mut scan = StatusScan::new(changed);
-    let mut any = false;
+    match end_of_substitution(text) {
+        // `\$?` counts as well: backquotes and `eval` take the backslash away.
+        Some(end) => {
+            let from = if changed { 0 } else { end };
+            STATUS.iter().any(|status| text[from..].contains(status))
+        }
+        None => changed && first_live(text, &STATUS).is_some(),
+    }
+}
+
+/// Where the first `$(...)` or backquoted command may have ended: at the next `)` or
+/// backquote. That one may be in quotes, or end something inside the command. Then
+/// this is too early, which refuses more, and never too late.
+fn end_of_substitution(text: &str) -> Option<usize> {
+    let start = first_live(text, &["$(", "`"])? + 1;
+    Some(start + text[start..].find([')', '`']).unwrap_or(0))
+}
+
+/// Where one of these first comes without a backslash. Text from single quotes has a
+/// backslash before every `$` and backquote by now.
+fn first_live(text: &str, any_of: &[&str]) -> Option<usize> {
+    let mut escaped = false;
     for (at, c) in text.char_indices() {
-        let here = &text[at..];
-        any |= begins_status(here);
-        if scan.reads_stale(c, here) {
-            return true;
+        if !escaped && any_of.iter().any(|begin| text[at..].starts_with(begin)) {
+            return Some(at);
         }
+        escaped = c == '\\' && !escaped;
     }
-    // With something left open the text was not read right, so nothing is sure.
-    any && scan.levels.len() > 1
-}
-
-fn begins_status(here: &str) -> bool {
-    here.starts_with("$?") || here.starts_with("${?")
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Inside {
-    /// Quotes, or the text as a whole: `(` and `;` are plain characters
-    Text,
-    /// `(...)` in a substitution
-    Parens,
-    /// `$(...)` or a backquoted command
-    Substitution,
-}
-
-/// Something that is open at this point of the text.
-#[derive(Clone, Copy)]
-struct Level {
-    /// The character that ends it; nothing ends the text as a whole
-    end: Option<char>,
-    inside: Inside,
-    /// `$?` would not be here what it is in the source
-    stale: bool,
-}
-
-struct StatusScan {
-    /// What is open, the text as a whole first
-    levels: Vec<Level>,
-    /// The character before this one, unless a backslash escapes that one
-    last: Option<char>,
-    /// This character comes after a backslash
-    escaped: bool,
-    /// Backquotes inside backquotes: no telling which command ran last
-    lost: bool,
-}
-
-impl StatusScan {
-    fn new(stale: bool) -> Self {
-        let text = Level {
-            end: None,
-            inside: Inside::Text,
-            stale,
-        };
-        Self {
-            levels: vec![text],
-            last: None,
-            escaped: false,
-            lost: false,
-        }
-    }
-
-    fn level(&self) -> Level {
-        self.levels[self.levels.len() - 1]
-    }
-
-    /// The level of the backquotes around this point, if there are any.
-    fn backquotes(&self) -> Option<usize> {
-        self.levels.iter().rposition(|level| level.end == Some('`'))
-    }
-
-    /// Reads one more character, and says whether it begins a `$?` that is stale.
-    fn reads_stale(&mut self, c: char, here: &str) -> bool {
-        let stale = (self.lost || self.level().stale) && begins_status(here);
-        if std::mem::take(&mut self.escaped) {
-            self.last = None;
-            return self.after_backslash(c, here) && stale;
-        }
-        self.escaped = c == '\\' && self.is_escape(here);
-        self.step(c, here);
-        self.last = Some(c);
-        stale
-    }
-
-    /// Whether the backslash at `here` escapes the next character. In single quotes
-    /// it does so only for the backquotes around them.
-    fn is_escape(&self, here: &str) -> bool {
-        self.level().end != Some('\'')
-            || self.backquotes().is_some() && here[1..].starts_with(['$', '`', '\\'])
-    }
-
-    /// A character after a backslash. Backquotes take away the backslash, so the
-    /// command inside them may see the character bare. Whether it sees a bare `$`.
-    fn after_backslash(&mut self, c: char, here: &str) -> bool {
-        let Some(at) = self.backquotes() else {
-            return false;
-        };
-        match c {
-            '"' if self.levels[at - 1].end == Some('"') => self.step(c, here),
-            '`' => self.lost = true,
-            '\\' if self.level().end != Some('\'') => self.lost = true,
-            _ => {}
-        }
-        c == '$'
-    }
-
-    fn step(&mut self, c: char, here: &str) {
-        let Level { end, inside, stale } = self.level();
-        if end == Some(c) {
-            self.close();
-        } else if let (Some(at), '`') = (self.backquotes(), c) {
-            // It ends the command, whatever is open in it.
-            self.levels.truncate(at + 1);
-            self.close();
-        } else if let Some((end, inside)) = self.opening(c, here) {
-            let end = Some(end);
-            self.levels.push(Level { end, inside, stale });
-        } else if inside != Inside::Text && self.ends_command(c) {
-            self.set_stale(false);
-        }
-    }
-
-    fn opening(&self, c: char, here: &str) -> Option<(char, Inside)> {
-        let Level { end, inside, .. } = self.level();
-        let is_substitution = self.last == Some('$') && !here.starts_with("((");
-        match c {
-            _ if end == Some('\'') => None,
-            '\'' if end == Some('"') => None,
-            '\'' | '"' => Some((c, Inside::Text)),
-            '`' => Some((c, Inside::Substitution)),
-            '(' if is_substitution => Some((')', Inside::Substitution)),
-            '(' if inside != Inside::Text => Some((')', Inside::Parens)),
-            _ => None,
-        }
-    }
-
-    fn ends_command(&self, c: char) -> bool {
-        matches!(c, ';' | '\n') || matches!(c, '&' | '|') && self.last == Some(c)
-    }
-
-    fn close(&mut self) {
-        if let Some(level) = self.levels.pop() {
-            self.set_stale(level.stale || level.inside == Inside::Substitution);
-        }
-    }
-
-    fn set_stale(&mut self, stale: bool) {
-        if let Some(level) = self.levels.last_mut() {
-            level.stale = stale;
-        }
-    }
+    None
 }
 
 #[cfg(test)]
@@ -171,74 +52,101 @@ mod tests {
         for text in [
             r#""$(a)$?""#,
             r#""$(a)" = "$?""#,
+            r#""$(a)${#?}""#,
             r#""`a`${?}""#,
-            // brackets and separators in quotes are text
+            r#""${x:-$(a)}$?""#,
+            // brackets in quotes
             r#""`echo '('`$?""#,
-            r#""`echo \"(\"`$?""#,
-            r#""`echo '(0'`" = "($?""#,
             r#""$(echo '(')$?""#,
             r#""$(echo ")")$?""#,
-            r#""$(b)" = "$(echo ';' $?)""#,
-            r#""$(b)" = "$(echo "&&" $?)""#,
-            r#""$(b)" = "`echo \"||\" $?`""#,
-            r#""$(b)" = "$(echo \; $?)""#,
             // a substitution inside a substitution
             r#""$(a; echo "$(b)$?")""#,
-            r#""$(a; echo "$(b)"$?)""#,
+            r#""$(echo `b`$?)""#,
             r#""`a; echo \`b\`$?`""#,
             r#""`a; echo $(b)$?`""#,
-            // `eval` reads what is in single quotes
-            r#""$(a)" = "$(eval 'echo $?')""#,
-            // backquotes give the command a bare `$`
+            // no command between the two, whatever it looks like
+            "\"$(b)$(\necho $?)\"",
+            "\"$(b)$(# c\necho $?)\"",
+            "\"`b``\necho $?`\"",
+            r#""$(b)$(echo $((0 || $?)))""#,
+            r#""$(b)$(echo ${u:-a&&b} $?)""#,
+            r#""$(b)$(echo ${u:-;} $?)""#,
+            r#""$(b)" = "$(echo ';' $?)""#,
+            r#""$(b)$(if echo $?; then a; fi)""#,
+            // the command sees a bare `$`
             r#""$(b)" = "`echo \$?`""#,
-            // a backquote ends the command in quotes too
-            r#""`echo '`$?""#,
-            // not read to the end: a comment, `case`
-            "\"$(a; # it's\n)$?\"",
-            r#""$(case x in x) a;; esac)$?""#,
-            r#""`printf a\\\"; b`$?""#,
+            r#""$(b)" = "$(eval "echo \$?")""#,
+            // an even number of backslashes
+            r#""\\$(b)$?""#,
         ] {
             assert!(reads_status(text, false), "{text}");
-        }
-        for text in ["$?", "\"$?\"", "\"${?}\"", "\"$((1 + $?))\""] {
             assert!(reads_status(text, true), "{text}");
-            assert!(!reads_status(text, false), "{text}");
         }
     }
 
     #[test]
     fn test_1356_status_scan_lets_a_known_status_pass() {
         for text in [
+            "$?",
+            r#""${?}""#,
+            r#""${#?}""#,
+            r#""$((1 + $?))""#,
             r#""$?" = "$(a)""#,
-            r#""$(a)" = "\$?""#,
             r#""$(a; echo $?)""#,
             r#""$(a || echo $?)""#,
             "\"$(a\necho $?)\"",
-            r#""$(grep -q "x;y" f; echo $?)""#,
-            r#""$(grep -q 'x)' f; echo $?)""#,
-            r#""$(grep -q '\' f; echo $?)""#,
             r#""`grep -q "x" f; echo $?`""#,
-            r#""`grep -q \"x\" f; echo $?`""#,
-            r#""`printf 'a\\n' | b; echo $?`""#,
-            r#""$(a; (b; echo "$?"); echo $((1 + $?)))""#,
-            r#""$(b)" = "$(a; echo $?)""#,
+            r#""`a; echo \$?`""#,
+        ] {
+            assert!(!reads_status(text, false), "{text}");
+            assert!(reads_status(text, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn test_1356_status_scan_knows_text_from_a_status() {
+        for text in [
+            "",
+            "a?",
+            r#""\$?""#,
+            r#""\$(a)\$?""#,
+            r#""\`a\`\${?}""#,
+            r#""\\\$(a)\\\$?""#,
+            r#""$(a)" = "?""#,
             "\0$(a)",
         ] {
             assert!(!reads_status(text, false), "{text}");
+            assert!(!reads_status(text, true), "{text}");
         }
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(500))]
 
-        /// Whatever is in the substitution, `$?` right after it is stale.
+        /// Nothing in the substitutions, or between them, hides the `$?`.
         #[test]
-        fn prop_1356_status_scan_after_a_substitution(inside in "[a();&|'\"\\\\$ ]{0,12}") {
-            for text in [format!("\"$({inside})$?\""), format!("\"`{inside}`$?\"")] {
-                // A `\` before the end, or a quote around it: the end is text.
-                let read_on = inside.ends_with('\\') || inside.contains(['\'', '"', '(', ')']);
-                prop_assert!(read_on || reads_status(&text, false), "{}", text);
+        fn prop_1356_status_scan_after_a_substitution(
+            inside in "[a();&|#'\"\\\\$`{}\n ]{0,12}",
+            between in "[a();&|#'\"\\\\$`{}\n ]{0,12}",
+            status in prop::sample::select(vec!["$?", "\\$?", "${?}", "${#?}"]),
+        ) {
+            for text in [
+                format!("\"$({inside}){between}{status}\""),
+                format!("\"`{inside}`{between}{status}\""),
+            ] {
+                prop_assert!(reads_status(&text, false), "{}", text);
             }
+        }
+
+        /// Without a substitution every `$?` has the status from before the test.
+        #[test]
+        fn prop_1356_status_scan_without_a_substitution(
+            text in "[a(){};&|#'\" ]{0,12}",
+            status in prop::sample::select(vec!["$?", "${?}", "${#?}"]),
+        ) {
+            let text = format!("{text}{status}");
+            prop_assert!(!reads_status(&text, false), "{}", text);
+            prop_assert!(reads_status(&text, true), "{}", text);
         }
     }
 }
