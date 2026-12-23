@@ -61,7 +61,34 @@ impl Editor {
         self.word(word, Use::Whole)
     }
 
+    /// Whether the word is `$(seq 5)` or `$(pgrep x)`. They print a list, and quotes
+    /// would make one word of it. shellcheck asks for no quotes there either.
+    pub(super) fn prints_a_list(&self, word: &Word) -> bool {
+        let [Part::CmdSubst { body, .. }] = word.parts.as_slice() else {
+            return false;
+        };
+        let [Node {
+            kind: Kind::Simple(simple),
+            ..
+        }] = body.as_slice()
+        else {
+            return false;
+        };
+        let name = simple.argv.first().and_then(Word::value);
+        name.is_some_and(|name| {
+            matches!(name.as_str(), "seq" | "pgrep") && !self.facts.functions.contains(&name)
+        })
+    }
+
     pub(super) fn argument(&mut self, word: &Word) -> Res<()> {
+        match self.prints_a_list(word) {
+            true => self.split_word(word),
+            false => self.one_argument(word),
+        }
+    }
+
+    /// An argument that quotes keep in one word
+    pub(super) fn one_argument(&mut self, word: &Word) -> Res<()> {
         self.refuse_sets_in_names(word)?;
         self.home_in_argument(word);
         self.word(word, Use::Argument)?;
@@ -98,7 +125,7 @@ impl Editor {
     }
 
     /// A word that the script splits on purpose. It gets no quotes.
-    fn split_word(&mut self, word: &Word) -> Res<()> {
+    pub(super) fn split_word(&mut self, word: &Word) -> Res<()> {
         self.refuse_bare_arguments(word)?;
         self.refuse_sets_in_names(word)?;
         self.refuse_caret_in_values(&word.parts)?;
@@ -173,6 +200,10 @@ impl Editor {
     }
 
     fn word_joining(&mut self, word: &Word, purpose: Use, joins: Joins) -> Res<()> {
+        let purpose = match self.as_written {
+            true => Use::AsWritten,
+            false => purpose,
+        };
         self.special_tilde(word);
         self.joining(joins, |editor| {
             word.parts.iter().try_for_each(|p| editor.part(p, purpose))
@@ -360,6 +391,9 @@ impl Editor {
         let mut code = self.in_subshell(|e| e.nested(command, line))?;
         if is_file_contents(body) {
             code = format!("cat {}", code.trim_start());
+        }
+        if self.as_written && code == command && !is_cut {
+            return Ok(());
         }
         let last = code.lines().last().unwrap_or_default();
         let before = if is_cut {

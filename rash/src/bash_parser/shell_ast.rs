@@ -155,12 +155,14 @@ impl Word {
 
     /// The word after quote removal, when nothing in it expands.
     pub fn value(&self) -> Option<String> {
-        if !self.is_static() {
-            return None;
-        }
+        self.is_static().then(|| self.literal())
+    }
+
+    /// The text of the word without quotes and without its expansions.
+    pub fn literal(&self) -> String {
         let mut s = String::new();
         self.parts.iter().for_each(|p| p.value_into(&mut s));
-        Some(s)
+        s
     }
 
     /// The text a nested shell would receive: quotes removed, expansions kept
@@ -451,5 +453,6 @@ mod tests {
     fn template_keeps_expansions_as_written() {
         let w = word(vec![lit("a", false), param("$x")]);
         assert_eq!(w.template(), "a$x");
+        assert_eq!(w.literal(), "a");
     }
 }

@@ -1,5 +1,6 @@
 //! Redirects, here-documents and here-strings.
 
+use super::own_text::is_the_script;
 use super::params::{is_all_arguments, split, Expansion, Quoting};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
@@ -29,6 +30,9 @@ impl Editor {
             return self.here_string(redirect, target);
         }
         self.check_target(target)?;
+        if redirect.op == "<" && is_the_script(target) {
+            self.own_text.push(self.line_at(target.span.start));
+        }
         self.unsplit_word(target)?;
         if !redirect.op.ends_with("&") {
             self.warn_of_ambiguous_target(target);
@@ -48,12 +52,15 @@ impl Editor {
 
     /// bash splits `$f` in `>$f`, and does not run the command if that gives two words.
     fn warn_of_ambiguous_target(&mut self, target: &Word) {
+        if self.as_written {
+            return;
+        }
         let can_split = |part: &Part| match part {
             Part::Double { parts, .. } => parts.iter().any(is_all_arguments),
             _ => matches!(part, Part::Param { .. } | Part::CmdSubst { .. }),
         };
         if !self.facts.is_sh && target.parts.iter().any(can_split) {
-            let message = format!("`{}` is now one file name, whatever its value; with a blank or a `*` in it, bash reports an ambiguous redirect", target.text);
+            let message = format!("`{}` is now always one word; if its value has a blank or a `*`, bash reports an ambiguous redirect", target.text);
             self.warn_at(target.span, message);
         }
     }
