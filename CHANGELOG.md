@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`grep -oE` is no longer read as an output file named `E`** (#1099). For `grep`, `egrep`, `fgrep` and `rg`, `-o` means print only the match. Other programs keep the strict reading, and `--output-file`, `--output-document` and `--output-directory`, also shortened as in `--output-dir`, are now checked like `--output`.
 - **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused, and `/usr/bin/git bisect run` where `git bisect run` was refused.
 - **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
+- **SC2086 no longer flags a command word after `;`, `then`, `do`, `else`, `elif`, `if`, `while`, `until` or `exec` on one line** (Refs #1291).
 
 ## [8.0.0] - 2026-12-21
 
