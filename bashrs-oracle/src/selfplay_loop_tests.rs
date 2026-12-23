@@ -1305,6 +1305,75 @@ fn test_SPL_020_select_verified_rewrite_enforces_all_four_gates_and_fallback() {
     ));
 }
 
+// ----------------------------------------------------------------- F-SPL-021 (#1357)
+
+/// `CHANGED` prints something else, but only when dash runs it on the last input case.
+fn differs_under_dash_on_the_last_case(request: &Request) -> Result<Observation, SandboxError> {
+    let last = input_cases().last().expect("an input case").name.clone();
+    let changed = request.stdin.contains("CHANGED")
+        && shell_of(request) == Shell::Dash
+        && request.input.name == last;
+    Ok(observation(
+        request,
+        if changed { "x\n" } else { "hi\n" },
+        "",
+    ))
+}
+
+/// Dash cannot run the original (`[[`), bash can; the output runs everywhere.
+fn original_needs_bash(request: &Request) -> Result<Observation, SandboxError> {
+    let fails = request.stdin.contains("[[") && shell_of(request) != Shell::BashPosix;
+    Ok(observation(request, if fails { "" } else { "hi\n" }, ""))
+}
+
+/// Every run prints another number, as `$RANDOM` does.
+fn never_the_same(request: &Request) -> Result<Observation, SandboxError> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static RUN: AtomicU32 = AtomicU32::new(0);
+    let n = RUN.fetch_add(1, Ordering::Relaxed);
+    Ok(observation(request, &format!("{n}\n"), ""))
+}
+
+#[test]
+fn test_SPL_021_rules_only_output_that_behaves_differently_is_reported() {
+    let spec = spec();
+    let check = |answer: Answer, original: &str, output: &str| {
+        let stub = Stub::new(answer);
+        check_rules_only(original, output, &Environment::new(&spec, &Found, &stub))
+    };
+    let last = input_cases().last().expect("an input case").name.clone();
+
+    assert_eq!(
+        check(stdout_depends_on_script, ORIGINAL, WINNER).unwrap(),
+        RulesOnlyCheck::Same
+    );
+    assert_eq!(
+        check(
+            differs_under_dash_on_the_last_case,
+            ORIGINAL,
+            "echo CHANGED\n"
+        )
+        .unwrap(),
+        RulesOnlyCheck::Differs(last)
+    );
+    // The original is a bash script: what dash makes of it is no evidence.
+    assert_eq!(
+        check(original_needs_bash, "[[ a == a ]] && echo hi\n", WINNER).unwrap(),
+        RulesOnlyCheck::Same
+    );
+    // An original that differs from itself says nothing about the output.
+    assert!(matches!(
+        check(never_the_same, ORIGINAL, WINNER).unwrap(),
+        RulesOnlyCheck::NotComparable(_)
+    ));
+    // An oracle error is an error, never a verdict.
+    assert!(check(failing, ORIGINAL, WINNER).is_err());
+    let stub = Stub::new(stdout_depends_on_script);
+    let missing = Environment::new(&spec, &Missing, &stub);
+    assert!(check_rules_only(ORIGINAL, WINNER, &missing).is_err());
+    assert_eq!(stub.calls(), 0);
+}
+
 // ----------------------------------------------------------------- F-SPL-017
 
 /// The compile-time proof is the `compile_fail,E0451` doc test on `Observed`; `ci / test` runs only

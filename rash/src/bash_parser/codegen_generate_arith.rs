@@ -75,73 +75,6 @@ fn generate_redirect(redirect: &Redirect) -> String {
     }
 }
 
-/// Generate test expression
-fn generate_test_expr(expr: &TestExpr) -> String {
-    match expr {
-        TestExpr::StringEq(left, right) => {
-            format!("[ {} = {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::StringNe(left, right) => {
-            format!("[ {} != {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntEq(left, right) => {
-            format!("[ {} -eq {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntNe(left, right) => {
-            format!("[ {} -ne {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntLt(left, right) => {
-            format!("[ {} -lt {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntLe(left, right) => {
-            format!("[ {} -le {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntGt(left, right) => {
-            format!("[ {} -gt {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::IntGe(left, right) => {
-            format!("[ {} -ge {} ]", generate_expr(left), generate_expr(right))
-        }
-        TestExpr::FileExists(path) => {
-            format!("[ -e {} ]", generate_expr(path))
-        }
-        TestExpr::FileReadable(path) => {
-            format!("[ -r {} ]", generate_expr(path))
-        }
-        TestExpr::FileWritable(path) => {
-            format!("[ -w {} ]", generate_expr(path))
-        }
-        TestExpr::FileExecutable(path) => {
-            format!("[ -x {} ]", generate_expr(path))
-        }
-        TestExpr::FileDirectory(path) => {
-            format!("[ -d {} ]", generate_expr(path))
-        }
-        TestExpr::StringEmpty(expr) => {
-            format!("[ -z {} ]", generate_expr(expr))
-        }
-        TestExpr::StringNonEmpty(expr) => {
-            format!("[ -n {} ]", generate_expr(expr))
-        }
-        TestExpr::And(left, right) => {
-            format!(
-                "{} && {}",
-                generate_test_expr(left),
-                generate_test_expr(right)
-            )
-        }
-        TestExpr::Or(left, right) => {
-            format!(
-                "{} || {}",
-                generate_test_expr(left),
-                generate_test_expr(right)
-            )
-        }
-        TestExpr::Not(expr) => {
-            format!("! {}", generate_test_expr(expr))
-        }
-    }
-}
 
 /// Issue #68: Convert C-style for loop initialization to POSIX
 /// Example: "i=0" → "i=0"
@@ -263,7 +196,7 @@ pub fn generate_purified_bash_with_guards(
     let mut output = String::new();
     output.push_str("#!/bin/sh\n");
 
-    for stmt in &ast.statements {
+    for stmt in ast.statements.iter().filter(|s| !is_shebang(s)) {
         let stmt_str = generate_statement(stmt);
         output.push_str(&stmt_str);
         output.push('\n');
@@ -286,6 +219,24 @@ pub fn generate_purified_bash_with_guards(
     }
 
     output
+}
+
+/// The guard for each variable that has a type annotation and is assigned at the top level.
+pub fn type_guards_by_name(
+    ast: &BashAst,
+    checker: &crate::bash_transpiler::type_check::TypeChecker,
+) -> std::collections::BTreeMap<String, String> {
+    let guard = |stmt: &BashStmt| {
+        let BashStmt::Assignment { name, .. } = stmt else {
+            return None;
+        };
+        let hint = checker.annotation_hint(name)?;
+        let ty = checker.context().lookup(name)?;
+        let guard =
+            crate::bash_transpiler::type_check::generate_guard_for_type(name, ty, Some(hint))?;
+        Some((name.clone(), guard))
+    };
+    ast.statements.iter().filter_map(guard).collect()
 }
 
 #[cfg(test)]

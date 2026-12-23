@@ -400,6 +400,36 @@ impl BashToRashTranspiler {
                 Ok(format!("std::path::Path::new(&{}).is_dir()", path_rash))
             }
 
+            TestExpr::UnaryOp('f', path) => {
+                let path_rash = self.transpile_expression(path)?;
+                Ok(format!("std::path::Path::new(&{}).is_file()", path_rash))
+            }
+
+            TestExpr::UnaryOp('L' | 'h', path) => {
+                let path_rash = self.transpile_expression(path)?;
+                Ok(format!("std::path::Path::new(&{}).is_symlink()", path_rash))
+            }
+
+            TestExpr::UnaryOp('s', path) => {
+                let path_rash = self.transpile_expression(path)?;
+                Ok(format!(
+                    "std::fs::metadata(&{}).map(|m| m.len() > 0).unwrap_or(false)",
+                    path_rash
+                ))
+            }
+
+            TestExpr::UnaryOp(op, _) => Err(super::TranspileError::UnsupportedConstruct(format!(
+                "test operator -{op}"
+            ))),
+
+            TestExpr::StringLt(..)
+            | TestExpr::StringGt(..)
+            | TestExpr::PatternEq(..)
+            | TestExpr::PatternNe(..)
+            | TestExpr::RegexMatch(..) => Err(super::TranspileError::UnsupportedConstruct(
+                "[[ ]] pattern, regex or string-order test".to_string(),
+            )),
+
             TestExpr::StringEmpty(s) => {
                 let s_rash = self.transpile_expression(s)?;
                 Ok(format!("{}.is_empty()", s_rash))

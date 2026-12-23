@@ -512,65 +512,37 @@ bashrs purify <FILE> [OPTIONS]
 ### Options
 
 - `-o, --output <FILE>` - Output file (defaults to stdout)
-- `--report` - Show detailed transformation report
-- `--with-tests` - Generate test suite for purified script
+- `--report` - List each changed line, before and after, with sizes and timings
+- `--diff` - Show a unified diff instead of the script
+- `--verify` - Run `shellcheck` on the purified script
+- `--recursive` - Purify every `.sh` file in a directory
+- `--with-tests` - Generate a test suite for the purified script (needs `-o`)
 - `--property-tests` - Generate property-based tests (100+ cases)
+- `--type-check`, `--emit-guards`, `--type-strict` - Check `# @type` comments
 
 ### Examples
 
-Basic purification:
 ```bash
 bashrs purify deploy.sh -o deploy-purified.sh
-```
-
-With detailed report:
-```bash
 bashrs purify messy.sh -o clean.sh --report
+bashrs purify script.sh -o clean.sh --with-tests --property-tests
 ```
 
-Generate test suite:
-```bash
-bashrs purify script.sh --with-tests --property-tests
+### Warnings and Errors
+
+Edits that can change what the script does are reported on standard error with the line in the original script:
+
+```text
+deploy.sh:12: warning: `$RELEASE` is now quoted, so it is always one word
 ```
 
-Purify to stdout:
-```bash
-bashrs purify input.sh > output.sh
+A bash feature that POSIX `sh` does not have is an error. Nothing is written, and the exit code is 1:
+
+```text
+Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 ```
 
-### Transformations Applied
-
-**Determinism**:
-- `$RANDOM` → version-based IDs
-- `$(date +%s)` → fixed release tags
-- `$$` (process ID) → deterministic IDs
-- `$(hostname)` → configuration parameter
-
-**Idempotency**:
-- `mkdir` → `mkdir -p`
-- `rm` → `rm -f`
-- `ln -s` → `rm -f` + `ln -s`
-- `>>` (append) → check + append guards
-- `>` (create) → idempotent alternatives
-
-**Safety**:
-- Unquoted variables → quoted variables
-- `eval` with user input → safer alternatives
-- Insecure SSL → verified SSL
-
-**POSIX Compliance**:
-- Bash arrays → space-separated lists
-- `[[ ]]` → `[ ]`
-- Bash string manipulation → POSIX commands
-- `local` keyword → naming conventions
-
-### Verification
-
-All purified scripts:
-- ✅ Pass `shellcheck -s sh`
-- ✅ Run identically in sh, dash, ash, bash
-- ✅ Safe to re-run multiple times
-- ✅ Produce deterministic output
+See [What is Purification?](../concepts/purification.md) for what is changed, translated, refused and left alone.
 
 ---
 

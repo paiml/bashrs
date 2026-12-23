@@ -4,6 +4,10 @@
 //! Used by the `bashrs purify` command to emit safe, deterministic bash.
 
 use super::ast::*;
+#[cfg(test)]
+use super::codegen_test_expr::{
+    condition as generate_test_expr, condition as generate_test_condition,
+};
 
 /// Generate purified bash from BashAst
 ///
@@ -21,7 +25,7 @@ pub fn generate_purified_bash(ast: &BashAst) -> String {
     output.push_str("#!/bin/sh\n");
 
     // Generate statements
-    for stmt in &ast.statements {
+    for stmt in ast.statements.iter().filter(|s| !is_shebang(s)) {
         output.push_str(&generate_stmt(stmt, 0));
         output.push('\n');
     }
@@ -30,7 +34,7 @@ pub fn generate_purified_bash(ast: &BashAst) -> String {
 }
 
 /// Generate a single statement (top-level, no indentation)
-fn generate_statement(stmt: &BashStmt) -> String {
+pub(crate) fn generate_statement(stmt: &BashStmt) -> String {
     generate_stmt(stmt, 0)
 }
 
@@ -107,7 +111,7 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
             format!(
                 "{}{} && {}",
                 pad,
-                generate_statement(left),
+                generate_list_left(left),
                 generate_statement(right)
             )
         }
@@ -115,7 +119,7 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
             format!(
                 "{}{} || {}",
                 pad,
-                generate_statement(left),
+                generate_list_left(left),
                 generate_statement(right)
             )
         }
@@ -140,6 +144,31 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
     }
 }
 
+/// The test held by a `[ ]` or `[[ ]]` command, which is its only argument.
+pub(crate) fn bracket_test<'a>(name: &str, args: &'a [BashExpr]) -> Option<&'a TestExpr> {
+    match args {
+        [BashExpr::Test(test)] if name == "[" || name == "[[" => Some(test),
+        _ => None,
+    }
+}
+
+/// Generate the left side of `&&` or `||`. The shell never stops there under
+/// `set -e`, so a compound test only needs braces.
+fn generate_list_left(stmt: &BashStmt) -> String {
+    match stmt {
+        BashStmt::Command {
+            name,
+            args,
+            redirects,
+            ..
+        } if redirects.is_empty() => match bracket_test(name, args) {
+            Some(test) => super::codegen_test_expr::grouped(test),
+            None => generate_statement(stmt),
+        },
+        _ => generate_statement(stmt),
+    }
+}
+
 /// Generate a command statement (including declare/typeset POSIX conversion)
 fn generate_command_stmt(
     pad: &str,
@@ -150,10 +179,15 @@ fn generate_command_stmt(
     if name == "declare" || name == "typeset" {
         return format!("{}{}", pad, generate_declare_posix(args, redirects));
     }
-    let mut cmd = format!("{}{}", pad, name);
-    for arg in args {
-        cmd.push(' ');
-        cmd.push_str(&generate_expr(arg));
+    let mut cmd = match bracket_test(name, args) {
+        Some(test) => format!("{}{}", pad, super::codegen_test_expr::statement(test)),
+        None => format!("{}{}", pad, name),
+    };
+    if bracket_test(name, args).is_none() {
+        for arg in args {
+            cmd.push(' ');
+            cmd.push_str(&generate_expr(arg));
+        }
     }
     for redirect in redirects {
         cmd.push(' ');
@@ -174,12 +208,30 @@ fn generate_assignment_stmt(pad: &str, name: &str, value: &BashExpr, exported: b
     assign
 }
 
+/// Is this comment text the rest of a `#!/bin/…` line?
+fn is_shebang_text(text: &str) -> bool {
+    text.starts_with("!/bin/") || text.starts_with(" !/bin/")
+}
+
+/// Is this statement a `#!/bin/…` line? The output has its own, so it gets no line at all.
+fn is_shebang(stmt: &BashStmt) -> bool {
+    matches!(stmt, BashStmt::Comment { text, .. } if is_shebang_text(text))
+}
+
 /// Generate a comment statement (skipping shebangs)
+///
+/// The text of a parsed comment keeps the space after `#`, so a space is added only when there
+/// is none. Otherwise every pass would move the comment one column to the right.
 fn generate_comment_stmt(pad: &str, text: &str) -> String {
-    if text.starts_with("!/bin/") || text.starts_with(" !/bin/") {
+    if is_shebang_text(text) {
         return String::new();
     }
-    format!("{}# {}", pad, text)
+    let gap = if text.starts_with([' ', '\t']) {
+        ""
+    } else {
+        " "
+    };
+    format!("{pad}#{gap}{text}")
 }
 
 /// Generate a function definition
@@ -199,6 +251,25 @@ mod comment_stmt_tests {
     fn shebang_comments_are_skipped_with_or_without_leading_space() {
         assert_eq!(generate_comment_stmt("", "!/bin/bash"), "");
         assert_eq!(generate_comment_stmt("", " !/bin/sh"), "");
+    }
+
+    #[test]
+    fn test_1261_comment_keeps_the_space_it_has() {
+        assert_eq!(generate_comment_stmt("", " hello"), "# hello");
+        assert_eq!(generate_comment_stmt("", "\thello"), "#\thello");
+    }
+
+    #[test]
+    fn test_1261_second_pass_changes_nothing() {
+        let pass = |source: &str| {
+            let ast = crate::bash_parser::BashParser::new(source)
+                .and_then(|mut parser| parser.parse())
+                .expect("the script parses");
+            super::generate_purified_bash(&ast)
+        };
+        let once = pass("#!/bin/bash\n# note\n#tight\necho \"hi\"\n");
+        assert_eq!(once, "#!/bin/sh\n# note\n# tight\necho hi\n");
+        assert_eq!(pass(&once), once);
     }
 
     #[test]

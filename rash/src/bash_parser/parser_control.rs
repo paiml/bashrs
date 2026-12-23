@@ -207,18 +207,7 @@ impl BashParser {
     /// Example: [ -d /tmp ] && echo "exists"
     pub(crate) fn parse_test_command(&mut self) -> ParseResult<BashStmt> {
         self.expect(Token::LeftBracket)?;
-        let mut test_expr = self.parse_test_condition()?;
-        // Handle -a (AND) and -o (OR) inside [ ]: [ cond1 -a cond2 -o cond3 ]
-        while matches!(self.peek(), Some(Token::Identifier(s)) if s == "-a" || s == "-o") {
-            let is_and = matches!(self.peek(), Some(Token::Identifier(s)) if s == "-a");
-            self.advance();
-            let right = self.parse_test_condition()?;
-            if is_and {
-                test_expr = TestExpr::And(Box::new(test_expr), Box::new(right));
-            } else {
-                test_expr = TestExpr::Or(Box::new(test_expr), Box::new(right));
-            }
-        }
+        let test_expr = self.parse_test_body(false)?;
         self.expect(Token::RightBracket)?;
 
         // Return as a Command with name "[" containing the test as an argument
@@ -235,18 +224,7 @@ impl BashParser {
     /// Example: [[ -d /tmp ]] && echo "exists"
     pub(crate) fn parse_extended_test_command(&mut self) -> ParseResult<BashStmt> {
         self.expect(Token::DoubleLeftBracket)?;
-        let mut test_expr = self.parse_test_condition()?;
-        // Handle && and || inside [[ ]]: [[ cond1 && cond2 || cond3 ]]
-        while self.check(&Token::And) || self.check(&Token::Or) {
-            let is_and = self.check(&Token::And);
-            self.advance();
-            let right = self.parse_test_condition()?;
-            if is_and {
-                test_expr = TestExpr::And(Box::new(test_expr), Box::new(right));
-            } else {
-                test_expr = TestExpr::Or(Box::new(test_expr), Box::new(right));
-            }
-        }
+        let test_expr = self.parse_test_body(true)?;
         self.expect(Token::DoubleRightBracket)?;
 
         // Return as a Command with name "[[" containing the test as an argument

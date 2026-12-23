@@ -1,0 +1,170 @@
+# Every form of the bash grammar, and what `bashrs purify` does with it (#1357).
+#
+# translated: each script is purified and does the same under `bash` (original)
+#             and `sh` (purified).
+# refused:    `purify` stops with "No POSIX sh equivalent", the line, and `names`.
+# unparsed:   the parser stops at it, with the line and `names`.
+#
+# `grammar_tests.rs` runs all of them. `tree` names the syntax-tree node a rule
+# stands for; a node without a rule fails the test. A refused script has the
+# refused form on its first line. `outside_functions`: in a function the scripts
+# are translated.
+rules:
+# ---- commands ---------------------------------------------------------------
+- {id: command.simple, tree: simple, status: translated, scripts: ["echo hi", "X=1 sh -c 'echo $X'"]}
+- {id: command.pipeline, tree: pipeline, status: translated, scripts: ["printf 'b\\na\\n' | sort", "! true | false; echo $?"]}
+- {id: command.pipeline_both, status: translated, scripts: ["{ echo out; echo err >&2; } |& sort"]}
+- {id: command.time, status: refused, names: "`time`", scripts: ["time true"]}
+- {id: command.double_negation, status: refused, names: "a second `!`", scripts: ["! ! true"]}
+- {id: command.and_or, tree: and_or, status: translated, scripts: ["false && echo a || echo b"]}
+- {id: command.background, tree: background, status: translated, scripts: ["{ echo a; } & wait"]}
+- {id: command.subshell, tree: subshell, status: translated, scripts: ["x=1; (x=2; echo $x); echo $x"]}
+- {id: command.group, tree: group, status: translated, scripts: ["{ echo a; echo b; }"]}
+- {id: command.if, tree: if, status: translated, scripts: ["if false; then echo a; elif true; then echo b; else echo c; fi"]}
+- {id: command.loop, tree: loop, status: translated, scripts: ["i=0; while [ $i -lt 3 ]; do i=$((i+1)); echo $i; done", "i=0; until [ $i -eq 2 ]; do i=$((i+1)); done; echo $i"]}
+- {id: command.for, tree: for, status: translated, scripts: ["for i in a 'b c'; do echo \"$i\"; done", "set -- x y; for i; do echo $i; done", "L='a b'; for i in $L; do echo $i; done"]}
+- {id: command.select, tree: select, status: refused, names: "a `select` loop", scripts: ["select x in a b; do break; done"]}
+- {id: command.case, tree: case, status: translated, scripts: ["case abc in a*) echo a;; (b|c) echo b;; *) echo c;; esac"]}
+- {id: command.case_fall_through, status: refused, names: "`;&`", scripts: ["case a in a) echo a;& b) echo b;; esac"]}
+- {id: command.case_continue, status: refused, names: "`;;&`", scripts: ["case a in a) echo a;;& *) echo b;; esac"]}
+- {id: command.function, tree: function, status: translated, scripts: ["f() { echo \"$1\"; }; f 'a b'", "function f { echo $1; }; f a", "function f() { return 3; }; f; echo $?"]}
+- {id: command.function_name, status: refused, names: "the function name", scripts: ["a-b() { echo a; }"]}
+- {id: command.coproc, tree: coproc, status: refused, names: "`coproc`", scripts: ["coproc cat"]}
+- {id: command.arithmetic, tree: arith_cmd, status: translated, scripts: ["(( 2 > 1 )) && echo yes", "(( 0 )); echo $?", "x=1; (( x += 2 )); echo $x", "n=1; (( \"$n\"1 == 11 )) && echo y; echo $(( \"$n\"0 + 1 ))"]}
+- {id: command.arithmetic_for, tree: arith_for, status: translated, scripts: ["for ((i=0; i<3; i++)); do echo $i; done"]}
+- {id: command.arithmetic_for_general, status: refused, names: "for ((", scripts: ["for ((i=0, j=9; i<j; i++, j--)); do echo $i; done"]}
+- {id: command.condition, tree: cond, status: translated, scripts: ["[[ -d / && a == a* ]] && echo yes"]}
+- {id: command.redirected, tree: redirected, status: translated, scripts: ["{ echo a; echo b >&2; } 2>/dev/null"]}
+# ---- parts of words ---------------------------------------------------------
+- {id: word.literal, tree: lit, status: translated, scripts: ["echo a\\ b", "cd /; echo us*"]}
+- {id: word.continued, status: translated, scripts: ["ec\\\nho a\\\nb \\\n c", "x=a:\\\nb; echo $x \"$x \\\nc\"", "echo {1.\\\n.3}", "[[\\\n a == a\\\n ]] && echo y", "x=1; f() { local x\\\n; echo \"${x-unset}\"; x=2; }; f; echo $x", "x=1; cat <<E\\\nF\n$x\nEF"]}
+- {id: word.continued_in_backquotes, status: refused, names: "where the shells drop it", scripts: ["echo `echo 'a\\\nb'`", "echo \"`# a\\\nb\necho c`\""]}
+- {id: word.split_token, status: refused, names: "inside a token such as `$(`", scripts: ["x=1; echo \"$\\\n?\" $\\\nx", "echo $\\\n'a\\tb'", "ab=1; echo $a\\\nb", "[\\\n[ a == a ]]", "ti\\\nme true", "x=1; x+\\\n=2", "x\\\n=1", "a[0]\\\n=1", "echo $((1 + 2)\\\n)", "echo $(\\\n(echo a); echo b)", "(\\\n(3 > 2))"]}
+- {id: word.single_quotes, tree: single, status: translated, scripts: ["echo 'a  $b'"]}
+- {id: word.double_quotes, tree: double, status: translated, scripts: ["x='a  b'; echo \"$x\""]}
+- {id: word.ansi_c, tree: ansi_c, status: translated, scripts: ["printf '%s' $'a\\tb\\n'"]}
+- {id: word.parameter, tree: param, status: translated, scripts: ["x=1; echo $x ${x} ${#x}"]}
+- {id: word.arithmetic, tree: arith, status: translated, scripts: ["x=3; echo $((x * 2 + 1)) $(( (1+2) * 3 ))"]}
+- {id: word.command_substitution, tree: cmd_subst, status: translated, scripts: ["echo \"$(echo a; echo b)\"", "echo `echo a`"]}
+- {id: word.process_substitution, tree: proc_subst, status: refused, names: "process substitution", scripts: ["cat <(echo a)", "echo a > >(cat)"]}
+- {id: word.brace_list, status: translated, scripts: ["echo x{a,b}y", "echo {1..4}", "echo {a,b}{1,2}", "set -- p; echo $#{1,2}", "x=a; echo $x{,.b} $x{/c,-d}"]}
+- {id: word.brace_after_name, status: refused, names: "part of the name", scripts: ["echo $x{a,b}"]}
+- {id: declaration.escaped_space, status: translated, scripts: ["declare v=a\\ ; echo \"<$v>\""]}
+- {id: word.tilde, status: translated, scripts: ["HOME=/x; echo ~ ~/a"]}
+- {id: word.extended_glob, status: refused, names: "extended pattern", scripts: ["[[ a == @(a|b) ]]"]}
+# ---- parameter expansion ----------------------------------------------------
+- {id: parameter.default, status: translated, scripts: ["echo \"${x:-a b}\" \"${x-c}\"; y=; echo \"${y:-d}${y-e}\""]}
+- {id: parameter.assign_default, status: translated, scripts: ["echo \"${x:=a}\"; echo \"$x\""]}
+- {id: parameter.alternative, status: translated, scripts: ["x=1; echo \"${x:+set}\" \"${y+set}\""]}
+- {id: parameter.alternative_words, status: translated, scripts: ["x=1; printf '[%s]' ${x:+a 'b c'} ${x:+$'a.b' c}; v=${x:+a 'b  c'}; echo \"$v\"", "x=1; [[ ${x:+a b} == 'a b' ]] && echo same; [[ -n ${u:+\"$x\"} ]] || echo unset"]}
+- {id: builtin.echo_alternative_words, status: refused, names: "in an `echo`", scripts: ["x=1; echo -n ${x:+a b}", "set -- a; echo -n \"${1+$@}\"", "x=1; echo ${x:+\"\\a\"}"]}
+- {id: builtin.echo_option_in_a_value, status: refused, names: "an option of `echo`", scripts: ["echo ${u:--n} a", "opt=-e; echo \"$opt\" a"]}
+- {id: parameter.home_operand, status: translated, scripts: ["HOME=/h; v=${u:-~}; echo \"$v\" ${u:-~/b} ${u:-'~'} \"${u:-~}\"; t=$PWD/a; echo ${t%~+/a}."]}
+- {id: parameter.other_home_operand, status: refused, names: "in `${...}`", scripts: ["echo ${u:-~root/a}", "v=${u:=a:~}"]}
+- {id: parameter.single_quote_pair, status: refused, names: "a `'` in a quoted", scripts: ["echo \"${u:-'}'}\""]}
+- {id: parameter.longer_name, status: refused, names: "a name next to a quote", scripts: ["echo \"${u:-\"$x\"b}\""]}
+- {id: parameter.process_substitution, status: refused, names: "process substitution in", scripts: ["echo ${u:-<(echo a)}"]}
+- {id: parameter.string_operand_in_a_substitution, status: refused, names: "which bash versions read differently", scripts: ["echo \"$(echo ${u:-$'a b'})\""]}
+- {id: parameter.assign_in_a_pattern, status: refused, names: "in a pattern", scripts: ["case a in ${u:=a}) echo y ;; esac", "[[ a == ${u:=a*} ]]"]}
+- {id: test.extended_pattern_in_a_value, status: refused, names: "the extended pattern in", scripts: ["x=1; [[ aa == ${x:++(a)} ]]", "p='+(a)'; [[ aa == $p ]]"]}
+- {id: test.number_with_a_quoted_operand, status: refused, names: "as a number", scripts: ["[[ 1${u:-'0'} -eq 10 ]]"]}
+- {id: redirect.here_string_other_home, status: refused, names: "`<<<", scripts: ["cat <<<a:~", "cat <<<~root"]}
+- {id: redirect.here_string_operand, status: refused, names: "in a `${...}` after `<<<`", scripts: ["cat <<<${u:-'a\"b'}"]}
+- {id: redirect.here_string_split, status: refused, names: "on one line with a `$( )` that gets a line break", scripts: ["cat <<<a | sed \"s/a/$(cat <<<b)/\"", "cat <<<a | sed \"s/a/`cat <<<b`/\"", "cat <<<a | sed \"s/a/$(\necho b)/\"", "cat <<<a | sed \"s/a/`\necho b`/\"", "cat <<E | sed \"s/a/$(cat <<<b)/\"\na\nE", "cat <<E | sed \"s/a/`cat <<<b`/\"\na\nE", "cat <<E | sed \"s/a/$(echo `cat <<<b`)/\"\na\nE"]}
+- {id: parameter.error, status: translated, scripts: ["x=1; echo \"${x:?missing}\""]}
+- {id: parameter.strip, status: translated, scripts: ["x=a/b/c.d; echo ${x#*/} ${x##*/} ${x%/*} ${x%%/*}"]}
+- {id: parameter.string_operand, status: translated, scripts: ["x=a-b; printf '%s|' ${y:-$'t'} \"${x%%$'-'*}\" ${x#$'a'}"]}
+- {id: parameter.special_string_operand, status: refused, names: "inside a quoted", scripts: ["x='a*b'; echo \"${x%%$'*'*}\"", "echo \"${x:-$'ab'}\""]}
+- {id: parameter.nested_backslash, status: refused, names: "a backslash in quotes", scripts: ["echo \"${x:-\"a\\tb\"}\""]}
+- {id: parameter.positional, status: translated, scripts: ["set -- a 'b c'; echo \"$1\" $# \"$*\"; printf '[%s]' \"$@\""]}
+- {id: parameter.special, status: translated, scripts: ["false; echo $?"]}
+- {id: parameter.substring, status: refused, names: "${x:1:2}", scripts: ["echo ${x:1:2}"]}
+- {id: parameter.replace, status: refused, names: "${x//a/b}", scripts: ["echo ${x//a/b}"]}
+- {id: parameter.change_case, status: refused, names: "${x", scripts: ["echo ${x^^}", "echo ${x,,}", "echo ${x^}"]}
+- {id: parameter.indirect, status: refused, names: "${!x", scripts: ["echo ${!x}", "echo ${!x@}"]}
+- {id: parameter.indirect_special, status: refused, names: "an indirect variable, `${!", scripts: ["set -- a b; echo \"${!#}\"", "echo \"${!?}\""]}
+- {id: parameter.transform, status: refused, names: "${x@Q}", scripts: ["echo ${x@Q}"]}
+- {id: parameter.array, status: refused, names: "array", scripts: ["echo ${a[0]}", "echo \"${a[@]}\""]}
+- {id: parameter.only_in_bash, status: refused, names: "the bash variable", scripts: ["echo \"$_\"", "echo \"$SHLVL\"", "export HOSTNAME", "unset HOSTNAME"]}
+- {id: parameter.line_number, status: refused, names: "`$LINENO`", scripts: ["echo \"$LINENO\"", "echo $((LINENO))"]}
+- {id: parameter.prompt, status: refused, names: "which only sh sets", scripts: ["[ -z \"$PS1\" ] && echo a"]}
+- {id: parameter.set_by_bash_and_script, status: translated, scripts: ["HOSTNAME=a; echo \"$HOSTNAME\"", "[[ UID -eq $UID ]] && echo same"]}
+- {id: parameter.set_by_bash_or_script, status: refused, names: "may still have the value", scripts: ["[ -n \"$x\" ] && HOSTNAME=a; echo \"$HOSTNAME\""]}
+# ---- assignments and declarations -------------------------------------------
+- {id: assignment.plain, status: translated, scripts: ["x=a; y=$x$x; echo $y", "x=$(echo a b); echo \"$x\""]}
+- {id: assignment.append, status: translated, scripts: ["x=a; x+=b; echo $x"]}
+- {id: assignment.bash_setting, status: refused, names: "the bash setting", scripts: ["GLOBIGNORE='*.o'", "OPTERR=0"]}
+- {id: assignment.array, status: refused, names: "the array", scripts: ["a=(1 2)", "a[1]=2"]}
+- {id: declaration.export, status: translated, scripts: ["export X=1; sh -c 'echo $X'"]}
+- {id: declaration.readonly, status: translated, scripts: ["readonly X=1; echo $X"]}
+- {id: declaration.local, status: translated, scripts: ["x=1; f() { local x=2; echo $x; }; f; echo $x"]}
+- {id: declaration.declare, status: translated, scripts: ["declare x=1; echo $x"]}
+- {id: declaration.attributes, status: refused, names: "declare", scripts: ["declare -A m", "declare -i n=1", "declare -n r=x"]}
+# ---- arithmetic -------------------------------------------------------------
+- {id: arithmetic.increment, status: translated, scripts: ["x=1; (( x++ )); echo $x"]}
+- {id: arithmetic.continued, status: translated, scripts: ["(( 3 > 2 \\\n)) && echo y", "for ((i = 0; i < 2 \\\n; i++)); do echo $i; done", "n=2; echo $((1 +\\\nn))"]}
+- {id: arithmetic.split_operator, status: refused, names: "inside a name or an operator in arithmetic", scripts: ["x=1; echo $((x +\\\n+))", "echo $((1\\\n2))"]}
+- {id: arithmetic.old_form, status: refused, names: "$[...]", scripts: ["echo $[1+2]", "echo \"$[1+2]\""]}
+- {id: arithmetic.set_a_bash_variable, status: refused, names: "in arithmetic", scripts: ["((SECONDS=0))", "((RANDOM++))"]}
+- {id: arithmetic.power, status: refused, names: "`**`", scripts: ["echo $((2 ** 3))"]}
+- {id: arithmetic.comma, status: refused, names: "`,`", scripts: ["echo $((x = 1, x + 1))"]}
+- {id: arithmetic.base, status: refused, names: "2#101", scripts: ["echo $((2#101))"]}
+- {id: arithmetic.array, status: refused, names: "array", scripts: ["echo $((a[0] + 1))"]}
+# ---- tests ------------------------------------------------------------------
+- {id: test.bracket, status: translated, scripts: ["[ a = a ] && echo yes", "test -d / && echo yes"]}
+- {id: test.logic, status: translated, scripts: ["[[ ! ( a == b || 1 -gt 2 ) ]] && echo yes"]}
+- {id: test.pattern, status: translated, scripts: ["[[ x.txt == *.txt ]] && echo yes", "[[ x != y* ]] && echo yes", "q='a*'; [[ abc == $q ]] && echo m; [[ abc == \"$q\" ]] || echo n"]}
+- {id: test.regular_expression, status: refused, names: "`=~`", scripts: ["[[ a =~ ^a$ ]]"]}
+- {id: test.text_order, status: refused, names: "comparing text", scripts: ["[[ a < b ]]", "[[ a > b ]]"]}
+- {id: test.owner, status: refused, names: "the test", scripts: ["[[ -O / ]]", "[[ -G / ]]", "[[ -N / ]]"]}
+# ---- redirects --------------------------------------------------------------
+- {id: redirect.output, status: translated, scripts: ["echo a >f; echo b >>f; cat f", "set -C; echo a >|g; cat g"]}
+- {id: redirect.input, status: translated, scripts: ["echo a >f; cat <f; cat 0<f"]}
+- {id: redirect.duplicate, status: translated, scripts: ["{ echo a >&2; } 2>&1", "exec 3>&1; echo a >&3; exec 3>&-"]}
+- {id: redirect.read_write, status: translated, scripts: ["echo a >f; cat <>f"]}
+- {id: redirect.both, status: translated, scripts: ["{ echo a; echo b >&2; } &>f; cat f", "echo a &>>f; cat f"]}
+- {id: redirect.here_document, status: translated, scripts: ["x=1; cat <<EOF\na $x\nEOF", "cat <<'EOF'\na $x\nEOF", "cat <<-EOF\n\ta\n\tEOF", "cat <<'EOF'\n\" \\\nb\nEOF"]}
+- {id: redirect.here_string, status: translated, scripts: ["cat <<<a | sed \"s/a/$(echo b)/\" && x=$(echo c) && cat <<<\"$x\"", "x=$(cat <<<a) && cat <<<\"$x\"", "echo \"$(\ncat <<<a\n)\" && cat <<<b", "echo \"$(cat <<<\"$(cat <<<a)\")\"", "x='a  b'; cat <<<$x", "cat <<<\"a b\"", "cat <<<~; cat <<<~/a\"$n\"", "y=1; cat <<<\"d $y\"a; cat <<<$y\"\"'b'\"$y\"_; cat <<<\"$y\"$'c'\"$y\"-$y; cat <<<\"\\$y\"a; set -- p; cat <<<\"$1\"7\"$1\"a"]}
+- {id: redirect.network, status: refused, names: "/dev/tcp", scripts: ["echo a >/dev/tcp/localhost/1"]}
+- {id: redirect.high_descriptor, status: refused, names: "above 9", scripts: ["exec 10>f"]}
+- {id: redirect.named_descriptor, status: unparsed, names: "named file-descriptor redirect", scripts: ["exec {fd}>f"]}
+# ---- builtins ---------------------------------------------------------------
+- {id: builtin.source, status: translated, scripts: ["echo 'echo a' >f; source ./f"]}
+- {id: builtin.echo_escapes, status: translated, scripts: ["echo -e 'a\\tb'", "echo -n a"]}
+- {id: builtin.echo_values, status: translated, scripts: ["x='a\\tb'; echo \"$x\"; echo -n \"$x\"", "f() { echo \"$1\" \"$@\"; }; f 'a\\nb' c", "f() { echo \"$@\" \"$x\" \"$*\"; echo \"$x\" \"$@\"; echo -n \"$@\" \"$@\"; }; x='a\\tb'; f; f ''; f 1 2", "echo \"$(printf '%s' 'a\\tb')\""]}
+- {id: builtin.failure, status: translated, scripts: ["{ shift 9 || echo no; } 2>/dev/null; echo on", "{ . ./none || echo no; } 2>/dev/null; echo on", "{ : >none/f || echo no; } 2>/dev/null; echo on", "{ exec 3<none || echo no; } 2>/dev/null; echo on"]}
+- {id: builtin.errexit_in_substitution, status: translated, scripts: ["set -e; x=$(false; echo on); echo \"$x\"", "set -e; f() { false; echo on; }; echo \"$(f)\""]}
+- {id: builtin.printf_escapes, status: translated, scripts: ["printf '%b%s' 'a\\x41' '\\x41'"]}
+- {id: builtin.status, status: translated, scripts: ["f() { return 257; }; f; echo $?"]}
+- {id: declaration.local_unset, status: translated, scripts: ["x=1; f() { local x; echo \"${x-unset}\"; x=2; }; f; echo $x"]}
+- {id: builtin.read, status: translated, scripts: ["echo 'a b' | { read -r x y; echo \"$y$x\"; }"]}
+- {id: builtin.read_array, status: refused, names: "read -a", scripts: ["read -a x"]}
+- {id: builtin.printf_v, status: refused, names: "printf -v", scripts: ["printf -v x a"]}
+- {id: builtin.let, status: translated, scripts: ["let x=1+2; echo $x", "n=2; let 'n > 1'; echo $?", "x=1; let x++; echo $x"]}
+- {id: builtin.trap, status: translated, scripts: ["trap 'echo bye' EXIT; echo a"]}
+- {id: builtin.trap_bash, status: refused, names: "`trap` on", scripts: ["trap 'echo a' ERR", "trap 'echo a' DEBUG"]}
+- {id: builtin.set, status: translated, scripts: ["set -euo pipefail; echo a", "set -eu; echo a"]}
+- {id: builtin.shopt, status: refused, names: "shopt", scripts: ["shopt -s nullglob"]}
+- {id: builtin.list, status: refused, names: "a list that sh writes", scripts: ["kill -l", "set", "trap", "export -p", "readonly", "alias", "jobs", "hash", "times", "umask -p", "ulimit -a"]}
+- {id: builtin.jobs, status: refused, names: "where sh has no jobs", scripts: ["sleep 1 & kill $(jobs -p)", "sleep 1 & (jobs -p)"]}
+- {id: builtin.job_number, status: refused, names: "`kill` with the job", scripts: ["sleep 1 & kill %1"]}
+- {id: builtin.alias, status: translated, scripts: ["alias zz='echo a'; echo b"]}
+- {id: builtin.alias_in_use, status: refused, names: "the alias `echo`", scripts: ["alias echo='echo x'; echo a"]}
+- {id: builtin.unset_function, status: refused, names: "for a function", scripts: ["zf() { :; }; unset zf"]}
+- {id: builtin.command_names, status: refused, names: "with more than one name", scripts: ["command -v cat echo"]}
+- {id: builtin.words, status: refused, names: "are not the same in sh", scripts: ["x=$(type cat)", "x=$(command -V cat)"]}
+- {id: builtin.limit, status: refused, names: "`ulimit -u`", scripts: ["ulimit -u 100"]}
+- {id: builtin.sourced, status: refused, outside_functions: true, names: "outside a function", scripts: ["(return 0) 2>/dev/null && echo a"]}
+- {id: status.after_substitution, status: refused, names: "after a `$(...)` in the same command", scripts: ["x=$(false) y=$?", "echo \"$(false)$?\"", "false; echo $(true) $(echo $?)", "for i in $(false) $?; do echo $i; done", "case $(false) in *) echo $?;; esac", "{ echo $?; } > \"/dev/$(echo stdout)\""]}
+- {id: status.later_test, status: refused, names: "after the first test of a `[[ ]]`", scripts: ["[[ -n a && $? -eq 1 ]]", "[[ -z a || \"b$?\" == b* ]]", "[[ -n a && $(echo $?) -eq 1 ]]"]}
+- {id: status.loop_test, status: refused, names: "at the start of a `for ((...))` loop", scripts: ["for ((i=0; i<1-$?; i++)); do echo $i; done", "for ((i=0; i<1; i++)); do echo $?; done"]}
+- {id: status.function, status: refused, names: "`show`, which uses `$?`, after a `$(...)`", scripts: ["show() { echo \"$?\"; }; false; show \"$(true)\"", "show() { echo \"$?\"; }; x=$(false) show", "outer() { show; }; show() { echo \"$?\"; }; false; echo \"$(true)$(show)\""]}
+- {id: status.exit, status: refused, names: "`exit`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(exit)\"", "false; (exit) 2>\"$(echo /dev/null)\""]}
+- {id: status.set_e, status: refused, names: "at the start of a `$(...)` under `set -e`", scripts: ["set -e; false || echo \"$(echo $?; true)\"", "set -e; false || echo \"`echo $?; true`\"", "seen() { echo \"$?\"; }; set -e; false || echo \"$(seen)\""]}
+- {id: status.eval, status: refused, names: "`eval`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(eval 'echo $?')\""]}
+- {id: status.kept, status: translated, scripts: ["false; echo $?", "false; [[ $? -eq 1 && -n a ]]; echo $?", "x=$(false); y=$?; echo $y", "x=$(false; echo $?) y=$(true; echo $?); echo $x $y", "false; echo $? \"$(true)\"", "false; for i in $?; do echo $i $?; done", "false; (( $? == 1 && 2 > 1 )); echo $?"]}
+- {id: builtin.getopts, status: translated, scripts: ["set -- -a -b x y; while getopts ab: o; do echo \"$o $OPTARG\"; done; echo \"$OPTIND\""]}
+- {id: builtin.printf_kind, status: refused, names: "the `printf` format", scripts: ["printf '%q' a", "printf \"%'d\" 1234"]}
+- {id: builtin.printf_value, status: refused, names: "a `printf` format with a variable", scripts: ["x='\\x41'; printf \"$x\""]}
+- {id: builtin.mapfile, status: refused, names: "mapfile", scripts: ["mapfile -t x"]}
+- {id: builtin.readarray, status: refused, names: "readarray", scripts: ["readarray x"]}

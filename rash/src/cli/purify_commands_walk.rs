@@ -26,6 +26,7 @@ pub(crate) struct PurifyReportData<'a> {
     pub output: Option<&'a Path>,
     pub source: &'a str,
     pub purified_bash: &'a str,
+    pub changes: &'a [crate::bash_transpiler::source_purify::Change],
     pub read_time: std::time::Duration,
     pub parse_time: std::time::Duration,
     pub purify_time: std::time::Duration,
@@ -34,12 +35,30 @@ pub(crate) struct PurifyReportData<'a> {
     pub total_time: std::time::Duration,
 }
 
+/// Each rewritten line of the original, before and after.
+fn changed_lines(changes: &[crate::bash_transpiler::source_purify::Change]) -> String {
+    if changes.is_empty() {
+        return "  none\n".to_string();
+    }
+    let mut out = String::new();
+    for change in changes {
+        out.push_str(&format!("  line {}:\n", change.line));
+        for (mark, text) in [('-', &change.before), ('+', &change.after)] {
+            for line in text.lines() {
+                out.push_str(&format!("    {mark} {line}\n"));
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn purify_print_report(data: PurifyReportData<'_>) {
     let PurifyReportData {
         input,
         output,
         source,
         purified_bash,
+        changes,
         read_time,
         parse_time,
         purify_time,
@@ -69,10 +88,7 @@ pub(crate) fn purify_print_report(data: PurifyReportData<'_>) {
 
     println!();
     println!("{BOLD}Transformations Applied:{RESET}");
-    println!("  {GREEN}✓{RESET} Shebang: #!/bin/bash → #!/bin/sh");
-    println!("  {GREEN}✓{RESET} Determinism: Removed $RANDOM, timestamps");
-    println!("  {GREEN}✓{RESET} Idempotency: mkdir → mkdir -p, rm → rm -f");
-    println!("  {GREEN}✓{RESET} Safety: All variables quoted");
+    print!("{}", changed_lines(changes));
 
     println!();
     println!("{BOLD}Performance:{RESET}");
