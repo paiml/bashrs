@@ -61,7 +61,7 @@ impl Editor {
         }
         let expands =
             |p: &Part| matches!(p, Part::Lit { glob: true, value, .. } if !value.starts_with('~'));
-        if target.parts.iter().any(expands) {
+        if target.parts.iter().any(expands) || self.has_wildcard(target) {
             return self.refuse_at(
                 target.span,
                 format!("the pattern `{}` as a file name", target.text),

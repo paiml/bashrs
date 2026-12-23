@@ -1,6 +1,7 @@
 //! What is known about the whole script before any of it is edited.
 
 use super::commands::static_text;
+use super::params::cuts;
 use super::status::beginning;
 use super::text;
 use super::variables::FirstSet;
@@ -34,6 +35,8 @@ pub(super) struct Facts {
     pub echo_options: HashSet<String>,
     /// Variables given a value with a pattern such as `+(a)`
     pub extended_patterns: HashSet<String>,
+    /// Variables given a value with `[^` in it
+    caret_sets: HashSet<String>,
     /// `source` and `eval` can set any variable
     runs_other_code: bool,
     /// `set -e` is in the script
@@ -147,6 +150,22 @@ impl Facts {
         sources.iter().any(|source| self.is_doubtful(source, seen))
     }
 
+    /// Whether the script gives `name` a value with `[^`, itself or through another variable.
+    pub(super) fn gets_caret_set(&self, name: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut next = vec![name];
+        while let Some(name) = next.pop() {
+            if self.caret_sets.contains(name) {
+                return true;
+            }
+            if seen.insert(name) {
+                let sources = self.made_from.get(name).into_iter().flatten();
+                next.extend(sources.map(String::as_str));
+            }
+        }
+        false
+    }
+
     /// Whether bash, which turns `set -e` off inside `$(...)`, can go on after
     /// a failure in `body` where sh stops.
     pub(super) fn errexit_cuts(&self, body: &[Node]) -> bool {
@@ -190,6 +209,9 @@ impl Facts {
         }
         if text::has_extended_pattern(&value) {
             self.extended_patterns.insert(name.to_string());
+        }
+        if value.contains("[^") || holds_caret_set(parts) {
+            self.caret_sets.insert(name.to_string());
         }
         let sources = RefCell::new(Vec::new());
         let note = |source: &str| {
@@ -441,6 +463,15 @@ fn is_errexit(word: &Word) -> bool {
     word.text == "errexit" || (!letters.starts_with('-') && letters.contains('e'))
 }
 
+/// Whether a default such as `${x:-[^a]}` in a value has `[^`.
+fn holds_caret_set(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Double { parts, .. } => holds_caret_set(parts),
+        Part::Param { raw, .. } => !cuts(raw) && raw.contains("[^"),
+        _ => false,
+    })
+}
+
 fn holds_backslash(parts: &[Part], is_doubtful: &dyn Fn(&str) -> bool) -> bool {
     parts.iter().any(|part| match part {
         Part::Lit { value, .. } | Part::Single { value, .. } => value.contains('\\'),
@@ -449,9 +480,9 @@ fn holds_backslash(parts: &[Part], is_doubtful: &dyn Fn(&str) -> bool) -> bool {
             let name = raw.trim_start_matches('$');
             let name = name.trim_start_matches('{').trim_end_matches('}');
             let is_length = name.starts_with('#');
-            // The word of `${x:-word}` can be the value too
-            !is_length && (raw.contains('\\') || is_doubtful(variable_of(name)))
-                || holds_backslash(inner, is_doubtful)
+            // The word of `${x:-word}` can be the value too, that of `${x#word}` cannot
+            let word = || raw.contains('\\') || holds_backslash(inner, is_doubtful);
+            !is_length && is_doubtful(variable_of(name)) || !cuts(raw) && word()
         }
         Part::Arith { .. } => false,
         Part::AnsiC { .. } | Part::CmdSubst { .. } | Part::ProcSubst { .. } => true,

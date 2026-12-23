@@ -89,6 +89,7 @@ These keep their meaning in plain `sh`.
 |------|------------|
 | `[[ -f $x && -n $y ]]` | `[ -f "$x" ] && [ -n "$y" ]` |
 | `[[ $x == a* ]]` | `case "$x" in a*) true ;; *) false ;; esac` |
+| `[^a]` in `case`, `[[ ]]` or `${x%%[^a]*}` | `[!a]` |
 | `(( a > b ))` | `[ "$((a > b))" -ne 0 ]` |
 | `for ((i=0; i<3; i++))` | a `while` loop |
 | `{a,b}` and `{1..4}` | the words, written out |
@@ -120,14 +121,18 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `${x//a/b}`, `${x:1:2}`, `${x^^}`, `${!x}`, `${!#}` and `${x@Q}`
 - `<(cmd)` and `>(cmd)`
 - `=~`, `<` and `>` inside `[[ ]]`, and extended patterns such as `@(a|b)`
+- `[^a]*` as file names, or in a variable that is used as a pattern. dash reads `[^a]` as `^` or `a` from version 0.5.12 on. Write `[!a]*`, or put quotes around it if it is text, as in `sed 's/[^a]//'`.
+- `[[=a=]]`, `[[.-.]]` and `[é]` in a pattern
+- `${@-none}`, `${*+some}` and the like. Without arguments, `sh` takes `$@` for set and bash does not. Write `${@:-none}`.
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
+- job control (`set -m`, `fg` and `bg`), which `sh` has only at a terminal
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
 - variables that only bash sets, such as `$_`, `$LINENO` and `$SHLVL`, and `$PS1`, which `sh` sets and bash does not
 - bash settings such as `TMOUT`, `GLOBIGNORE` and `OPTERR`
 - `$HOSTNAME` and the like, when the script may or may not have set them by then
 - `echo -n` and `echo -e` with a word that can become several words, such as `*.txt`, or with an option held in a variable
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
-- `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`) and `ulimit -u`
+- `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`), `ulimit -u`, `cd -e`, `kill -n` (write `kill -s`), `getopts --` and `fc`
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
 - `$?` where `sh` has another status: after a `$(...)` in the same command, as in `out=$(cmd) rc=$?`, after the first test of a `[[ ]]`, and at the start of a `for ((...))` loop. This includes a function that reads `$?` before it runs a command, as in `cmd || die "failed at $(date)"`, an `exit` or `return` without a number, and an `eval` of text with `$?`. Under `set -e` it also includes a `$(...)` that reads `$?` first and then runs more commands, because `sh` needs a `set +e` in front of them. Write `rc=$?` or `now=$(date)` on a line of its own.
 - numbers such as `16#ff`, and numbers above 9223372036854775807
@@ -183,8 +188,9 @@ The rest print no warning, unless noted:
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
-- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`.
-- `${#x}` when `x` holds characters outside ASCII. bash counts characters, `dash` counts bytes.
+- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin that fails, such as `shift 9`, can also give 2 where bash gives 1.
+- A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
+- Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.
 - `$SHELL` and `$TERM` when the environment does not set them. bash gives them a value, `dash` does not.
 
@@ -192,8 +198,11 @@ The rest print no warning, unless noted:
 
 - A list of every form in the shell grammar is kept in the repository, and each form is marked translated or refused. A test fails if a form is missing from the list.
 - Each translated form is run twice, the original under `bash` and the purified version under `sh`. The output and exit code must match.
+- Every option of every builtin is tried in both shells too. It must do the same, or be refused.
 - A generator builds scripts from the same grammar and compares them in the same way.
 - `purify` purifies its own result again before writing it. If that changes anything, it stops with an error.
+
+The purified script can hold `read -p` and options such as `ulimit -n`. POSIX does not have them, dash and busybox do, and `shellcheck -s sh` reports them as SC3045.
 
 These are tests, not a proof. Read the diff, and try the purified script somewhere safe before you rely on it.
 

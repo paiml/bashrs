@@ -925,9 +925,24 @@ fn test_1357_a_builtin_that_does_something_else_in_sh_is_refused() {
         ("kill \"%1\"", "`kill` with the job \"%1\""),
         ("alias 'ls=ls -a'\nls", "the alias `ls`"),
         ("f() { :; }\nunset f", "write `unset -f f`"),
+        ("unset -n x", "`unset -n`"),
+        ("unset -a x", "`unset -a`"),
+        ("unset -", "`unset -`"),
         ("command -v a b", "`command -v` with more than one name"),
         ("x=$(command -V a)", "the words of `command`"),
         ("ulimit -Su 5", "`ulimit -Su`"),
+        ("cd -e /tmp", "`cd -e`"),
+        ("cd -P -@ /tmp", "`cd -@`"),
+        ("kill -n 9 \"$1\"", "`kill -n` (write `kill -s`)"),
+        ("getopts -- ab o", "`getopts --`"),
+        ("fc -l", "`fc`"),
+        ("set -m", "`set -m`, job control"),
+        ("set -o", "`set -o`, a list that sh writes"),
+        ("set +o >f", "`set +o`, a list that sh writes"),
+        ("set -e -uo", "`set -uo`, a list that sh writes"),
+        ("set -eo pipefail -o monitor", "`set -m`, job control"),
+        ("sleep 1 &\nfg", "`fg`, job control"),
+        ("bg %1", "`bg`, job control"),
         ("(return 0) && echo a", "`return` in a subshell"),
         ("x=2 export y=3", "an assignment before `export`"),
         ("x=2 declare y=3", "an assignment before `declare`"),
@@ -962,6 +977,12 @@ fn test_1357_a_script_for_sh_keeps_what_sh_does_with_builtins() {
         "f() { :; }\nunset f",
         "ulimit -u 5",
         "kill %1",
+        "kill -n 9 1",
+        "cd -e /tmp",
+        "set -o",
+        "set -eo",
+        "getopts -- ab o",
+        "set -m\nsleep 1 &\nfg",
         "return 0",
         "(return 0) && echo a",
         "type ls | cat",
@@ -982,6 +1003,14 @@ fn test_1357_a_builtin_that_does_the_same_in_sh_is_kept() {
         "sleep 1 &\njobs -p",
         "kill -l 15",
         "kill -9 \"$1\"",
+        "kill -s TERM 1",
+        "cd -L -P /tmp",
+        "cd -",
+        "cd -- -e",
+        "set -- -m",
+        "set -e -- --name monitor",
+        "set +m",
+        "set +o monitor",
         "alias ll='ls -l'\necho a",
         "f() { :; }\nunset -f f",
         "unset x y",
@@ -1270,4 +1299,154 @@ fn test_1357_a_status_that_is_the_same_in_sh_is_kept() {
     }
     let for_sh = "#!/bin/sh\nout=\"$(false)\" rc=$?\necho \"$rc\"\n";
     assert_eq!(purify_source(for_sh).unwrap().code, for_sh);
+}
+
+#[test]
+fn test_1357_a_set_with_a_caret_is_written_as_every_sh_reads_it() {
+    for (script, expected) in [
+        (
+            "case \"$x\" in [^a]|\"$y\"[^b-d]*) : ;; esac",
+            "case \"$x\" in [!a]|\"$y\"[!b-d]*) : ;; esac",
+        ),
+        (
+            "case b in [^\"$x\"]*[^[:alpha:]]) : ;; esac",
+            "case b in [!\"$x\"]*[![:alpha:]]) : ;; esac",
+        ),
+        (
+            "case b in [\\\n^\\\na]) : ;; esac",
+            "case b in [\\\n!\\\na]) : ;; esac",
+        ),
+        ("x=\"${v%%[^0-9]*}\"", "x=\"${v%%[!0-9]*}\""),
+        ("x=${v##*[^a-z\"$y\"]}", "x=\"${v##*[!a-z\"$y\"]}\""),
+        ("x=$((${v#[^0-9]} + 1))", "x=$((${v#[!0-9]} + 1))"),
+        ("cat <<E\n${v%[^/]*}\nE", "cat <<E\n${v%[!/]*}\nE"),
+        ("x=\"${a:-${b%[^c]}}\"", "x=\"${a:-${b%[!c]}}\""),
+        (
+            "eval 'case b in [^a]) : ;; esac'",
+            "eval 'case b in [!a]) : ;; esac'",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected, "{script}");
+    }
+    // Quoted, in the set, not a set, or not a pattern
+    for script in [
+        "case \"$x\" in \"[^a]\"|'[^a]'|\\[^a]|[\\^a]|[\"^\"a]) : ;; esac",
+        "case \"$x\" in [[^a]|[a^b]|[!^a]|[^a) : ;; esac",
+        "x=\"${v%%\"[^0-9]\"*}\"",
+        "grep '[^#]' f",
+        "grep \\[^a] \"[^b]\"",
+        "ls [[^a]* [!^a]*",
+        "x='[^a]'\ngrep \"$x\" f",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
+    }
+}
+
+#[test]
+fn test_1357_a_set_with_a_caret_that_cannot_be_rewritten_is_refused() {
+    for (script, reason) in [
+        ("ls [^a]*", "the file names `[^a]*`"),
+        ("ls x[^\"$x\"]", "the file names `x[^\"$x\"]`"),
+        ("ls [\\\n^a]*", "the file names `[^a]*`"),
+        ("rm -f \"$d\"/[^.]*.o", "the file names `\"$d\"/[^.]*.o`"),
+        ("sed s/[^a-z]//g f", "the file names `s/[^a-z]//g`"),
+        ("[ -e [^a]* ]", "the file names `[^a]*`"),
+        ("for f in a [^a]*; do :; done", "the file names `[^a]*`"),
+        ("f() { :; }\nf [^a]*", "the file names `[^a]*`"),
+        ("p='[^a]'\ncase b in $p) : ;; esac", "`$p` as a pattern"),
+        ("p=[^a]\n[[ b == x$p ]]", "`$p` as a pattern"),
+        ("p=${1:-[^a]}\ncase b in $p) : ;; esac", "`$p` as a pattern"),
+        ("p=\"${1:-[^a]}\"\nx=${1#$p}", "`$p` as a pattern"),
+        ("p='[^a]'\nq=\"$p*\"\nx=${1#$q}", "`$q` as a pattern"),
+        ("for p in x '[^a]'; do x=${1#$p}; done", "`$p` as a pattern"),
+        (
+            "case b in ${p:-[^a]}) : ;; esac",
+            "`${p:-[^a]}` as a pattern",
+        ),
+        ("p='[^a]*'\nfor f in $p; do :; done", "`$p` as a pattern"),
+    ] {
+        let refusal = refusal(script);
+        assert!(refusal.contains(reason), "{script}: {refusal}");
+    }
+}
+
+#[test]
+fn test_1357_a_script_for_sh_keeps_a_set_with_a_caret() {
+    let script = "#!/bin/sh\np='[^a]'\ncase \"$x\" in [^a]|$p) ls [^a]* ;; esac\n\
+                  x=\"${x%%[^0-9]*}\"\nfor f in [^a]* $p; do :; done\n";
+    assert_eq!(purify_source(script).unwrap().code, script);
+}
+
+#[test]
+fn test_1357_a_set_can_go_on_through_quotes_and_variables() {
+    for (script, expected) in [
+        (
+            "if [[ a == [\"$x\"] ]]; then :; fi",
+            "if case a in [\"$x\"]) true ;; *) false ;; esac; then :; fi",
+        ),
+        (
+            "if [[ a != x['a-z'$y] ]]; then :; fi",
+            "if case a in x['a-z'$y]) false ;; *) true ;; esac; then :; fi",
+        ),
+        // Not a set
+        (
+            "if [[ a == [\"$x\" ]]; then :; fi",
+            "if [ a = '['\"$x\" ]; then :; fi",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected, "{script}");
+    }
+    for (script, reason) in [
+        ("echo -n [\"$x\"]", "in an `echo` with options"),
+        ("echo 'a\\tb' a[\"$x\"]", "in an `echo` with options"),
+        (": >[\"$x\"]", "the pattern `[\"$x\"]` as a file name"),
+    ] {
+        let refusal = refusal(script);
+        assert!(refusal.contains(reason), "{script}: {refusal}");
+    }
+}
+
+/// A long word is not read again for each quote and each bracket in it.
+#[test]
+fn test_1357_a_long_word_with_many_sets_is_read_in_time() {
+    let started = std::time::Instant::now();
+    for piece in ["[\"a\"'b'$x[:", "[[:x:]", "[\\a"] {
+        let word = piece.repeat(5_000);
+        let script = format!("case a in {word}]) : ;; esac");
+        assert!(fragment(&script).trim_end() == script, "{piece}");
+    }
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// bash reads the subscript of an assignment to its `]`. sh would run `a[i`.
+#[test]
+fn test_1357_an_array_assignment_with_a_blank_is_refused() {
+    for script in [
+        "a[i + 1]=x",
+        "a[ 1 ]+=x",
+        "a[\"x y\"]=1 ls",
+        "a['x ]']=1",
+        "a[x\\ y]=1",
+        "a[${b[1]} + 1]=1",
+        "x=1 a[1\n]=1",
+    ] {
+        let refusal = refusal(script);
+        assert!(refusal.contains("the array `a["), "{script}: {refusal}");
+    }
+    for (script, reason) in [
+        ("a[1 b", "a `[` after a name has no `]`"),
+        ("x[ 1 ]", "a command name with a blank"),
+        (
+            "if [[ a ]] then :; fi",
+            "expected `;` or a new line before `then`",
+        ),
+        ("{ ((1)) }", "expected `;` or a new line before `}`"),
+        ("(a) b", "expected `;` or a new line before `b`"),
+    ] {
+        let refusal = refusal(script);
+        assert!(refusal.contains(reason), "{script}: {refusal}");
+    }
+    // An argument is split at its blanks, and `a[bc]` is a name with a wildcard
+    let same = "echo a[i + 1]=x\na[bc]d 1";
+    assert_eq!(fragment(same).trim_end(), same);
 }

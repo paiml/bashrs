@@ -48,6 +48,7 @@ impl Editor {
     }
 
     pub(super) fn argument(&mut self, word: &Word) -> Res<()> {
+        self.refuse_sets_in_names(word)?;
         self.home_in_argument(word);
         self.word(word, Use::Argument)?;
         self.dot_names(word);
@@ -80,6 +81,8 @@ impl Editor {
 
     pub(super) fn loop_items(&mut self, items: &[Word]) -> Res<()> {
         for item in items {
+            self.refuse_sets_in_names(item)?;
+            self.refuse_caret_in_values(&item.parts)?;
             self.word(item, Use::AsWritten)?;
             self.dot_names(item);
             self.brace_list(item)?;
@@ -95,17 +98,9 @@ impl Editor {
                     return self.refuse_at(*span, format!("`{raw}` in a pattern"));
                 }
             }
-            if let Part::Lit {
-                glob: true, span, ..
-            } = part
-            {
-                let source = self.source(*span);
-                if source.contains("[^") && !source.contains(r"\[^") {
-                    self.replace(*span, source.replace("[^", "[!"));
-                }
-            }
         }
-        Ok(())
+        self.refuse_caret_in_values(&word.parts)?;
+        self.pattern_sets(&self.bare_word(word), word.span.start)
     }
 
     fn word(&mut self, word: &Word, purpose: Use) -> Res<()> {

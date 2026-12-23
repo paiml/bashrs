@@ -24,7 +24,7 @@ kernel_structure:
     invariant: Operations made idempotent with -p/-f flags
   - name: emit
     description: Emit purified POSIX sh script with quoted variables and shebang
-    invariant: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+    invariant: Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
 equations:
   purification:
     formula: purify(bash_script) -> posix_script where is_deterministic(posix_script) AND is_idempotent(posix_script)
@@ -32,14 +32,14 @@ equations:
     codomain: 'posix_script: deterministic, idempotent POSIX sh'
     lean_theorem: ProvableContracts.Purify.purify_deterministic_and_idempotent
     invariants:
-    - shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+    - Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
     - $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0
     - Operations made idempotent with -p/-f flags
 proof_obligations:
 - type: invariant
   id: PO-001
-  property: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
-  formal: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+  property: Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+  formal: Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
   tolerance: 0.0
   applies_to: all
 - type: invariant
@@ -70,7 +70,7 @@ invariants:
 - 'Purified output is deterministic: same input produces identical output'
 - $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0; dates and $$ are kept
 - 'mkdir becomes mkdir -p and rm becomes rm -f; other commands, such as ln -s, are kept'
-- Output starts with #!/bin/sh, and shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+- Output starts with #!/bin/sh, and Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
 - Variables are double-quoted to prevent injection
 falsification_tests:
 - id: F-PURIFY-001
@@ -142,10 +142,10 @@ falsification_tests:
   if_fails: 'Contract violation: echo with literal args is preserved unchanged'
 - id: F-PURIFY-011
   obligation: PO-001
-  rule: shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
+  rule: Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
   prediction: for seventeen bash inputs that use the translated forms, the output of purify_source, which bashrs purify writes, is accepted by shellcheck -s sh; as a control, shellcheck rejects a [[
   test: cargo test -p bashrs --lib falsify_PURIFY_011_purified_output_passes_shellcheck_sh
-  scope: 'Style findings that the original has too, such as SC2116 for echo $(echo $x), can remain. falsify_PURIFY_011_no_rule_leaves_a_bash_feature looks for SC3xxx in the output of every rule of grammar_rules.yaml. Both need shellcheck and fail if it is missing'
+  scope: 'Style findings that the original has too, such as SC2116 for echo $(echo $x), can remain. falsify_PURIFY_011_no_rule_leaves_a_bash_feature looks for SC3xxx in the output of every rule of grammar_rules.yaml, and falsify_PURIFY_011_only_two_builtins_keep_an_option_that_posix_lacks in that of every builtin with every option. All three need shellcheck and fail if it is missing'
   if_fails: 'Contract violation: purified output uses a feature that POSIX sh lacks'
 - id: F-PURIFY-012
   rule: A test expression means the same after purify, or purify refuses it
@@ -192,6 +192,17 @@ falsification_tests:
   test: cargo test -p bashrs --lib falsify_PURIFY_020_a_line_continuation_changes_no_rule
   scope: 'Without the scripts that have a here-document with a quoted delimiter'
   if_fails: 'Contract violation: purify reads a token that is split over two lines as something else'
+- id: F-PURIFY-021
+  rule: An option of a builtin does the same in sh, or purify refuses it
+  prediction: for a command with each option of each builtin that sh has too, and for each builtin that only bash has, purify refuses it, or bash with the original and sh with the purified command print the same and both succeed or both fail
+  test: cargo test -p bashrs --lib falsify_PURIFY_021_every_builtin_option_does_the_same_or_is_refused
+  scope: 'One example for each option in the help of bash 5.2. Exit statuses other than 0 count as one, because sh and bash number them differently'
+  if_fails: 'Contract violation: sh ignores an option that bash has, or gives it another meaning, and purify says nothing'
+- id: F-PURIFY-022
+  rule: What bash cannot read is an error
+  prediction: each script of grammar_rules.yaml without one of its tokens, for each token, is an error for purify, or bash -n accepts it
+  test: cargo test -p bashrs --lib falsify_PURIFY_022_what_bash_cannot_read_is_an_error
+  if_fails: 'Contract violation: purify writes a script from an original that bash cannot run'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged
