@@ -33,9 +33,9 @@ pub(crate) fn format_command(
     }
 
     if check && !all_formatted {
-        return Err(Error::Internal(
-            "Files are not properly formatted. Run without --check to fix.".to_string(),
-        ));
+        return Err(Error::CommandFailed {
+            message: "Files are not properly formatted. Run without --check to fix.".to_string(),
+        });
     }
 
     Ok(())
@@ -49,9 +49,11 @@ pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, Strin
 
     let source = fs::read_to_string(input_path)
         .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
-    let formatted = formatter.format_source(&source).map_err(|e| {
-        Error::Internal(format!("Failed to format {}: {}", input_path.display(), e))
-    })?;
+    let formatted = formatter
+        .format_source(&source)
+        .map_err(|e| Error::CommandFailed {
+            message: format!("Failed to format {}: {}", input_path.display(), e),
+        })?;
 
     Ok((source, formatted))
 }
@@ -71,11 +73,26 @@ pub(crate) fn format_load_config(
 
     for path in candidates {
         if path.exists() {
-            return FormatterConfig::from_file(&path)
-                .map_err(|e| Error::Internal(format!("Invalid config {}: {}", path.display(), e)));
+            let config = FormatterConfig::from_file(&path).map_err(|e| {
+                Error::Internal(format!("Invalid config {}: {}", path.display(), e))
+            })?;
+            format_note_unused_settings(&path);
+            return Ok(config);
         }
     }
     Ok(FormatterConfig::default())
+}
+
+/// `format` changes the layout only (#1358), so say which settings do nothing.
+fn format_note_unused_settings(path: &Path) {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    for name in crate::bash_quality::FormatterConfig::unused_settings(&text) {
+        eprintln!(
+            "note: {}: `{name}` has no effect: `bashrs format` only changes layout. \
+             `bashrs purify` quotes variables.",
+            path.display()
+        );
+    }
 }
 
 pub(crate) fn format_check_file(input_path: &Path, source: &str, formatted: &str) -> bool {
