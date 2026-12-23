@@ -11,11 +11,19 @@ metadata:
 equations:
   verdict:
     formula: 'verdict(s) = Refused if purify(s) is Err; Same if run(bash, s) == run(sh, purify(s)); Wrong otherwise'
-    domain: 's: a script of purify_corpus.yaml; run: stdout, exit code and files'
+    domain: 's: a script of purify_corpus.yaml or purify_corpus_generated.yaml; run: stdout, exit code and files'
     codomain: 'Same | Refused | Wrong'
     invariants:
     - same + refused + wrong == the number of scripts
     - A script with another verdict than its entry asks for is counted as unexpected
+    - Scripts written for the corpus and random scripts are counted apart
+  real_verdict:
+    formula: 'real_verdict(s) = Refused if purify(s) is Err; Purified if sh -n accepts purify(s); Unreadable otherwise'
+    domain: 's: a shell script below the directory given with --real'
+    codomain: 'Purified | Refused | Unreadable'
+    invariants:
+    - No real script is run, before or after purify
+    - The real scripts are counted apart from the scripts of the corpus
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -35,7 +43,12 @@ proof_obligations:
 - type: invariant
   id: PO-004
   property: no script is in both sets
-  formal: 'train and heldout are disjoint, and together are the corpus'
+  formal: 'train and heldout are disjoint, and together are the scripts written for the corpus; no random script is held out'
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: a real script is purified and read by sh, but never run
+  formal: 'score(real) runs only `sh -n`'
   applies_to: all
 falsification_tests:
 - id: F-PCORPUS-001
@@ -62,3 +75,9 @@ falsification_tests:
   prediction: 'ids and texts are unique, and at least a fifth of the scripts is held out'
   test: cargo test -p bashrs --lib falsify_PCORPUS_004_sets_are_apart
   if_fails: 'Contract violation: a learner is measured on scripts it has seen'
+- id: F-PCORPUS-005
+  obligation: PO-005
+  rule: Real scripts are read and not run
+  prediction: 'a script that writes a file counts as purified, and the file does not exist afterwards'
+  test: cargo test -p bashrs --lib falsify_PCORPUS_005_real_scripts_are_read_and_not_run
+  if_fails: 'Contract violation: a fetched script ran on the machine that scores it'

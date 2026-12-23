@@ -612,6 +612,12 @@ bindings:
   file: rash/src/bash_quality/source_format/mod.rs
   function: format_source
   module_path: bashrs::bash_quality::source_format
+- contract: purify-corpus-v1.yaml
+  equation: real_verdict
+  status: implemented
+  file: rash/src/corpus/purify_real.rs
+  function: score
+  module_path: bashrs::corpus::purify_real
 - contract: action-outputs-v1.yaml
   equation: step_outputs
   status: implemented

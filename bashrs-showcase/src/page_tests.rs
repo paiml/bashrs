@@ -147,6 +147,10 @@ fn falsify_PSHOW_003_script_text_is_escaped() {
 fn falsify_PSHOW_006_examples_show_recorded_results() {
     #[derive(Deserialize)]
     struct Results {
+        written: Written,
+    }
+    #[derive(Deserialize)]
+    struct Written {
         scripts: Vec<Scored>,
     }
     #[derive(Deserialize)]
@@ -161,7 +165,12 @@ fn falsify_PSHOW_006_examples_show_recorded_results() {
     for example in examples() {
         let id = &example.id;
         let entry = corpus.iter().find(|e| &e.id == id).unwrap();
-        let result = results.scripts.iter().find(|s| &s.id == id).unwrap();
+        let result = results
+            .written
+            .scripts
+            .iter()
+            .find(|s| &s.id == id)
+            .unwrap();
         assert_eq!(
             entry.set, "train",
             "{id} is held out, so it must not be shown"

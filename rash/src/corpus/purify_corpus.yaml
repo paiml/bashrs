@@ -1325,3 +1325,207 @@ scripts:
       echo "$i"
     done
     echo "after $?"
+- id: found.names_from_a_command
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    printf '# settings\nHOST=localhost\nPORT=80\n' > app.env
+    export $(grep -v '^#' app.env | xargs)
+    echo "$HOST:$PORT"
+- id: found.names_from_a_value
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    CACHE=1 TMPFILE=2
+    old="CACHE TMPFILE"
+    unset $old
+    echo "[${CACHE-unset}][${TMPFILE-unset}]"
+- id: found.names_from_the_arguments
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    with() { export "$@"; echo "$MODE $LEVEL"; }
+    with MODE=fast LEVEL=3
+- id: found.list_in_a_declaration
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the list `FILES={a,b}.txt` in a declaration'
+  from: 1357
+  script: |
+    #!/bin/bash
+    export FILES={a,b}.txt
+    echo "$FILES"
+- id: found.host_name_from_a_file
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo 'HOSTNAME=web1' > network
+    . ./network
+    echo "host: $HOSTNAME"
+- id: found.command_after_an_empty_value
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    SUDO=""
+    $SUDO mkdir -p made
+    $SUDO touch made/file
+    ls made
+- id: found.command_with_arguments_in_a_value
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    SHOW="printf [%s]\n"
+    $SHOW one two
+    CHECK="test -d"
+    if $CHECK .; then echo "a directory"; fi
+- id: found.echo_option_behind_a_function
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: `echo -e "one\ttwo"` behind `run`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    run() { "$@"; }
+    run mkdir logs
+    run echo -e "one\ttwo"
+- id: found.test_in_a_trap_with_a_value
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: code for `trap` with a value in it'
+  from: 1357
+  script: |
+    #!/bin/bash
+    file=scratch
+    touch "$file"
+    trap "[[ -f $file ]] && rm $file" EXIT
+    echo working
+- id: found.echo_option_in_eval
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    eval echo -e "'one\ttwo'"
+- id: found.indirect_variable
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    port_web=80 port_db=5432
+    for name in web db; do
+      eval "port=\$port_$name"
+      echo "$name: $port"
+    done
+- id: found.echo_option_in_a_value
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `echo -e "one\ttwo"` behind `$ECHO`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    ECHO="echo -e"
+    $ECHO "one\ttwo"
+- id: found.named_steps
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    step() {
+      local name=$1
+      shift
+      echo "== $name"
+      "$@"
+    }
+    step setup mkdir -p out
+    step check test out = out
+    step list ls
+- id: found.test_behind_a_function
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `test abc == abc` behind `check`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    check() { local cmd=$1; shift; "$cmd" "$@" && echo ok; }
+    check test abc == abc
+- id: found.subcommands
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    main() { local sub=$1; shift; "cmd_$sub" "$@"; }
+    cmd_build() { echo "building $1"; }
+    cmd_clean() { echo "cleaning"; }
+    main build release
+    main clean
+- id: found.line_as_wide_as_the_title
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    # A line as wide as the title
+    title="Release notes"
+    echo "$title"
+    printf '=%.0s' $(seq ${#title})
+    echo
+    echo step $(seq 3)
+- id: found.echo_a_sequence
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    retry() {
+      local n
+      for n in $(seq 1 "$1"); do
+        echo "try $n of $1"
+        [[ $n == 3 ]] && return 0
+      done
+      return 1
+    }
+    retry 5 && echo done
+    echo "waits:" $(seq 2 2 6) | tr ' ' '\n'
+- id: found.command_string_behind_a_script
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    # A wrapper gets a command that has a -c of its own
+    tools=.
+    printf '%s\n' 'echo "lock taken"' '"$@"' 'echo "lock released"' > with-lock.sh
+    bash "$tools/with-lock.sh" sh -c 'echo "building $1"' build release

@@ -42,6 +42,10 @@ pub enum CorpusCommands {
         /// Only the scripts of one set
         #[arg(long, value_enum)]
         set: Option<CorpusSetArg>,
+
+        /// Also purify every shell script below this directory, without running any
+        #[arg(long, value_name = "DIR")]
+        real: Option<std::path::PathBuf>,
     },
 
     /// Corpus version and metadata info

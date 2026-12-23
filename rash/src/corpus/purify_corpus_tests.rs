@@ -28,11 +28,13 @@ const RESULTS: &str = include_str!("purify_corpus_results.json");
 /// F-PCORPUS-001
 #[test]
 fn falsify_PCORPUS_001_no_script_is_wrong() {
-    let score = score(&entries(None).unwrap(), purify).unwrap();
-    let bad: Vec<_> = score.scripts.iter().filter(|s| !s.as_expected).collect();
-    assert!(bad.is_empty(), "{bad:#?}");
-    assert_eq!((score.wrong, score.unexpected), (0, 0));
-    let json = serde_json::to_string_pretty(&score).unwrap();
+    let results = score_all(None, None, purify).unwrap();
+    for score in [&results.written, &results.generated] {
+        let bad: Vec<_> = score.scripts.iter().filter(|s| !s.as_expected).collect();
+        assert!(bad.is_empty(), "{bad:#?}");
+        assert_eq!((score.wrong, score.unexpected), (0, 0));
+    }
+    let json = serde_json::to_string_pretty(&results).unwrap();
     assert_eq!(json, RESULTS.trim_end(), "the recorded results are old");
 }
 
@@ -74,13 +76,16 @@ fn falsify_PCORPUS_003_a_refusal_is_never_the_same() {
 /// F-PCORPUS-004
 #[test]
 fn falsify_PCORPUS_004_sets_are_apart() {
-    let all = entries(None).unwrap();
+    let mut all = written(None).unwrap();
     let (train, held) = (
-        entries(Some(Set::Train)).unwrap(),
-        entries(Some(Set::Heldout)).unwrap(),
+        written(Some(Set::Train)).unwrap(),
+        written(Some(Set::Heldout)).unwrap(),
     );
     assert_eq!(train.len() + held.len(), all.len());
     assert!(held.len() * 5 >= all.len(), "at least a fifth is held out");
+    // A learner can make random scripts itself, so none of them is held out
+    assert!(generated(Some(Set::Heldout)).unwrap().is_empty());
+    all.extend(generated(None).unwrap());
     let ids: BTreeSet<_> = all.iter().map(|e| &e.id).collect();
     let texts: BTreeSet<_> = all.iter().map(|e| &e.script).collect();
     assert_eq!((ids.len(), texts.len()), (all.len(), all.len()));
