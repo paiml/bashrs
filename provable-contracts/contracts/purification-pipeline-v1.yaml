@@ -223,6 +223,16 @@ falsification_tests:
   prediction: a command that a value names, that a function runs from its arguments, or that a string for eval or trap holds does the same with bash (original) and sh (purified); if it can differ, purify refuses or warns
   test: cargo test -p bashrs --lib falsify_PURIFY_026_a_command_from_a_value_is_the_same_or_named
   if_fails: 'Contract violation: $SUDO rm x with an empty $SUDO does not run rm, or run echo -e x prints -e, and purify says nothing'
+- id: F-PURIFY-027
+  rule: A value that a redirect sets is kept or lost as in the original
+  prediction: an assignment or a missing value in a here-document, a here-string or the name of a file gives the same output with bash (original) and sh (purified) for programs, builtins, functions and blocks, in a list, a pipeline, a subshell or before &, or purify refuses the script or warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named
+  if_fails: 'Contract violation: n=1; cat <<<$((n++)); echo $n prints 1 in bash and 2 in sh, and purify says nothing'
+- id: F-PURIFY-028
+  rule: A redirect that fails ends the same scripts, or purify names it
+  prediction: a missing file or value in a redirect gives the same output with bash (original) and sh (purified) for set -e and set -u in a list, a branch, a function, a subshell or an eval, for commands behind if, !, && and ||, and for functions that are defined before, after or in a branch, or purify refuses the script or warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_028_a_failed_redirect_ends_the_same_scripts_or_is_named
+  if_fails: 'Contract violation: set -eu; date >"$LOG" || echo no goes on in bash and stops in sh, and purify says nothing'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

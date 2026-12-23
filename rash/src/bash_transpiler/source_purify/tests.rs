@@ -836,6 +836,72 @@ fn test_1357_a_script_for_sh_is_read_as_sh_reads_it() {
 }
 
 #[test]
+fn test_1357_every_way_to_write_set_e_counts() {
+    let purified = |options: &str| {
+        let rest = "v=$(false; echo a)\nread -r a <<<\"$none\"\n{ cat; } <missing\necho \"$v$a\"\n";
+        let source = format!("#!/bin/bash\n{options}\n{rest}");
+        let purified = purify_source(&source).map_err(|e| e.to_string());
+        purified.map(|purified| {
+            let lines = purified.code.lines().skip(options.lines().count() + 1);
+            let mut warnings = purified.warnings.iter();
+            let is_named = warnings.any(|w| w.message.contains("`set -e` ends the script in bash"));
+            (lines.map(String::from).collect::<Vec<_>>(), is_named)
+        })
+    };
+    let plain = purified("set -eu");
+    assert_ne!(plain, purified("set -- -eu"));
+    for options in [
+        "set -e -u",
+        "set + -eu",
+        "set -xeu -- a",
+        "set -eu${TRACE:+x}",
+        "set -eu\"$flags\"",
+        "set -o errexit -o nounset",
+        "flags=-eu\nset $flags",
+        "set=set\n$set -eu",
+        "eval 'set -eu'",
+        "eval set -eu",
+        "flags=-eu\neval \"set $flags\"",
+    ] {
+        assert_eq!(purified(options), plain, "{options}");
+    }
+}
+
+/// `echo` in sh would read a `\t` that the code puts into `x`.
+#[test]
+fn test_1357_echo_after_code_from_elsewhere_prints_any_value() {
+    for code in ["eval \"$1\"", ". ./code", "f() { eval \"$1\"; }\nf \"$2\""] {
+        let source = format!("#!/bin/bash\nx=1\n{code}\necho \"$x\"\n");
+        let purified = purify_source(&source).unwrap().code;
+        assert!(purified.ends_with("printf '%s\\n' \"$x\"\n"), "{purified}");
+    }
+    let plain = "#!/bin/sh\nx=1\necho \"$x\"\n";
+    let source = plain.replace("/sh", "/bash");
+    assert_eq!(purify_source(&source).unwrap().code, plain);
+}
+
+#[test]
+fn test_1357_a_here_document_with_its_text_after_the_substitution_is_refused() {
+    let what = "a here-document in `$( )` with its text after the `)`";
+    for (source, line) in [
+        ("x=$(cat <<E)\nbody\nE\n", 1),
+        ("echo a\necho \"$(cat <<E; echo b)\"\nbody\nE\n", 2),
+        ("cat <<A $(cat <<B)\na\nA\nb\nB\n", 1),
+    ] {
+        let error = purify_source(source).unwrap_err().to_string();
+        let expected = format!("No POSIX sh equivalent: line {line}: {what}");
+        assert!(error.starts_with(&expected), "{source}{error}");
+    }
+    for source in [
+        "x=$(cat <<E\nbody\nE\n)\n",
+        "( cat <<E )\nbody\nE\n",
+        "cat <<A $(echo b)\na\nA\n",
+    ] {
+        assert!(purify_source(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
 fn test_1357_odd_quotes_in_a_here_document_are_refused() {
     let refused = |text: &str| {
         let script = format!("#!/bin/bash\ncat <<EOF\n{text}\nEOF\n");

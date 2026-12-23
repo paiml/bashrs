@@ -72,9 +72,6 @@ impl Editor {
         };
         let name = command.value().unwrap_or_default();
         let is_function = self.facts.functions.contains(&name);
-        if is_function || matches!(name.as_str(), "read" | "." | "source" | "eval" | "command") {
-            self.missing_values(&simple.redirects)?;
-        }
         self.note_value(command);
         self.note_reader(&name, &simple.argv);
         if is_function {
@@ -759,7 +756,7 @@ pub(super) fn option_letters(word: &str) -> Option<&str> {
 }
 
 /// Whether opening the file of a redirect can fail.
-fn can_fail(redirect: &Redirect) -> bool {
+pub(super) fn can_fail(redirect: &Redirect) -> bool {
     let target = redirect.target.as_ref().map_or("", |w| w.text.as_str());
     match redirect.op.as_str() {
         ">&" | "<&" => !["0", "1", "2", "-"].contains(&target),
