@@ -964,3 +964,364 @@ scripts:
     greet() { echo hello; }
     unset greet
     greet 2> /dev/null || echo gone
+- id: found.continued_arithmetic
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    n=5
+    if (( n > 2 \
+    )); then echo big; fi
+    for (( i = 0 \
+      ; i < 2; i++ )); do echo "$i"; done
+    echo $((n + \
+      1))
+- id: found.continued_words
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    [[ -d /us\
+    r ]] && echo yes
+    text="hello \
+    world"
+    [[ $text == "hello \
+    world" ]] && echo equal
+    echo {1..\
+    3}
+    printf '%s\n' 'a\
+    b'
+- id: found.split_brackets
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: "#!/bin/bash\n[\\\n[ a == a* ]] && echo yes\n"
+- id: found.split_append
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: "#!/bin/bash\nx=a\nx+\\\n=b\necho \"$x\"\n"
+- id: found.continued_backquotes
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: "#!/bin/bash\necho `echo 'a\\\nb'`\n"
+- id: found.last_argument
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- a b c
+    echo "last: ${!#}"
+- id: found.quotes_in_a_quoted_command
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1356
+  script: |
+    #!/bin/bash
+    echo "$(echo ')' 'a\
+    b')"
+    echo "$(case x in x) echo 'c\
+    d';; esac)" "e \
+    f"
+    v="$(
+      # a list ends with )
+      printf '%s\n' 'g\
+    h'
+    )"
+    echo "$v"
+- id: found.excluded_characters
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    v=12ab
+    echo "${v%%[^0-9]*} ${v##*[^a-b]}"
+    case x in [^xy]) echo other ;; [!a-w]) echo "after w" ;; esac
+    [[ $v == [^a]* ]] && echo "no a"
+- id: found.excluded_characters_in_a_file_name
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the file names `[^a]`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    touch a b
+    echo [^a]
+- id: found.excluded_characters_in_a_value
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: `$digits` as a pattern'
+  from: 1357
+  script: |
+    #!/bin/bash
+    digits='[^0-9]*'
+    v=12ab
+    echo "${v%%$digits}"
+- id: found.quotes_in_a_character_set
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    x=a
+    [[ a == ["$x"b] ]] && echo one
+    case b in ["$x"'b']) echo two ;; esac
+- id: found.equivalence_class
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the pattern `[[=a=]]`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    [[ a == [[=a=]] ]] && echo yes
+- id: found.array_index_with_spaces
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the array `a[i + 1]`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    i=0
+    a[i + 1]=x
+    echo "${a[1]}"
+- id: found.cd_option
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `cd -e`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    cd -P -e . && echo ok
+- id: found.kill_by_number
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `kill -n`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    kill -n 0 $$ && echo alive
+- id: found.getopts_dashes
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `getopts --`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    getopts -- a: opt -a value
+    echo "$opt $OPTARG"
+- id: found.list_of_options
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `set -o`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -o | grep noglob
+- id: found.unset_array_option
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `unset -a`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    v=1
+    unset -a v
+    echo "still here: $v"
+- id: found.no_arguments_without_colon
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: a test for no arguments without a `:`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    show() { echo "${@-none}"; }
+    show
+    show a b
+- id: found.no_arguments_with_colon
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    show() { echo "${@:-none}"; }
+    show
+    show a b
+- id: found.job_control
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `set -m`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -m
+    true & wait
+    echo done
+- id: found.continued_arithmetic_command
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    n=3
+    (( n > 2 \
+    ))  && echo more
+    echo a{1,\
+    2}
+- id: found.word_that_vanishes
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: a word that bash leaves out'
+  from: 1357
+  script: |
+    #!/bin/bash
+    for e in "$@" "${v}$@"; do echo "[$e]"; done
+- id: found.extra_argument_that_vanishes
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: a word that bash leaves out'
+  from: 1357
+  script: |
+    #!/bin/bash
+    count() { echo "$#"; }
+    count "${@:+extra}"
+- id: found.default_for_all_arguments
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: a test for no arguments without quotes'
+  from: 1357
+  script: |
+    #!/bin/bash
+    name=${*:-nobody}
+    echo "hello $name"
+- id: found.arguments_in_a_pattern
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `${want:-$@}` in a pattern'
+  from: 1357
+  script: |
+    #!/bin/bash
+    case "a b" in
+      "${want:-$@}") echo same ;;
+      *) echo other ;;
+    esac
+- id: found.bare_arguments_with_separator
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: `$@` without quotes'
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- "a b" "" c
+    IFS=:
+    for e in $@; do echo "[$e]"; done
+- id: found.missing_value_in_a_here_string
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `${CONFIG_LINE:?}`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    read -r line <<<"${CONFIG_LINE:?}"
+    echo "got $line"
+- id: found.two_argument_lists_in_one_text
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: `$*` and `$@` in one here-document'
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- a "b  c"
+    cat <<EOF
+    all: $*
+    each: $@
+    EOF
+- id: found.env_file
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    while IFS='=' read -r key value; do
+      export "$key=$value"
+    done <<'ENV'
+    HOST=localhost
+
+    PORT=80
+    ENV
+    echo "$HOST:$PORT"
+- id: found.readonly_twice
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    setup() {
+      readonly root=/srv
+      echo "root is $root"
+    }
+    setup
+    setup
+    echo done
+- id: found.name_with_a_dash
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `app-name` as the name of a variable'
+  from: 1357
+  script: |
+    #!/bin/bash
+    export app-name=web
+    echo "app: ${app:-unset}"
+- id: found.leaving_no_loop
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `break 0`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    for i in 1 2; do
+      break 0
+      echo "$i"
+    done
+    echo "after $?"
