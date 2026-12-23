@@ -1056,3 +1056,118 @@ fn test_1357_a_script_for_sh_keeps_what_sh_does_with_variables() {
         );
     }
 }
+
+#[test]
+fn test_1357_a_status_that_sh_does_not_have_is_refused() {
+    let substitution = "`$?` after a `$(...)` in the same command";
+    let first_test = "`$?` after the first test of a `[[ ]]`";
+    let loop_test = "`$?` that a `for ((...))` loop reads first";
+    for (script, reason) in [
+        ("out=$(false) rc=$?", substitution),
+        ("out=`false` rc=${?}", substitution),
+        ("export a=$(false) b=$?", substitution),
+        ("f() { local a=$(false) b=$?; }", substitution),
+        ("a=(b $(false) $?)", substitution),
+        ("echo \"$(false)\" \"rc=$?\"", substitution),
+        ("echo \"$(false) ${#?}\"", substitution),
+        ("echo ${x:-$(false)$?}", substitution),
+        ("echo $(($(echo 1) + $?))", substitution),
+        ("(( $(echo 1) + $? ))", substitution),
+        ("echo $(false) $(echo $?)", substitution),
+        ("echo $(false) $(echo a | echo $?)", substitution),
+        ("echo $(false) $(echo $? &)", substitution),
+        ("echo $(false) $( (echo $?) )", substitution),
+        (
+            "echo $(false) $(if [ $? = 1 ]; then echo a; fi)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(while [ $? = 1 ]; do echo a; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(for i in $?; do echo $i; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(for i in a; do echo $?; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(case $? in 1) echo a ;; esac)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(case a in a) echo $? ;; esac)",
+            substitution,
+        ),
+        ("echo $(false) $(echo a >$?)", substitution),
+        ("[[ \"$(false)$?\" == 1 ]]", substitution),
+        ("[ \"$(false)$?\" = 1 ]", substitution),
+        ("for i in $(false) $?; do echo $i; done", substitution),
+        ("for i in $(false); do echo $?; done", substitution),
+        ("case $(false) in a) ;; *) echo $? ;; esac", substitution),
+        ("case a in $(false)) ;; $?) ;; esac", substitution),
+        ("cat <<E\n$(false)$?\nE", "line 2: `$?` after a `$(...)`"),
+        ("echo \"$(\nx=$(false) y=$?\n)\"", "line 2: `$?` after a"),
+        ("echo $(false) `echo $?`", substitution),
+        ("cat <<<\"$(false)$?\"", substitution),
+        ("echo a >\"$(echo f)\" 2>\"$?\"", substitution),
+        ("{ echo $?; } >\"$(echo f)\"", substitution),
+        ("echo a && x=$(false) y=$?", substitution),
+        ("if x=$(false) y=$?; then echo $y; fi", substitution),
+        ("[[ -z $out || $? -ne 0 ]]", first_test),
+        (
+            "echo a\n[[ -n a &&\n\"$(false)\" == \"$?\" ]]",
+            "line 3: `$?` after the first",
+        ),
+        ("[[ -n a && ! $? -eq 1 ]]", first_test),
+        ("[[ ! ( -n a && a$? == a1 ) ]]", first_test),
+        ("[[ -n a && $(( $? + 1 )) -eq 2 ]]", first_test),
+        ("[[ -n a && $(echo $?) -eq 1 ]]", first_test),
+        ("if [[ -n a && $? -eq 1 ]]; then echo a; fi", first_test),
+        ("for ((i=0; i<$?; i++)); do echo $i; done", loop_test),
+        ("for ((i=0; i<${?}; i++)); do echo $i; done", loop_test),
+        ("for ((i=0; i<3; i++)); do echo $?; done", loop_test),
+    ] {
+        let error = purify_fragment(script).unwrap_err().to_string();
+        assert!(error.contains(reason), "{script}: {error}");
+    }
+}
+
+#[test]
+fn test_1357_a_status_that_is_the_same_in_sh_is_kept() {
+    for script in [
+        "out=\"$(false)\"\nrc=$?",
+        "printf '%s %s\\n' \"$?\" \"$(false)\"",
+        "x=\"$(false)\" echo \"$?\"",
+        "x=$? y=\"$(false)\"",
+        "x=\"$(false; echo \"$?\")\" y=\"$(true; echo \"$?\")\"",
+        "x=\"$(false)\" y=\"$(f() { echo \"$?\"; })\"",
+        "x=\"$(false)\" y=\"$(true && echo \"$?\")\"",
+        "printf '%s\\n' \"$(echo a)\" | echo \"$?\"",
+        "x=\"$(false)\" && echo \"$?\"",
+        "if x=\"$(false)\"; then :; else echo \"$?\"; fi",
+        "case $? in 1) echo \"$?\" ;; esac",
+        "for i in a b; do echo \"$?\"; done",
+        "while [ \"$?\" -eq 1 ]; do x=\"$(false)\"; done",
+        "printf '%s\\n' \"$(false)$x\" >f",
+        "[ \"$?\" -eq 1 ] && [ -n \"$x\" ]",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
+    }
+    for (script, expected) in [
+        (
+            "[[ $? -eq 1 && -n $x ]]",
+            "if [ \"$?\" -eq 1 ] && [ -n \"$x\" ]; then true; else false; fi",
+        ),
+        (
+            "(( $? == 1 && 2 > 1 ))",
+            "[ \"$(($? == 1 && 2 > 1))\" -ne 0 ]",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected, "{script}");
+    }
+    let for_sh = "#!/bin/sh\nout=\"$(false)\" rc=$?\necho \"$rc\"\n";
+    assert_eq!(purify_source(for_sh).unwrap().code, for_sh);
+}

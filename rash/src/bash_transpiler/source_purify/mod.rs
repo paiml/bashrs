@@ -24,6 +24,7 @@ mod operands;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod status;
 mod text;
 mod variables;
 mod words;
@@ -478,6 +479,7 @@ impl Editor {
             node.kind,
             Kind::Loop { .. } | Kind::For { .. } | Kind::ArithFor { .. }
         );
+        self.status_in_sh(node)?;
         let outer = self.in_loop;
         self.in_loop = outer || is_loop;
         let done = self.command(node, place);

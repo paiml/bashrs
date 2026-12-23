@@ -122,7 +122,6 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `=~`, `<` and `>` inside `[[ ]]`, and extended patterns such as `@(a|b)`
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
-
 - variables that only bash sets, such as `$_`, `$LINENO` and `$SHLVL`, and `$PS1`, which `sh` sets and bash does not
 - bash settings such as `TMOUT`, `GLOBIGNORE` and `OPTERR`
 - `$HOSTNAME` and the like, when the script may or may not have set them by then
@@ -130,6 +129,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
 - `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`) and `ulimit -u`
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
+- `$?` where `sh` has another status: after a `$(...)` in the same command, as in `out=$(cmd) rc=$?`, after the first test of a `[[ ]]`, and at the start of a `for ((...))` loop. Write `rc=$?` on a line of its own.
 - numbers such as `16#ff`, and numbers above 9223372036854775807
 - quotes inside `${...}` that bash and `sh`, or two versions of bash, read differently, such as `"${x:-'}'}"`
 - commands nested more than 50 levels deep, more than 300 commands joined with `&&` and `||`, and a test with more than 50 operators

@@ -148,6 +148,17 @@ const TESTS: &[&str] = &[
     "$x == [a-z]*",
 ];
 
+/// The status of the last command, which sh and bash set at different times. Purify may
+/// refuse these, so they are rare.
+const STATUS: &[&str] = &[
+    "$?",
+    "\"$?\"",
+    "$(echo $?)",
+    "\"$(false)$?\"",
+    "\"$?$(true)\"",
+    "\"$(false; echo $?)\"",
+];
+
 /// Words of a test that `[` would expand, or that look like an operator.
 const TEST_WORDS: &[&str] = &[
     "*", "?.txt", "a*b", "*\"$x\"", "~/*", "-q", "-q$x", "-5", r"\*",
@@ -167,8 +178,9 @@ const ARITHMETIC: &[&str] = &[
 
 fn word() -> impl Strategy<Value = String> {
     prop_oneof![
-        3 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
-        1 => select(WHOLE_WORDS).prop_map(str::to_string),
+        30 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
+        10 => select(WHOLE_WORDS).prop_map(str::to_string),
+        1 => select(STATUS).prop_map(str::to_string),
     ]
 }
 
@@ -186,8 +198,9 @@ fn words() -> impl Strategy<Value = String> {
 /// Bash splits and expands nothing in `[[ ]]`, so any word is one word there.
 fn test_word() -> impl Strategy<Value = String> {
     prop_oneof![
-        2 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
-        1 => select(TEST_WORDS).prop_map(str::to_string),
+        20 => vec(select(PIECES), 1..4).prop_map(|parts| parts.concat()),
+        10 => select(TEST_WORDS).prop_map(str::to_string),
+        1 => select(STATUS).prop_map(str::to_string),
     ]
 }
 
@@ -406,9 +419,13 @@ fn run(name: &str, script: &str) -> Outcome {
     }
 }
 
-/// Fails if purifying changes what the script does.
+/// Fails if purifying changes what the script does. Only a `$?` may be refused.
 fn check_same(source: &str) -> Result<(), String> {
-    let purified = purify_source(source).map_err(|e| format!("not purified: {e}\n{source}"))?;
+    let purified = match purify_source(source).map_err(|e| e.to_string()) {
+        Err(e) if e.contains(": `$?` ") => return Ok(()),
+        Err(e) => return Err(format!("not purified: {e}\n{source}")),
+        Ok(purified) => purified,
+    };
     let (before, after) = (run("bash", source), run("sh", &purified.code));
     if before == after {
         return Ok(());
