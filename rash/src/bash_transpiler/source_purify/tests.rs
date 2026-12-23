@@ -38,6 +38,7 @@ fn test_1357_parser_word_spans_cover_their_text() {
 fn test_1357_unterminated_names_the_line_where_it_starts() {
     for (script, line, what) in [
         ("a\ncase x in\nb) c ;;\n", 2, "`case`"),
+        ("a\ncase x in\nb) c\n", 2, "`case`"),
         ("a\n[[ b\nc\n", 2, "`[[`"),
         ("a\nx=(b\nc\n", 2, "array assignment"),
         ("a\ncat <<E\nb\nc\n", 2, "here-document `E`"),

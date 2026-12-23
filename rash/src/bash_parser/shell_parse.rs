@@ -772,33 +772,27 @@ impl Parser {
         }
         self.skip_blanks_and_newlines()?;
         self.expect_word("in")?;
-        let mut arms = Vec::new();
-        let mut first = true;
+        let mut arms: Vec<Arm> = Vec::new();
         loop {
             self.skip_blanks_and_newlines()?;
             if self.eof() {
                 return self.unterminated(first_line, "`case`");
             }
-            if self.at_esac(first) {
+            if self.at_esac(arms.is_empty()) {
                 self.adv(4);
                 break;
             }
-            first = false;
+            if arms.last().is_some_and(|arm| arm.terminator.is_none()) {
+                return self.err("expected `;;` or `esac` after a case arm");
+            }
             let patterns = self.parse_case_patterns()?;
             let body = self.parse_list()?;
             let terminator = self.case_terminator();
-            let last = terminator.is_none();
             arms.push(Arm {
                 patterns,
                 body,
                 terminator,
             });
-            if last {
-                self.skip_blanks_and_newlines()?;
-                if self.peek_word_text().as_deref() != Some("esac") {
-                    return self.err("expected `;;` or `esac` after a case arm");
-                }
-            }
         }
         Ok(Kind::Case { word, arms })
     }
