@@ -1,10 +1,13 @@
 //! Builtins that sh has too, but that do something else there.
 
+use super::commands::option_letters;
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
 /// `ulimit` letters that mean the same in both shells.
 const ULIMIT_LETTERS: &str = "HScdflmnstv";
+const JOB_CONTROL: &str = "job control, which sh has only at a terminal";
+const OTHER_LIST: &str = "a list that sh writes in another way";
 
 impl Editor {
     /// Refuse a command that sh has and that gives something else there, or
@@ -16,7 +19,7 @@ impl Editor {
         let first = arguments.first().map_or("", |w| w.text.as_str());
         if is_list(name, first, arguments) {
             let space = if first.is_empty() { "" } else { " " };
-            let what = format!("`{name}{space}{first}`, a list that sh writes in another way");
+            let what = format!("`{name}{space}{first}`, {OTHER_LIST}");
             return self.refuse_at(span, what);
         }
         match name {
@@ -25,15 +28,15 @@ impl Editor {
             "jobs" if self.is_in_subshell() => {
                 self.refuse_at(span, "`jobs` in a subshell, where sh has no jobs")
             }
-            "kill" => self.job_number(arguments),
-            "ulimit" => self.limit(arguments),
+            "cd" => self.options(name, arguments, "LP"),
+            "kill" => self.kill_in_sh(first, arguments),
+            "ulimit" => self.options(name, arguments, ULIMIT_LETTERS),
+            "fg" | "bg" => self.refuse_at(span, format!("`{name}`, {JOB_CONTROL}")),
+            "set" => self.set_in_sh(arguments, span),
             "command" if ["-v", "-V"].contains(&first) && arguments.len() > 2 => {
                 self.refuse_at(span, format!("`command {first}` with more than one name"))
             }
-            "getopts" => {
-                self.getopts(span);
-                Ok(())
-            }
+            "getopts" => self.getopts(first, span),
             "return" if !self.in_function => self.return_outside(span),
             _ => Ok(()),
         }
@@ -68,7 +71,11 @@ impl Editor {
         Ok(())
     }
 
-    fn job_number(&self, arguments: &[Word]) -> Res<()> {
+    fn kill_in_sh(&self, first: &str, arguments: &[Word]) -> Res<()> {
+        if first.starts_with("-n") {
+            let what = format!("`kill {first}` (write `kill -s`)");
+            return self.refuse_at(arguments[0].span, what);
+        }
         let is_job = |w: &&Word| w.text.trim_start_matches(['"', '\'']).starts_with('%');
         match arguments.iter().find(is_job) {
             Some(job) => self.refuse_at(job.span, format!("`kill` with the job {}", job.text)),
@@ -76,17 +83,43 @@ impl Editor {
         }
     }
 
-    fn limit(&self, arguments: &[Word]) -> Res<()> {
-        for word in arguments {
+    /// Refuse an option that is not one of the `known` letters.
+    fn options(&self, name: &str, arguments: &[Word], known: &str) -> Res<()> {
+        let flags = arguments.iter().take_while(|w| w.text != "--");
+        for word in flags {
             let letters = word.text.strip_prefix('-').unwrap_or_default();
-            if letters.contains(|c| !ULIMIT_LETTERS.contains(c)) {
-                return self.refuse_at(word.span, format!("`ulimit {}`", word.text));
+            if letters.contains(|c| !known.contains(c)) {
+                return self.refuse_at(word.span, format!("`{name} {}`", word.text));
             }
         }
         Ok(())
     }
 
-    fn getopts(&mut self, span: Span) {
+    /// `set -o` lists the options, and `set -m` needs a terminal in sh.
+    fn set_in_sh(&self, arguments: &[Word], span: Span) -> Res<()> {
+        let mut words = arguments.iter().map(|w| w.text.as_str());
+        while let Some(word) = words.next() {
+            let Some(letters) = option_letters(word) else {
+                break;
+            };
+            let name = match letters.contains('o') {
+                true => words.next(),
+                false => Some(""),
+            };
+            let Some(name) = name else {
+                return self.refuse_at(span, format!("`set {word}`, {OTHER_LIST}"));
+            };
+            if word.starts_with('-') && (letters.contains('m') || name == "monitor") {
+                return self.refuse_at(span, format!("`set -m`, {JOB_CONTROL}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn getopts(&mut self, first: &str, span: Span) -> Res<()> {
+        if first.starts_with('-') {
+            return self.refuse_at(span, format!("`getopts {first}`"));
+        }
         if self.in_function && !self.facts.assigned.contains("OPTIND") {
             self.warn_at(
                 span,
@@ -94,6 +127,7 @@ impl Editor {
                  where it stopped, unless the function sets `OPTIND=1`",
             );
         }
+        Ok(())
     }
 
     /// Only bash tells a script that is run from one that is read with `.`.

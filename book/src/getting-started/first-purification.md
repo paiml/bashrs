@@ -90,8 +90,10 @@ mkdir -p releases/"$RELEASE"
 cp -r app/* releases/"$RELEASE"/
 rm -f current
 ln -s releases/"$RELEASE" current
-echo "Deployed $RELEASE"
+printf '%s\n' "Deployed $RELEASE"
 ```
+
+The last `echo` became `printf`, because `echo` in `sh` can read a backslash in `$RELEASE` as an escape such as `\n`.
 
 If you need a real session number, pass it in as an argument instead of using `$RANDOM`.
 

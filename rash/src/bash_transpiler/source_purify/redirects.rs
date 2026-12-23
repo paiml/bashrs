@@ -61,7 +61,7 @@ impl Editor {
         }
         let expands =
             |p: &Part| matches!(p, Part::Lit { glob: true, value, .. } if !value.starts_with('~'));
-        if target.parts.iter().any(expands) {
+        if target.parts.iter().any(expands) || self.has_wildcard(target) {
             return self.refuse_at(
                 target.span,
                 format!("the pattern `{}` as a file name", target.text),
@@ -115,12 +115,11 @@ impl Editor {
         } else {
             delimiter.clone()
         };
-        let has_newline =
-            !place.needs_newline || self.inserts.iter().any(|(at, _)| *at == place.at);
+        let has_newline = !place.needs_newline || self.inserts.contains_key(&place.at);
         let before = if has_newline { "" } else { "\n" };
         self.replace(span, format!("{fd}<<{marker}"));
-        self.inserts
-            .push((place.at, format!("{before}{body}\n{delimiter}\n")));
+        let added = self.inserts.entry(place.at).or_default();
+        added.push_str(&format!("{before}{body}\n{delimiter}\n"));
         Ok(())
     }
 

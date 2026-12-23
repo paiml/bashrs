@@ -19,10 +19,11 @@
 // Detection is the regex scan that has always been here. The only change is a
 // conservative suppression. A `while`/`for` finding is dropped only when BOTH
 // hold: (a) the whole line parses as one simple one-line loop whose every
-// `then` belongs to an `if` inside the loop body (see `parses`), and (b) every
-// line before it in the file is a complete top-level statement on its own (see
-// `line_complete`). The first earlier line that is not turns suppression off
-// for the rest of the file, and those loop lines are reported as before.
+// `then` belongs to an `if` inside the loop body (see `parses`; a quoted
+// string is one word and a comment is skipped), and (b) every line before it in
+// the file is a complete top-level statement on its own (see `line_complete`).
+// The first earlier line that is not turns suppression off for the rest of the
+// file, and those loop lines are reported as before.
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -45,11 +46,15 @@ static FOR_THEN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// One lexical token of a line the recognizer accepts.
 #[derive(Clone, Copy)]
 enum Tok<'a> {
-    /// A plain word from the conservative character set.
+    /// A plain word from the conservative character set, or a quoted string
+    /// (which reads as `QUOTED`).
     Word(&'a str),
     /// The `;` command separator.
     Semi,
 }
+
+/// The word a quoted string reads as. Its text is never a keyword or a name.
+const QUOTED: &str = "\"";
 
 /// Nesting cap for `loop`, `if` and their lists. Deeper lines are reported.
 const MAX_DEPTH: usize = 16;
@@ -73,9 +78,10 @@ fn is_word_byte(b: u8) -> bool {
         )
 }
 
-/// Splits a line into plain words and `;`. Returns `None` for any other byte:
-/// quotes, `$`, backticks, `&`, `|`, `#`, `\`, parens, braces, redirects,
-/// globs, non-ASCII, and a bracket glued to other text (`[[`, `a]`).
+/// Splits a line into words, quoted strings and `;`, and skips a comment.
+/// Returns `None` for any other byte: `$`, backticks, `&`, `|`, `\`, parens,
+/// braces, redirects, globs, non-ASCII, a quote that `quoted` refuses, a `#`
+/// inside a word, and a bracket glued to other text (`[[`, `a]`).
 fn tokens(line: &str) -> Option<Vec<Tok<'_>>> {
     // Only ASCII space and tab are blanks. `str::trim` would also strip Unicode
     // White_Space (NBSP, U+3000, U+2028, VT, FF), which bash does not treat as
@@ -99,6 +105,9 @@ fn next_token(line: &str, i: usize) -> Option<(Option<Tok<'_>>, usize)> {
     match bytes[i] {
         b' ' | b'\t' => Some((None, i + 1)),
         b';' => Some((Some(Tok::Semi), i + 1)),
+        // A `#` that starts a word opens a comment to the end of the line.
+        b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b';') => Some((None, bytes.len())),
+        b'"' | b'\'' => Some((Some(Tok::Word(QUOTED)), quoted(line, i)?)),
         b if is_word_byte(b) => {
             let end = word_end(bytes, i);
             let word = &line[i..end];
@@ -108,6 +117,32 @@ fn next_token(line: &str, i: usize) -> Option<(Option<Tok<'_>>, usize)> {
             Some((Some(Tok::Word(word)), end))
         }
         _ => None,
+    }
+}
+
+/// Reads the quoted string that opens at byte `i` of `line` and returns the
+/// offset after its closing quote. The string is one word, so no keyword can
+/// hide in it. Returns `None` for a string the recognizer does not model: one
+/// that is unclosed, one glued to other text (only `name=` may stand before
+/// it), or a double-quoted one holding `\`, a backtick, `$(`, `${` or `$[`.
+/// Quotes inside those expansions nest, so the next `"` need not close it.
+fn quoted(line: &str, i: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let quote = bytes[i];
+    if i > 0 && !matches!(bytes[i - 1], b' ' | b'\t' | b';' | b'=') {
+        return None;
+    }
+    let body = &line[i + 1..];
+    let close = body.find(char::from(quote))?;
+    let content = &body[..close];
+    let expands = ["$(", "${", "$["].iter().any(|open| content.contains(open));
+    if quote == b'"' && (expands || content.contains(['\\', '`'])) {
+        return None;
+    }
+    let end = i + close + 2;
+    match bytes.get(end).copied() {
+        None | Some(b' ' | b'\t' | b';') => Some(end),
+        Some(_) => None,
     }
 }
 
@@ -311,8 +346,8 @@ fn plain_words(line: &str) -> bool {
 /// so it cannot leave the shell inside an open construct: a blank line, a
 /// comment line (printable ASCII and tabs only), a line of `plain_words`, or one
 /// loop the grammar accepts in full. Any other line is not complete, including
-/// one with a `\`, quote, `$`, bracket, `case` or `for` header, a CR, or a
-/// non-ASCII byte. Only space and tab are blanks, as in `tokens`.
+/// one with an unclosed quote, a `\` or `$` outside quotes, a `case` or `for`
+/// header, or a CR. Only space and tab are blanks, as in `tokens`.
 fn line_complete(raw: &str) -> bool {
     let body = raw.trim_matches(|c| c == ' ' || c == '\t');
     if body.is_empty() {
@@ -413,6 +448,10 @@ fn loop_then(
         result.add(diagnostic);
     }
 }
+
+#[cfg(test)]
+#[path = "sc2135_quote_tests.rs"]
+mod quote_tests;
 
 #[cfg(test)]
 mod tests {
@@ -523,27 +562,17 @@ while true then echo "2"; done
     }
 
     #[test]
-    fn test_sc2135_quoted_or_expanded_nested_if_still_flagged() {
-        // Quotes and `$` are outside the predicate: reported as the base does.
+    fn test_sc2135_expanded_nested_if_still_flagged() {
+        // A bare `$`, a pipe and `${` are outside the predicate: still reported.
         let cases = [
-            r#"while read -r cop; do if true; then echo "$cop"; fi; done"#,
-            r#"while read l; do if [ "$l" ]; then echo a; elif true; then echo b; fi; done"#,
-            r#"for f in a b; do if true; then echo "$f"; fi; done"#,
             r#"out=$(printf '%s\n' "$rows" | while read -r cop; do if true; then echo "$cop"; fi; done)"#,
-            "while read l; do echo \"x; then y\"; if true; then echo b; fi; done",
+            r#"while read l; do if a; then echo $l; fi; done"#,
+            r#"while read l; do if a; then echo "${l}"; fi; done"#,
         ];
         for code in cases {
             let result = check(code);
             assert_eq!(result.diagnostics.len(), 1, "must report: {code}");
         }
-    }
-
-    #[test]
-    fn test_sc2135_comment_then_still_flagged_as_base() {
-        // A `then` after `#` is still matched by the base regex. The predicate
-        // does not model comments, so the finding is kept.
-        let result = check("while true; do echo a; done # then");
-        assert_eq!(result.diagnostics.len(), 1);
     }
 
     #[test]
@@ -638,15 +667,6 @@ while true then echo "2"; done
             let result = check(code);
             assert!(!result.diagnostics.is_empty(), "must report: {code}");
         }
-    }
-
-    #[test]
-    fn test_sc2135_then_inside_quoted_string_in_loop_body_with_nested_if_still_flagged() {
-        // The base flags this quoted `then`; the predicate keeps it (quotes are
-        // outside it), so the finding stays and the test documents that.
-        let code = r#"while read l; do echo "x; then y"; if true; then echo b; fi; done"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
     }
 
     #[test]

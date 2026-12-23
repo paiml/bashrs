@@ -7,7 +7,7 @@ use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
 /// Builtins and keywords sh does not have.
-const BASH_COMMANDS: [&str; 19] = [
+const BASH_COMMANDS: [&str; 20] = [
     "shopt",
     "mapfile",
     "readarray",
@@ -27,6 +27,7 @@ const BASH_COMMANDS: [&str; 19] = [
     "help",
     "coproc",
     "builtin",
+    "fc",
 ];
 
 /// An assignment before one of these outlives the command in sh.
@@ -142,7 +143,7 @@ impl Editor {
         let refused = match name {
             "type" | "hash" | "exec" => has_flag && flag != "--" && flag != "-r",
             "wait" => flag == "-n" || flag == "-p" || flag == "-f",
-            "unset" => arguments.iter().any(|w| w.text.contains('[')) || flag == "-n",
+            "unset" => is_unset_in_bash(arguments),
             _ => false,
         };
         if refused {
@@ -259,7 +260,7 @@ impl Editor {
         if !words.iter().any(may_hold) {
             return true;
         }
-        let Some(word) = words.iter().find(|w| self.is_several(&w.parts, false)) else {
+        let Some(word) = words.iter().find(|w| self.may_be_several(w)) else {
             return false;
         };
         let what = format!(
@@ -269,6 +270,10 @@ impl Editor {
         );
         self.warn_at(word.span, what);
         true
+    }
+
+    fn may_be_several(&self, word: &Word) -> bool {
+        self.has_wildcard(word) || self.is_several(&word.parts, false)
     }
 
     /// Whether how many words these are, or what is between them, is only known
@@ -290,7 +295,7 @@ impl Editor {
 
     /// `printf` needs to know how many words it prints.
     fn one_field(&mut self, word: &Word, blank: Blank) -> Res<()> {
-        if self.is_several(&word.parts, false) {
+        if self.may_be_several(word) {
             return self.refuse_at(
                 word.span,
                 format!("`{}` in an `echo` with options or escapes", word.text),
@@ -538,8 +543,7 @@ impl Editor {
         let is_text = |p: &Part| matches!(p, Part::Single { .. } | Part::Lit { .. });
         let expansions: Vec<Part> = parts.into_iter().filter(|p| !is_text(p)).collect();
         // Quotes put around the argument itself do not belong in arithmetic
-        self.replace(expression.span, self.source(expression.span));
-        self.edits.retain(|e| e.span != expression.span);
+        self.undo(expression.span);
         let mut tokens = self.arith_tokens(expression.span, &expansions)?;
         if !whole_is_quoted {
             tokens.retain(|t| !t.is("'"));
@@ -574,7 +578,11 @@ impl Editor {
             let mut name = None;
             if letters.contains('o') {
                 at += 1;
-                name = argv.get(at).map(|w| w.text.clone());
+                // Without a name, sh lists its options
+                let Some(word) = argv.get(at) else {
+                    return Ok(());
+                };
+                name = Some(word.text.clone());
             }
             let keep_name = match &name {
                 Some(name) => self.keeps_option(name, sign, span)?,
@@ -636,6 +644,14 @@ fn format_of(flags: &str) -> &'static str {
     }
 }
 
+/// `unset a[1]` and `unset -n`. An option that bash does not know either ends a
+/// script for sh, and bash goes on.
+fn is_unset_in_bash(arguments: &[Word]) -> bool {
+    let flag = arguments.first().map_or("", |w| w.text.as_str());
+    let is_known = !flag.starts_with('-') || ["-f", "-v", "--"].contains(&flag);
+    !is_known || arguments.iter().any(|w| w.text.contains('['))
+}
+
 /// Whether the text of a `${x:-text}` that `echo` gets has a `\`.
 fn escapes_in_operand(parts: &[Part]) -> bool {
     parts.iter().any(|part| match part {
@@ -672,7 +688,7 @@ fn field_format(blanks: &[Blank], field: &str) -> String {
     format
 }
 
-fn option_letters(word: &str) -> Option<&str> {
+pub(super) fn option_letters(word: &str) -> Option<&str> {
     let letters = word.strip_prefix(['-', '+'])?;
     (!letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphabetic())).then_some(letters)
 }

@@ -136,6 +136,10 @@ mod tests;
 mod tests_heredoc;
 
 #[cfg(test)]
+#[path = "sc2086_command_word_tests.rs"]
+mod command_word_tests;
+
+#[cfg(test)]
 mod integer_literal_tests_654 {
     use super::check;
 

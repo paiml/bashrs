@@ -172,23 +172,35 @@ impl Editor {
         if e.operation.is_empty() {
             return Ok(());
         }
+        let all = matches!(e.name, "@" | "*");
         let what = match posix_operator(e.operation) {
-            Some(op) if op.contains(['#', '%']) && matches!(e.name, "@" | "*") => {
-                "a pattern on every argument"
+            Some(op) if all && op.contains(['#', '%']) => "a pattern on every argument",
+            Some("-" | "=" | "?" | "+") if all && !self.same_without_arguments(e) => {
+                "a test for no arguments without a `:`"
             }
             // `${!#}` is the last argument, not a pattern for `$!`
             Some("#" | "##" | "?") if e.name == "!" => "an indirect variable",
             Some(_) => return Ok(()),
             None if e.name == "!" => "an indirect variable",
-            None => match e.operation.chars().next() {
-                Some('/') => "replacing text in a variable",
-                Some('^' | ',') => "changing the case of a variable",
-                Some(':') => "taking part of a variable",
-                Some('@') => "a `${x@...}` operator",
-                _ => "this expansion",
-            },
+            None => bash_operation(e.operation),
         };
         self.refuse_at(span, format!("{what}, `{raw}`"))
+    }
+
+    /// Without arguments, `$@` is not set in bash. In sh it is set, and empty.
+    fn same_without_arguments(&self, e: &Expansion<'_>) -> bool {
+        self.facts.is_sh || matches!(e.operation, "+\"$@\"" | "+$@")
+    }
+}
+
+/// What an operator that POSIX lacks does.
+fn bash_operation(operation: &str) -> &'static str {
+    match operation.chars().next() {
+        Some('/') => "replacing text in a variable",
+        Some('^' | ',') => "changing the case of a variable",
+        Some(':') => "taking part of a variable",
+        Some('@') => "a `${x@...}` operator",
+        _ => "this expansion",
     }
 }
 
