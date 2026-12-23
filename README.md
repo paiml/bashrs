@@ -97,7 +97,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bashrs = "7.4"
+bashrs = "8.1"
 ```
 
 ## Quick Start
@@ -133,21 +133,35 @@ bashrs build install.rs -o install.sh
 
 ### Purify Existing Bash
 
-**Before** (unsafe bash):
+**Before** (bash):
 ```text
 #!/bin/bash
-SESSION_ID=$RANDOM                      # Non-deterministic
-mkdir /app/releases/$RELEASE            # Non-idempotent
-rm /app/current                         # Fails if missing
+set -euo pipefail
+release=$1
+if [[ $release == v* && -n $APP_DIR ]]; then
+  mkdir $APP_DIR/releases/$release
+  rm $APP_DIR/current
+  ln -s $APP_DIR/releases/$release $APP_DIR/current
+  echo -e "installed\t$release"
+fi
 ```
 
-**After** (purified by Rash):
+**After** (what `bashrs purify` writes, for any POSIX `sh`):
 ```text
 #!/bin/sh
-session_id="session-${version}"         # Deterministic
-mkdir -p "/app/releases/${release}"     # Idempotent
-rm -f "/app/current"                    # Safe removal
+set -eu
+release="$1"
+if case "$release" in v*) true ;; *) false ;; esac && [ -n "$APP_DIR" ]; then
+  mkdir -p "$APP_DIR"/releases/"$release"
+  rm -f "$APP_DIR"/current
+  ln -s "$APP_DIR"/releases/"$release" "$APP_DIR"/current
+  printf '%b\n' "installed\t$release"
+fi
 ```
+
+Each change that can make a difference is a warning that names the line. A
+bash feature that cannot be written in `sh`, such as an array, is an error:
+`purify` translates it or refuses it, and does not guess.
 
 ### CLI Usage
 
@@ -173,12 +187,12 @@ bashrs mutate script.sh --count 10
 
 ## Features
 
-- **POSIX Compliance** -- Generated scripts target POSIX sh and run on
-  sh, dash, bash, ash, zsh, and mksh.
+- **POSIX Compliance** -- Generated scripts target POSIX `sh`. The tests
+  run them with `dash` and `bash`.
 - **Injection Prevention** -- Automatic variable quoting, word-split
   protection, and glob expansion suppression at the AST level.
-- **ShellCheck Integration** -- All transpiler output passes strict
-  ShellCheck validation (99.9% compliance).
+- **ShellCheck** -- 16,886 of the 16,970 scripts that the corpus
+  transpiles from Rust have no ShellCheck error.
 - **Dockerfile/Makefile Transpilation** -- Transpile and lint
   Dockerfiles and Makefiles alongside shell scripts.
 - **Built-in Linter** -- 100+ lint rules with auto-fix, severity
@@ -186,22 +200,23 @@ bashrs mutate script.sh --count 10
 - **Built-in Formatter** -- Configurable shell script formatter with
   TOML configuration.
 - **Deterministic Output** -- Same input always produces identical
-  scripts. Verified across 17,882 corpus entries.
+  scripts. Verified across 18,814 corpus entries.
 - **MCP Server** -- Model Context Protocol server for AI-assisted shell
   generation (`rash-mcp`, registered as `io.github.paiml/rash`).
 - **LSP Server** -- Language Server Protocol for editor integration.
 - **Mutation Testing** -- 10 mutation operators (string, command,
   conditional, redirect) for test quality verification.
 
-### Beyond ShellCheck
+### Next to ShellCheck
 
-| ShellCheck | bashrs |
-|------------|--------|
-| Warns about unquoted variables | Quotes all variables automatically |
-| Warns about non-deterministic `$RANDOM` | Rewrites to version-based deterministic IDs |
-| Warns about non-idempotent `mkdir` | Transforms to `mkdir -p` |
-| Static pattern matching | Full AST semantic understanding |
-| Read-only analysis | Read-write transformation |
+ShellCheck finds problems. `bashrs purify` also writes the changed script:
+
+| In the script | ShellCheck | `bashrs purify` |
+|---------------|------------|-----------------|
+| `rm $dir/x` | Warns: not quoted | `rm -f "$dir"/x`, with a warning |
+| `[[ $x == v* ]]` run by `sh` | Warns: not in POSIX `sh` | A `case` that means the same |
+| `mkdir build` | -- | `mkdir -p build` |
+| `x=$RANDOM` | -- | `x=0`, with a warning |
 
 ## Architecture
 
@@ -233,15 +248,16 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 ## Quality
 
-| Metric | Value |
-|--------|-------|
-| Tests | 15,117 passing |
-| Line Coverage | 95.04% |
-| Corpus Score | 97.5/100 (Grade A+) |
-| Corpus Entries | 17,882 (100% pass) |
-| ShellCheck Compliance | 99.9% |
-| Cross-Shell Compatibility | 6 shells (sh, dash, bash, ash, zsh, mksh) |
-| Deterministic | 100% (same input = same output) |
+| What | Measured |
+|------|----------|
+| Library tests | @@TESTS@@ pass |
+| Line coverage | @@COVERAGE@@ |
+| `purify` corpus | @@PURIFY@@ |
+| Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
+
+The second corpus does not compare what a script does with what the Rust
+program does. [The book](https://paiml.github.io/bashrs/transpiler/corpus.html)
+says what its score means.
 
 bashrs uses Popperian falsification -- tests attempt to disprove
 functionality rather than confirm it. A passing test means the

@@ -1,6 +1,8 @@
 # Corpus Testing
 
-The transpiler is validated by a corpus of 14,712 entries across three formats: Bash, Makefile, and Dockerfile. Every entry specifies Rust input, expected output patterns, and behavioral equivalence checks.
+The corpus holds 18,814 entries in three formats: Bash, Makefile and Dockerfile. Each entry has a Rust input and a text that the generated output must contain. `bashrs corpus run` transpiles all of them and prints a score.
+
+**The score is about form, not about results.** It shows that every entry transpiles, that the output is the same each time, and that our own linter finds no error in it. It does not compare what a script does with what the Rust program does. See [What the score does not show](#what-the-score-does-not-show).
 
 ## V2 Scoring System
 
@@ -11,12 +13,12 @@ The corpus uses a 100-point V2 scoring system with 9 dimensions:
 | A: Transpilation | 30 | Does the Rust input parse and transpile without error? |
 | B1: Containment | 10 | Does the output contain the expected substring? |
 | B2: Exact Match | 8 | Does a full output line match the expected pattern? |
-| B3: Behavioral | 7 | Does the generated script execute correctly in `sh`? |
-| C: Coverage | 15 | LLVM line coverage ratio for the format's source files |
-| D: Lint Clean | 10 | Does the output pass `shellcheck -s sh`? |
+| B3: Behavioral | 7 | Does the generated script end within two seconds in `sh`? Its result is not checked. |
+| C: Coverage | 15 | Line coverage from an `lcov.info` in the current folder. Without that file, see below. |
+| D: Lint Clean | 10 | Does `bashrs lint` find no error in it? Eleven rules are left out, and ShellCheck is not run. |
 | E: Deterministic | 10 | Does the same input produce byte-identical output? |
 | F: Metamorphic | 5 | Does whitespace-varied input produce equivalent output? |
-| G: Cross-Shell | 5 | Does the output execute identically in `sh` and `dash`? |
+| G: Cross-Shell | 5 | Does the script end within two seconds in both `sh` and `dash`? |
 
 ### Grading Scale
 
@@ -64,26 +66,35 @@ CorpusEntry::new(
 - `rust_source`: The Rust code to transpile
 - `expected_contains`: A line that must appear in the generated shell output (used for B1 containment and B2 exact match)
 
-## Current Status (v6.67.0)
+## Score of v8.0.0
 
-- **17,882 entries** (16,411 Bash + 784 Makefile + 687 Dockerfile)
-- **97.0/100 (A+)** overall score
-- **100%** transpilation pass rate (A dimension: 30/30)
-- **100%** determinism (E dimension: 10/10)
-- **99.9%** lint clean (D dimension: 10/10)
-- **99.6%** metamorphic (F dimension: 5/5)
-- **98.6%** behavioral (B3 dimension: 6.9/7)
-- **95.4%** containment (B1 dimension: 9.5/10)
-- **96.0%** cross-shell (G dimension: 4.8/5)
-- **84.7%** exact match (B2 dimension: 6.8/8)
+| Dimension | Entries that pass | Points |
+|-----------|-------------------|--------|
+| A: Transpilation | 18,814 of 18,814 | 30.0 of 30 |
+| B1: Containment | 18,792 | 10.0 of 10 |
+| B2: Exact match | 18,791 | 8.0 of 8 |
+| B3: Behavioral | 18,560 | 6.9 of 7 |
+| D: Lint clean | 18,812 | 10.0 of 10 |
+| E: Deterministic | 18,814 | 10.0 of 10 |
+| F: Metamorphic | 18,745 | 5.0 of 5 |
+| G: Cross-shell | 18,743 | 5.0 of 5 |
 
-### Per-Format Scores
+These are 84.5 of 85 points. The other 15 are for coverage, and a normal run
+does not measure it. Without an `lcov.info`, the command looks for a test named
+after each entry. In a checkout of this repository it finds none and gives 0
+points, so it prints 84.5. Outside a checkout it cannot look and gives all 15,
+so it prints 99.4 (A+). Both numbers describe the same result.
 
-| Format | Score | Grade | Entries |
-|--------|-------|-------|---------|
-| Bash | 97.0/100 | A+ | 16,411 |
-| Makefile | 94.3/100 | A | 784 |
-| Dockerfile | 99.3/100 | A+ | 687 |
+## What the score does not show
+
+- **Whether a script works.** We ran the 16,970 Bash scripts of v8.0.0 under
+  `dash` and looked at the errors. 520 of them (3.1%) print one, such as a syntax
+  error or an unknown command. The score counts them as good.
+  [#1388](https://github.com/paiml/bashrs/issues/1388) is about a real check, and
+  [#1387](https://github.com/paiml/bashrs/issues/1387) about three of the causes.
+- **What ShellCheck says.** ShellCheck 0.8.0 (`-s sh`) finds an error in 84 of the
+  16,970 scripts.
+- **Anything about `purify`.** All entries start from Rust or from build files.
 
 ## The corpus must not be empty (v7.0.2)
 

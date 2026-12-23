@@ -944,4 +944,4 @@ apr data audit training/shellsafetybench/splits-merged/train.jsonl
 - [Determinism Rules (DET001-DET003)](../linting/determinism.md)
 - [Idempotency Rules (IDEM001-IDEM003)](../linting/idempotency.md)
 - [Probar Testing](./probar-testing.md)
-- [Corpus Testing](./corpus-testing.md)
+- [Corpus Testing](../transpiler/corpus.md)
