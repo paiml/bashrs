@@ -15,17 +15,20 @@ use thiserror::Error;
 
 mod arith;
 mod builtins;
+mod certain;
 mod commands;
 mod conditions;
 mod declarations;
 mod facts;
 mod handed_on;
+mod kept_values;
 mod loops;
 mod operands;
 mod own_text;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod set_options;
 mod sets;
 mod status;
 mod text;
@@ -62,12 +65,16 @@ mod error_tests;
 mod handed_on_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
+mod kept_values_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
 mod name_tests;
 
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod syntax_tests;
 
+use certain::Certain;
 use declarations::assigned_names;
 use facts::Facts;
 use params::is_all_arguments;
@@ -135,7 +142,9 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
     let (body, first_line) = text::split_shebang(source)?;
     let (mut editor, program) = Editor::parse(body, first_line, text::is_sh(source))?;
     let facts = Rc::make_mut(&mut editor.facts);
-    facts.sets_errexit |= text::starts_with_errexit(source);
+    let errexit = text::starts_with_errexit(source);
+    facts.sets_errexit |= errexit;
+    editor.certain.errexit = errexit;
     editor.nodes(&program, Place::List)?;
     for node in &program {
         editor.guard_assignment(node, guards);
@@ -230,6 +239,8 @@ enum Place {
     Operand,
     /// Anything else that must stay one command
     Single,
+    /// The same, in a process of its own: a stage of a pipeline, or before `&`
+    Process,
 }
 
 struct Editor {
@@ -247,6 +258,7 @@ struct Editor {
     reasons: Vec<(usize, &'static str)>,
     in_function: bool,
     in_loop: bool,
+    certain: Certain,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
     /// The lines where the script reads its own text
@@ -310,7 +322,8 @@ impl Editor {
         let (program, bash_only) = parse_at(source, first_line, is_sh)?;
         let mut facts = Facts::of(&program, first_line);
         facts.is_sh = is_sh;
-        let editor = Self::over(source, first_line, Rc::new(facts), false);
+        let mut editor = Self::over(source, first_line, Rc::new(facts), false);
+        editor.certain.in_order = true;
         editor.refuse_noted(&bash_only)?;
         Ok((editor, program))
     }
@@ -330,6 +343,7 @@ impl Editor {
             reasons: Vec::new(),
             in_function,
             in_loop: false,
+            certain: Certain::default(),
             locals: HashSet::new(),
             own_text: Vec::new(),
             function: String::new(),
@@ -601,12 +615,24 @@ impl Editor {
         self.status_in_sh(node)?;
         let outer = self.in_loop;
         self.in_loop = outer || node.is_loop();
+        let Certain {
+            in_order,
+            is_looked_at,
+            ..
+        } = self.certain;
+        self.certain.enter(node, place);
         let done = self.command(node, place);
+        self.certain.leave(node, &self.facts.functions);
+        self.certain.in_order = in_order;
+        self.certain.is_looked_at = is_looked_at;
         self.in_loop = outer;
         done
     }
 
     fn command(&mut self, node: &Node, place: Place) -> Res<()> {
+        if place != Place::Process {
+            self.kept_values(node)?;
+        }
         match &node.kind {
             Kind::Simple(simple) => self.simple(simple, node.span),
             Kind::Pipeline { .. } | Kind::AndOr { .. } | Kind::Background { .. } => {
@@ -635,9 +661,6 @@ impl Editor {
             Kind::Redirected { body, redirects } => {
                 self.node(body, place)?;
                 self.warn_of_trap_output(body, redirects);
-                if !matches!(body.kind, Kind::Subshell { .. }) {
-                    self.missing_values(redirects)?;
-                }
                 redirects.iter().try_for_each(|r| self.redirect(r))
             }
             Kind::Select { .. } => self.refuse_at(node.span, "a `select` loop"),
@@ -673,15 +696,21 @@ impl Editor {
                 if stages.len() > 1 {
                     self.inside_pipelines.push(self.first_line + node.line - 1);
                 }
-                stages
-                    .iter()
-                    .try_for_each(|s| self.node(s, Place::Single))?;
+                let place = if stages.len() > 1 {
+                    Place::Process
+                } else {
+                    Place::Single
+                };
+                stages.iter().try_for_each(|s| self.node(s, place))?;
                 if stages.len() > 1 {
                     self.inside_pipelines.pop();
                 }
                 Ok(())
             }
-            Kind::Background { body } => self.node(body, Place::Single),
+            Kind::Background { body } => {
+                self.kept_values_before_and(body)?;
+                self.node(body, Place::Process)
+            }
             _ => Ok(()),
         }
     }
@@ -752,11 +781,15 @@ impl Editor {
                 "sh has no `function` keyword",
             );
         }
+        self.certain.define(name);
+        let in_body = self.certain.called();
+        let outside = std::mem::replace(&mut self.certain, in_body);
         let outer = std::mem::replace(&mut self.in_function, true);
         let outer_loop = std::mem::replace(&mut self.in_loop, false);
         let outer_locals = std::mem::take(&mut self.locals);
         let outer_name = std::mem::replace(&mut self.function, name.to_string());
         let done = self.node(body, Place::Single);
+        self.certain = outside.after_body(&self.certain);
         self.function = outer_name;
         self.in_function = outer;
         self.in_loop = outer_loop;

@@ -132,6 +132,8 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `$@` without quotes in a `for` list when the script sets `IFS`, and `$*` in one here-document with `$@`.
 - `"$@"` as one text, as in `x="$@"`, when the script sets `IFS`. Without an own `IFS`, both shells join the arguments with spaces.
 - `read x <<<"${y:?}"`, and the same for a function or a block. If `y` is not set, bash ends the script and `sh` goes on. Test the variable first: `: "${y:?}"`.
+- A redirect that sets a variable, as in `cat >out.$((n++))` or a here-document for `cat` with `${port:=80}`. bash makes the redirects of a program in a process of its own and forgets the new value, `sh` keeps it. Set the variable on a line before it. For a builtin, a function or a block, and inside a pipeline, both shells do the same.
+- `x=$(cat <<E)` with the text of the here-document after the `)`. bash reads it as that text from version 5.2 on, `dash` runs it as commands. Put the text and its end line inside the `$( )`.
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
 - job control (`set -m`, `fg` and `bg`), which `sh` has only at a terminal
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
@@ -205,13 +207,15 @@ The rest print no warning, unless noted:
 - `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
-- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. It ends the script in `sh`; bash goes on with the next command.
+- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. `sh` ends the script. bash goes on, at the latest after the line, the block or the function with the error. If the error is in the text of a here-document or after `<<<`, `sh` goes on right after the command, except after a special builtin such as `:` or `export`, which ends the script.
 - `cd "$dir"` when `dir` is empty. bash 5.3 reports an error. Older versions and `sh` stay where they are.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
 - A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.
 - `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.
 - The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin or a redirect that fails, such as `shift 9` or `<missing`, can also give 2 where bash gives 1.
 - Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
+- A variable without a value in the name of a file, as in `date >"${log:?}"`, or `date >"$log"` under `set -u`. `sh` ends the script. bash leaves out the program and goes on, unless `set -e` ends it. `purify` warns.
+- A redirect of a block that fails under `set -e`, as in `while read -r x; do ...; done <missing`. bash ends the script. `dash` before 0.5.12 (Ubuntu 22.04, Debian 11) and busybox print the error and go on after the block. `purify` warns. Test the file first: `[ -r "$file" ] || exit 1`.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.

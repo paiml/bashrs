@@ -18,7 +18,7 @@ pub(super) enum Token {
 
 impl Token {
     /// `=`, `+=` and the like, not a comparison
-    fn assigns(&self) -> bool {
+    pub(super) fn assigns(&self) -> bool {
         let compares = ["==", "!=", "<=", ">="];
         matches!(self, Token::Operator(op) if op.ends_with('=') && !compares.contains(&op.as_str()))
     }
