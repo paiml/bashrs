@@ -964,3 +964,83 @@ scripts:
     greet() { echo hello; }
     unset greet
     greet 2> /dev/null || echo gone
+- id: found.continued_arithmetic
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    n=5
+    if (( n > 2 \
+    )); then echo big; fi
+    for (( i = 0 \
+      ; i < 2; i++ )); do echo "$i"; done
+    echo $((n + \
+      1))
+- id: found.continued_words
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    [[ -d /us\
+    r ]] && echo yes
+    text="hello \
+    world"
+    [[ $text == "hello \
+    world" ]] && echo equal
+    echo {1..\
+    3}
+    printf '%s\n' 'a\
+    b'
+- id: found.split_brackets
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: "#!/bin/bash\n[\\\n[ a == a* ]] && echo yes\n"
+- id: found.split_append
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: "#!/bin/bash\nx=a\nx+\\\n=b\necho \"$x\"\n"
+- id: found.continued_backquotes
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: "#!/bin/bash\necho `echo 'a\\\nb'`\n"
+- id: found.last_argument
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- a b c
+    echo "last: ${!#}"
+- id: found.quotes_in_a_quoted_command
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1356
+  script: |
+    #!/bin/bash
+    echo "$(echo ')' 'a\
+    b')"
+    echo "$(case x in x) echo 'c\
+    d';; esac)" "e \
+    f"
+    v="$(
+      # a list ends with )
+      printf '%s\n' 'g\
+    h'
+    )"
+    echo "$v"
