@@ -1483,7 +1483,8 @@ site:
 	mdbook build book -d "$(CURDIR)/target/site"
 	cargo run -q -p bashrs --bin bashrs -- showcase target/site/showcase
 
-# Needs Chrome, Firefox and geckodriver.
+# Needs Chrome, Firefox, geckodriver and WebKitWebDriver. Where the last is not installed:
+# make showcase-e2e WEBKIT_DRIVER=$PWD/bashrs-showcase/e2e/webkit/driver.sh
 showcase-e2e:
 	cargo build -p bashrs --bin bashrs
 	BASHRS="$${CARGO_TARGET_DIR:-$(CURDIR)/target}/debug/bashrs" cargo test --manifest-path bashrs-showcase/e2e/Cargo.toml -- --test-threads 1 --nocapture

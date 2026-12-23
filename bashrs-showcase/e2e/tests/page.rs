@@ -147,7 +147,14 @@ async fn every_control(mut tab: Tab) {
     let ms = paste(&tab, &script).await;
     assert_eq!(status(&tab).await, "purified");
     assert!(ms < 100.0, "{ms} ms for 1 KB");
-    println!("loaded in {load:?}, 1 KB in {ms:.1} ms");
+    // The module is loaded once, so this gives the running one
+    let ask = "(import('./bashrs_showcase.js').then(m => m.default()) \
+               .then(m => { window.used = m.memory.buffer.byteLength; }), true)";
+    tab.eval(ask).await;
+    tab.wait_for("window.used > 0").await;
+    let used = tab.eval("window.used / 1e6").await.as_f64().unwrap();
+    assert!(used < 10.0, "{used} MB");
+    println!("loaded in {load:?}, 1 KB in {ms:.1} ms, {used:.1} MB of memory");
 
     // Input that is wrong, odd or large is refused or purified, and the page goes on
     let odd = [
@@ -201,6 +208,14 @@ async fn every_control(mut tab: Tab) {
     paste(&tab, "echo $x").await;
     agrees(&tab, "echo $x").await;
 
+    // On a phone nothing sticks out to the right
+    tab.narrow().await;
+    tab.wait_for("innerWidth < 600").await;
+    let wide = tab
+        .eval("document.documentElement.scrollWidth - innerWidth")
+        .await;
+    assert!(wide.as_f64().unwrap() <= 0.0, "{wide} pixels too wide");
+
     // Nothing failed unseen, and nothing came from another host
     assert_eq!(tab.eval("window.failures").await, json!([]));
     let hosts = tab
@@ -221,6 +236,11 @@ async fn test_1361_every_control_in_chrome() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_1361_every_control_in_firefox() {
     every_control(Tab::firefox().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_1361_every_control_in_webkit() {
+    every_control(Tab::webkit().await).await;
 }
 
 /// Without the module the page says so, and still shows its first example.

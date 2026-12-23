@@ -1,6 +1,9 @@
-//! Drives the page of `bashrs showcase` in Chrome (jugar-probar) and Firefox (geckodriver).
+//! Drives the page of `bashrs showcase` in Chrome (jugar-probar), Firefox (geckodriver) and
+//! WebKit (WebKitWebDriver).
 
-use chromiumoxide::cdp::browser_protocol::network::SetBlockedUrLsParams;
+use chromiumoxide::cdp::browser_protocol::{
+    emulation::SetDeviceMetricsOverrideParams, network::SetBlockedUrLsParams,
+};
 use jugar_probar::{Browser, BrowserConfig, Page};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -63,7 +66,8 @@ pub enum Tab {
         _browser: Browser,
         page: Page,
     },
-    Firefox {
+    /// By its WebDriver program
+    Driven {
         _driver: Running,
         port: u16,
         session: String,
@@ -86,34 +90,46 @@ impl Tab {
     }
 
     pub async fn firefox() -> Self {
+        let options = json!({"moz:firefoxOptions": {"args": ["-headless"]}});
+        Self::driven("geckodriver", options).await
+    }
+
+    /// `WEBKIT_DRIVER` can name another program, such as `webkit/driver.sh`.
+    pub async fn webkit() -> Self {
+        let driver = std::env::var("WEBKIT_DRIVER").unwrap_or("WebKitWebDriver".to_owned());
+        let browser = "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser";
+        let options = json!({"binary": browser, "args": ["--automation"]});
+        Self::driven(&driver, json!({"webkitgtk:browserOptions": options})).await
+    }
+
+    async fn driven(program: &str, options: Value) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
-        let driver = Command::new("geckodriver")
-            .args(["--port", &port.to_string()])
+        let driver = Command::new(program)
+            .arg(format!("--port={port}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("{program}: {e}"));
         let driver = Running(driver);
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(
                 started.elapsed() < Duration::from_secs(30),
-                "geckodriver does not start"
+                "{program} does not start"
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let options = json!({"args": ["-headless"]});
-        let wanted = json!({"capabilities": {"alwaysMatch": {"moz:firefoxOptions": options}}});
+        let wanted = json!({"capabilities": {"alwaysMatch": options}});
         let made = webdriver(port, "POST", "/session", &wanted);
         let session = made["sessionId"]
             .as_str()
             .unwrap_or_else(|| panic!("{made}"))
             .to_owned();
-        Self::Firefox {
+        Self::Driven {
             _driver: driver,
             port,
             session,
@@ -123,7 +139,7 @@ impl Tab {
     pub async fn goto(&mut self, url: &str) {
         match self {
             Self::Chrome { page, .. } => page.goto(url).await.unwrap(),
-            Self::Firefox { port, session, .. } => {
+            Self::Driven { port, session, .. } => {
                 webdriver(
                     *port,
                     "POST",
@@ -141,7 +157,7 @@ impl Tab {
                 let result = page.evaluate(expression).await.unwrap();
                 result.into_value().unwrap_or(Value::Null)
             }
-            Self::Firefox { port, session, .. } => {
+            Self::Driven { port, session, .. } => {
                 let script = json!({"script": format!("return ({expression})"), "args": []});
                 webdriver(
                     *port,
@@ -176,7 +192,7 @@ impl Tab {
     pub async fn click(&self, selector: &str) {
         match self {
             Self::Chrome { page, .. } => page.click(selector).await.unwrap(),
-            Self::Firefox { port, session, .. } => {
+            Self::Driven { port, session, .. } => {
                 let element = element(*port, session, selector);
                 webdriver(*port, "POST", &format!("{element}/click"), &json!({}));
             }
@@ -191,13 +207,33 @@ impl Tab {
                 let found = page.find_element(selector).await.unwrap();
                 found.focus().await.unwrap().type_str(text).await.unwrap();
             }
-            Self::Firefox { port, session, .. } => {
+            Self::Driven { port, session, .. } => {
                 let element = element(*port, session, selector);
                 webdriver(
                     *port,
                     "POST",
                     &format!("{element}/value"),
                     &json!({"text": text}),
+                );
+            }
+        }
+    }
+
+    /// A window as wide as a phone, or as narrow as the browser allows.
+    pub async fn narrow(&self) {
+        match self {
+            Self::Chrome { page, .. } => {
+                let page = page.cdp_page().await.unwrap();
+                let phone = SetDeviceMetricsOverrideParams::new(375, 700, 1.0, true);
+                page.execute(phone).await.unwrap();
+            }
+            Self::Driven { port, session, .. } => {
+                let size = json!({"width": 375, "height": 700});
+                webdriver(
+                    *port,
+                    "POST",
+                    &format!("/session/{session}/window/rect"),
+                    &size,
                 );
             }
         }
@@ -219,7 +255,7 @@ impl Tab {
             Self::Chrome {
                 _browser: browser, ..
             } => browser.close().await.unwrap(),
-            Self::Firefox { port, session, .. } => {
+            Self::Driven { port, session, .. } => {
                 webdriver(port, "DELETE", &format!("/session/{session}"), &json!({}));
             }
         }
