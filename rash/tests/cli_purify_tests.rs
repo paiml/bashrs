@@ -206,7 +206,7 @@ x=42
         .success()
         .stdout(predicate::str::contains("Purification Report"))
         .stdout(predicate::str::contains(
-            "Transformations Applied:\x1b[0m\n  line 1:\n    - #!/bin/bash\n    + #!/bin/sh\n\n",
+            "Transformations Applied:\x1b[0m\n  line 1:\n    - #!/bin/bash\n    + #!/bin/sh\n    why: ",
         ))
         .stdout(predicate::str::contains("$RANDOM").not());
 }
@@ -224,7 +224,9 @@ fn test_PURIFY_003_report_lists_only_real_changes() {
         String::from_utf8_lossy(&done.get_output().stdout).into_owned()
     };
     let changed = report("#!/bin/sh\necho hi\nmkdir a\n");
-    assert!(changed.contains("Applied:\x1b[0m\n  line 3:\n    - mkdir a\n    + mkdir -p a\n\n"));
+    assert!(
+        changed.contains("Applied:\x1b[0m\n  line 3:\n    - mkdir a\n    + mkdir -p a\n    why: ")
+    );
     assert!(report("#!/bin/sh\necho hi\n").contains("Applied:\x1b[0m\n  none\n\n"));
 }
 
