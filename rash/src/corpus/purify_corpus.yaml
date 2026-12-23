@@ -1538,11 +1538,13 @@ scripts:
   script: |
     #!/bin/bash
     TMOUT=1
-    if read -r answer; then
-      echo "answer: $answer"
-    else
-      echo "no answer"
-    fi
+    { sleep 2; echo yes; } | {
+      if read -r answer; then
+        echo "answer: $answer"
+      else
+        echo "no answer"
+      fi
+    }
 - id: found.ignored_file_names
   set: train
   expect: refused
@@ -1611,7 +1613,7 @@ scripts:
   from: 1357
   script: |
     #!/bin/bash
-    trap 'echo bye' EXIT
+    trap 'echo bye' INT
     trap
 - id: found.kill_by_job
   set: heldout
@@ -1622,8 +1624,8 @@ scripts:
   script: |
     #!/bin/bash
     sleep 5 &
-    kill %1
-    echo stopped
+    if kill %1 2>/dev/null; then echo stopped; else echo "no such job"; fi
+    kill $! 2>/dev/null
 - id: found.jobs_in_a_substitution
   set: train
   expect: refused
@@ -1640,11 +1642,12 @@ scripts:
   set: train
   expect: refused
   since: 8.1.0
-  names: 'line 2: the words of `type`, which are not the same in sh (use `command -v`)'
+  names: 'line 3: the words of `type`, which are not the same in sh (use `command -v`)'
   from: 1357
   script: |
     #!/bin/bash
-    kind=$(type cd)
+    greet() { echo hello; }
+    kind=$(type greet)
     echo "$kind"
 - id: found.process_limit
   set: heldout
@@ -1720,8 +1723,7 @@ scripts:
     #!/bin/bash
     set -m
     sleep 0 &
-    fg %1 >/dev/null
-    echo "finished"
+    fg %1 >/dev/null 2>&1 && echo "finished"
 - id: found.text_before_all_arguments
   set: train
   expect: refused
@@ -1730,7 +1732,7 @@ scripts:
   from: 1357
   script: |
     #!/bin/bash
-    base=dist
+    base=
     set --
     for path in "$base$@"; do
       echo "[$path]"
@@ -1764,8 +1766,7 @@ scripts:
   script: |
     #!/bin/bash
     touch a.txt b.txt
-    echo -n *.txt
-    echo
+    echo -e 'files:\t' *.txt
 - id: found.test_for_the_owner
   set: train
   expect: refused
@@ -1855,9 +1856,8 @@ scripts:
   from: 1357
   script: |
     #!/bin/bash
-    history() { fc -l; }
-    history 2>/dev/null
-    echo listed
+    fc -l 2>/dev/null
+    echo "status $?"
 - id: found.list_in_a_local
   set: train
   expect: refused
