@@ -624,3 +624,15 @@ When Rust source uses an expression the transpiler cannot lower, the error now n
 ### SC2105 only drops certain non-commands
 
 SC2105 reports `break` or `continue` outside a loop. It no longer fires when the word is not a command: part of a larger word (`escaped-line-break-fails`), the value of a whole-command assignment, or a plain `echo`/`printf` argument. Every other `break` or `continue` outside a loop is still reported (#535, #539).
+
+## What 8.1.0 stopped guessing
+
+### SC2105: an argument is no command
+
+A `break` or `continue` that another command gets as its argument is not reported: `[ "$o" = continue ]`, `log "$x" break`, `echo a > break`. One behind `command`, `builtin`, an assignment or a redirection still is (#1382).
+
+### SC2317: a one-line block may not run
+
+The line after `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm is no longer called unreachable, and an `exit 1` in a here-document or an awk program is text. An `exit N` or `return N` that always runs still makes the next line unreachable, whatever else is on its own line: `echo a; exit 1` or `{ echo a; exit 1; } >&2` (#1382).
+
+One case is no longer found: `if x; then exit 1; else exit 2; fi` on a single line. Written on several lines it never was.

@@ -16,6 +16,7 @@
 //       fi
 //   done
 
+use crate::linter::shell_words::{self, ShellWord, SimpleCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -35,10 +36,8 @@ static BREAK_CONTINUE: std::sync::LazyLock<Regex> =
 /// rule fires. Two shapes only:
 /// - glued to a neighbour that makes it part of a larger word: `-`, `.`, `/`
 ///   or `=` right after it; `-`, `.`, `/` or `$` right before it, or `${`
-///   (`no-break`, `--break`, `break.txt`, `$break`, `${break}`), or `=` right
-///   before it when the text up to there is a plain assignment that is the
-///   whole command (`x=break`, `FOO=1 x=break`, never `FOO=1 break`);
-/// - a plain argument of `echo` or `printf` (see `is_output_argument`).
+///   (`no-break`, `--break`, `break.txt`, `$break`, `${break}`);
+/// - an argument of another command, or a part of a word (see `is_argument`).
 fn is_not_a_command(line: &str, start: usize, end: usize) -> bool {
     let next = line[end..].chars().next();
     if matches!(next, Some('-' | '.' | '/' | '=')) {
@@ -47,53 +46,47 @@ fn is_not_a_command(line: &str, start: usize, end: usize) -> bool {
     match line[..start].chars().next_back() {
         Some('-' | '.' | '/' | '$') => return true,
         Some('{') if line[..start - 1].ends_with('$') => return true,
-        Some('=') => {
-            if ends_the_command(&line[end..]) && is_assignment_value(&line[..start - 1]) {
-                return true;
-            }
-        }
         _ => {}
     }
-    is_output_argument(line, start)
+    is_argument(line, start, end)
 }
 
-/// Nothing but whitespace, or a `;`, follows: the assignment is the whole command.
-fn ends_the_command(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    rest.is_empty() || rest.starts_with(';')
+/// Is the keyword an argument of another command or the file of a redirection
+/// (`[ "$o" = continue ]`, `log break`, `echo x > break`), or only a part of a
+/// word (`x=break`, `local x=continue`)? (GH-1382)
+///
+/// [`shell_words`] gives the words and their roles; it knows quotes, operators,
+/// assignments, `$(...)` and wrappers such as `command` and `builtin`. A word
+/// with a quote or an expansion exempts nothing: a line can start inside a
+/// quoted text, and `$(break)` runs a command.
+fn is_argument(line: &str, start: usize, end: usize) -> bool {
+    let is_plain = |w: &ShellWord| {
+        let mut bytes = w.raw.bytes();
+        bytes.all(|b| b.is_ascii_alphanumeric() || b"_=+[]".contains(&b))
+    };
+    let holds = |w: &&ShellWord| w.col <= start + 1 && end < w.col + w.raw.len() && is_plain(w);
+    let is_no_command = |w: &ShellWord| {
+        let is_part = w.raw.len() > end - start;
+        is_part || matches!(w.role, WordRole::Argument | WordRole::RedirectTarget)
+    };
+    let commands = shell_words::simple_commands(line);
+    let found = commands
+        .iter()
+        .find_map(|cmd| Some((cmd, cmd.words.iter().find(holds)?)));
+    found.is_some_and(|(cmd, word)| is_no_command(word) && !may_be_builtin(cmd))
 }
 
-/// `head` ends right before an `=`: is it `NAME` of a simple assignment, i.e.
-/// preceded only by other assignment words since the last separator?
-fn is_assignment_value(head: &str) -> bool {
-    let name_start = head
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map_or(0, |i| i + 1);
-    let name = &head[name_start..];
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-        return false;
-    }
-    let before = &head[..name_start];
-    let seg_start = before.rfind([';', '&', '|', '(']).map_or(0, |i| i + 1);
-    let seg = &before[seg_start..];
-    // `FOO=1 x=break`: whitespace-separated words before the name must all be
-    // assignments; `echo x=break` and `FOO=1 break` are not.
-    (seg.is_empty() || seg.ends_with(char::is_whitespace))
-        && seg.split_whitespace().all(|w| w.contains('='))
-}
-
-/// Is the keyword a plain argument of `echo` or `printf`? The simple command
-/// The simple command is the text since the last `;` `&` `|` `(` `)`; its first
-/// word must be `echo`/`printf`, with no quote, backtick, redirect or `$` before.
-fn is_output_argument(line: &str, start: usize) -> bool {
-    let head = &line[..start];
-    let seg_start = head.rfind([';', '&', '|', '(', ')']).map_or(0, |i| i + 1);
-    let seg = &head[seg_start..];
-    if seg.contains(['`', '"', '\'', '\\', '<', '>', '$']) {
-        return false;
-    }
-    let first = seg.split_whitespace().next();
-    matches!(first, Some("echo" | "printf")) && seg.ends_with(char::is_whitespace)
+/// `"builtin" break` still leaves the loop, and so do `"command"` and `"eval"`, but this
+/// rule cannot read the name: the text of a string reaches it as a row of `x` (see
+/// `quoting::mask_literals`).
+fn may_be_builtin(cmd: &SimpleCommand) -> bool {
+    let is_masked = |w: &ShellWord| {
+        let is_a_name = |name: &&str| "x".repeat(name.len()) == w.literal;
+        w.role == WordRole::CommandName
+            && w.raw != w.literal
+            && ["eval", "builtin", "command"].iter().any(is_a_name)
+    };
+    cmd.words.iter().any(is_masked)
 }
 
 /// One occurrence of a loop-structure keyword on a physical line, tagged
