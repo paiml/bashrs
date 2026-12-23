@@ -325,6 +325,7 @@ fn test_SC2105_1382_arguments_are_no_commands() {
         "echo { break",
         "echo { continue }",
         "echo function f { break",
+        "coproc log a if break",
         "echo {fd}>/dev/null break",
         "local action=continue",
         "export x=break",
@@ -341,7 +342,7 @@ fn test_SC2105_1382_arguments_are_no_commands() {
 
 /// GH-1382, the other direction: each of these runs `break` or `continue`
 /// outside a loop. shellcheck reports them too, all but `command builtin`,
-/// `builtin --` and `{fd}>`.
+/// `builtin --`, `"eval"`, `function f if` and `{fd}>`.
 #[test]
 fn test_SC2105_1382_commands_are_still_reported() {
     for code in [
@@ -355,9 +356,14 @@ fn test_SC2105_1382_commands_are_still_reported() {
         "builtin -- break",
         "\"builtin\" break",
         "\\builtin break",
+        "\"command\" break",
+        "\"eval\" break",
+        "'eval' continue",
         "function f { break; }",
         "function f { echo a; break; }",
         "coproc f { break; }",
+        "coproc c if break; then :; fi",
+        "function f if break; then :; fi",
         "cat <(break)",
         "f() { continue; }",
         "case $x in\n  a) break ;;\nesac",
@@ -372,6 +378,7 @@ fn test_SC2105_1382_commands_are_still_reported() {
         "2>&1 break",
         "2>/dev/null break",
         ">|f break",
+        "<<- E break\nE",
         "x=1 break",
         "x+=1 break",
         "x=1 y+=a continue",

@@ -76,12 +76,16 @@ fn is_argument(line: &str, start: usize, end: usize) -> bool {
     found.is_some_and(|(cmd, word)| is_no_command(word) && !may_be_builtin(cmd))
 }
 
-/// `"builtin" break` still leaves the loop, but this rule cannot read the name: the
-/// text of a string reaches it as a row of `x` (see `quoting::mask_literals`).
+/// `"builtin" break` still leaves the loop, and so do `"command"` and `"eval"`, but this
+/// rule cannot read the name: the text of a string reaches it as a row of `x` (see
+/// `quoting::mask_literals`).
 fn may_be_builtin(cmd: &SimpleCommand) -> bool {
-    let masked = "x".repeat("builtin".len());
-    let is_masked =
-        |w: &ShellWord| w.role == WordRole::CommandName && w.literal == masked && w.raw != masked;
+    let is_masked = |w: &ShellWord| {
+        let is_a_name = |name: &&str| "x".repeat(name.len()) == w.literal;
+        w.role == WordRole::CommandName
+            && w.raw != w.literal
+            && ["eval", "builtin", "command"].iter().any(is_a_name)
+    };
     cmd.words.iter().any(is_masked)
 }
 

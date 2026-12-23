@@ -260,13 +260,23 @@ falsification_tests:
   if_fails: 'Contract violation: the PMAT-244 fix regressed the pre-existing multi-line loop-depth tracking'
 - id: F-SC2105-GH1382-ARGUMENT-CLEAN
   rule: 'A word that another command gets as its argument, or the file of a redirection, is no break or continue command (GH-1382)'
-  prediction: 'lint_shell of `[ "$o" = continue ] && echo a` and of 30 more such lines reports NO SC2105'
+  prediction: 'lint_shell of `[ "$o" = continue ] && echo a` and of 31 more such lines reports NO SC2105'
   test: cargo test -p bashrs --lib test_SC2105_1382_arguments_are_no_commands
   if_fails: 'Contract violation: SC2105 takes a word for a command without asking shell_words for its role'
 - id: F-SC2105-GH1382-COMMAND-STILL-FIRES
   rule: 'break and continue as commands are still reported next to such words, after wrappers, in functions and in case arms (GH-1382 true positives)'
-  prediction: 'lint_shell of `[ "$o" = continue ] && continue`, `builtin break`, `function f { break; }`, `x+=1 break`, a case arm `a) break ;;` and 34 more reports one SC2105 each'
+  prediction: 'lint_shell of `[ "$o" = continue ] && continue`, `builtin break`, `function f { break; }`, `x+=1 break`, a case arm `a) break ;;` and 40 more reports one SC2105 each'
   test: cargo test -p bashrs --lib test_SC2105_1382_commands_are_still_reported
+  if_fails: 'Contract violation: the GH-1382 fix traded the false positive for a false negative'
+- id: F-SC2317-GH1382-MAY-NOT-RUN-CLEAN
+  rule: 'An exit or return that may not run, belongs to a function or to another shell, or is text, makes no code unreachable (GH-1382)'
+  prediction: 'lint_shell of `x || { echo a; exit 1; }`, `f() { return 0; }`, `exit 1 | cat`, a here-document with `exit 1` in it and 47 more, each with a command on the next line, reports NO SC2317'
+  test: cargo test -p bashrs --lib test_1382_sc2317_an_exit_that_may_not_end_the_script_is_not_reported
+  if_fails: 'Contract violation: SC2317 takes an exit in a one-line block, or in a text, for the end of the script'
+- id: F-SC2317-GH1382-ALWAYS-RUNS-STILL-FIRES
+  rule: 'The code after an exit or return that always runs is still reported, whatever else is on its line (GH-1382 true positives)'
+  prediction: 'lint_shell of `exit 1`, `{ echo a; exit 1; } >&2`, `if x; then exit 1; fi; exit 2` and 31 more, each with a command on the next line, reports one SC2317 each'
+  test: cargo test -p bashrs --lib test_1382_sc2317_an_exit_that_always_runs_is_still_reported
   if_fails: 'Contract violation: the GH-1382 fix traded the false positive for a false negative'
 - id: F-SHELLWORDS-GH1382-REDIRECTION-OPERATORS
   rule: 'The words of a command are the same with and without a redirection between them, however its operator is written (GH-1382)'
@@ -275,7 +285,7 @@ falsification_tests:
   if_fails: 'Contract violation: shell_words takes the `&` of `>&2` for the end of a command, or the `2` of `2>` for its name'
 - id: F-SHELLWORDS-GH1382-PREFIXES
   rule: 'The name of a command is the word after its assignments, redirections and wrappers, however they are written (GH-1382)'
-  prediction: 'shell_words::simple_commands gives the name `rm` for `a[i + 1]=1 rm f`, `{fd}>/dev/null rm f`, `function f { rm f` and 12 more such lines, and `echo` for `echo { rm f`'
+  prediction: 'shell_words::simple_commands gives the name `rm` for `a[i + 1]=1 rm f`, `{fd}>/dev/null rm f`, `function f { rm f` and 15 more such lines, and `echo` for `echo { rm f`'
   test: cargo test -p bashrs --lib test_SW_1382_the_command_after_a_prefix_has_the_name
   if_fails: 'Contract violation: shell_words takes an assignment or a function name for the command, and what it runs for an argument'
 - id: F-SC2105-PMAT244-TOPLEVEL-STILL-FIRES

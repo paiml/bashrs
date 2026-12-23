@@ -142,6 +142,9 @@ const RESERVED_WORDS: &[&str] = &[
     "select", "in", "function", "coproc", "!", "{", "}", "[[", "]]",
 ];
 
+/// Reserved words that start a block
+const BLOCK_STARTS: &[&str] = &["{", "[[", "if", "while", "until", "for", "select", "case"];
+
 /// Words that delegate to another command; the real command name follows.
 ///
 /// `eval` is on the list for the same reason `timestamp_flow::CMD_PREFIXES`
@@ -388,7 +391,7 @@ impl<'a> WordLexer<'a> {
 
     /// A redirection operator. Digits or a `{name}` right before it (`2>`, `{fd}>`)
     /// and the second character of `>&`, `<&` and `>|` belong to it: they are no
-    /// word of the command and do not end it (GH-1382).
+    /// word of the command and do not end it (GH-1382). So does the `-` of `<<- EOF`.
     fn redirection(&mut self, b: u8) -> bool {
         let word = self
             .cur
@@ -401,9 +404,20 @@ impl<'a> WordLexer<'a> {
         match self.bytes.get(self.i) {
             Some(b'&') => self.i += 1,
             Some(b'|') if b == b'>' => self.i += 1,
+            Some(b'-') if self.is_heredoc_dash() => self.i += 1,
             _ => {}
         }
         true
+    }
+
+    /// Is this the `-` of `<<- EOF`? In `<<-EOF` it stays with the word, and `<<<-`
+    /// gives the text `-`.
+    fn is_heredoc_dash(&self) -> bool {
+        let start = self.bytes.get(..self.i).unwrap_or_default();
+        let rest = self.bytes.get(self.i..).unwrap_or_default();
+        start.ends_with(b"<<")
+            && !start.ends_with(b"<<<")
+            && matches!(rest, [b'-', b' ' | b'\t', ..])
     }
 
     fn emit_sep(&mut self, tok: Option<Tok>) -> bool {
@@ -888,13 +902,14 @@ impl CmdState {
         assignment_name(raw).is_some()
     }
 
-    /// The `{` of `function f {` and `coproc c {` opens a block: the next word is a
-    /// command. Any other word after the name of the command is its argument.
+    /// The `{` of `function f {` and the `if` of `coproc c if` open a block: the next
+    /// word is a command. Any other word after the name of the command is its argument.
     fn role_after_name(&mut self, w: &ShellWord) -> WordRole {
+        let opens = |w: &ShellWord| BLOCK_STARTS.contains(&w.raw.as_str());
         let names_block = |w: &ShellWord| matches!(w.raw.as_str(), "function" | "coproc");
         let is_block = match self.words.as_slice() {
             [.., keyword, _] => {
-                w.raw == "{" && keyword.role == WordRole::Reserved && names_block(keyword)
+                opens(w) && keyword.role == WordRole::Reserved && names_block(keyword)
             }
             _ => false,
         };
@@ -1223,6 +1238,13 @@ mod tests {
             ("echo a>f b", "echo a b"),
             ("echo 2 >f b", "echo 2 b"),
             ("echo a2>f b", "echo a2 b"),
+            ("cat <<- E f", "cat f"),
+            ("cat <<-\tE f", "cat f"),
+            ("<<- E cat f", "cat f"),
+            ("cat <<-E f", "cat f"),
+            ("cat <<<- f", "cat f"),
+            ("cat <<< - f", "cat f"),
+            ("cat <<E - f", "cat - f"),
         ] {
             let cmds = simple_commands(line);
             assert_eq!(cmds.len(), 1, "{line}");
@@ -1258,6 +1280,9 @@ mod tests {
             "builtin -- rm f",
             "function f { rm f",
             "coproc c { rm f",
+            "coproc c if rm f",
+            "coproc c while rm f",
+            "function f if rm f",
         ] {
             let cmds = simple_commands(line);
             assert_eq!(cmds.len(), 1, "{line}");
@@ -1270,6 +1295,9 @@ mod tests {
             ("echo a[i + 1]=1 rm", "echo"),
             ("echo {fd}>f rm", "echo"),
             ("echo { rm f", "echo"),
+            ("echo if rm f", "echo"),
+            ("coproc c rm f", "c"),
+            ("coproc c a if rm f", "c"),
             ("echo function f { rm f", "echo"),
             ("x{fd}>f rm", "x{fd}"),
             ("{}>f rm", "{}"),

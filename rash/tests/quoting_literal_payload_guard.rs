@@ -73,6 +73,13 @@ const PAYLOADS: &[Payload] = &[
         found_at: "rmedia/scripts/falsify-complexity-count-single-sourced.sh:180",
     },
     Payload {
+        code: "SC2317",
+        bare: "exit 0\necho later\n",
+        // A script that this one writes, and `exit` of awk.
+        quoted: "cat > stub <<STUB\nexit 0\nSTUB\nawk '\n  END { exit 1 }\n  { print }' f\n",
+        found_at: "37 places in 673 scripts (bashrs#1382)",
+    },
+    Payload {
         code: "SC2242",
         // `break` inside a `case` that is not inside a loop — the real defect.
         bare: "case \"$x\" in\n    a) break ;;\nesac\n",
