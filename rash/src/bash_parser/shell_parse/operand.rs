@@ -82,6 +82,10 @@ impl Parser {
                 self.bump();
                 return Ok(false);
             }
+            Some('\\') if self.at(1) == Some('\n') => {
+                self.note(split_token::SPLIT);
+                self.adv(2);
+            }
             // It does not escape the `'` that ends a pair
             Some('\\') if operand.pair_end == Some(self.i + 1) => self.adv(1),
             Some('\\') => self.adv(2),
@@ -238,7 +242,7 @@ impl Parser {
     }
 }
 
-fn is_name_char(c: char) -> bool {
+pub(super) fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
