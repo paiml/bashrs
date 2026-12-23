@@ -694,6 +694,6 @@ bashrs purify deploy.sh -o deploy-purified.sh
 
 **Next Steps**:
 - [Bootstrap Installer Example](./bootstrap-installer.md)
-- [CI/CD Integration Example](./ci-cd-integration.md)
+- [CI/CD Integration Example](./cicd-pipeline.md)
 - [Configuration Management](./config-management.md)
 - [Purification Concepts](../concepts/purification.md)
