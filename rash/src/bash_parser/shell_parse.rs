@@ -58,6 +58,8 @@ pub struct Parser {
     base: usize,
     /// In the text of a here-document, where `$'...'` is not a string
     heredoc: bool,
+    /// In the text of a string for `eval` or `sh -c`, where a name can hold a value
+    in_string: bool,
     /// Where bash and sh read the same text differently, read it as sh does
     sh: bool,
     /// How many commands, `${...}` and arithmetic expressions we are inside
@@ -94,10 +96,19 @@ impl Parser {
             bash_only: Vec::new(),
             base: 0,
             heredoc: false,
+            in_string: false,
             sh: false,
             nesting: 0,
             height: 0,
             not_arith: HashSet::new(),
+        }
+    }
+
+    /// For the text of a string that holds code
+    pub(super) fn of_string(text: &str, first_line: usize) -> Self {
+        Parser {
+            in_string: true,
+            ..Self::new(text, first_line)
         }
     }
 
@@ -699,6 +710,18 @@ impl Parser {
         }
     }
 
+    fn loop_variable(&mut self) -> R<String> {
+        match self.peek_word_text() {
+            Some(name) if is_name(&name) => {
+                self.adv(name.chars().count());
+                Ok(name)
+            }
+            // `eval "for $name in ..."`
+            None if self.in_string => Ok(self.read_word()?.text),
+            _ => self.err("expected a loop variable name"),
+        }
+    }
+
     fn parse_for(&mut self, select: bool) -> R<Kind> {
         let start = self.i;
         self.adv(if select { 6 } else { 3 });
@@ -716,11 +739,7 @@ impl Parser {
                 header,
             });
         }
-        let var = match self.peek_word_text() {
-            Some(v) if is_name(&v) => v,
-            _ => return self.err("expected a loop variable name"),
-        };
-        self.adv(var.chars().count());
+        let var = self.loop_variable()?;
         self.skip_blanks_and_newlines()?;
         let mut items = None;
         if self.peek_word_text().as_deref() == Some("in") {
@@ -989,6 +1008,7 @@ impl Parser {
     fn parse_function_def(&mut self, w: &Word, line: usize) -> R<Node> {
         let name = match w.value() {
             Some(n) if !n.is_empty() => n,
+            None if self.in_string => w.text.clone(),
             _ => return self.err("function name must be a plain word"),
         };
         self.skip_blanks();

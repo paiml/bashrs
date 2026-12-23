@@ -205,7 +205,7 @@ falsification_tests:
   if_fails: 'Contract violation: purify writes a script from an original that bash cannot run'
 - id: F-PURIFY-023
   rule: All arguments of a script are the same in every place, or refused
-  prediction: 75 words with "$@" or "$*" in 39 places, with and without an own IFS, give the same output and exit status with bash (original) and sh (purified) for ten lists of arguments, or purify refuses the script or warns
+  prediction: 75 words with "$@" or "$*" in 51 places, with and without an own IFS, give the same output and exit status with bash (original) and sh (purified) for 13 lists of arguments, or purify refuses the script or warns
   test: cargo test -p bashrs --lib falsify_PURIFY_023_all_arguments_are_the_same_in_every_place_or_refused
   if_fails: 'Contract violation: "$@" or "$*" becomes other words in sh than in bash, and purify says nothing'
 - id: F-PURIFY-024
@@ -213,6 +213,16 @@ falsification_tests:
   prediction: scripts that go on after an error in a special builtin, or after a change to a readonly variable, give the same output with bash (original) and sh (purified), or purify refuses the script or warns
   test: cargo test -p bashrs --lib falsify_PURIFY_024_an_error_that_ends_only_sh_is_avoided_or_named
   if_fails: 'Contract violation: the purified script stops at an error that the original goes on after, and purify says nothing'
+- id: F-PURIFY-025
+  rule: A list of names from a value stays a list
+  prediction: export, readonly, local and unset with a list of names from an expansion set or remove the same variables with bash (original) and sh (purified); where a redirect or a name can differ, purify warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_025_a_list_of_names_stays_a_list
+  if_fails: 'Contract violation: export $(cat .env) sets one variable instead of all'
+- id: F-PURIFY-026
+  rule: A command that comes from a value runs the same or is named
+  prediction: a command that a value names, that a function runs from its arguments, or that a string for eval or trap holds does the same with bash (original) and sh (purified); if it can differ, purify refuses or warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_026_a_command_from_a_value_is_the_same_or_named
+  if_fails: 'Contract violation: $SUDO rm x with an empty $SUDO does not run rm, or run echo -e x prints -e, and purify says nothing'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

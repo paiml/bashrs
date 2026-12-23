@@ -46,6 +46,10 @@ jobs:
       # members with 0 errors (bashrs, bashrs_oracle, bashrs_runtime,
       # bashrs_specs, bashrs_wasm).
       test_workspace: true
+      # The coverage job runs the whole suite as well (17735 tests in each of the two jobs), so the
+      # separate test job is skipped and `ci / gate` takes coverage as the test verdict: a coverage
+      # run that fails, is cancelled or is skipped is RED there.
+      test_via_coverage: true
       # rash/src/testing/shellcheck_validation_tests.rs shells out to shellcheck
       # and `.expect()`s it, so those 23 tests PANIC where it is absent. They
       # never ran before because `--lib` scoped to the root stub package; turning

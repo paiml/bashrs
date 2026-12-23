@@ -81,6 +81,8 @@ A variable in the list of a `for` loop stays unquoted, because splitting it is t
 for file in $FILES; do echo "$file"; done
 ```
 
+The word that names the command stays as it is too. `$SUDO rm x` has to run `rm` when `$SUDO` is empty, and `$CMD x` can hold a command with its first arguments.
+
 ## What Is Translated
 
 These keep their meaning in plain `sh`.
@@ -98,7 +100,8 @@ These keep their meaning in plain `sh`.
 | `a \|& b` | `a 2>&1 \| b` |
 | `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |
 | `echo "$x"` | `printf '%s\n' "$x"`, when the value may hold a backslash |
-| `$HOSTNAME`, `$UID`, `$EUID` | `$(hostname)`, `$(id -ru)`, `$(id -u)`, until the script sets the variable itself |
+| `$HOSTNAME` | `${HOSTNAME=$(hostname)}`, until the script sets it itself |
+| `$UID`, `$EUID` | `$(id -ru)`, `$(id -u)` |
 | `function f { …; }` | `f() { …; }` |
 | `source ./file` | `command . ./file` |
 | `shift` | `command shift` |
@@ -108,7 +111,7 @@ These keep their meaning in plain `sh`.
 
 The last five keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:`, `exec`, `export`, `readonly` or `unset` ends the whole script, for example a `shift` with no arguments left, or an `export "$name=1"` when `name` is empty. In bash the script goes on, and `command` makes `sh` go on too. A `readonly x=1` in a loop, or in a function that is called more than once, gets a `command` for the same reason. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these five are left out.
 
-`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script carries a `# shellcheck disable=SC3043` line for it.
+`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script gets the line `# shellcheck disable=SC3043` for it, below the comments at its top. A script that reads its own text, as in `sed -n '2,9p' "$0"`, does not get that line.
 
 ## What Is Refused
 
@@ -138,6 +141,8 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `echo -n` and `echo -e` with a word that can become several words, such as `*.txt`, or with an option held in a variable
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
 - `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`), `ulimit -u`, `cd -e`, `kill -n` (write `kill -s`), `getopts --` and `fc`
+- `export x={a,b}`, where bash keeps only the last one, `local {a,b}`, and `command local`
+- a command that `sh` needs in another form, where `purify` cannot change it: `run echo -e x` when the function `run` runs its arguments, with `"$@"` or with `cmd=$1; shift; "$cmd" "$@"`, `$E x` after `E="echo -e"`, and code with a value in it, as in `trap "[[ -f $tmp ]] && rm $tmp" EXIT`. Put such code in a function.
 - `exit abc`, `break 0`, `shift 1 2`, `export a-b=1` and the like. They are errors, and only one of the two shells goes on after them.
 - `if [[ a ]] then b; fi` without a `;`, which only bash 5.2 and later read
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
@@ -178,8 +183,13 @@ bashrs purify deploy.sh --verify    # also run shellcheck on the result
 
 The purified script can behave differently from the original in these cases. The first group prints a warning:
 
-- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one.
+- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one. `$(seq 5)` and `$(pgrep x)` get no quotes, because they print a list.
 - An unquoted `${x:+a b}` stays unquoted, so that it stays two words.
+- `export $(cat .env)`, `local $x` and `unset $names` stay unquoted, because one value can hold several names. After a name that is not valid, sh leaves out the rest; bash goes on. Without any name, `export` prints a list, which looks different in `sh`.
+- `>$file` is put in quotes. If the value holds a blank or a `*`, bash reports an ambiguous redirect and does not run the command. The purified script uses it as the name of the file.
+- `>&$fd` when the value is not a number. bash writes to a file with that name, `sh` ends the script.
+- A command whose name only a run of the script shows, as in `$(cat tool.txt) x`, or `"$1" x` with the first argument of the script. `purify` follows the arguments of functions and the values that the script itself sets, but not what another program prints. It cannot tell that such a command is `echo -e` or `source`, which would not work in `sh`. It warns when the arguments give it away: `"$1" -e x` and `"$1" a == b`. For `eval "$code"` and `trap "$code" EXIT` it warns.
+- A file that the script reads with `.` or `source` is not changed. It now runs in `sh` too, so `purify` warns: purify that file as well.
 - `$-` holds other letters in `sh`. `case $- in *i*)` works in both shells and gives no warning.
 - `.*` also matches `.` and `..` in `sh`, as it did in bash before 5.2.
 - `$COLUMNS` and `$LINES` come from the terminal in bash. `sh` does not set them.
@@ -188,16 +198,19 @@ The purified script can behave differently from the original in these cases. The
 - `return` outside a function. bash reports an error and goes on, `sh` ends the script.
 - `getopts` in a function that does not set `OPTIND=1`. `sh` starts again at each call, bash goes on from the last one.
 - `type cmd` prints other words in `sh`.
+- A script that reads its own text, as in `sed -n '2,9p' "$0"`, reads the purified text. `purify` warns when the number of lines changes.
 
 The rest print no warning, unless noted:
 
 - `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
+- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. It ends the script in `sh`; bash goes on with the next command.
+- `cd "$dir"` when `dir` is empty. bash 5.3 reports an error. Older versions and `sh` stay where they are.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
 - A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.
 - `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.
-- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin that fails, such as `shift 9`, can also give 2 where bash gives 1.
+- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin or a redirect that fails, such as `shift 9` or `<missing`, can also give 2 where bash gives 1.
 - Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
