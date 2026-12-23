@@ -519,6 +519,8 @@ fn test_1356_format_keeps_scripts_working() {
         r#"x=1; echo "a $(echo "b $x") c""#,
         "for i in 1 2 3; do echo \"$i\"; done",
         "for i in a 'b c'; do echo \"$i\"; done",
+        r#"for i in 1; do [ "`echo a`" = a ] && echo '`echo b`' "`echo c`"; done"#,
+        r#"[ "v`printf a`" = va ] && [ '`printf a`' != a ]; echo $?"#,
     ] {
         let source = format!("#!/bin/bash\n{line}\n");
         let script = create_test_script(&temp_dir, "script.sh", &source);

@@ -35,6 +35,14 @@ pub struct BashOnly {
     pub what: &'static str,
 }
 
+/// A `<<<` operator that has a place for its body.
+struct Placed {
+    at: Rc<Cell<BodyAt>>,
+    /// The line of the backquotes around it. Their text is parsed again on its
+    /// own, so a mark on the operator would be lost.
+    backquotes: Option<usize>,
+}
+
 pub struct Parser {
     s: Vec<char>,
     i: usize,
@@ -42,6 +50,8 @@ pub struct Parser {
     pending: Vec<Pending>,
     /// `<<<` operators whose here-document body has no place yet
     here_strings: Vec<Rc<Cell<BodyAt>>>,
+    /// The `<<<` operators that have a place for their body.
+    placed: Vec<Placed>,
     bash_only: Vec<BashOnly>,
     /// Offset of `s` in the whole script, for here-document bodies
     base: usize,
@@ -79,6 +89,7 @@ impl Parser {
             line: first_line,
             pending: Vec::new(),
             here_strings: Vec::new(),
+            placed: Vec::new(),
             bash_only: Vec::new(),
             base: 0,
             heredoc: false,
@@ -100,8 +111,41 @@ impl Parser {
     fn place_here_strings(&mut self, from: usize, needs_newline: bool) {
         let at = self.base + self.i;
         for slot in self.here_strings.drain(from..) {
-            slot.set(BodyAt { at, needs_newline });
+            let split = slot.get().split;
+            slot.set(BodyAt {
+                at,
+                needs_newline,
+                split,
+            });
+            self.placed.push(Placed {
+                at: slot,
+                backquotes: None,
+            });
         }
+    }
+
+    /// Marks the `<<<` operators whose body some shells would not find because
+    /// of the `$( )` that ends here. `inside` are the ones in it, `breaks` says
+    /// whether it has a line break.
+    fn mark_split(&mut self, inside: Vec<Placed>, breaks: bool) {
+        let mark = |slot: &Rc<Cell<BodyAt>>| {
+            slot.set(BodyAt {
+                split: true,
+                ..slot.get()
+            });
+        };
+        if !self.pending.is_empty() {
+            inside.iter().for_each(|placed| mark(&placed.at));
+            let lines = inside.iter().filter_map(|placed| placed.backquotes);
+            self.bash_only.extend(lines.map(|line| BashOnly {
+                line,
+                what: "`<<<` in backquotes on one line with a `$( )` that gets a line break",
+            }));
+        }
+        if breaks || !inside.is_empty() {
+            self.here_strings.iter().for_each(mark);
+        }
+        self.placed.extend(inside);
     }
 
     // ---- cursor helpers -------------------------------------------------
@@ -1612,6 +1656,7 @@ impl Parser {
         }
         let save = (self.i, self.line, self.pending.len());
         let (strings, notes) = (self.here_strings.len(), self.bash_only.len());
+        let placed = self.placed.len();
         self.adv(open);
         let mut depth = 0usize;
         let mut inner = Vec::new();
@@ -1627,6 +1672,7 @@ impl Parser {
                 self.line = save.1;
                 self.pending.truncate(save.2);
                 self.here_strings.truncate(strings);
+                self.placed.truncate(placed);
                 self.bash_only.truncate(notes);
                 self.not_arith.insert(self.i);
                 None
@@ -1659,6 +1705,11 @@ impl Parser {
         sub.nesting = self.nesting;
         let body = sub.parse_program()?;
         self.height = self.height.max(sub.height);
+        let inside = sub.placed.into_iter().map(|placed| Placed {
+            at: placed.at,
+            backquotes: Some(first_line),
+        });
+        self.mark_split(inside.collect(), buf.contains('\n'));
         Ok(Part::CmdSubst {
             raw: self.slice(start),
             backtick: true,
@@ -1676,10 +1727,14 @@ impl Parser {
         let pending = std::mem::take(&mut self.pending);
         let here_strings = std::mem::take(&mut self.here_strings);
         let heredoc = std::mem::take(&mut self.heredoc);
+        let placed = std::mem::take(&mut self.placed);
+        let line = self.line;
         let body = self.parse_to_paren();
         self.heredoc = heredoc;
         self.pending.splice(0..0, pending);
         self.here_strings.splice(0..0, here_strings);
+        let inside = std::mem::replace(&mut self.placed, placed);
+        self.mark_split(inside, self.line > line);
         body
     }
 

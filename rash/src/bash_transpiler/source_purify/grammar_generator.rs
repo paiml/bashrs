@@ -338,16 +338,25 @@ fn in_here_document(word: &str) -> String {
 }
 
 /// bash 5.1 ends a `$(...)` too early where a line that ends in a word of four
-/// small letters, such as `sort`, comes right before a `case`.
+/// small letters, such as `sort`, comes right before a `case`. bash 5.2 and 5.3 lose
+/// the first `;` that comes after a here-document there, unless a newline comes first.
 fn in_substitution(body: &str) -> String {
-    let mut lines: Vec<&str> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut after_here_document = false;
     for line in body.lines() {
-        let word = lines.last().and_then(|before| before.rsplit(' ').next());
+        let last = lines
+            .last()
+            .and_then(|line| line.rsplit([' ', '\n']).next());
         let is_short = |w: &str| w.len() == 4 && w.chars().all(|c| c.is_ascii_lowercase());
-        if line.starts_with("case ") && word.is_some_and(is_short) {
-            lines.push("");
+        if line.starts_with("case ") && last.is_some_and(is_short) {
+            lines.push(String::new());
         }
-        lines.push(line);
+        if after_here_document && !line.contains("for ((") {
+            lines.push(line.replace(";; ", ";;\n").replace("; ", "\n"));
+        } else {
+            lines.push(line.to_string());
+        }
+        after_here_document |= line.trim() == "EOF";
     }
     lines.join("\n")
 }

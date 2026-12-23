@@ -2,26 +2,30 @@
 //!
 //! bash sets `$?` when a `$(...)` in the same command ends, and dash keeps the
 //! status of the command before. Where one bash command becomes several in sh,
-//! each of them sets `$?` for the next.
+//! each of them sets `$?` for the next. `exit`, `return` and the functions of the
+//! script may use `$?` too, without a word of it in the command.
 
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
+use std::collections::HashSet;
 use std::slice::from_ref;
 
 const SUBSTITUTION: &str =
-    "`$?` after a `$(...)` in the same command, where sh still has the older status";
-const FIRST_TEST: &str =
-    "`$?` after the first test of a `[[ ]]`, where sh has the status of that test";
+    "after a `$(...)` in the same command, where sh still has the older status";
+const FIRST_TEST: &str = "after the first test of a `[[ ]]`, where sh has the status of that test";
 const LOOP_TEST: &str =
-    "`$?` that a `for ((...))` loop reads first, where sh has the status of its own test";
+    "at the start of a `for ((...))` loop, where sh has the status of the loop's own test";
 
 impl Editor {
-    /// Refuse a command that reads another `$?` in sh than in bash.
+    /// Refuse a command that uses another `$?` in sh than in bash.
     pub(super) fn status_in_sh(&self, node: &Node) -> Res<()> {
         if self.facts.is_sh {
             return Ok(());
         }
-        let mut status = Status::default();
+        let mut status = Status {
+            readers: Some(&self.facts.status_readers),
+            ..Status::default()
+        };
         status.first(from_ref(node));
         match status.changed {
             Some((span, what)) => self.refuse_at(span, what),
@@ -32,25 +36,37 @@ impl Editor {
     /// The test of a `for ((...))` runs after a command that sh has and bash
     /// has not.
     pub(super) fn status_in_loop_test(&self, test: &str, header: Span) -> Res<()> {
-        if ["$?", "${?"].iter().any(|status| test.contains(status)) {
-            return self.refuse_at(header, LOOP_TEST);
+        if names_status(test) {
+            return self.refuse_at(header, format!("`$?` {LOOP_TEST}"));
         }
         Ok(())
     }
 }
 
-/// Follows one command in the order in which bash expands it.
-#[derive(Default)]
-struct Status {
-    /// What has set `$?` since the command began, in one of the shells only
-    set_by: Option<&'static str>,
-    /// The first `$?` after that
-    changed: Option<(Span, &'static str)>,
-    /// There is a `$?` that has the status from before the command
-    from_before: bool,
+/// Whether the body of a function uses the `$?` from before the call, and which
+/// commands it may run while `$?` is still that one.
+pub(super) fn beginning(body: &Node) -> (bool, Vec<String>) {
+    let mut status = Status::default();
+    status.first(from_ref(body));
+    (status.from_before.is_some(), status.early)
 }
 
-impl Status {
+/// Follows one command in the order in which bash expands it.
+#[derive(Default)]
+struct Status<'f> {
+    /// The functions that use the `$?` from before the call
+    readers: Option<&'f HashSet<String>>,
+    /// What has set `$?` since the command began, in one of the shells only
+    set_by: Option<&'static str>,
+    /// The first use of `$?` after that
+    changed: Option<(Span, String)>,
+    /// What uses the `$?` from before the command
+    from_before: Option<String>,
+    /// The commands that start while `$?` is the one from before
+    early: Vec<String>,
+}
+
+impl Status<'_> {
     /// The first command of a list, which sees the `$?` from before the list.
     fn first(&mut self, nodes: &[Node]) {
         let Some(node) = nodes.first() else { return };
@@ -91,6 +107,24 @@ impl Status {
             self.words(assignment.elements.iter().flatten());
         }
         self.redirects(&simple.redirects);
+        if let Some((command, arguments)) = simple.argv.split_first() {
+            self.command(command, arguments);
+        }
+    }
+
+    /// A command may use `$?` without showing it.
+    fn command(&mut self, command: &Word, arguments: &[Word]) {
+        let name = command.value().unwrap_or_default();
+        let uses_status = match name.as_str() {
+            "exit" | "return" => arguments.is_empty(),
+            "eval" => arguments.iter().any(|word| names_status(&word.text)),
+            _ => self.readers.is_some_and(|readers| readers.contains(&name)),
+        };
+        if uses_status {
+            self.read(command.span, &format!("`{name}`, which uses `$?`,"));
+        } else if self.set_by.is_none() {
+            self.early.push(name);
+        }
     }
 
     /// Each command of a pipeline starts with the `$?` from before it.
@@ -140,7 +174,7 @@ impl Status {
                 Part::Double { parts, .. } | Part::Arith { inner: parts, .. } => self.parts(parts),
                 Part::Param { raw, inner, span } => {
                     if is_status(raw) {
-                        self.read(*span);
+                        self.read(*span, "`$?`");
                     }
                     self.parts(inner);
                 }
@@ -155,20 +189,35 @@ impl Status {
 
     /// The commands in `$(...)` start with the `$?` of this moment.
     fn substitution(&mut self, body: &[Node], span: Span) {
-        let mut inside = Status::default();
+        let mut inside = Status {
+            readers: self.readers,
+            ..Status::default()
+        };
         inside.first(body);
-        if inside.from_before {
-            self.read(span);
+        if let Some(what) = &inside.from_before {
+            self.read(span, what);
+        }
+        if self.set_by.is_none() {
+            self.early.append(&mut inside.early);
         }
         self.set_by = self.set_by.or(Some(SUBSTITUTION));
     }
 
-    fn read(&mut self, span: Span) {
+    fn read(&mut self, span: Span, what: &str) {
         match self.set_by {
-            Some(what) => self.changed = self.changed.or(Some((span, what))),
-            None => self.from_before = true,
+            Some(when) => {
+                let first = (span, format!("{what} {when}"));
+                self.changed.get_or_insert(first);
+            }
+            None => self.from_before = Some(what.to_string()),
         }
     }
+}
+
+fn names_status(code: &str) -> bool {
+    ["$?", "${?", "${#?"]
+        .iter()
+        .any(|status| code.contains(status))
 }
 
 /// `$?`, `${?}`, `${?:-a}` and `${#?}`

@@ -285,8 +285,24 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ "$(echo $?)" -eq 0 ]"#,
     r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
     r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
+    r#"[ "$( (false) || echo $?)" -eq 1 ]"#,
     // stays one command, so one `$?`
     r#"[ -n a -a "$?" -ne 0 ]"#,
+    r#"[[ -n a && "`(exit 3) || echo $?`" -eq 3 ]]"#,
+    r#"[ "$(false || echo $?)" = 1 ]"#,
+    r#"[ "`false || echo $?`" -eq 1 ]"#,
+    r#"[[ -n a && a != '$?' ]]"#,
+    r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
+    // A backquoted command in double quotes runs, and one in single quotes is text
+    r#"[ "`printf x`" = x ]"#,
+    r#"[[ "`printf a`" == a ]]"#,
+    r#"[ "v`printf a`" = va ]"#,
+    r#"[ -z "`true`" ]"#,
+    r#"[ -d "`pwd`" ]"#,
+    r#"[ "`echo 3`" -ge 3 ]"#,
+    r#"[ -z '`true`' ]"#,
+    r#"[ '`printf x`' = x ]"#,
+    r#"[[ '`printf x`' == "\`printf x\`" ]]"#,
     r#"[ -e "$F" ]"#,
     r#"[ -f "$D" ]"#,
     r#"[ -f "$F" ]"#,
@@ -422,6 +438,25 @@ const BARE_WORD_TESTS: &[&str] = &[
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
 const REFUSED_TESTS: &[&str] = &[
+    // `$?` after a substitution, with something between that may pass for a command
+    "[ \"$(false)$(\necho $?)\" = 1 ]",
+    "[[ \"$(false)$(\necho $?)\" == 1 ]]",
+    "[ \"$(false)$(# c\necho $?)\" = 1 ]",
+    "[ \"`false``\necho $?`\" = 1 ]",
+    r#"[ "$(false)$(echo $((0 || $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo $((1 && $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo ${u:-a&&b} $?)" = "a&&b 1" ]"#,
+    r#"[ "$(false)$(echo ${u:-;} $?)" = "; 1" ]"#,
+    r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
+    r#"[ "$(false)${#?}" = 1 ]"#,
+    "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // `$?` after a substitution that has quoted brackets or separators in it
+    r#"[ "`echo '('`$?" = "(0" ]"#,
+    r#"[ "`echo '(0'`" = "($?" ]"#,
+    r#"[[ -n a && "`echo ';' $?`" = "; 1" ]]"#,
+    r#"[[ -n a && "$(echo ';' $?)" = "; 1" ]]"#,
+    r#"[ "$(true; echo "$(exit 3)$?")" = 3 ]"#,
+    r#"[ "`true; echo \`exit 3\`$?`" = 3 ]"#,
     r#"[ -k "$F" ]"#,
     r#"[[ -O "$F" ]]"#,
     r#"[[ -G "$F" ]]"#,
@@ -443,6 +478,8 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[[ -n a && "$(echo $?)" -eq 1 ]]"#,
     r#"[[ "$(false)$?" == 1 ]]"#,
     r#"[ "$(false)" = "$?" ]"#,
+    r#"[ "`false`$?" = 1 ]"#,
+    r#"[ "`false`" = "$?" ]"#,
 ];
 
 /// The test in each place the parser handles separately. The last two stop
@@ -611,7 +648,7 @@ fn tests_of_every_operand() -> Vec<String> {
     let starts = "|-|--|-f|-5|-n|!|(|)|*|?|[a]|{a,b}|~|#|a b|=|<|&|;|a/|%|:|,|@|+";
     let mut tests = Vec::new();
     for start in starts.split('|') {
-        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y"] {
+        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y", "`echo b`"] {
             for quote in ['"', '\''] {
                 let text = format!("{quote}{start}{variable}{quote}");
                 tests.extend([
@@ -798,10 +835,7 @@ const REDIRECT_SCRIPTS: &[&str] = &[
     "cat <<EOF; echo \"$(echo in\necho two)\"\nout $x\nEOF\necho after",
     "cat <<EOF; (echo in\nout $x\nEOF\necho two)\necho after",
     "cat <<A; echo \"$(cat <<B; echo \"$(cat <<C\nc\nC\n)\"\nb\nB\n)\"\na\nA\necho after",
-    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
     "echo \"$(cat <<< \"i $x\")\" && cat <<< \"o $x\"; echo after",
-    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
-    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
     "{ sleep 0.3; echo late; } & echo first; wait",
     "sleep 0.3 && echo late & echo first; wait",
 ];
@@ -846,10 +880,25 @@ fn falsify_PURIFY_014_words_keep_their_meaning() {
     assert_none_changed(WORD_SCRIPTS);
 }
 
-/// F-PURIFY-015: redirects, heredocs and `&` are kept.
+/// Two `<<<` on a line, the second in a `$( )`. As here-documents, bash and dash
+/// would find both bodies; busybox and shellcheck look for the first one in the
+/// `$( )`.
+const SPLIT_HERE_STRINGS: &[&str] = &[
+    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
+    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
+    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
+];
+
+/// F-PURIFY-015: redirects, heredocs and `&` are kept, or refused where the
+/// shells disagree on what they mean.
 #[test]
 fn falsify_PURIFY_015_redirects_and_background_keep_their_meaning() {
     assert_none_changed(REDIRECT_SCRIPTS);
+    for script in SPLIT_HERE_STRINGS {
+        let result = purify_like_the_cli(&format!("#!/bin/bash\n{script}\n"));
+        let error = result.expect_err(script);
+        assert!(error.contains("gets a line break"), "{script}: {error}");
+    }
 }
 
 /// #1358: `format` keeps the same words, redirects, here-documents and `&`.

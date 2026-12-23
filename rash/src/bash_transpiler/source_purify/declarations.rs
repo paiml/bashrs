@@ -22,10 +22,12 @@ impl Declared {
 
     /// As an argument of `local`; the names in `fresh` get an empty value.
     fn local(&self, fresh: &[&str]) -> String {
-        if self.value.is_some() || fresh.contains(&self.name.as_str()) {
+        if self.value.is_some() {
             return self.text();
         }
-        self.name.clone()
+        // shellcheck takes the blank after `local x= y` for a mistake (SC1007)
+        let empty = fresh.contains(&self.name.as_str());
+        format!("{}{}", self.name, if empty { "=''" } else { "" })
     }
 }
 
