@@ -1,6 +1,7 @@
 //! Variables that only one of the two shells gives a value or a meaning.
 
 use super::params::{is_plain_or_default, posix_operator, script_path, Expansion};
+use super::words::gives_names;
 use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::{Span, Word};
 
@@ -25,6 +26,9 @@ const BASH_VARIABLES: [&str; 18] = [
     "SHLVL",
     "SRANDOM",
 ];
+
+/// `$HOSTNAME`, which bash sets too unless the environment has it.
+pub(super) const HOST_NAME: &str = "${HOSTNAME=$(hostname)}";
 
 /// Variables with another value on every run. Purify makes them 0.
 const CHANGING_VARIABLES: [&str; 4] = ["RANDOM", "SECONDS", "BASHPID", "PPID"];
@@ -95,7 +99,7 @@ impl Editor {
             _ if changes => "0",
             "UID" => "$(id -ru)",
             "EUID" => "$(id -u)",
-            "HOSTNAME" => "$(hostname)",
+            "HOSTNAME" => HOST_NAME,
             // Asks whether bash is running; the answer in sh is no
             "BASH_VERSION" if operator.contains(['-', '+']) => return Ok(None),
             name if is_bash_only(name) => {
@@ -206,6 +210,38 @@ impl Editor {
     pub(super) fn warn_of_name(&mut self, word: &Word, then: &str) {
         if !self.facts.is_sh {
             let message = format!("if the value of `{}` is not a name, sh {then}", word.text);
+            self.warn_at(word.span, message);
+        }
+    }
+
+    /// `word` gives a list of names, and one of them may be no name.
+    pub(super) fn warn_of_names(&mut self, word: &Word, then: &str) {
+        if !self.facts.is_sh {
+            let list = format!("`{}` can give several names", word.text);
+            self.warn_at(
+                word.span,
+                format!("{list}: after one that is not valid, sh {then}"),
+            );
+        }
+    }
+
+    /// In `local "$x"`, the value can be a name alone.
+    pub(super) fn warn_of_local(&mut self, word: &Word) {
+        if word.template().contains('=') {
+            self.warn_of_name(word, "ends the script; bash goes on");
+        } else if !self.facts.is_sh {
+            let message = format!("if the value of `{}` has no `=`, that variable keeps its value from outside in sh; if it is not a name, sh ends the script. bash does neither", word.text);
+            self.warn_at(word.span, message);
+        }
+    }
+
+    /// `export $x` prints all variables if there is nothing in `$x`.
+    pub(super) fn warn_of_no_name(&mut self, keyword: &str, word: &Word) {
+        if !self.facts.is_sh && gives_names(word) {
+            let message = format!(
+                "if `{}` gives no name, `{keyword}` prints a list, which is another one in sh",
+                word.text
+            );
             self.warn_at(word.span, message);
         }
     }

@@ -98,7 +98,8 @@ These keep their meaning in plain `sh`.
 | `a \|& b` | `a 2>&1 \| b` |
 | `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |
 | `echo "$x"` | `printf '%s\n' "$x"`, when the value may hold a backslash |
-| `$HOSTNAME`, `$UID`, `$EUID` | `$(hostname)`, `$(id -ru)`, `$(id -u)`, until the script sets the variable itself |
+| `$HOSTNAME` | `${HOSTNAME=$(hostname)}`, until the script sets it itself |
+| `$UID`, `$EUID` | `$(id -ru)`, `$(id -u)` |
 | `function f { …; }` | `f() { …; }` |
 | `source ./file` | `command . ./file` |
 | `shift` | `command shift` |
@@ -138,6 +139,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `echo -n` and `echo -e` with a word that can become several words, such as `*.txt`, or with an option held in a variable
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
 - `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`), `ulimit -u`, `cd -e`, `kill -n` (write `kill -s`), `getopts --` and `fc`
+- `export x={a,b}`, where bash keeps only the last one, `local {a,b}`, and `command local`
 - `exit abc`, `break 0`, `shift 1 2`, `export a-b=1` and the like. They are errors, and only one of the two shells goes on after them.
 - `if [[ a ]] then b; fi` without a `;`, which only bash 5.2 and later read
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
@@ -180,6 +182,9 @@ The purified script can behave differently from the original in these cases. The
 
 - An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one.
 - An unquoted `${x:+a b}` stays unquoted, so that it stays two words.
+- `export $(cat .env)`, `local $x` and `unset $names` stay unquoted, because one value can hold several names. After a name that is not valid, sh leaves out the rest; bash goes on. Without any name, `export` prints a list, which looks different in `sh`.
+- `>$file` is put in quotes. If the value holds a blank or a `*`, bash reports an ambiguous redirect and does not run the command. The purified script uses it as the name of the file.
+- `>&$fd` when the value is not a number. bash writes to a file with that name, `sh` ends the script.
 - `$-` holds other letters in `sh`. `case $- in *i*)` works in both shells and gives no warning.
 - `.*` also matches `.` and `..` in `sh`, as it did in bash before 5.2.
 - `$COLUMNS` and `$LINES` come from the terminal in bash. `sh` does not set them.
@@ -197,7 +202,7 @@ The rest print no warning, unless noted:
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
 - A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.
 - `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.
-- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin that fails, such as `shift 9`, can also give 2 where bash gives 1.
+- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin or a redirect that fails, such as `shift 9` or `<missing`, can also give 2 where bash gives 1.
 - Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
