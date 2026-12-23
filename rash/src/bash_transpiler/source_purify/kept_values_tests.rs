@@ -128,7 +128,7 @@ fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
 }
 
 /// What stands before the command, and after it
-const AROUND: [(&str, &str); 14] = [
+const AROUND: [(&str, &str); 27] = [
     ("set -u\n", ""),
     ("set -eu\n", ""),
     ("set -eu\nset +e\n", ""),
@@ -146,6 +146,19 @@ const AROUND: [(&str, &str); 14] = [
         "g() { cat <<<\"$((n++))\"; echo \"$n\"; }\n",
         "cat() { :; }\ng\n",
     ),
+    ("set -u\nset -- -type f -e\n", ""),
+    ("set -u\nset x -e\n", ""),
+    ("set -u\nset -e -- a\n", ""),
+    ("set -eu\neval 'set +e'\n", ""),
+    ("set -eu\nset=set\n$set +e\n", ""),
+    ("set -eu\ng() { eval \"$1\"; }\ng 'set +e'\n", ""),
+    ("set -eu\n. ./code\n", ""),
+    ("set -u\neval 'set -e'\n", ""),
+    ("set -u\nset=set\n$set -e\n", ""),
+    ("{ set -eu; } <missing\n", ""),
+    ("cat() { :; }\neval 'unset -f cat'\n", ""),
+    ("cat() { :; }\nunset=unset\n$unset -f cat\n", ""),
+    ("{ cat() { :; }; } <missing\n", ""),
 ];
 
 const LOOKED_AT: [&str; 9] = [
@@ -298,6 +311,8 @@ fn test_1357_a_missing_file_name_that_ends_only_sh_is_named() {
         "date >\"$log\"",
         "set -eu\ndate >\"$log\"",
         "#!/bin/bash -eu\ndate >\"$log\"",
+        "set -e -u -- \"$options\"\ndate >\"$log\"",
+        "set -eu\ng() { echo a; }\ng\ndate >\"$log\"",
     ] {
         assert_eq!(warnings(script), [], "{script}");
     }
@@ -308,6 +323,10 @@ fn test_1357_a_missing_file_name_that_ends_only_sh_is_named() {
         "set -eu\nf() { date >\"$log\"; }\nf || echo no",
         "set -eu\nset +e\ndate >\"$log\"",
         "set -eu\nset $options\ndate >\"$log\"",
+        "set -u\nset -- -e\ndate >\"$log\"",
+        "set -u\nset -- -type f\ndate >\"$log\"",
+        "set -eu\neval 'set +e'\ndate >\"$log\"",
+        "set -eu\ng() { eval \"$1\"; }\ng 'set +e'\ndate >\"$log\"",
         "set -u\nif false; then set -e; fi\ndate >\"$log\"",
         "set -u\ndate >\"$log\"\nset -e",
     ] {

@@ -835,6 +835,19 @@ fn test_1357_a_script_for_sh_is_read_as_sh_reads_it() {
     }
 }
 
+/// `echo` in sh would read a `\t` that the code puts into `x`.
+#[test]
+fn test_1357_echo_after_code_from_elsewhere_prints_any_value() {
+    for code in ["eval \"$1\"", ". ./code", "f() { eval \"$1\"; }\nf \"$2\""] {
+        let source = format!("#!/bin/bash\nx=1\n{code}\necho \"$x\"\n");
+        let purified = purify_source(&source).unwrap().code;
+        assert!(purified.ends_with("printf '%s\\n' \"$x\"\n"), "{purified}");
+    }
+    let plain = "#!/bin/sh\nx=1\necho \"$x\"\n";
+    let source = plain.replace("/sh", "/bash");
+    assert_eq!(purify_source(&source).unwrap().code, plain);
+}
+
 #[test]
 fn test_1357_a_here_document_with_its_text_after_the_substitution_is_refused() {
     let what = "a here-document in `$( )` with its text after the `)`";

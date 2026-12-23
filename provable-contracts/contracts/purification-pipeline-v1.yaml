@@ -230,7 +230,7 @@ falsification_tests:
   if_fails: 'Contract violation: n=1; cat <<<$((n++)); echo $n prints 1 in bash and 2 in sh, and purify says nothing'
 - id: F-PURIFY-028
   rule: A redirect that fails ends the same scripts, or purify names it
-  prediction: a missing file or value in a redirect gives the same output with bash (original) and sh (purified) for set -e and set -u in a list, a branch, a function or a subshell, for commands behind if, !, && and ||, and for functions that are defined before, after or in a branch, or purify refuses the script or warns
+  prediction: a missing file or value in a redirect gives the same output with bash (original) and sh (purified) for set -e and set -u in a list, a branch, a function, a subshell or an eval, for commands behind if, !, && and ||, and for functions that are defined before, after or in a branch, or purify refuses the script or warns
   test: cargo test -p bashrs --lib falsify_PURIFY_028_a_failed_redirect_ends_the_same_scripts_or_is_named
   if_fails: 'Contract violation: set -eu; date >"$LOG" || echo no goes on in bash and stops in sh, and purify says nothing'
 kani_harnesses:

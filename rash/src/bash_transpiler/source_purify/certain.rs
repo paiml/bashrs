@@ -1,7 +1,9 @@
 //! What is certain about a command when it runs: which functions exist, and whether
 //! `set -e` ends the script if it fails.
 
-use super::facts::sets_option;
+use super::commands::can_fail;
+use super::handed_on::after_command;
+use super::set_options::SetOptions;
 use super::{Editor, Place};
 use crate::bash_parser::shell_ast::*;
 use std::collections::HashSet;
@@ -19,6 +21,10 @@ pub(super) struct Certain {
     pub errexit: bool,
     /// Functions that have been defined
     functions: HashSet<String>,
+    /// Code that nobody can read here has run: it can turn `set -e` off and remove functions
+    is_lost: bool,
+    /// The same in a function, so a call of one can do it
+    is_lost_by_calls: bool,
 }
 
 impl Certain {
@@ -28,24 +34,54 @@ impl Certain {
             in_order: false,
             is_looked_at: false,
             is_called: true,
+            is_lost: false,
             ..self.clone()
         }
     }
 
     pub(super) fn enter(&mut self, node: &Node, place: Place) {
-        let in_order = matches!(
-            node.kind,
-            Kind::Simple(_) | Kind::Function { .. } | Kind::Group { .. } | Kind::Redirected { .. }
-        );
+        let in_order = match &node.kind {
+            Kind::Simple(_) | Kind::Function { .. } | Kind::Group { .. } => true,
+            Kind::Redirected { redirects, .. } => !redirects.iter().any(can_fail),
+            _ => false,
+        };
         let negated = matches!(node.kind, Kind::Pipeline { negated: true, .. });
         self.in_order &= in_order;
         if let Kind::Simple(simple) = &node.kind {
-            let is_set = simple.argv.first().is_some_and(|w| w.text == "set");
-            let mut words = simple.argv.iter().skip(1);
-            self.errexit |=
-                is_set && self.in_order && words.any(|w| sets_option(w, 'e', "errexit"));
+            if let Some((_, words)) = simple.argv.split_first().filter(|(w, _)| w.text == "set") {
+                let is_sure = self.in_order && !simple.redirects.iter().any(can_fail);
+                self.errexit |= is_sure && SetOptions::of(words).turns_on("e", "errexit");
+            }
         }
         self.is_looked_at |= negated || matches!(place, Place::Condition | Place::Operand);
+    }
+
+    /// After a command that runs code from elsewhere, or a function that does
+    pub(super) fn leave(&mut self, node: &Node, functions: &HashSet<String>) {
+        let Kind::Simple(simple) = &node.kind else {
+            return;
+        };
+        let Some(command) = after_command(&simple.argv).first() else {
+            return;
+        };
+        let loses = match command.value().as_deref() {
+            None | Some("eval" | "." | "source") => true,
+            Some(name) => self.is_lost_by_calls && functions.contains(name),
+        };
+        if loses {
+            self.is_lost = true;
+            self.errexit = false;
+            self.functions.clear();
+        }
+    }
+
+    /// After the definition of a function; `body` is what was certain at its end.
+    pub(super) fn after_body(self, body: &Self) -> Self {
+        let is_lost_by_calls = self.is_lost_by_calls || body.is_lost || body.is_lost_by_calls;
+        Self {
+            is_lost_by_calls,
+            ..self
+        }
     }
 
     pub(super) fn define(&mut self, name: &str) {

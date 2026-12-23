@@ -28,6 +28,7 @@ mod own_text;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod set_options;
 mod sets;
 mod status;
 mod text;
@@ -561,6 +562,7 @@ impl Editor {
         } = self.certain;
         self.certain.enter(node, place);
         let done = self.command(node, place);
+        self.certain.leave(node, &self.facts.functions);
         self.certain.in_order = in_order;
         self.certain.is_looked_at = is_looked_at;
         self.in_loop = outer;
@@ -723,7 +725,7 @@ impl Editor {
         let outer_locals = std::mem::take(&mut self.locals);
         let outer_name = std::mem::replace(&mut self.function, name.to_string());
         let done = self.node(body, Place::Single);
-        self.certain = outside;
+        self.certain = outside.after_body(&self.certain);
         self.function = outer_name;
         self.in_function = outer;
         self.in_loop = outer_loop;
