@@ -906,8 +906,11 @@ patch release. Yanking does not break existing lockfiles.
   git push origin gh-pages
   ```
   - Never force-push `gh-pages`: to undo, revert the commit and push
-  - Read it back: `curl -s https://paiml.github.io/bashrs/ | grep '<version>'`, and purify a script at
-    <https://paiml.github.io/bashrs/showcase/>. The page can take some minutes to change
+  - Read it back after some minutes. Both comparisons must print nothing, then purify a script on the page:
+    ```bash
+    curl -s https://paiml.github.io/bashrs/print.html | cmp - target/site/print.html
+    curl -s https://paiml.github.io/bashrs/showcase/ | cmp - target/site/showcase/index.html
+    ```
 
 ### Release Types (SemVer)
 - **MAJOR**: Breaking changes
