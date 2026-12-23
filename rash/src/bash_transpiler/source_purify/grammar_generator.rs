@@ -5,7 +5,7 @@
 //! The seed is fixed, so the test job always runs the same scripts. For a
 //! longer search set `PURIFY_SEARCH_CASES` and `PURIFY_SEARCH_SEED`.
 
-use super::grammar_tests::{rules, Status};
+use super::grammar_tests::{rules, Rule, Status};
 use super::purify_source;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -21,6 +21,8 @@ set -- 'p q' r
 : >a.txt; : >b.txt
 printf 'l2\\nl1\\n' >in
 printf 'printf lib\\n' >lib
+seen() { printf 's%s' \"$?\"; }
+late() { :; printf 's%s' \"$?\"; }
 ";
 
 /// Pieces that can be joined into one word. An unquoted expansion here has no
@@ -157,6 +159,9 @@ const STATUS: &[&str] = &[
     "\"$(false)$?\"",
     "\"$?$(true)\"",
     "\"$(false; echo $?)\"",
+    "\"$(seen)\"",
+    "\"$(true)$(late)\"",
+    "\"$(exit)\"",
 ];
 
 /// Words of a test that `[` would expand, or that look like an operator.
@@ -235,6 +240,9 @@ fn simple() -> impl Strategy<Value = String> {
         }),
         1 => Just("echo -e 'a\\tb\\\\c'".to_string()),
         2 => word().prop_map(|w| format!("v={w}; printf '%s' \"$v\"")),
+        // `seen` reads the `$?` from before the call, and `late` does not
+        1 => word().prop_map(|w| format!("seen {w}")),
+        1 => word().prop_map(|w| format!("late {w}")),
         1 => single().prop_map(|w| format!("v=k; v+={w}; printf '%s' \"$v\"")),
         1 => single().prop_map(|w| format!("v={w} sh -c 'printf %s \"$v\"'")),
         1 => single().prop_map(|w| format!("export v={w}; sh -c 'printf %s \"$v\"'")),
@@ -431,7 +439,7 @@ pub(crate) fn run(name: &str, script: &str) -> Outcome {
 /// Fails if purifying changes what the script does. Only a `$?` may be refused.
 fn check_same(source: &str) -> Result<(), String> {
     let purified = match purify_source(source).map_err(|e| e.to_string()) {
-        Err(e) if e.contains(": `$?` ") => return Ok(()),
+        Err(e) if e.contains("`$?`") => return Ok(()),
         Err(e) => return Err(format!("not purified: {e}\n{source}")),
         Ok(purified) => purified,
     };
@@ -503,32 +511,50 @@ const NESTINGS: &[&str] = &[
     "{\nHOLE\n} & wait",
 ];
 
+/// What is wrong with the rule when `script` stands in `nesting`.
+fn wrong_in(rule: &Rule, script: &str, nesting: &str) -> Option<String> {
+    let source = format!("#!/bin/bash\n{nesting}\n").replace("HOLE", script);
+    let place = format!("{} in {nesting:?}: ", rule.id);
+    let is_fine_here = rule.outside_functions && nesting.starts_with("outer()");
+    if rule.status == Status::Translated || is_fine_here {
+        return check_same(&source).err().map(|e| place + &e);
+    }
+    let hole = nesting.lines().position(|l| l == "HOLE").unwrap();
+    let prefix = rule.error_prefix(hole + 2);
+    let names = rule.names.as_deref().unwrap_or_default();
+    match purify_source(&source).map_err(|e| e.to_string()) {
+        Err(e) if e.starts_with(&prefix) && e.contains(names) => None,
+        other => Some(format!("{place}{other:?}\n{source}")),
+    }
+}
+
 /// F-PURIFY-018
 #[test]
 fn falsify_PURIFY_018_every_rule_holds_in_every_nesting() {
-    let mut wrong = Vec::new();
-    for rule in rules() {
-        for (script, nesting) in rule
-            .scripts
-            .iter()
-            .flat_map(|s| NESTINGS.iter().map(move |n| (s, n)))
-        {
-            let source = format!("#!/bin/bash\n{nesting}\n").replace("HOLE", script);
-            let place = format!("{} in {nesting:?}: ", rule.id);
-            let is_fine_here = rule.outside_functions && nesting.starts_with("outer()");
-            if rule.status == Status::Translated || is_fine_here {
-                wrong.extend(check_same(&source).err().map(|e| place + &e));
-                continue;
-            }
-            let hole = nesting.lines().position(|l| l == "HOLE").unwrap();
-            let prefix = rule.error_prefix(hole + 2);
-            let names = rule.names.as_deref().unwrap_or_default();
-            match purify_source(&source).map_err(|e| e.to_string()) {
-                Err(e) if e.starts_with(&prefix) && e.contains(names) => {}
-                other => wrong.push(format!("{place}{other:?}\n{source}")),
-            }
-        }
-    }
+    let rules = rules();
+    let every: Vec<_> = rules
+        .iter()
+        .flat_map(|rule| rule.scripts.iter().map(move |script| (rule, script)))
+        .flat_map(|(rule, script)| NESTINGS.iter().map(move |n| (rule, script, n)))
+        .collect();
+    // Nearly all the time goes to starting shells, so several run at once
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let parts: Vec<_> = every
+            .chunks(every.len().div_ceil(8))
+            .map(|part| {
+                scope.spawn(move || {
+                    let wrong = part
+                        .iter()
+                        .filter_map(|(r, script, n)| wrong_in(r, script, n));
+                    wrong.collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
     assert!(
         wrong.is_empty(),
         "{} wrong\n{}",
