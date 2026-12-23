@@ -1,32 +1,31 @@
 //! `bashrs corpus purify`: the score of `purify` on its own bash corpus (#1362).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::corpus_triage_commands::wild_scripts;
 use crate::bash_transpiler::source_purify::purify_source;
 use crate::cli::args::{CorpusOutputFormat, CorpusSetArg};
-use crate::corpus::purify_corpus::{run, Results, Score, Scored, Set, Verdict};
+use crate::cli::logic::is_shell_script_file;
+use crate::corpus::purify_corpus::{score_all, Results, Score, Scored, Set, Verdict};
 use crate::corpus::purify_real;
 use crate::models::{Error, Result};
 
-/// Scores the corpus, and the real scripts that the list `wild.0` names in the directory
-/// `wild.1`.
+/// Scores the corpus, and the shell scripts below `real`.
 pub(crate) fn corpus_purify(
     format: &CorpusOutputFormat,
     set: Option<&CorpusSetArg>,
-    wild: Option<(&Path, &Path)>,
+    real: Option<&Path>,
 ) -> Result<()> {
     let set = set.map(|s| match s {
         CorpusSetArg::Train => Set::Train,
         CorpusSetArg::Heldout => Set::Heldout,
     });
-    let real = wild.map(|(manifest, dir)| real_scripts(manifest, dir));
+    let real = real.map(scripts_below).transpose()?;
     let purify = |source: &str| {
         purify_source(source)
             .map(|p| p.code)
             .map_err(|e| e.to_string())
     };
-    let results = run(set, real.transpose()?.as_deref(), purify)?;
+    let results = score_all(set, real.as_deref(), purify)?;
     match format {
         CorpusOutputFormat::Human => print!("{}", report(&results)),
         CorpusOutputFormat::Json => {
@@ -37,10 +36,41 @@ pub(crate) fn corpus_purify(
     check(&results)
 }
 
-/// The path and the text of each real script
-fn real_scripts(manifest: &Path, dir: &Path) -> Result<Vec<(String, String)>> {
-    let scripts = wild_scripts(manifest, dir)?.into_iter();
-    Ok(scripts.map(|s| (s.entry.relative_path(), s.text)).collect())
+/// The path and the text of each shell script below `dir`, sorted by path
+fn scripts_below(dir: &Path) -> Result<Vec<(String, String)>> {
+    let mut scripts = Vec::new();
+    for path in files_below(dir)? {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // Not text, such as a picture. A `.sh` file has to be text.
+            Err(_) if !is_shell_script_file(&path, "") => continue,
+            Err(e) => return Err(Error::Validation(format!("{}: {e}", path.display()))),
+        };
+        if is_shell_script_file(&path, &text) {
+            let name = path.strip_prefix(dir).unwrap_or(&path);
+            scripts.push((name.display().to_string(), text));
+        }
+    }
+    if scripts.is_empty() {
+        let message = format!("no shell script below {}", dir.display());
+        return Err(Error::Validation(message));
+    }
+    scripts.sort();
+    Ok(scripts)
+}
+
+/// Every file below `dir`, except those of git
+fn files_below(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_file() {
+            files.push(path);
+        } else if path.is_dir() && !path.is_symlink() && !path.ends_with(".git") {
+            files.extend(files_below(&path)?);
+        }
+    }
+    Ok(files)
 }
 
 /// An error if a script of the corpus got another verdict than it asks for, or if `sh` cannot

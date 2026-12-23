@@ -1518,3 +1518,14 @@ scripts:
     }
     retry 5 && echo done
     echo "waits:" $(seq 2 2 6) | tr ' ' '\n'
+- id: found.command_string_behind_a_script
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    # A wrapper gets a command that has a -c of its own
+    tools=.
+    printf '%s\n' 'echo "lock taken"' '"$@"' 'echo "lock released"' > with-lock.sh
+    bash "$tools/with-lock.sh" sh -c 'echo "building $1"' build release

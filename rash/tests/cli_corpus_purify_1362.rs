@@ -36,72 +36,50 @@ fn test_1362_corpus_purify_refuses_an_unknown_set() {
         .stderr(predicate::str::contains("heldout"));
 }
 
-/// A list of two fetched scripts, and the directory that holds them.
-fn fetched() -> (tempfile::TempDir, [String; 4]) {
+/// A directory with two scripts and three other files
+fn real_scripts() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let commit = "0123456789abcdef0123456789abcdef01234567";
-    let scripts = [
+    let files: [(&str, &[u8]); 5] = [
         (
-            "text.sh",
-            "#!/bin/bash\n[[ $1 == *.txt ]] && echo text\n",
-            "5c897f4dbea373e0880c527d24ed24502c9a2a4265b6f96bb2a50cdfe2cab0cf",
+            ".github/text",
+            b"#!/bin/bash\n[[ $1 == *.txt ]] && echo text\n",
         ),
-        (
-            "files.sh",
-            "#!/bin/bash\nfiles=(a b)\n",
-            "14e890117c6bcb1176bf2d5d031c77f549f0b3d7e6a3fab3af9c5fcc29f91966",
-        ),
+        ("files.sh", b"#!/bin/bash\nfiles=(a b)\n"),
+        ("notes.txt", b"echo a\n"),
+        ("picture.png", &[0x89, b'P', 0xff]),
+        (".git/hooks/pre-commit.sh", b"echo a\n"),
     ];
-    let tool = dir.path().join("owner/tool");
-    std::fs::create_dir_all(&tool).unwrap();
-    let mut list = String::from("# a list\n");
-    for (name, text, sum) in scripts {
-        std::fs::write(tool.join(name), text).unwrap();
-        let url = "https://github.com/owner/tool";
-        list.push_str(&format!("{url}\t{commit}\t{name}\tMIT\t{sum}\n"));
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
-    let manifest = dir.path().join("list.tsv");
-    std::fs::write(&manifest, list).unwrap();
-    let path = |p: &std::path::Path| p.display().to_string();
-    let args = [
-        "--wild-manifest".to_owned(),
-        path(&manifest),
-        "--wild-dir".to_owned(),
-        path(dir.path()),
-    ];
-    (dir, args)
+    dir
 }
 
 #[test]
 fn test_1362_corpus_purify_reports_real_scripts_apart() {
-    let (_dir, args) = fetched();
-    let args = args.each_ref().map(String::as_str);
+    let dir = real_scripts();
+    let args = ["--real", dir.path().to_str().unwrap()];
     corpus_purify(&args).success().stdout(
-        predicate::str::contains("real scripts, not run: 2 scripts\n")
-            .and(predicate::str::contains("owner/tool/files.sh: refused: ")),
+        predicate::str::contains("real scripts, not run: 2 scripts\n  purified        1\n")
+            .and(predicate::str::contains("  files.sh: refused: ")),
     );
     let json = corpus_purify(&[&args[..], &["--format", "json"]].concat()).success();
     let json: serde_json::Value =
         serde_json::from_slice(&json.get_output().stdout).expect("valid JSON");
     assert_eq!(json["real"]["purified"], 1);
     assert_eq!(json["real"]["refused"], 1);
-    assert_eq!(json["real"]["scripts"][0]["path"], "owner/tool/text.sh");
+    assert_eq!(json["real"]["scripts"][0]["path"], ".github/text");
     assert_eq!(json["written"]["wrong"], 0);
     assert_eq!(json["generated"]["wrong"], 0);
 }
 
 #[test]
-fn test_1362_corpus_purify_refuses_a_changed_real_script() {
-    let (dir, args) = fetched();
-    std::fs::write(dir.path().join("owner/tool/text.sh"), "echo other\n").unwrap();
-    corpus_purify(&args.each_ref().map(String::as_str))
-        .failure()
-        .stderr(predicate::str::contains("owner/tool/text.sh"));
-}
-
-#[test]
-fn test_1362_corpus_purify_needs_both_wild_options() {
-    corpus_purify(&["--wild-dir", "x"])
-        .failure()
-        .stderr(predicate::str::contains("--wild-manifest"));
+fn test_1362_corpus_purify_needs_a_real_script_that_it_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = || corpus_purify(&["--real", dir.path().to_str().unwrap()]).failure();
+    real().stderr(predicate::str::contains("no shell script below"));
+    std::fs::write(dir.path().join("latin.sh"), [b'#', 0xe9, b'\n']).unwrap();
+    real().stderr(predicate::str::contains("latin.sh"));
 }

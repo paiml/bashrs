@@ -154,12 +154,12 @@ The repository also lists 23 scripts from well-known projects, by link and check
 not copied into it. Fetch them and add them to the run:
 
 ```bash
-list=bashrs-oracle/data/wild-bash-manifest.tsv
-scripts/fetch-wild-bash.sh "$list" wild
-bashrs corpus purify --wild-manifest "$list" --wild-dir wild
+scripts/fetch-wild-bash.sh bashrs-oracle/data/wild-bash-manifest.tsv wild
+bashrs corpus purify --real wild
 ```
 
-These scripts install software and change settings, so nothing runs them. They are a third
+`--real` takes any directory, so you can also point it at your own scripts. Real scripts
+install software and change settings, so nothing runs them. They are a third
 group in the report:
 
 - **purified**: `purify` wrote a script and `sh -n` can read it. It may still do something else.

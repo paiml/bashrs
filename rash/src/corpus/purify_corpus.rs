@@ -133,7 +133,7 @@ fn read(yaml: &str, set: Option<Set>) -> Result<Vec<Entry>, String> {
 
 /// Scores the scripts of the corpus, all or those of one set, and `real` ones, which are
 /// given as path and text and are not run.
-pub fn run(
+pub fn score_all(
     set: Option<Set>,
     real: Option<&[(String, String)]>,
     purify: impl Fn(&str) -> Result<String, String>,

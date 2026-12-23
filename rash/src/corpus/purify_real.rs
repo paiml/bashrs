@@ -1,9 +1,9 @@
 //! Real scripts for the bash corpus of `purify` (#1362).
 //!
-//! `bashrs-oracle/data/wild-bash-manifest.tsv` lists them by link and checksum, and
-//! `scripts/fetch-wild-bash.sh` fetches them. They install software and change settings, so they
-//! are purified but never run. A verdict only says whether `sh` can read the result, not
-//! whether it does the same.
+//! `bashrs-oracle/data/wild-bash-manifest.tsv` lists some by link and checksum, and
+//! `scripts/fetch-wild-bash.sh` fetches them. Real scripts install software and change settings,
+//! so they are purified but never run. A verdict only says whether `sh` can read the result,
+//! not whether it does the same.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -23,7 +23,7 @@ pub enum Verdict {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Scored {
-    /// `owner/repository/path`
+    /// Below the directory that was given
     pub path: String,
     #[serde(flatten)]
     pub verdict: Verdict,

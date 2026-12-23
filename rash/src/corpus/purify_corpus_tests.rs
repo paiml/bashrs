@@ -28,7 +28,7 @@ const RESULTS: &str = include_str!("purify_corpus_results.json");
 /// F-PCORPUS-001
 #[test]
 fn falsify_PCORPUS_001_no_script_is_wrong() {
-    let results = run(None, None, purify).unwrap();
+    let results = score_all(None, None, purify).unwrap();
     for score in [&results.written, &results.generated] {
         let bad: Vec<_> = score.scripts.iter().filter(|s| !s.as_expected).collect();
         assert!(bad.is_empty(), "{bad:#?}");

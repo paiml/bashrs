@@ -19,7 +19,7 @@ equations:
     - Scripts written for the corpus and random scripts are counted apart
   real_verdict:
     formula: 'real_verdict(s) = Refused if purify(s) is Err; Purified if sh -n accepts purify(s); Unreadable otherwise'
-    domain: 's: a script of wild-bash-manifest.tsv, fetched by link and checksum'
+    domain: 's: a shell script below the directory given with --real'
     codomain: 'Purified | Refused | Unreadable'
     invariants:
     - No real script is run, before or after purify

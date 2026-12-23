@@ -15,14 +15,8 @@ pub(crate) fn handle_corpus_command(command: CorpusCommands) -> Result<()> {
         CorpusCommands::Diagnostics(diagnostics) => handle_corpus_diagnostics(diagnostics),
         // All analysis commands (flattened from CorpusAnalysisCommands)
         CorpusCommands::Analysis(analysis) => handle_corpus_analysis_ops(analysis),
-        CorpusCommands::Purify {
-            format,
-            set,
-            wild_manifest,
-            wild_dir,
-        } => {
-            let wild = wild_manifest.as_deref().zip(wild_dir.as_deref());
-            super::corpus_purify_commands::corpus_purify(&format, set.as_ref(), wild)
+        CorpusCommands::Purify { format, set, real } => {
+            super::corpus_purify_commands::corpus_purify(&format, set.as_ref(), real.as_deref())
         }
         CorpusCommands::Version => super::corpus_metrics_commands::corpus_version(),
     }
