@@ -606,3 +606,21 @@ bindings:
   file: rash/src/cli/showcase/serve.rs
   function: respond
   module_path: bashrs::cli::showcase::serve
+- contract: action-outputs-v1.yaml
+  equation: step_outputs
+  status: implemented
+  file: rash/src/gate_allowlist.rs
+  function: step_outputs
+  module_path: bashrs::gate_allowlist
+- contract: action-outputs-v1.yaml
+  equation: action_step
+  status: implemented
+  file: rash/src/gate_allowlist.rs
+  function: check_action
+  module_path: bashrs::gate_allowlist
+- contract: action-outputs-v1.yaml
+  equation: gate_step
+  status: implemented
+  file: rash/src/gate_allowlist.rs
+  function: check_contract
+  module_path: bashrs::gate_allowlist

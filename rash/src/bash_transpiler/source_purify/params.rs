@@ -1,6 +1,6 @@
 //! `$x` and `${...}`: what POSIX sh has, what can be translated, what cannot.
 
-use super::{text, Editor, Res};
+use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
 /// A `${...}` split into its pieces.
@@ -108,6 +108,11 @@ fn posix_operator(operation: &str) -> Option<&str> {
     .find(|op| operation.starts_with(op))
 }
 
+/// `$@`, `${@}` or `${@:-x}`
+pub(super) fn is_all_arguments(part: &Part) -> bool {
+    matches!(part, Part::Param { raw, .. } if raw == "$@" || raw.starts_with("${@"))
+}
+
 fn gives_default(operator: &str) -> bool {
     operator.contains(['-', '=', '?'])
 }
@@ -147,10 +152,29 @@ impl Editor {
             .iter()
             .try_for_each(|part| self.part_in_quotes(part))?;
         Ok(Param {
-            text: self.braced_before_digit(&expansion, raw, span),
+            text: self.joined_arguments(&expansion, raw, span)?,
             needs_quotes: !is_number(&expansion),
             why: "a digit after a variable can be read as part of its name",
         })
+    }
+
+    /// Where bash joins `"$@"` into one text, `[` in sh gets several words. `"$*"` is
+    /// one text in both, but follows `IFS`; bash uses a space whatever `IFS` is.
+    fn joined_arguments(&self, e: &Expansion<'_>, raw: &str, span: Span) -> Res<String> {
+        let text = self.braced_before_digit(e, raw, span);
+        let joined = match self.joins {
+            Joins::No => false,
+            Joins::Word => e.name == "@",
+            Joins::HereDocument => matches!(e.name, "@" | "*"),
+        };
+        if !joined {
+            return Ok(text);
+        }
+        if self.facts.sets_ifs {
+            let what = format!("`{raw}` as one text, in a script that sets `IFS`");
+            return self.refuse_at(span, what);
+        }
+        Ok(text.replacen('@', "*", 1))
     }
 
     /// `$1x` is safe, but `$10` needs braces to keep meaning `${1}0` in every sh.

@@ -17,9 +17,9 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build -p bashrs-showcase --lib --release
     --target wasm32-unknown-unknown
 "$bindgen" --target web --no-typescript --out-dir "$out" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/bashrs_showcase.wasm"
-# Only the features Rust itself uses: with --all-features wasm-opt 130 writes a module that no
+# Only the features Rust itself uses: with --all-features wasm-opt writes a module that no
 # browser compiles ("expected type externref, found ref.null of type exnref").
-wasm-opt -Os --enable-bulk-memory --enable-bulk-memory-opt --enable-multivalue \
+wasm-opt -Os --enable-bulk-memory --enable-multivalue \
     --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types \
     --enable-sign-ext -o "$out/small.wasm" "$out/bashrs_showcase_bg.wasm"
 mv "$out/small.wasm" "$out/bashrs_showcase_bg.wasm"

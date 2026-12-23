@@ -19,7 +19,8 @@ enum Test {
 }
 
 const NUMERIC: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
-const FILE_AGE: [&str; 3] = ["-nt", "-ot", "-ef"];
+/// What `[` compares in bash and not in every `sh`
+const BASH_COMPARISONS: [&str; 6] = ["-nt", "-ot", "-ef", "=~", "<", ">"];
 const POSIX_UNARY: &str = "bcdefghLnprsStuwxz";
 const BASH_UNARY: &str = "abcdefghknoprstuvwxzGLNORS";
 const PLAIN_IN_TEST: &str = "`[ ]` expands wildcards and reads `-f` as an operator, unlike `[[ ]]`";
@@ -256,36 +257,30 @@ impl Editor {
         )
     }
 
-    /// The arguments of `[` or `test`.
-    pub(super) fn bracket(&mut self, arguments: &[Word]) -> Res<()> {
-        let closed = arguments.last().is_some_and(|w| w.text == "]");
-        let words = &arguments[..arguments.len() - usize::from(closed)];
-        for (i, word) in words.iter().enumerate() {
-            let is_last = i + 1 == words.len();
-            if i > 0 && word.text == "==" {
-                self.replace(word.span, "=", "`==` in `[ ]` is only in bash");
-            } else if i > 0 && !is_last {
-                self.refuse_bash_comparison(word)?;
-            }
-            if is_unary_test(words, i) {
-                self.bracket_unary(word, &words[i + 1])?;
+    /// The arguments of `test`, or of `[` without the last `]`.
+    pub(super) fn bracket(&mut self, words: &[Word]) -> Res<()> {
+        for operator in operators(words) {
+            match operator {
+                Operator::Compares(at) => self.bracket_comparison(&words[at])?,
+                Operator::Unary(at) => self.bracket_unary(&words[at], &words[at + 1])?,
             }
         }
         Ok(())
     }
 
-    fn refuse_bash_comparison(&self, word: &Word) -> Res<()> {
-        let text = word.text.as_str();
-        if FILE_AGE.contains(&text)
-            || ["=~", "\\<", "\\>", "'<'", "'>'", "\"<\"", "\">\""].contains(&text)
-        {
-            return self.refuse_at(word.span, format!("the test `{text}`"));
+    fn bracket_comparison(&mut self, operator: &Word) -> Res<()> {
+        let text = text_of(operator);
+        if text == "==" {
+            self.replace(operator.span, "=", "`==` in `[ ]` is only in bash");
+        } else if BASH_COMPARISONS.contains(&text.as_str()) {
+            return self.refuse_at(operator.span, format!("the test `{}`", operator.text));
         }
         Ok(())
     }
 
     fn bracket_unary(&mut self, operator: &Word, operand: &Word) -> Res<()> {
-        if operator.text == "-v" {
+        let text = text_of(operator);
+        if text == "-v" {
             let test = self.is_set(operand)?;
             let span = Span {
                 start: operator.span.start,
@@ -294,8 +289,8 @@ impl Editor {
             self.replace(span, test, "sh has no `-v` test");
             return Ok(());
         }
-        let posix = self.unary_operator(&operator.text, operator.span)?;
-        if posix != operator.text {
+        let posix = self.unary_operator(&text, operator.span)?;
+        if posix != text {
             self.replace(operator.span, posix, "sh writes this test in another way");
         }
         Ok(())
@@ -404,11 +399,56 @@ fn is_unary_operator(text: &str) -> bool {
         .is_some_and(|letter| letter.len() == 1 && BASH_UNARY.contains(letter))
 }
 
-/// Whether word `i` between the brackets is an operator such as `-f`, applied to the next word.
-fn is_unary_test(words: &[Word], i: usize) -> bool {
-    let text = |at: usize| words.get(at).map_or("", |w| w.text.as_str());
-    let starts = i == 0 || ["!", "(", "\\(", "-a", "-o"].contains(&text(i - 1));
-    // `[ -a = x ]` compares; `[ -a x ]` tests a file
-    let compares = i + 2 < words.len() && ["=", "==", "!="].contains(&text(i + 1));
-    is_unary_operator(text(i)) && starts && i + 1 < words.len() && !compares
+/// The text of a word without its quotes; `[` sees no difference.
+fn text_of(word: &Word) -> String {
+    word.value().unwrap_or_default()
+}
+
+/// An operator between `[` and `]`, and which word it is
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Operator {
+    /// Stands between two words
+    Compares(usize),
+    /// Stands before one word
+    Unary(usize),
+}
+
+/// Reads the words between `[` and `]` as bash does. The same text in another
+/// place is plain text: `[ "$x" = == ]` compares `$x` with `==`.
+fn operators(words: &[Word]) -> Vec<Operator> {
+    let texts: Vec<String> = words.iter().map(text_of).collect();
+    let is = |at: usize, wanted: &[&str]| texts.get(at).is_some_and(|t| wanted.contains(&&**t));
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < texts.len() {
+        // Of three words, the middle one decides before a first `!` or `(` does
+        let decides = texts.len() == 3 && is_comparison(&texts[1]);
+        while !decides && is(at, &["!", "("]) {
+            at += 1;
+        }
+        let operator = operator_at(&texts, at);
+        at += match operator {
+            Some(Operator::Compares(_)) => 3,
+            Some(Operator::Unary(_)) => 2,
+            None => 1,
+        };
+        found.extend(operator);
+        while is(at, &[")"]) {
+            at += 1;
+        }
+        at += usize::from(is(at, &["-a", "-o"]));
+    }
+    found
+}
+
+/// The operator of the test that starts at word `at`
+fn operator_at(texts: &[String], at: usize) -> Option<Operator> {
+    if at + 2 < texts.len() && is_comparison(&texts[at + 1]) {
+        return Some(Operator::Compares(at + 1));
+    }
+    (at + 1 < texts.len() && is_unary_operator(&texts[at])).then_some(Operator::Unary(at))
+}
+
+fn is_comparison(text: &str) -> bool {
+    ["=", "==", "!="].contains(&text) || NUMERIC.contains(&text) || BASH_COMPARISONS.contains(&text)
 }

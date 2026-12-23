@@ -8,11 +8,13 @@
 # set:    train    a learner may use it
 #         heldout  a learner must never see it; it only measures one
 # from:   the bug that the script comes from, if any
+# since:  the bashrs version that added the script
 scripts:
 # ---- everyday scripts -------------------------------------------------------
 - id: args.flags
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     set -- -v --name=demo file1 "file two"
@@ -32,6 +34,7 @@ scripts:
 - id: args.getopts
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     usage() { echo "usage: $0 [-a] [-o file]" >&2; exit 64; }
@@ -48,6 +51,7 @@ scripts:
 - id: args.usage_exit
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     if [[ $# -lt 1 ]]; then
@@ -58,6 +62,7 @@ scripts:
 - id: config.read_pairs
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     cat > app.conf <<'EOF'
@@ -76,6 +81,7 @@ scripts:
 - id: config.template
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     name="web server"
@@ -90,6 +96,7 @@ scripts:
 - id: config.default_values
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     : "${PORT_X:=8080}"
@@ -99,6 +106,7 @@ scripts:
 - id: files.backup
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     mkdir -p data backup
@@ -115,6 +123,7 @@ scripts:
 - id: files.release_dirs
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     set -e
@@ -127,6 +136,7 @@ scripts:
 - id: files.rename_extension
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     touch a.jpeg "b c.jpeg" d.png
@@ -137,6 +147,7 @@ scripts:
 - id: files.no_match
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     for f in *.log; do
@@ -146,6 +157,7 @@ scripts:
 - id: files.permissions
   set: train
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -159,6 +171,7 @@ scripts:
 - id: files.count_lines
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     printf 'a\nb\nc\n' > list
@@ -170,6 +183,7 @@ scripts:
 - id: files.append_once
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     add_line() {
@@ -183,6 +197,7 @@ scripts:
 - id: files.temporary_with_trap
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     work=./work
@@ -194,6 +209,7 @@ scripts:
 - id: files.find_loop
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     mkdir -p src/deep
@@ -206,6 +222,7 @@ scripts:
 - id: logic.nested_conditions
   set: train
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -216,6 +233,7 @@ scripts:
 - id: logic.not_equal_and_empty
   set: train
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -227,6 +245,7 @@ scripts:
 - id: logic.arithmetic_command
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     n=7
@@ -238,6 +257,7 @@ scripts:
 - id: logic.short_circuit_status
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     ok() { return 0; }
@@ -249,6 +269,7 @@ scripts:
 - id: logic.case_patterns
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     for v in 12 3x "" '*' yes; do
@@ -261,6 +282,7 @@ scripts:
 - id: logic.elif_chain
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     grade() {
@@ -273,6 +295,7 @@ scripts:
 - id: logic.set_e
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     set -euo pipefail
@@ -283,6 +306,7 @@ scripts:
 - id: logic.until_retry
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     tries=0
@@ -293,6 +317,7 @@ scripts:
 - id: logic.break_two
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     for i in 1 2 3; do
@@ -306,6 +331,7 @@ scripts:
 - id: loops.c_style
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     sum=0
@@ -316,6 +342,7 @@ scripts:
 - id: loops.brace_range
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     for i in {1..3} {a,b}; do printf '%s ' "$i"; done
@@ -325,6 +352,7 @@ scripts:
 - id: loops.word_list
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     services="web db cache"
@@ -332,6 +360,7 @@ scripts:
 - id: loops.split_on_colon
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     path="/bin:/usr/bin:/opt/my tools"
@@ -342,6 +371,7 @@ scripts:
 - id: loops.read_fields
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     printf 'ann 30 paris\nbob 25 rome italy\n' | while read -r who age rest; do
@@ -350,6 +380,7 @@ scripts:
 - id: loops.here_string
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     line="k1=v1 k2=v2"
@@ -359,6 +390,7 @@ scripts:
 - id: loops.variable_after_pipe
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     n=0
@@ -368,6 +400,7 @@ scripts:
 - id: functions.local_scope
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     x=outer
@@ -380,6 +413,7 @@ scripts:
 - id: functions.return_text
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     join_path() { echo "${1%/}/${2#/}"; }
@@ -389,6 +423,7 @@ scripts:
 - id: functions.recursion
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     fact() {
@@ -400,6 +435,7 @@ scripts:
 - id: functions.logger
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     log() { local level=$1; shift; echo "[$level] $*"; }
@@ -409,6 +445,7 @@ scripts:
 - id: functions.redirected
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -423,6 +460,7 @@ scripts:
 - id: functions.pass_arguments
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     show() { printf '<%s>' "$@"; echo; }
@@ -432,6 +470,7 @@ scripts:
 - id: text.quoting
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -441,6 +480,7 @@ scripts:
 - id: text.echo_escapes
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -451,6 +491,7 @@ scripts:
 - id: text.ansi_strings
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     sep=$'\t'
@@ -459,6 +500,7 @@ scripts:
 - id: text.strip_suffixes
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     file=/var/log/app.tar.gz
@@ -466,6 +508,7 @@ scripts:
 - id: text.csv_awk
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     cat > t.csv <<EOF
@@ -478,11 +521,13 @@ scripts:
 - id: text.here_document_tabs
   set: train
   expect: same
+  since: 8.1.0
   from: 1358
   script: "#!/bin/bash\nif true; then\n\tcat <<-END\n\t\tindented\n\tplain $((1 + 1))\n\tEND\nfi\n"
 - id: text.continued_lines
   set: heldout
   expect: same
+  since: 8.1.0
   from: 1358
   script: |
     #!/bin/bash
@@ -496,6 +541,7 @@ scripts:
 - id: text.comments_stay_out
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -505,6 +551,7 @@ scripts:
 - id: text.unquoted_test_value
   set: train
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -515,6 +562,7 @@ scripts:
 - id: process.background_wait
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -526,6 +574,7 @@ scripts:
 - id: process.both_streams_piped
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     both() { echo b; echo a >&2; }
@@ -533,6 +582,7 @@ scripts:
 - id: process.subshell_directory
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     mkdir sub
@@ -542,6 +592,7 @@ scripts:
 - id: process.descriptors
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     exec 3> fd.log
@@ -552,6 +603,7 @@ scripts:
 - id: process.command_exists
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     if command -v sh > /dev/null 2>&1; then echo have; fi
@@ -559,6 +611,7 @@ scripts:
 - id: process.eval_and_export
   set: heldout
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     export GREETING="hi there"
@@ -568,51 +621,53 @@ scripts:
 - id: process.random_removed
   set: train
   expect: same
+  since: 8.1.0
   script: |
     #!/bin/bash
     slot=$((RANDOM % 1))
     echo "slot $slot"
 # ---- no POSIX equivalent ----------------------------------------------------
-- {id: refused.array, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\nfiles=(a b c)\necho \"${files[1]}\"\n"}
-- {id: refused.append_array, set: heldout, expect: refused, names: "line 3", script: "#!/bin/bash\nset -u\nargs+=(-v)\n"}
-- {id: refused.map, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ndeclare -A ages\nages[ann]=30\n"}
-- {id: refused.mapfile, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nmapfile -t lines < /etc/hosts\n"}
-- {id: refused.regex, set: train, expect: refused, from: 1356, names: "line 3", script: "#!/bin/bash\nv=1.2\nif [[ $v =~ ^[0-9]+$ ]]; then echo n; fi\n"}
-- {id: refused.replace_text, set: train, expect: refused, names: "line 3", script: "#!/bin/bash\nx=aXb\necho \"${x//X/-}\"\n"}
-- {id: refused.substring, set: heldout, expect: refused, names: "line 3", script: "#!/bin/bash\nx=abcdef\necho \"${x:1:2}\"\n"}
-- {id: refused.upper_case, set: train, expect: refused, names: "line 3", script: "#!/bin/bash\nx=abc\necho \"${x^^}\"\n"}
-- {id: refused.process_substitution, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ndiff <(echo a) <(echo b)\n"}
-- {id: refused.extended_glob, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nshopt -s extglob\n[[ abc == +(a|b)* ]] && echo y\n"}
-- {id: refused.pipefail_with_pipeline, set: train, expect: refused, names: "line", script: "#!/bin/bash\nset -o pipefail\nfalse | true\necho $?\n"}
-- {id: refused.select, set: heldout, expect: refused, names: "line 2", script: "#!/bin/bash\nselect x in a b; do echo $x; break; done\n"}
-- {id: refused.coproc, set: train, expect: refused, names: "line 2", script: "#!/bin/bash\ncoproc cat\n"}
-- {id: refused.string_order, set: train, expect: refused, from: 1356, names: "line 2", script: "#!/bin/bash\n[[ apple < banana ]] && echo first\n"}
-- {id: found.echo_backslash, set: train, expect: same, from: 1357, script: "#!/bin/bash\nx='a\\tb'\necho \"$x\"\nread -r y <<< 'c\\nd'\necho \"got $y\"\necho -n \"$x\"\n"}
-- {id: found.echo_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$1:\" \"$@\"; }\nsay 'C:\\new\\table' b\n"}
-- {id: found.shift_with_nothing_left, set: train, expect: same, from: 1357, script: "#!/bin/bash\nmain() { local cmd=${1:-help}; shift; echo \"$cmd $#\"; }\nmain\nmain a b\n"}
-- {id: found.optional_settings_file, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsource ./settings.sh 2>/dev/null || echo 'no settings'\necho done\n"}
-- {id: found.failed_truncate, set: train, expect: same, from: 1357, script: "#!/bin/bash\nif ! : > none/log 2>/dev/null; then echo 'cannot write'; fi\necho done\n"}
-- {id: found.failed_exec_redirect, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nexec 3< none || echo 'cannot read'\necho done\n"}
-- {id: found.errexit_in_substitution, set: train, expect: same, from: 1357, script: "#!/bin/bash\nset -e\nversion() { grep none /dev/null; echo unknown; }\nv=$(version)\necho \"$v\"\n"}
-- {id: found.errexit_from_first_line, set: heldout, expect: same, from: 1357, script: "#!/bin/bash -e\nv=`false; echo on`\necho \"$v\"\n"}
-- {id: found.local_is_unset, set: train, expect: same, from: 1357, script: "#!/bin/bash\nname=outer\nf() { local name; echo \"${name-not set}\"; name=inner; }\nf\necho \"$name\"\n"}
-- {id: found.printf_b_argument, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nprintf '%b|%s\\n' 'a\\x41' '\\x41'\n"}
-- {id: found.status_above_255, set: train, expect: same, from: 1357, script: "#!/bin/bash\nf() { return 257; }\nf\necho $?\n"}
-- {id: found.here_string_home, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nHOME=/home/demo\nread -r dir <<< ~/bin\necho \"$dir\"\n"}
-- {id: found.append_then_echo, set: train, expect: same, from: 1357, script: "#!/bin/bash\nout=a\nout+=b\nout+=\" c\"\necho \"$out\"\n"}
-- {id: found.declared_space_at_end, set: train, expect: same, from: 1357, script: "#!/bin/bash\ndeclare sep=,\\ \nprintf '<%s>\\n' \"a${sep}b\"\n"}
-- {id: found.brace_list_after_name, set: heldout, expect: refused, from: 1357, names: "line 5", script: "#!/bin/bash\nx=file\nxa=one\nxb=two\necho $x{a,b}\n"}
-- {id: found.brace_list_backup, set: train, expect: same, from: 1357, script: "#!/bin/bash\nf=conf\necho a > $f\ncp $f{,.bak}\nls\n"}
-- {id: found.brace_list_after_count, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nset -- a b\necho $#{1,2}\n"}
-- {id: found.octal_in_test, set: train, expect: same, from: 1357, script: "#!/bin/bash\n[[ 010 -eq 8 ]] && echo octal\n[[ 010 -eq 10 ]] || echo 'not ten'\n"}
-- {id: found.escape_before_value, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nname=1b\necho -e \"\\x41$name\"\necho -e \"\\e[1m$name\"\n"}
-- {id: found.pattern_in_a_variable, set: train, expect: same, from: 1357, script: "#!/bin/bash\nwanted='*.log'\nfor f in a.log b.txt; do\n  [[ $f == $wanted ]] && echo \"$f matches\"\n  [[ $f == \"$wanted\" ]] || echo \"$f is not literally $wanted\"\ndone\n"}
-- {id: found.echo_without_arguments, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nsay() { echo \"$@\" \"$note\"; echo \"$note\" $*; }\nnote='a\\tb'\nsay\nsay 1 2\nfirst() { echo \"$@\" \"$note\"; }\nfirst ''\n"}
-- {id: found.here_string_name, set: train, expect: same, from: 1357, script: "#!/bin/bash\ny=1\nya=other\ncat <<< \"d $y\"a\ncat <<< $y\"\"'b'\"$y\"_\n"}
-- {id: found.quoted_part_of_a_number, set: heldout, expect: same, from: 1357, script: "#!/bin/bash\nn=2\nn1=5\nif (( \"$n\"1 == 21 )); then echo joined; else echo split; fi\necho \"$(( \"$n\"1 + 1 ))\"\n"}
+- {id: refused.array, set: train, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\nfiles=(a b c)\necho \"${files[1]}\"\n"}
+- {id: refused.append_array, set: heldout, expect: refused, since: 8.1.0, names: "line 3", script: "#!/bin/bash\nset -u\nargs+=(-v)\n"}
+- {id: refused.map, set: train, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\ndeclare -A ages\nages[ann]=30\n"}
+- {id: refused.mapfile, set: heldout, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\nmapfile -t lines < /etc/hosts\n"}
+- {id: refused.regex, set: train, expect: refused, since: 8.1.0, from: 1356, names: "line 3", script: "#!/bin/bash\nv=1.2\nif [[ $v =~ ^[0-9]+$ ]]; then echo n; fi\n"}
+- {id: refused.replace_text, set: train, expect: refused, since: 8.1.0, names: "line 3", script: "#!/bin/bash\nx=aXb\necho \"${x//X/-}\"\n"}
+- {id: refused.substring, set: heldout, expect: refused, since: 8.1.0, names: "line 3", script: "#!/bin/bash\nx=abcdef\necho \"${x:1:2}\"\n"}
+- {id: refused.upper_case, set: train, expect: refused, since: 8.1.0, names: "line 3", script: "#!/bin/bash\nx=abc\necho \"${x^^}\"\n"}
+- {id: refused.process_substitution, set: train, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\ndiff <(echo a) <(echo b)\n"}
+- {id: refused.extended_glob, set: heldout, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\nshopt -s extglob\n[[ abc == +(a|b)* ]] && echo y\n"}
+- {id: refused.pipefail_with_pipeline, set: train, expect: refused, since: 8.1.0, names: "line", script: "#!/bin/bash\nset -o pipefail\nfalse | true\necho $?\n"}
+- {id: refused.select, set: heldout, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\nselect x in a b; do echo $x; break; done\n"}
+- {id: refused.coproc, set: train, expect: refused, since: 8.1.0, names: "line 2", script: "#!/bin/bash\ncoproc cat\n"}
+- {id: refused.string_order, set: train, expect: refused, since: 8.1.0, from: 1356, names: "line 2", script: "#!/bin/bash\n[[ apple < banana ]] && echo first\n"}
+- {id: found.echo_backslash, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nx='a\\tb'\necho \"$x\"\nread -r y <<< 'c\\nd'\necho \"got $y\"\necho -n \"$x\"\n"}
+- {id: found.echo_arguments, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nsay() { echo \"$1:\" \"$@\"; }\nsay 'C:\\new\\table' b\n"}
+- {id: found.shift_with_nothing_left, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nmain() { local cmd=${1:-help}; shift; echo \"$cmd $#\"; }\nmain\nmain a b\n"}
+- {id: found.optional_settings_file, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nsource ./settings.sh 2>/dev/null || echo 'no settings'\necho done\n"}
+- {id: found.failed_truncate, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nif ! : > none/log 2>/dev/null; then echo 'cannot write'; fi\necho done\n"}
+- {id: found.failed_exec_redirect, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nexec 3< none || echo 'cannot read'\necho done\n"}
+- {id: found.errexit_in_substitution, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nset -e\nversion() { grep none /dev/null; echo unknown; }\nv=$(version)\necho \"$v\"\n"}
+- {id: found.errexit_from_first_line, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash -e\nv=`false; echo on`\necho \"$v\"\n"}
+- {id: found.local_is_unset, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nname=outer\nf() { local name; echo \"${name-not set}\"; name=inner; }\nf\necho \"$name\"\n"}
+- {id: found.printf_b_argument, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nprintf '%b|%s\\n' 'a\\x41' '\\x41'\n"}
+- {id: found.status_above_255, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nf() { return 257; }\nf\necho $?\n"}
+- {id: found.here_string_home, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nHOME=/home/demo\nread -r dir <<< ~/bin\necho \"$dir\"\n"}
+- {id: found.append_then_echo, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nout=a\nout+=b\nout+=\" c\"\necho \"$out\"\n"}
+- {id: found.declared_space_at_end, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\ndeclare sep=,\\ \nprintf '<%s>\\n' \"a${sep}b\"\n"}
+- {id: found.brace_list_after_name, set: heldout, expect: refused, since: 8.1.0, from: 1357, names: "line 5", script: "#!/bin/bash\nx=file\nxa=one\nxb=two\necho $x{a,b}\n"}
+- {id: found.brace_list_backup, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nf=conf\necho a > $f\ncp $f{,.bak}\nls\n"}
+- {id: found.brace_list_after_count, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nset -- a b\necho $#{1,2}\n"}
+- {id: found.octal_in_test, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\n[[ 010 -eq 8 ]] && echo octal\n[[ 010 -eq 10 ]] || echo 'not ten'\n"}
+- {id: found.escape_before_value, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nname=1b\necho -e \"\\x41$name\"\necho -e \"\\e[1m$name\"\n"}
+- {id: found.pattern_in_a_variable, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nwanted='*.log'\nfor f in a.log b.txt; do\n  [[ $f == $wanted ]] && echo \"$f matches\"\n  [[ $f == \"$wanted\" ]] || echo \"$f is not literally $wanted\"\ndone\n"}
+- {id: found.echo_without_arguments, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nsay() { echo \"$@\" \"$note\"; echo \"$note\" $*; }\nnote='a\\tb'\nsay\nsay 1 2\nfirst() { echo \"$@\" \"$note\"; }\nfirst ''\n"}
+- {id: found.here_string_name, set: train, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\ny=1\nya=other\ncat <<< \"d $y\"a\ncat <<< $y\"\"'b'\"$y\"_\n"}
+- {id: found.quoted_part_of_a_number, set: heldout, expect: same, since: 8.1.0, from: 1357, script: "#!/bin/bash\nn=2\nn1=5\nif (( \"$n\"1 == 21 )); then echo joined; else echo split; fi\necho \"$(( \"$n\"1 + 1 ))\"\n"}
 - id: found.grouping_under_two_negations
   set: heldout
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -622,6 +677,7 @@ scripts:
 - id: found.wildcards_in_a_test
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -632,6 +688,7 @@ scripts:
 - id: found.word_like_an_operator_in_a_test
   set: heldout
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -641,6 +698,7 @@ scripts:
 - id: found.last_argument_in_here_string
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -650,6 +708,7 @@ scripts:
 - id: found.quotes_and_commands_in_single_quotes
   set: train
   expect: same
+  since: 8.1.0
   from: 1356
   script: |
     #!/bin/bash
@@ -660,6 +719,7 @@ scripts:
 - id: found.subshell_first_in_substitution
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -669,6 +729,7 @@ scripts:
 - id: found.here_document_in_here_document
   set: heldout
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -683,6 +744,7 @@ scripts:
 - id: found.exit_trap_in_redirected_block
   set: train
   expect: same
+  since: 8.1.0
   from: 1357
   script: |
     #!/bin/bash
@@ -692,6 +754,7 @@ scripts:
 - id: found.regex_test
   set: train
   expect: refused
+  since: 8.1.0
   names: "=~"
   from: 1356
   script: |
@@ -701,9 +764,80 @@ scripts:
 - id: found.shell_with_unknown_option
   set: heldout
   expect: refused
+  since: 8.1.0
   names: "line 3"
   from: 1357
   script: |
     #!/bin/bash
     flag=-x
     bash $flag -c 'echo "$1"' name value
+- id: found.command_in_a_test
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1356
+  script: |
+    #!/bin/bash
+    if [[ -n $(printf 'two words') ]]; then echo "has output"; fi
+    if [[ -n $(true) ]]; then echo wrong; else echo empty; fi
+- id: found.suffix_in_a_test
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1356
+  script: |
+    #!/bin/bash
+    file=backup.tar.gz
+    if [[ ${file##*.} == gz && "${file%%.*}" == back* ]]; then echo "archive"; fi
+- id: found.all_arguments_as_one_text
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- "first one" second
+    all="$@"
+    echo "$all"
+    if [[ -n "$@" ]]; then echo some; fi
+    if [[ "first one second" == "$@" ]]; then echo joined; fi
+    cat <<EOF
+    args: $@
+    EOF
+- id: found.all_arguments_with_ifs_set
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: "as one text"
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- a b
+    IFS=,
+    all="$@"
+    echo "$all"
+- id: found.all_arguments_as_a_pattern
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "the pattern"
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- start stop
+    case start in
+      "$@") echo known ;;
+      *) echo unknown ;;
+    esac
+- id: found.operator_as_text
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    for op in = == "<" -nt; do
+      if [ "$op" = == ]; then echo "equal"; fi
+      if [ ! "<" = "$op" ]; then echo "not less: $op"; fi
+      if [[ "$op" == "-nt" ]]; then echo "newer"; fi
+    done

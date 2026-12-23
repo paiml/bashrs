@@ -38,6 +38,7 @@ mod grammar_tests;
 mod grammar_generator;
 
 use facts::Facts;
+use params::is_all_arguments;
 
 /// Why a script was not purified.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -215,9 +216,28 @@ struct Editor {
     locals: HashSet<String>,
     /// Lines of the pipelines around the current command
     inside_pipelines: Vec<usize>,
+    joins: Joins,
+}
+
+/// What `"$@"` means where the current text is.
+#[derive(Clone, Copy, PartialEq)]
+enum Joins {
+    /// One word for each argument
+    No,
+    /// One text: bash puts a space between the arguments
+    Word,
+    /// One text in a here-document, where bash also joins `$*` with a space
+    HereDocument,
 }
 
 impl Editor {
+    fn joining<T>(&mut self, joins: Joins, run: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let around = std::mem::replace(&mut self.joins, joins);
+        let result = run(self);
+        self.joins = around;
+        result
+    }
+
     fn parse(source: &str, first_line: usize) -> Res<(Self, Vec<Node>)> {
         let (program, bash_only) = parse_at(source, first_line)?;
         let facts = Rc::new(Facts::of(&program, first_line));
@@ -239,6 +259,7 @@ impl Editor {
             in_loop: false,
             locals: HashSet::new(),
             inside_pipelines: Vec::new(),
+            joins: Joins::No,
         }
     }
 
@@ -570,6 +591,11 @@ impl Editor {
 
     fn arm(&mut self, arm: &Arm) -> Res<()> {
         for pattern in &arm.patterns {
+            // bash compares with one of the arguments, not with all of them
+            let quotes_all = |part: &Part| matches!(part, Part::Double { parts, .. } if parts.iter().any(is_all_arguments));
+            if pattern.parts.iter().any(quotes_all) {
+                return self.refuse_at(pattern.span, format!("the pattern `{}`", pattern.text));
+            }
             self.pattern_word(pattern)?;
         }
         self.nodes(&arm.body, Place::List)?;

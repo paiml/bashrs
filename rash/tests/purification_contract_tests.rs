@@ -273,6 +273,11 @@ fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
 /// Tests that purify must translate. `$F` is a file, `$E` an empty older file,
 /// `$D` a directory, `$K` a symlink to `$F`, and `$W` is `x.txt`.
 const TRANSLATED_TESTS: &[&str] = &[
+    // bash joins `"$@"` into one text here, and `[` does not
+    r#"[[ -n "$@" ]]"#,
+    r#"[[ -z "${@:-}" ]]"#,
+    r#"[[ "a b c" == "$@" ]]"#,
+    r#"[[ "a b c" == $@ ]]"#,
     r#"[[ a -lt 1 ]]"#,
     r#"[[ a -gt 1 ]]"#,
     r#"[ -e "$F" ]"#,
@@ -339,6 +344,10 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ "-z" == "-z" ]]"#,
     r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
     r#"[ "-n" = "-n" ]"#,
+    r#"[ ! "<" = "-1" ]"#,
+    r#"[[ ! "<" == "-1" ]]"#,
+    r#"[[ "--$W" == "--x.txt" ]]"#,
+    r#"[ "-I$W" = "-Ix.txt" ]"#,
     r#"[ ! "-f" = x ]"#,
     r#"[ -n "$W" -a "-z" != "" ]"#,
     r#"[ "{a,b}" = x ]"#,
@@ -372,11 +381,29 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ 'c\' = c ]"#,
     r#"[ 'a b\' = 'a b\' ]"#,
     r#"[[ 'c\' == 'c\' ]]"#,
+    r#"[[ -n $(echo "a b") ]]"#,
+    r#"[[ $(echo) == "" ]]"#,
+    r#"[[ -z $(echo) ]]"#,
+    r#"[[ $(echo '*') == '*' ]]"#,
+    r#"[[ -n $(cat "$F" "$F") ]]"#,
+    r#"[[ -d $(echo "$D") ]]"#,
+    r#"[[ $(echo "a b") == "$(echo "a b")" ]]"#,
+    r#"[ "$(printf %s "a b")" = "a b" ]"#,
+    r#"[ "${W##*.}" = txt ]"#,
+    r#"[[ ${W##*.} == txt ]]"#,
+    r#"[[ ${W%.*} == x ]]"#,
+    r#"[[ ${W#"x."} == txt ]]"#,
 ];
 
 /// Bare words that a test keeps as they are, but `[` would expand or read as an operator.
 /// `format` cannot parse all of them yet (#1358), so only the purify test uses this list.
 const BARE_WORD_TESTS: &[&str] = &[
+    r#"[ "$W" = == ]"#,
+    r#"[ "==" = == ]"#,
+    r#"[ ! == = "==" ]"#,
+    r#"[[ "==" == == ]]"#,
+    r#"[[ "a b c d" == "$@"* ]]"#,
+    r#"[[ -n "x${N:-"$@"}" ]]"#,
     r#"[[ -n * ]]"#,
     r#"[[ ! * || -f * ]]"#,
     r#"[[ * == "*" && ?[a-z]* != x ]]"#,
@@ -452,7 +479,7 @@ impl ShellFixture {
     fn run(&self, shell: &str, script: &str) -> (String, bool) {
         let at = |name: &str| self.0.path().join(name);
         let output = std::process::Command::new(shell)
-            .args(["-c", script])
+            .args(["-c", script, "sh", "a b", "c"])
             .current_dir(self.0.path())
             .env("F", at("file"))
             .env("E", at("empty"))
@@ -548,6 +575,47 @@ fn falsify_PURIFY_013_format_keeps_test_expressions() {
     );
 }
 
+/// Both sides of `=` in many shapes: what the text starts with, the variable in it, the quotes
+fn tests_of_every_operand() -> Vec<String> {
+    let starts = "|-|--|-f|-5|-n|!|(|)|*|?|[a]|{a,b}|~|#|a b|=|<|&|;|a/|%|:|,|@|+";
+    let mut tests = Vec::new();
+    for start in starts.split('|') {
+        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y"] {
+            for quote in ['"', '\''] {
+                let text = format!("{quote}{start}{variable}{quote}");
+                tests.extend([
+                    format!("[ {text} = {text} ]"),
+                    format!("[ {text} = \"{start}\" ]"),
+                    format!("[ {text} != x.txt ]"),
+                    format!("[ -n {text} ]"),
+                    format!("[[ {text} == \"{start}x.txt\" ]]"),
+                    format!("[[ {text} == -f ]]"),
+                    format!("[[ ! {text} == \"-1\" ]]"),
+                ]);
+            }
+        }
+    }
+    tests
+}
+
+/// F-PURIFY-012 and 013: the text of an operand stays as it is
+#[test]
+fn falsify_PURIFY_013_every_operand_keeps_its_text() {
+    use bashrs::bash_quality::Formatter;
+
+    let tests = tests_of_every_operand();
+    let mut source = "#!/bin/bash\nW=x.txt\nN=1\n".to_string();
+    for (number, test) in tests.iter().enumerate() {
+        source.push_str(&format!("{test} && echo {number}\n"));
+    }
+    let fixture = ShellFixture::new();
+    let before = fixture.run("bash", &source);
+    let formatted = Formatter::new().format_source(&source).unwrap();
+    assert_eq!(before, fixture.run("bash", &formatted), "format");
+    let purified = purify_like_the_cli(&source).unwrap();
+    assert_eq!(before, fixture.run("sh", &purified), "purify");
+}
+
 /// A `[[ ]]` body built from tests with both outcomes, joined every way
 fn compound_test() -> impl proptest::strategy::Strategy<Value = String> {
     use proptest::prelude::*;
@@ -630,6 +698,15 @@ const WORD_SCRIPTS: &[&str] = &[
     r#"case abc in "a*") echo quoted ;; a*) echo glob ;; esac"#,
     r#"[ "$x" = '$x' ] && echo eq || echo ne"#,
     r#"f() { echo "$1"; }; f 'a $x'"#,
+    r#"set -- 'a b' c; v="$@"; w="p${@}q"; u="${@:-z}"; echo "$v|$w|$u""#,
+    r#"set -- 'a b' c; export v="$@"; echo "$v""#,
+    r#"f() { local v="$@"; echo "$v"; }; f 'a b' c"#,
+    r#"set -- 'a b' c; case "$@" in "a b c") echo all ;; *) echo no ;; esac"#,
+    r#"set -- 'a b' c; case "a b c" in $@) echo all ;; *) echo no ;; esac"#,
+    r#"set -- 'a b' c; cat <<< "$@ ${@:-z}""#,
+    r#"set -- 'a b' c; IFS=,; v="$*"; echo "$v""#,
+    r#"set -- 'a b' c; IFS=,; printf '%s\n' "$@""#,
+    r#"set -- 'a b' c; v="$(printf '%s|' "$@")"; echo "$v""#,
 ];
 
 /// Redirects, heredocs and background commands purify once dropped or changed.

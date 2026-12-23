@@ -2,7 +2,7 @@
 
 use super::formatter::Formatter;
 use crate::bash_parser::ast::{ArithExpr, BashExpr, TestExpr};
-use crate::bash_parser::codegen::{bracket_test, generate_expr};
+use crate::bash_parser::codegen::{bracket_test, generate_expr, in_double_quotes};
 
 impl Formatter {
     /// The words after `for x in` or `select x in`, which take no parentheses
@@ -86,25 +86,34 @@ impl Formatter {
             }
 
             BashExpr::RemoveSuffix { variable, pattern } => {
-                format!("${{{}%{}}}", variable, self.format_expr(pattern))
+                format!("${{{}%{}}}", variable, self.format_pattern(pattern))
             }
 
             BashExpr::RemovePrefix { variable, pattern } => {
-                format!("${{{}#{}}}", variable, self.format_expr(pattern))
+                format!("${{{}#{}}}", variable, self.format_pattern(pattern))
             }
 
             BashExpr::RemoveLongestPrefix { variable, pattern } => {
-                format!("${{{}##{}}}", variable, self.format_expr(pattern))
+                format!("${{{}##{}}}", variable, self.format_pattern(pattern))
             }
 
             BashExpr::RemoveLongestSuffix { variable, pattern } => {
-                format!("${{{}%%{}}}", variable, self.format_expr(pattern))
+                format!("${{{}%%{}}}", variable, self.format_pattern(pattern))
             }
 
             BashExpr::CommandCondition(cmd) => {
                 // Issue #93: Format command condition (command used as condition in if/while)
                 self.format_stmt(cmd, 0).trim().to_string()
             }
+        }
+    }
+
+    /// The pattern in `${x##*.}`, whose text still has the quotes it was
+    /// written with. More quotes would turn a `*` into a plain character.
+    fn format_pattern(&self, pattern: &BashExpr) -> String {
+        match pattern {
+            BashExpr::Literal(text) => text.clone(),
+            _ => self.format_expr(pattern),
         }
     }
 
@@ -241,9 +250,10 @@ impl Formatter {
             {
                 generate_expr(expr)
             }
-            // Bare, `-f` is an operator; `-5` is not
+            // Bare, `-f` is an operator; `-5` is not. With a `$` it gets double quotes below.
             BashExpr::Literal(text)
                 if text.starts_with('-')
+                    && !text.contains('$')
                     && !text[1..].starts_with(|c: char| c.is_ascii_digit()) =>
             {
                 format!("'{text}'")
@@ -305,25 +315,6 @@ fn needs_double_brackets(test: &TestExpr) -> bool {
             | TestExpr::StringLt(..)
             | TestExpr::StringGt(..)
     )
-}
-
-/// Text that has no expansion in it can still have a `"`, which would end the
-/// quotes. With an expansion, a `"` may belong to a command inside `$( )`.
-fn in_double_quotes(text: &str) -> String {
-    let mut quoted = String::from('"');
-    let mut escaped = false;
-    for c in text.chars() {
-        if !escaped {
-            match c {
-                '$' | '`' => return format!("\"{text}\""),
-                '"' => quoted.push('\\'),
-                _ => {}
-            }
-        }
-        escaped = c == '\\' && !escaped;
-        quoted.push(c);
-    }
-    quoted + "\""
 }
 
 /// `c\` is written `'c\'`: bare or in double quotes, its last backslash would

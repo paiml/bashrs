@@ -17,6 +17,7 @@ fn entry(expect: Expect, script: &str) -> Entry {
         expect,
         names: None,
         from: None,
+        since: "8.1.0".to_owned(),
         script: script.to_owned(),
     }
 }
@@ -85,6 +86,12 @@ fn falsify_PCORPUS_004_sets_are_apart() {
     assert_eq!((ids.len(), texts.len()), (all.len(), all.len()));
     for e in &all {
         assert_eq!(e.expect == Expect::Refused, e.names.is_some(), "{}", e.id);
+        let numbers: Vec<_> = e.since.split('.').map(str::parse::<u32>).collect();
+        assert!(
+            numbers.len() == 3 && numbers.iter().all(Result::is_ok),
+            "{}",
+            e.id
+        );
     }
 }
 
