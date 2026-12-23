@@ -46,6 +46,11 @@ fn falsify_PCORPUS_002_a_planted_wrong_rewrite_is_counted() {
         ("exit 3", "exit 4", "exit"),
         ("echo a > f", "echo a > g", "file"),
         ("echo a > f", "echo b > f", "file"),
+        (
+            "cd \"$(dirname \"$0\")\"; echo a > f",
+            "cd \"$(dirname \"$0\")\"; echo b > f",
+            "file",
+        ),
     ];
     for (script, wrong, finding) in planted {
         let score = score(&[entry(Expect::Same, script)], |_| Ok(wrong.to_owned())).unwrap();
