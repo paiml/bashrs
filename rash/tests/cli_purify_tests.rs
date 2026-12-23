@@ -477,6 +477,31 @@ fn test_1357_emit_guards_after_a_declaration() {
 }
 
 /// A refused file is missing from the output, so the exit status says so
+/// The first fenced block after `heading` in the README.
+fn readme_block(heading: &str) -> String {
+    let readme = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../README.md"))
+        .expect("README.md is there");
+    let (_, rest) = readme.split_once(heading).expect("the heading is there");
+    let (_, rest) = rest.split_once("```text\n").expect("a block follows it");
+    let (block, _) = rest.split_once("```\n").expect("the block ends");
+    block.to_string()
+}
+
+/// The README shows a script and what `purify` makes of it.
+#[test]
+fn test_1363_readme_example_is_what_purify_writes() {
+    let before = create_temp_bash_script(&readme_block("**Before**"));
+    bashrs_cmd()
+        .arg("purify")
+        .arg(before.path())
+        .assert()
+        .success()
+        .stdout(readme_block("**After**"))
+        .stderr(predicate::str::contains(
+            ":7: warning: `$APP_DIR` is now quoted",
+        ));
+}
+
 #[test]
 fn test_1357_recursive_fails_when_a_file_is_refused() {
     let dir = TempDir::new().expect("a temporary directory");
