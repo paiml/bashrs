@@ -66,6 +66,9 @@ pub struct Parser {
     sh: bool,
     /// Read `@(a|b)` as a word, and not as an error
     patterns: bool,
+    /// In a word of `[[ ]]`, where a pattern is read as several words, as
+    /// `purify` expects
+    in_test: bool,
     /// How many commands, `${...}` and arithmetic expressions we are inside
     nesting: usize,
     /// How many levels the tree has below the command being read
@@ -103,6 +106,7 @@ impl Parser {
             in_string: false,
             sh: false,
             patterns: false,
+            in_test: false,
             nesting: 0,
             height: 0,
             not_arith: HashSet::new(),
@@ -950,10 +954,9 @@ impl Parser {
             return Ok(None);
         }
         let s = self.i;
-        // Here a pattern is read as several words, as `purify` expects
-        let patterns = std::mem::take(&mut self.patterns);
+        let in_test = std::mem::replace(&mut self.in_test, true);
         let w = self.read_word();
-        self.patterns = patterns;
+        self.in_test = in_test;
         let w = w?;
         if self.i == s {
             return self.err(format!("unexpected {} inside `[[`", self.describe()));
@@ -1427,6 +1430,7 @@ impl Parser {
                 sub.base = self.base + start;
                 sub.heredoc = true;
                 sub.sh = self.sh;
+                sub.patterns = self.patterns;
                 sub.nesting = self.nesting;
                 let parts = sub.read_dq(Text::HereDocument)?;
                 self.height = self.height.max(sub.height);
@@ -1841,8 +1845,10 @@ impl Parser {
         let here_strings = std::mem::take(&mut self.here_strings);
         let heredoc = std::mem::take(&mut self.heredoc);
         let placed = std::mem::take(&mut self.placed);
+        let in_test = std::mem::take(&mut self.in_test);
         let line = self.line;
         let body = self.parse_to_paren();
+        self.in_test = in_test;
         self.heredoc = heredoc;
         self.pending.splice(0..0, pending);
         self.here_strings.splice(0..0, here_strings);

@@ -37,6 +37,7 @@ impl Parser {
     /// At `?(`, `*(`, `+(`, `@(` or `!(`. `f+()` is a function.
     fn at_pattern(&self) -> bool {
         self.patterns
+            && !self.in_test
             && matches!(self.peek(), Some('?' | '*' | '+' | '@' | '!'))
             && self.at(1) == Some('(')
             && self.s[self.i + 2..]

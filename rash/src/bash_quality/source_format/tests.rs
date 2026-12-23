@@ -211,6 +211,15 @@ fn test_1358_extended_patterns_are_kept() {
             "for f in x*(a|+(b))y; do\n  [[ $f == @(c|d) ]]\ndone\n",
         ),
         ("{\na=`echo @(b|c)`\n}\n", "{\n  a=`echo @(b|c)`\n}\n"),
+        // a command inside a test or a here-document
+        (
+            "{\n[[ $(a @(b|c)) == @(d|e) && -n `a !(b)` ]]\n}\n",
+            "{\n  [[ $(a @(b|c)) == @(d|e) && -n `a !(b)` ]]\n}\n",
+        ),
+        (
+            "{\ncat <<E\n$(a @(b|c)) `a @(b)`\nE\n}\n",
+            "{\n  cat <<E\n$(a @(b|c)) `a @(b)`\nE\n}\n",
+        ),
         // no patterns: a function, and `!` before a subshell
         ("f+( )\n{\na\n}\n", "f+( )\n{\n  a\n}\n"),
         ("{\n!(a)\n}\n", "{\n  !(a)\n}\n"),
