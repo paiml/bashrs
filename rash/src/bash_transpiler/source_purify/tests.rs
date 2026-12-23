@@ -59,6 +59,18 @@ fn test_1357_unterminated_names_the_line_where_it_starts() {
 }
 
 #[test]
+fn test_1357_only_esac_may_follow_the_last_case_arm() {
+    let expected = SourceError::Unparsed {
+        line: 3,
+        reason: "expected `;;` or `esac` after a case arm".to_string(),
+    };
+    let script = "a\ncase x in\nb) c )\nesac\n";
+    assert_eq!(purify_source(script).unwrap_err(), expected);
+    let source = "case x in\nb) c ;;\nd) e\nesac\n";
+    assert_eq!(fragment(source), source);
+}
+
+#[test]
 fn test_1357_purify_leaves_portable_code_alone() {
     let source = "# note\nf() {\n  printf '%s\\n' \"$1\"   # why\n}\nif [ -f x ]; then\n\tf 'a b' >out 2>&1 &\nfi\n";
     assert_eq!(fragment(source), source);
