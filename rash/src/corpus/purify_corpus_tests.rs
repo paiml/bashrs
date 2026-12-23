@@ -57,6 +57,23 @@ fn falsify_PCORPUS_002_a_planted_wrong_rewrite_is_counted() {
     }
 }
 
+/// F-PCORPUS-002: a script is a file, so that a line too many in its header shows
+#[test]
+fn falsify_PCORPUS_002_a_script_can_read_itself() {
+    let script = "#!/bin/bash\n# Usage: tool FILE\nsed -n '2p' \"$0\"\n";
+    let kept = score(&[entry(Expect::Same, script)], |s| Ok(s.to_owned())).unwrap();
+    assert_eq!(kept.same, 1);
+    let shown = kept.scripts[0].bash.as_ref().unwrap();
+    assert_eq!(
+        (shown.stdout.as_str(), shown.exit_code),
+        ("# Usage: tool FILE\n", 0)
+    );
+    assert!(shown.files.is_empty(), "the script itself is no result");
+    let moved = |s: &str| Ok(s.replacen('\n', "\n# shellcheck disable=SC3043\n", 1));
+    let wrong = score(&[entry(Expect::Same, script)], moved).unwrap();
+    assert_eq!(wrong.wrong, 1);
+}
+
 /// F-PCORPUS-003
 #[test]
 fn falsify_PCORPUS_003_a_refusal_is_never_the_same() {

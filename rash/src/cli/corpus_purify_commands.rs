@@ -57,10 +57,11 @@ fn scripts_below(dir: &Path) -> Result<Vec<(String, String)>> {
 }
 
 /// Every file below `dir`, except those of git
-fn files_below(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+fn files_below(dir: &Path) -> Result<Vec<PathBuf>> {
+    let failed = |e| Error::Validation(format!("{}: {e}", dir.display()));
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
         if path.is_file() {
             files.push(path);
         } else if path.is_dir() && !path.is_symlink() && !path.ends_with(".git") {

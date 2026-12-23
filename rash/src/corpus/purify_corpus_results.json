@@ -1778,7 +1778,7 @@
         "id": "found.words_of_type",
         "set": "train",
         "verdict": "refused",
-        "detail": "No POSIX sh equivalent: line 2: the words of `type`, which are not the same in sh (use `command -v`)",
+        "detail": "No POSIX sh equivalent: line 3: the words of `type`, which are not the same in sh (use `command -v`)",
         "as_expected": true
       },
       {
@@ -1882,8 +1882,8 @@
         "verdict": "same",
         "as_expected": true,
         "bash": {
-          "stdout": "",
-          "exit_code": 2,
+          "stdout": "# Prints its own header.\n# Usage: tool FILE\n",
+          "exit_code": 0,
           "files": {}
         }
       },

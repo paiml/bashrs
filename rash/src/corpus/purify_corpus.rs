@@ -217,13 +217,15 @@ fn recorded(run: Observed) -> Recorded {
     }
 }
 
-/// Runs a script in a new empty directory, for 10 seconds at most where `timeout` exists.
+/// Runs a script in a new empty directory, for 10 seconds at most where `timeout` exists. The
+/// script is a file outside that directory, so that it can read itself from `$0`.
 fn run(shell: &str, script: &str) -> std::io::Result<Observed> {
     let quoted = format!("'{}'", script.replace('\'', r"'\''"));
     let limited = format!(
-        "limit=\n\
+        "printf %s {quoted} >\"$TMPDIR/script\"\n\
+         limit=\n\
          command -v timeout >/dev/null 2>&1 && limit='timeout 10'\n\
-         exec $limit {shell} -c {quoted} script </dev/null"
+         exec $limit {shell} \"$TMPDIR/script\" </dev/null"
     );
     let dir = EmptyDir::new()?;
     observe_script(&limited, &dir.0)
