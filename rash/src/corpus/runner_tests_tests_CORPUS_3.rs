@@ -152,6 +152,16 @@ fn test_CORPUS_RUN_026_cross_shell_execution() {
 }
 
 #[test]
+fn test_1360_a_script_runs_once_where_sh_is_dash() {
+    let sandbox = crate::corpus::runner_sandbox::shared();
+    let runner = CorpusRunner::new(Config::default());
+    assert!(runner.check_shell_execution("echo run >> runs-1360"));
+    let runs = std::fs::read_to_string(sandbox.dir().join("runs-1360")).unwrap();
+    let expected = if sandbox.sh_is_dash() { 1 } else { 2 };
+    assert_eq!(runs.lines().count(), expected);
+}
+
+#[test]
 fn test_CORPUS_RUN_027_convergence_log_roundtrip() {
     let tmp = std::env::temp_dir().join("bashrs_test_convergence.jsonl");
     // Clean up any previous test run
