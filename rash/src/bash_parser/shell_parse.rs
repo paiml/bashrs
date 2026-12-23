@@ -375,6 +375,16 @@ impl Parser {
         Ok(out)
     }
 
+    /// The commands of a block such as `then ... fi`. A block has at least one.
+    fn parse_body(&mut self) -> R<Vec<Node>> {
+        let body = self.parse_list()?;
+        if body.is_empty() {
+            let found = self.describe_word();
+            return self.err(format!("expected a command, found {found}"));
+        }
+        Ok(body)
+    }
+
     fn parse_and_or(&mut self) -> R<Node> {
         let beside = std::mem::take(&mut self.height);
         let node = self.parse_chain()?;
@@ -526,7 +536,7 @@ impl Parser {
                 Some(inner) => Kind::ArithCmd { inner },
                 None => {
                     self.bump();
-                    let body = self.parse_list()?;
+                    let body = self.parse_body()?;
                     self.expect_char(')')?;
                     Kind::Subshell { body }
                 }
@@ -535,7 +545,7 @@ impl Parser {
             && matches!(self.at(1), None | Some(' ') | Some('\t') | Some('\n'))
         {
             self.bump();
-            let body = self.parse_list()?;
+            let body = self.parse_body()?;
             self.expect_word("}")?;
             Kind::Group { body }
         } else {
@@ -544,9 +554,9 @@ impl Parser {
                 Some(w @ ("while" | "until")) => {
                     let until = w == "until";
                     self.adv(w.len());
-                    let cond = self.parse_list()?;
+                    let cond = self.parse_body()?;
                     self.expect_word("do")?;
-                    let body = self.parse_list()?;
+                    let body = self.parse_body()?;
                     self.expect_word("done")?;
                     Kind::Loop { until, cond, body }
                 }
@@ -556,7 +566,7 @@ impl Parser {
                 Some("function") => self.parse_function_kw()?,
                 Some("coproc") => self.parse_coproc()?,
                 Some("[[") => self.parse_cond()?,
-                Some(w) if CLOSERS.contains(&w) || w == "}" => {
+                Some(w) if CLOSERS.contains(&w) || ["}", "in", "]]"].contains(&w) => {
                     return self.err(format!("unexpected `{w}`"));
                 }
                 _ => return self.parse_simple(),
@@ -568,7 +578,24 @@ impl Parser {
             end_line: self.line,
             span: self.span(start),
         };
-        self.wrap_redirects(body)
+        let node = self.wrap_redirects(body)?;
+        self.expect_command_end(&node)?;
+        Ok(node)
+    }
+
+    /// After `fi`, `}` or `)` the command ends, or a word such as `then` follows.
+    /// After a redirection that word would be an argument, and after `]]` and `))`
+    /// only bash 5.2 reads it.
+    fn expect_command_end(&self, node: &Node) -> R<()> {
+        let needs_end = matches!(
+            node.kind,
+            Kind::Redirected { .. } | Kind::Cond { .. } | Kind::ArithCmd { .. }
+        );
+        if self.at_simple_end() || (!needs_end && self.is_closer_word()) {
+            return Ok(());
+        }
+        let found = self.describe_word();
+        self.err(format!("expected `;` or a new line before {found}"))
     }
 
     fn wrap_redirects(&mut self, body: Node) -> R<Node> {
@@ -598,24 +625,24 @@ impl Parser {
 
     fn parse_if(&mut self) -> R<Kind> {
         self.adv(2);
-        let cond = self.parse_list()?;
+        let cond = self.parse_body()?;
         self.expect_word("then")?;
-        let then_body = self.parse_list()?;
+        let then_body = self.parse_body()?;
         let mut elifs = Vec::new();
         let mut else_body = None;
-        loop {
+        while else_body.is_none() {
             self.skip_blanks();
             match self.peek_word_text().as_deref() {
                 Some("elif") => {
                     self.adv(4);
-                    let cond = self.parse_list()?;
+                    let cond = self.parse_body()?;
                     self.expect_word("then")?;
-                    let body = self.parse_list()?;
+                    let body = self.parse_body()?;
                     elifs.push(Elif { cond, body });
                 }
                 Some("else") => {
                     self.adv(4);
-                    else_body = Some(self.parse_list()?);
+                    else_body = Some(self.parse_body()?);
                 }
                 _ => break,
             }
@@ -650,7 +677,7 @@ impl Parser {
     fn parse_do_done(&mut self) -> R<Vec<Node>> {
         self.skip_separators()?;
         self.expect_word("do")?;
-        let body = self.parse_list()?;
+        let body = self.parse_body()?;
         self.expect_word("done")?;
         Ok(body)
     }
@@ -1133,24 +1160,44 @@ impl Parser {
         })
     }
 
-    /// After the name at `j`: skips a `[subscript]`; `Ok(None)` when it is
-    /// not a subscript of an assignment.
-    fn assignment_subscript_end(&self, j: usize) -> R<Option<usize>> {
+    /// After the name at `j`: skips a `[subscript]`. As in bash it goes on to its
+    /// `]`, over blanks, quotes and lines: `a[i + 1]=x` is one word.
+    fn assignment_subscript_end(&self, j: usize) -> R<usize> {
         if self.s.get(j) != Some(&'[') {
-            return Ok(Some(j));
+            return Ok(j);
         }
-        let mut k = j + 1;
-        while matches!(self.s.get(k), Some(c) if *c != ']' && *c != '\n' && *c != ' ') {
-            k += 1;
-        }
-        if self.s.get(k) != Some(&']') {
-            return Ok(None);
-        }
-        let sub: String = self.s[j..k].iter().collect();
+        let Some(end) = self.matching_bracket(j) else {
+            return self.err("a `[` after a name has no `]`");
+        };
+        let sub: String = self.s[j..end].iter().collect();
         if sub.contains("$(") || sub.contains('`') {
             return self.err("assignment subscript with a command substitution is not modelled");
         }
-        Ok(Some(k + 1))
+        let assigns = matches!(self.s.get(end), Some('=' | '+'));
+        if !assigns && sub.contains(char::is_whitespace) {
+            return self.err("a command name with a blank in its `[...]`");
+        }
+        Ok(end)
+    }
+
+    /// Where the text after the `]` for the `[` at `open` starts.
+    fn matching_bracket(&self, open: usize) -> Option<usize> {
+        let (mut depth, mut quote, mut j) = (0, None, open);
+        loop {
+            let c = *self.s.get(j)?;
+            match (quote, c) {
+                (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+                (Some('"') | None, '\\') => j += 1,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '[') => depth += 1,
+                (None, ']') => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+            if depth == 0 {
+                return Some(j);
+            }
+        }
     }
 
     fn try_assignment(&mut self) -> R<Option<Assign>> {
@@ -1163,10 +1210,7 @@ impl Parser {
         while matches!(self.s.get(j), Some(c) if c.is_ascii_alphanumeric() || *c == '_') {
             j += 1;
         }
-        j = match self.assignment_subscript_end(j)? {
-            Some(k) => k,
-            None => return Ok(None),
-        };
+        j = self.assignment_subscript_end(j)?;
         let name_end = j;
         let append = self.s.get(j) == Some(&'+');
         if append {

@@ -24,6 +24,7 @@ mod operands;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod sets;
 mod status;
 mod text;
 mod variables;
@@ -40,6 +41,22 @@ mod grammar_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod grammar_generator;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod option_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod argument_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod error_tests;
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod syntax_tests;
 
 use declarations::assigned_names;
 use facts::Facts;
@@ -188,25 +205,25 @@ enum Place {
     Single,
 }
 
-#[derive(Debug)]
-struct Edit {
-    span: Span,
-    text: String,
-}
-
 struct Editor {
     src: Vec<char>,
     first_line: usize,
-    /// Replacements, never overlapping
-    edits: Vec<Edit>,
-    /// Text added at a point, in order
-    inserts: Vec<(usize, String)>,
+    /// Where each line starts
+    line_starts: Vec<usize>,
+    /// Replacements by their start and end, never overlapping
+    edits: BTreeMap<(usize, usize), String>,
+    /// Text added at a point
+    inserts: BTreeMap<usize, String>,
     facts: Rc<Facts>,
     warnings: Vec<Warning>,
     in_function: bool,
     in_loop: bool,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
+    /// The current function; empty outside one
+    function: String,
+    /// Variables that the script has made readonly so far
+    readonly: HashSet<String>,
     /// Lines of the pipelines around the current command
     inside_pipelines: Vec<usize>,
     joins: Joins,
@@ -260,16 +277,22 @@ impl Editor {
     }
 
     fn over(source: &str, first_line: usize, facts: Rc<Facts>, in_function: bool) -> Self {
+        let src: Vec<char> = source.chars().collect();
+        let newlines = src.iter().enumerate().filter(|(_, c)| **c == '\n');
+        let after_newlines = newlines.map(|(at, _)| at + 1);
         Self {
-            src: source.chars().collect(),
+            line_starts: std::iter::once(0).chain(after_newlines).collect(),
+            src,
             first_line,
-            edits: Vec::new(),
-            inserts: Vec::new(),
+            edits: BTreeMap::new(),
+            inserts: BTreeMap::new(),
             facts,
             warnings: Vec::new(),
             in_function,
             in_loop: false,
             locals: HashSet::new(),
+            function: String::new(),
+            readonly: HashSet::new(),
             inside_pipelines: Vec::new(),
             joins: Joins::No,
             in_quoted_substitution: false,
@@ -288,6 +311,8 @@ impl Editor {
         inner.inside_pipelines.clone_from(&self.inside_pipelines);
         inner.in_quoted_substitution = self.in_quoted_substitution;
         inner.is_subshell = self.is_subshell;
+        inner.function.clone_from(&self.function);
+        inner.readonly.clone_from(&self.readonly);
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         self.warnings.append(&mut inner.warnings);
@@ -307,10 +332,11 @@ impl Editor {
     /// The lines the edits touch, each group once, before and after.
     fn changes(&self) -> Vec<Change> {
         // A here-document body is added after the line that opens it.
-        let added = self.inserts.iter().map(|(at, _)| at.saturating_sub(1));
+        let added = self.inserts.keys().map(|at| at.saturating_sub(1));
         let added = added.map(|at| Span { start: at, end: at });
-        let touched = self.edits.iter().map(|e| e.span).chain(added);
-        let mut spans: Vec<Span> = touched.map(|s| self.whole_lines(s)).collect();
+        let edited = self.edits.keys();
+        let edited = edited.map(|&(start, end)| Span { start, end });
+        let mut spans: Vec<Span> = edited.chain(added).map(|s| self.whole_lines(s)).collect();
         spans.sort_by_key(|s| s.start);
         let mut groups: Vec<Span> = Vec::new();
         for span in spans {
@@ -334,26 +360,28 @@ impl Editor {
     /// The here-document bodies added after the whole lines of `span`. One line can
     /// open several.
     fn added_after(&self, span: Span) -> String {
-        let mut added = String::new();
-        for (at, text) in &self.inserts {
-            if *at == span.end + 1 && added.is_empty() {
+        let mut added = self.inserts.get(&span.end).cloned().unwrap_or_default();
+        if let Some(text) = self.inserts.get(&(span.end + 1)) {
+            if added.is_empty() {
                 added.push('\n');
             }
-            if *at == span.end || *at == span.end + 1 {
-                added.push_str(text);
-            }
+            added.push_str(text);
         }
         added
     }
 
     /// `span` widened to whole lines, without the last newline.
     fn whole_lines(&self, span: Span) -> Span {
-        let before = self.src[..span.start].iter().rposition(|c| *c == '\n');
-        let after = self.src[span.end..].iter().position(|c| *c == '\n');
+        let next = self.line_starts.get(self.lines_until(span.end));
         Span {
-            start: before.map_or(0, |at| at + 1),
-            end: after.map_or(self.src.len(), |n| span.end + n),
+            start: self.line_starts[self.lines_until(span.start) - 1],
+            end: next.map_or(self.src.len(), |start| start - 1),
         }
+    }
+
+    /// The number of lines that start at `at` or before, so at least 1.
+    fn lines_until(&self, at: usize) -> usize {
+        self.line_starts.partition_point(|start| *start <= at)
     }
 
     // ---- reading and changing the text -----------------------------------
@@ -363,21 +391,15 @@ impl Editor {
     }
 
     fn line_at(&self, at: usize) -> usize {
-        self.first_line + self.src[..at].iter().filter(|c| **c == '\n').count()
+        self.first_line + self.lines_until(at) - 1
     }
 
     /// The text of `span` with the edits made so far.
     fn render(&self, span: Span) -> String {
-        let mut inside: Vec<(usize, usize, &str)> = self
-            .edits
-            .iter()
-            .filter(|e| span.start <= e.span.start && e.span.end <= span.end)
-            .map(|e| (e.span.start, e.span.end, e.text.as_str()))
-            .collect();
-        let added = self.inserts.iter().filter(|(at, _)| is_within(*at, span));
-        let mut points: Vec<(usize, usize, &str)> =
-            added.map(|(at, t)| (*at, *at, t.as_str())).collect();
-        points.append(&mut inside);
+        let added = self.inserts.range(places_within(span));
+        let added = added.map(|(at, text)| (*at, *at, text.as_str()));
+        let edited = self.edits_in(span);
+        let mut points: Vec<(usize, usize, &str)> = added.chain(edited).collect();
         points.sort_by_key(|(start, _, _)| *start);
         let mut out = String::new();
         let mut at = span.start;
@@ -388,6 +410,13 @@ impl Editor {
         }
         out.extend(&self.src[at..span.end]);
         out
+    }
+
+    /// The edits made so far inside `span`: start, end and the new text.
+    fn edits_in(&self, span: Span) -> impl Iterator<Item = (usize, usize, &str)> {
+        let from_here = self.edits.range((span.start, 0)..=(span.end, span.end));
+        let edits = from_here.map(|((start, end), text)| (*start, *end, text.as_str()));
+        edits.filter(move |(_, end, _)| *end <= span.end)
     }
 
     fn render_all(&self) -> String {
@@ -403,13 +432,23 @@ impl Editor {
 
     /// Replace `span`, and with it every edit already made inside it.
     fn replace(&mut self, span: Span, text: impl Into<String>) {
-        self.edits
-            .retain(|e| !(span.start <= e.span.start && e.span.end <= span.end));
-        self.inserts.retain(|(at, _)| !is_within(*at, span));
-        self.edits.push(Edit {
-            span,
-            text: text.into(),
-        });
+        self.undo(span);
+        self.edits.insert((span.start, span.end), text.into());
+    }
+
+    /// Drop the edits made inside `span`.
+    fn undo(&mut self, span: Span) {
+        let edits: Vec<_> = self
+            .edits_in(span)
+            .map(|(start, end, _)| (start, end))
+            .collect();
+        for edit in edits {
+            self.edits.remove(&edit);
+        }
+        let added = self.inserts.range(places_within(span));
+        for at in added.map(|(at, _)| *at).collect::<Vec<_>>() {
+            self.inserts.remove(&at);
+        }
     }
 
     /// Add the guard of each annotated variable that `node` assigns, after `node`.
@@ -472,13 +511,9 @@ impl Editor {
     }
 
     fn node(&mut self, node: &Node, place: Place) -> Res<()> {
-        let is_loop = matches!(
-            node.kind,
-            Kind::Loop { .. } | Kind::For { .. } | Kind::ArithFor { .. }
-        );
         self.status_in_sh(node)?;
         let outer = self.in_loop;
-        self.in_loop = outer || is_loop;
+        self.in_loop = outer || node.is_loop();
         let done = self.command(node, place);
         self.in_loop = outer;
         done
@@ -497,7 +532,8 @@ impl Editor {
                 self.nodes(cond, Place::Condition)?;
                 self.nodes(body, Place::List)
             }
-            Kind::For { items, body, .. } => {
+            Kind::For { var, items, body } => {
+                self.check_change(var, node.span);
                 self.loop_items(items.as_deref().unwrap_or_default())?;
                 self.nodes(body, Place::List)
             }
@@ -512,6 +548,9 @@ impl Editor {
             Kind::Redirected { body, redirects } => {
                 self.node(body, place)?;
                 self.warn_of_trap_output(body, redirects);
+                if !matches!(body.kind, Kind::Subshell { .. }) {
+                    self.missing_values(redirects)?;
+                }
                 redirects.iter().try_for_each(|r| self.redirect(r))
             }
             Kind::Select { .. } => self.refuse_at(node.span, "a `select` loop"),
@@ -625,7 +664,9 @@ impl Editor {
         let outer = std::mem::replace(&mut self.in_function, true);
         let outer_loop = std::mem::replace(&mut self.in_loop, false);
         let outer_locals = std::mem::take(&mut self.locals);
+        let outer_name = std::mem::replace(&mut self.function, name.to_string());
         let done = self.node(body, Place::Single);
+        self.function = outer_name;
         self.in_function = outer;
         self.in_loop = outer_loop;
         self.locals = outer_locals;
@@ -633,8 +674,10 @@ impl Editor {
     }
 }
 
-fn is_within(at: usize, span: Span) -> bool {
-    span.start < at && at < span.end
+/// The places after the start of `span` and before its end
+fn places_within(span: Span) -> std::ops::Range<usize> {
+    let start = span.start + 1;
+    start..span.end.max(start)
 }
 
 fn parse_at(source: &str, first_line: usize, sh: bool) -> Res<(Vec<Node>, Vec<BashOnly>)> {

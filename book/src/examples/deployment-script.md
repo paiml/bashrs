@@ -40,7 +40,7 @@ ln -s /app/releases/$RELEASE_TAG /app/current  # ❌ Fails on second run
 echo "Session $SESSION_ID: Deployed $RELEASE_TAG at $(date)" >> $LOG_FILE
 
 echo "Deployment complete: $RELEASE_TAG"
-```text
+```
 
 ### Issues Detected by Rash
 
@@ -109,6 +109,7 @@ mkdir -p /app/releases/"$RELEASE_TAG"
 tar xzf app.tar.gz -C /app/releases/"$RELEASE_TAG"
 ln -s /app/releases/"$RELEASE_TAG" /app/current
 printf '%s\n' "Session $SESSION_ID: Deployed $RELEASE_TAG at $(date)" >> "$LOG_FILE"
+printf '%s\n' "Deployment complete: $RELEASE_TAG"
 ```
 
 ### Step 2: Finish by Hand

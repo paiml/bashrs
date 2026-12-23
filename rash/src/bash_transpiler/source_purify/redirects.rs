@@ -1,6 +1,6 @@
 //! Redirects, here-documents and here-strings.
 
-use super::params::Quoting;
+use super::params::{split, Expansion, Quoting};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -12,10 +12,13 @@ impl Editor {
         }
         if let Some(heredoc) = &redirect.heredoc {
             return match heredoc.body.0.borrow().as_ref() {
-                Some(body) => self.joining(Joins::HereDocument, |editor| {
-                    let mut parts = body.parts.iter();
-                    parts.try_for_each(|p| editor.part_in_quotes(p))
-                }),
+                Some(body) => {
+                    self.refuse_both_lists(&body.parts)?;
+                    self.joining(Joins::HereDocument, |editor| {
+                        let mut parts = body.parts.iter();
+                        parts.try_for_each(|p| editor.part_in_quotes(p))
+                    })
+                }
                 None => Ok(()),
             };
         }
@@ -54,6 +57,66 @@ impl Editor {
         }
     }
 
+    /// Where a here-document also has `$@`, bash loses blanks in what `$*` gives.
+    fn refuse_both_lists(&self, body: &[Part]) -> Res<()> {
+        let found = variables(body);
+        let is = |raw: &str, name: char| raw.trim_start_matches(['$', '{']).starts_with(name);
+        let star = found.iter().find(|(raw, _)| is(raw, '*'));
+        match star {
+            Some((_, span)) if !self.facts.is_sh && found.iter().any(|(raw, _)| is(raw, '@')) => {
+                self.refuse_at(*span, "`$*` and `$@` in one here-document")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// If a value in the text of a here-document is missing, bash ends the script.
+    /// sh goes on where it runs the command itself, as `read` or a block.
+    pub(super) fn missing_values(&mut self, redirects: &[Redirect]) -> Res<()> {
+        if self.facts.is_sh {
+            return Ok(());
+        }
+        let mut params = Vec::new();
+        for redirect in redirects {
+            if let Some(heredoc) = &redirect.heredoc {
+                let body = heredoc.body.0.borrow();
+                params.extend(body.iter().flat_map(|body| variables(&body.parts)));
+            } else if redirect.op == "<<<" {
+                params.extend(
+                    redirect
+                        .target
+                        .iter()
+                        .flat_map(|word| variables(&word.parts)),
+                );
+            }
+        }
+        for (raw, span) in params {
+            let Some(expansion) = split(&raw) else {
+                continue;
+            };
+            if expansion.operation.starts_with('?') || expansion.operation.starts_with(":?") {
+                let what = "in the text of a here-document, where sh goes on";
+                return self.refuse_at(span, format!("`{raw}` {what}"));
+            }
+            if self.ends_if_unset(&expansion) {
+                let what = format!(
+                    "if `{raw}` is not set, `set -u` ends the script here in bash; sh prints \
+                     the error and goes on"
+                );
+                self.warn_at(span, what);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the script may never set this variable, and only `set -u` finds that.
+    fn ends_if_unset(&self, e: &Expansion<'_>) -> bool {
+        let is_name = e.name.chars().all(is_name_char) && e.name != "0";
+        let has_default = e.operation.contains(['-', '+', '=']);
+        let only_nounset = self.facts.sets_nounset && !self.facts.sets_errexit;
+        only_nounset && is_name && !has_default && !self.facts.assigned.contains(e.name)
+    }
+
     fn check_target(&self, target: &Word) -> Res<()> {
         let path = target.template();
         if path.starts_with("/dev/tcp/") || path.starts_with("/dev/udp/") {
@@ -61,7 +124,7 @@ impl Editor {
         }
         let expands =
             |p: &Part| matches!(p, Part::Lit { glob: true, value, .. } if !value.starts_with('~'));
-        if target.parts.iter().any(expands) {
+        if target.parts.iter().any(expands) || self.has_wildcard(target) {
             return self.refuse_at(
                 target.span,
                 format!("the pattern `{}` as a file name", target.text),
@@ -115,12 +178,11 @@ impl Editor {
         } else {
             delimiter.clone()
         };
-        let has_newline =
-            !place.needs_newline || self.inserts.iter().any(|(at, _)| *at == place.at);
+        let has_newline = !place.needs_newline || self.inserts.contains_key(&place.at);
         let before = if has_newline { "" } else { "\n" };
         self.replace(span, format!("{fd}<<{marker}"));
-        self.inserts
-            .push((place.at, format!("{before}{body}\n{delimiter}\n")));
+        let added = self.inserts.entry(place.at).or_default();
+        added.push_str(&format!("{before}{body}\n{delimiter}\n"));
         Ok(())
     }
 
@@ -181,6 +243,22 @@ impl Editor {
             }
         }
     }
+}
+
+/// Each `$x` and `${...}` in the text of a here-document
+fn variables(parts: &[Part]) -> Vec<(String, Span)> {
+    let mut found = Vec::new();
+    for part in parts {
+        match part {
+            Part::Double { parts, .. } => found.extend(variables(parts)),
+            Part::Param { raw, inner, span } => {
+                found.push((raw.clone(), *span));
+                found.extend(variables(inner));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The parts, with those inside double quotes (`true`) in place of the quotes.
