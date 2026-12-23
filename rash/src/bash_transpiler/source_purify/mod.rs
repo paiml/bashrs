@@ -20,6 +20,7 @@ mod conditions;
 mod declarations;
 mod facts;
 mod handed_on;
+mod kept_values;
 mod loops;
 mod operands;
 mod own_text;
@@ -60,6 +61,9 @@ mod error_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod handed_on_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod kept_values_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod name_tests;
@@ -210,6 +214,8 @@ enum Place {
     Operand,
     /// Anything else that must stay one command
     Single,
+    /// The same, in a process of its own: a stage of a pipeline, or before `&`
+    Process,
 }
 
 struct Editor {
@@ -547,6 +553,9 @@ impl Editor {
     }
 
     fn command(&mut self, node: &Node, place: Place) -> Res<()> {
+        if place != Place::Process {
+            self.kept_values(node)?;
+        }
         match &node.kind {
             Kind::Simple(simple) => self.simple(simple, node.span),
             Kind::Pipeline { .. } | Kind::AndOr { .. } | Kind::Background { .. } => {
@@ -575,9 +584,6 @@ impl Editor {
             Kind::Redirected { body, redirects } => {
                 self.node(body, place)?;
                 self.warn_of_trap_output(body, redirects);
-                if !matches!(body.kind, Kind::Subshell { .. }) {
-                    self.missing_values(redirects)?;
-                }
                 redirects.iter().try_for_each(|r| self.redirect(r))
             }
             Kind::Select { .. } => self.refuse_at(node.span, "a `select` loop"),
@@ -613,15 +619,21 @@ impl Editor {
                 if stages.len() > 1 {
                     self.inside_pipelines.push(self.first_line + node.line - 1);
                 }
-                stages
-                    .iter()
-                    .try_for_each(|s| self.node(s, Place::Single))?;
+                let place = if stages.len() > 1 {
+                    Place::Process
+                } else {
+                    Place::Single
+                };
+                stages.iter().try_for_each(|s| self.node(s, place))?;
                 if stages.len() > 1 {
                     self.inside_pipelines.pop();
                 }
                 Ok(())
             }
-            Kind::Background { body } => self.node(body, Place::Single),
+            Kind::Background { body } => {
+                self.kept_values_before_and(body)?;
+                self.node(body, Place::Process)
+            }
             _ => Ok(()),
         }
     }

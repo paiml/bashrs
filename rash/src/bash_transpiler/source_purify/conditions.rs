@@ -412,7 +412,7 @@ fn placed(test: &Test, place: Place) -> String {
         (_, Place::Operand) => grouped(test),
         // `set -e` ignores a failure on the left of `&&`, but `[[ a && b ]]` is
         // one command and its failure counts
-        (_, Place::List | Place::Single) => {
+        (_, Place::List | Place::Single | Place::Process) => {
             format!("if {}; then true; else false; fi", commands(test))
         }
     }
