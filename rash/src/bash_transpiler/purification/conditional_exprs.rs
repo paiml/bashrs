@@ -2,6 +2,7 @@
 //
 // Handles: TestExpr (comparisons, file tests, logical ops) and ArithExpr
 
+use super::status_scan::reads_status;
 use super::{PurificationError, PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
 use crate::bash_parser::codegen_test_expr::condition;
@@ -210,55 +211,6 @@ fn ends_with_a_command(test: &TestExpr) -> bool {
         }
         TestExpr::StringNonEmpty(BashExpr::CommandCondition(_)) => true,
         _ => false,
-    }
-}
-
-/// Whether the shell text reads `$?` after something has changed it: from the start
-/// if `changed`, and after the first `$(...)`.
-fn reads_status(text: &str, changed: bool) -> bool {
-    let mut scan = StatusScan {
-        changed,
-        ..StatusScan::default()
-    };
-    text.char_indices().any(|(at, c)| {
-        let (before, here) = text.split_at(at);
-        let read = here.starts_with("$?") || here.starts_with("${?");
-        let found = read && scan.changed && !scan.own_status;
-        scan.step(c, before, here);
-        found
-    })
-}
-
-/// How far a reading of shell text is, as to what `$?` holds.
-#[derive(Default)]
-struct StatusScan {
-    /// It is no longer the status from before the test
-    changed: bool,
-    /// Open `(` since the `$(` of a substitution
-    depth: usize,
-    /// In a `$(...)`, one of its own commands has set it
-    own_status: bool,
-}
-
-impl StatusScan {
-    fn step(&mut self, c: char, before: &str, here: &str) {
-        match c {
-            '(' if self.depth > 0 || (before.ends_with('$') && !here.starts_with("((")) => {
-                self.depth += 1;
-            }
-            ')' if self.depth > 0 => self.close(),
-            ';' | '\n' if self.depth == 1 => self.own_status = true,
-            '&' | '|' if self.depth == 1 && before.ends_with(c) => self.own_status = true,
-            _ => {}
-        }
-    }
-
-    fn close(&mut self) {
-        self.depth -= 1;
-        if self.depth == 0 {
-            self.changed = true;
-            self.own_status = false;
-        }
     }
 }
 

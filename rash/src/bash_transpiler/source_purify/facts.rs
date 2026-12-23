@@ -1,6 +1,7 @@
 //! What is known about the whole script before any of it is edited.
 
 use super::commands::static_text;
+use super::status::beginning;
 use super::text;
 use super::variables::FirstSet;
 use crate::bash_parser::shell_ast::*;
@@ -10,6 +11,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Default)]
 pub(super) struct Facts {
     pub functions: HashSet<String>,
+    /// Functions that use the `$?` from before the call
+    pub status_readers: HashSet<String>,
+    /// The commands each function may run while `$?` is still that one
+    early_calls: HashMap<String, Vec<String>>,
     /// Variables the script sets itself
     pub assigned: HashSet<String>,
     /// Line of each `a | b`
@@ -73,7 +78,32 @@ impl Facts {
             *first = FirstSet { end: 0, until: 0 };
         }
         facts.list(program, usize::MAX);
+        facts.follow_early_calls();
         facts
+    }
+
+    /// A function that first calls one that uses `$?` passes it on.
+    fn follow_early_calls(&mut self) {
+        let readers = &mut self.status_readers;
+        let mut known = usize::MAX;
+        while known != readers.len() {
+            known = readers.len();
+            for (name, calls) in &self.early_calls {
+                if calls.iter().any(|call| readers.contains(call)) {
+                    readers.insert(name.clone());
+                }
+            }
+        }
+    }
+
+    fn function(&mut self, name: &str, body: &Node) {
+        self.functions.insert(name.to_string());
+        let (uses_status, early) = beginning(body);
+        if uses_status {
+            self.status_readers.insert(name.to_string());
+        }
+        let calls = self.early_calls.entry(name.to_string()).or_default();
+        calls.extend(early);
     }
 
     /// Line of a pipeline that `set -o pipefail` can change when it is run
@@ -211,7 +241,7 @@ impl Facts {
             }
             Kind::Background { body } | Kind::Coproc { body, .. } => self.alone(body),
             Kind::Function { name, body, .. } => {
-                self.functions.insert(name.clone());
+                self.function(name, body);
                 let outer = std::mem::replace(&mut self.in_function, true);
                 self.alone(body);
                 self.in_function = outer;

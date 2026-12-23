@@ -24,7 +24,7 @@ impl Formatter {
                     return format!("'{s}'");
                 }
                 // Quote literals if they contain special characters
-                if s.contains([' ', '$', '*', '"']) {
+                if s.contains([' ', '$', '*', '"', '`']) {
                     in_double_quotes(s)
                 } else {
                     s.clone()
