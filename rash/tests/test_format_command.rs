@@ -503,6 +503,43 @@ fn test_1356_format_keeps_a_backslash_at_the_end_of_single_quotes() {
     }
 }
 
+/// A fault in the script, or `--check` on one that is not formatted, is no internal error
+#[test]
+fn test_1358_format_reports_a_fault_in_the_script() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    for (source, check, message) in [
+        (
+            "#!/bin/bash\necho a\nfi\n",
+            false,
+            "line 3: unexpected `fi`",
+        ),
+        (
+            "#!/bin/bash\necho a\necho 'b\nc\n",
+            false,
+            "line 3: unterminated single quote",
+        ),
+        (
+            "#!/bin/bash\nif a\nthen\nb\nfi\n",
+            true,
+            "Files are not properly formatted",
+        ),
+    ] {
+        let script = create_test_script(&temp_dir, "script.sh", source);
+        let mut command = rash_cmd();
+        command.arg("format").arg(&script);
+        if check {
+            command.arg("--check");
+        }
+        command
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(message))
+            .stderr(predicate::str::contains("nternal").not());
+        let after = fs::read_to_string(&script).expect("Failed to read the script");
+        assert_eq!(after, source);
+    }
+}
+
 /// `format` rewrites the file, so the result must still parse and do the same.
 #[test]
 fn test_1356_format_keeps_scripts_working() {
