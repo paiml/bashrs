@@ -19,16 +19,20 @@ mod commands;
 mod conditions;
 mod declarations;
 mod facts;
+mod handed_on;
 mod loops;
 mod operands;
+mod own_text;
 mod params;
 mod quote_bytes;
 mod redirects;
 mod sets;
 mod status;
 mod text;
+mod values;
 mod variables;
 mod words;
+mod wrappers;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -53,6 +57,12 @@ mod argument_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod error_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod handed_on_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod name_tests;
 
 #[cfg(test)]
 #[allow(non_snake_case)]
@@ -133,32 +143,41 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
     let shebang = source.lines().next().filter(|l| l.starts_with("#!"));
     let before = shebang.unwrap_or_default();
     let mut code = text::posix_shebang(source);
-    let mut reasons = Vec::new();
-    if before != code.trim_end() {
-        reasons.push("the script now runs with `sh`");
-    }
-    if editor.facts.uses_local && !body.contains(text::LOCAL_DIRECTIVE) {
-        code.push_str(text::LOCAL_DIRECTIVE);
-        code.push('\n');
-        reasons.push("`local` is not in the POSIX standard, but every common sh has it");
-    }
     let header = code.trim_end().to_string();
-    code.push_str(&editor.render_all());
+    let (purified, directive) = editor.with_directive(&program);
+    code.push_str(&purified);
     if !code.ends_with(['\n', '\\']) {
         code.push('\n');
     }
     check_settled(&code)?;
+    editor.warn_of_own_text(source, &code);
     let mut purified = editor.finish(code);
-    if !reasons.is_empty() {
+    if let Some(directive) = directive {
+        purified.add_directive(directive);
+    }
+    if before != header {
         let change = Change {
             line: 1,
             before: before.to_string(),
             after: header,
-            reasons,
+            reasons: vec!["the script now runs with `sh`"],
         };
         purified.changes.insert(0, change);
     }
     Ok(purified)
+}
+
+impl Purified {
+    /// `directive` is a line more above the first command, whose line may be changed too.
+    fn add_directive(&mut self, directive: Change) {
+        match self.changes.first_mut() {
+            Some(first) if first.line == directive.line => {
+                first.after = format!("{}\n{}", text::LOCAL_DIRECTIVE, first.after);
+                first.reasons.splice(0..0, directive.reasons);
+            }
+            _ => self.changes.insert(0, directive),
+        }
+    }
 }
 
 /// Whether the script parses, before any of it is purified.
@@ -230,6 +249,8 @@ struct Editor {
     in_loop: bool,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
+    /// The lines where the script reads its own text
+    own_text: Vec<usize>,
     /// The current function; empty outside one
     function: String,
     /// Variables that the script has made readonly so far
@@ -241,6 +262,14 @@ struct Editor {
     in_quoted_substitution: bool,
     /// Inside `( )`, `$( )` or backquotes
     is_subshell: bool,
+    /// The code cannot be edited: only what sh does in another way counts, not
+    /// quotes or `rm -f`
+    as_written: bool,
+    /// How many functions deep the command is that is looked at, and how many
+    /// commands in functions were looked at for one call
+    calls: (usize, usize),
+    /// This code runs a command that a value names
+    runs_a_value: bool,
 }
 
 /// What `"$@"` means where the current text is.
@@ -302,33 +331,51 @@ impl Editor {
             in_function,
             in_loop: false,
             locals: HashSet::new(),
+            own_text: Vec::new(),
             function: String::new(),
             readonly: HashSet::new(),
             inside_pipelines: Vec::new(),
             joins: Joins::No,
             in_quoted_substitution: false,
             is_subshell: false,
+            as_written: false,
+            calls: (0, 0),
+            runs_a_value: false,
         }
+    }
+
+    /// The whole purified text, with the comment that shellcheck needs for `local`. The
+    /// comment stands after the header, whose lines a script may print by their numbers.
+    fn with_directive(&self, program: &[Node]) -> (String, Option<Change>) {
+        let code = self.render_all();
+        let is_there = code.contains(text::LOCAL_DIRECTIVE);
+        // A script that reads its own text could print the comment too
+        if !self.facts.uses_local || !self.own_text.is_empty() || is_there {
+            return (code, None);
+        }
+        let start = program.first().map_or(0, |node| node.span.start);
+        let first = self.whole_lines(Span { start, end: start });
+        // Nothing before the first command is changed, so `code` starts with the same header
+        let end = first.start;
+        let header = self.source(Span { start: 0, end });
+        let commands = &code[header.len()..];
+        let before = self.source(first);
+        let change = Change {
+            line: self.line_at(end),
+            after: format!("{}\n{before}", text::LOCAL_DIRECTIVE),
+            before,
+            reasons: vec!["`local` is not in the POSIX standard, but every common sh has it"],
+        };
+        let code = format!("{header}{}\n{commands}", text::LOCAL_DIRECTIVE);
+        (code, Some(change))
     }
 
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
     /// The string starts at `at`.
     fn nested(&mut self, code: &str, at: usize) -> Res<String> {
-        let line = self.line_at(at);
-        let (program, bash_only) = parse_at(code, line, self.facts.is_sh)?;
-        if let Some(line) = self.facts.pipefail_reaches(&program, line) {
-            return self.refuse_pipefail(line, line);
-        }
-        let facts = Rc::new(self.facts.and(&program, line));
-        let mut inner = Self::over(code, line, facts, self.in_function);
-        inner.inside_pipelines.clone_from(&self.inside_pipelines);
-        inner.in_quoted_substitution = self.in_quoted_substitution;
-        inner.is_subshell = self.is_subshell;
-        inner.function.clone_from(&self.function);
-        inner.readonly.clone_from(&self.readonly);
-        inner.refuse_noted(&bash_only)?;
-        inner.nodes(&program, Place::List)?;
+        let mut inner = self.inner(code, self.line_at(at))?;
         self.warnings.append(&mut inner.warnings);
+        self.own_text.append(&mut inner.own_text);
         inner.reasons.sort_by_key(|(place, _)| *place);
         let reasons = inner.reasons.iter().map(|(_, why)| (at, *why));
         self.reasons.extend(reasons);

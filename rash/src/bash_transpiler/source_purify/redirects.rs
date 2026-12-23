@@ -1,6 +1,7 @@
 //! Redirects, here-documents and here-strings.
 
-use super::params::{split, Expansion, Quoting};
+use super::own_text::is_the_script;
+use super::params::{is_all_arguments, split, Expansion, Quoting};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -29,7 +30,13 @@ impl Editor {
             return self.here_string(redirect, target);
         }
         self.check_target(target)?;
+        if redirect.op == "<" && is_the_script(target) {
+            self.own_text.push(self.line_at(target.span.start));
+        }
         self.unsplit_word(target)?;
+        if !redirect.op.ends_with("&") {
+            self.warn_of_ambiguous_target(target);
+        }
         let file = self.render(target.span);
         if redirect.op.starts_with("&>") {
             self.warn_of_bash_syntax(span, &format!("`{}`", redirect.op));
@@ -41,6 +48,21 @@ impl Editor {
             _ => {}
         }
         Ok(())
+    }
+
+    /// bash splits `$f` in `>$f`, and does not run the command if that gives two words.
+    fn warn_of_ambiguous_target(&mut self, target: &Word) {
+        if self.as_written {
+            return;
+        }
+        let can_split = |part: &Part| match part {
+            Part::Double { parts, .. } => parts.iter().any(is_all_arguments),
+            _ => matches!(part, Part::Param { .. } | Part::CmdSubst { .. }),
+        };
+        if !self.facts.is_sh && target.parts.iter().any(can_split) {
+            let message = format!("`{}` is now always one word; if its value has a blank or a `*`, bash reports an ambiguous redirect", target.text);
+            self.warn_at(target.span, message);
+        }
     }
 
     /// When a script stops inside `{ ...; } >f`, bash runs the EXIT trap with
@@ -137,6 +159,10 @@ impl Editor {
     fn copied_descriptor(&mut self, redirect: &Redirect, target: &Word, file: &str) -> Res<()> {
         let span = redirect.span;
         let Some(value) = target.value() else {
+            if !self.facts.is_sh {
+                let message = format!("if `{}` is not a number, this ends the script in sh; bash writes to a file with that name", target.text);
+                self.warn_at(span, message);
+            }
             return Ok(());
         };
         let digits = value.chars().all(|c| c.is_ascii_digit());

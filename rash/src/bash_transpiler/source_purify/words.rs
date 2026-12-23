@@ -1,7 +1,9 @@
 //! Words: quoting, brace lists, `$'...'`, backticks.
 
+use super::declarations::is_named_by_value;
 use super::params::{has_all_arguments, is_all_arguments, operation_of, posix_operator, Param};
 use super::params::{Quoting, NO_WORD};
+use super::variables::HOST_NAME;
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -14,6 +16,17 @@ pub(super) enum Use {
     Whole,
     /// Left as the author wrote it: `for` items and `case` patterns
     AsWritten,
+}
+
+/// Whether a word with the name of a variable can give several names, or none:
+/// `$(cat .env)` and `"$@"`, but not `$name=$value`.
+pub(super) fn gives_names(word: &Word) -> bool {
+    let is_sign = |p: &Part| matches!(p, Part::Lit { value, .. } if value.contains('='));
+    let is_bare = |p: &Part| matches!(p, Part::Param { .. } | Part::CmdSubst { .. });
+    let in_quotes =
+        |p: &Part| matches!(p, Part::Double { parts, .. } if parts.iter().any(is_all_arguments));
+    let is_split = word.parts.iter().any(is_bare) && !word.parts.iter().any(is_sign);
+    is_named_by_value(word) && (is_split || word.parts.iter().any(in_quotes))
 }
 
 /// Whether the wildcard `pattern`, which has to start with a dot to match a
@@ -51,7 +64,34 @@ impl Editor {
         self.word(word, Use::Whole)
     }
 
+    /// Whether the word is `$(seq 5)` or `$(pgrep x)`. They print a list, and quotes
+    /// would make one word of it. shellcheck asks for no quotes there either.
+    pub(super) fn prints_a_list(&self, word: &Word) -> bool {
+        let [Part::CmdSubst { body, .. }] = word.parts.as_slice() else {
+            return false;
+        };
+        let [Node {
+            kind: Kind::Simple(simple),
+            ..
+        }] = body.as_slice()
+        else {
+            return false;
+        };
+        let name = simple.argv.first().and_then(Word::value);
+        name.is_some_and(|name| {
+            matches!(name.as_str(), "seq" | "pgrep") && !self.facts.functions.contains(&name)
+        })
+    }
+
     pub(super) fn argument(&mut self, word: &Word) -> Res<()> {
+        match self.prints_a_list(word) {
+            true => self.split_word(word),
+            false => self.one_argument(word),
+        }
+    }
+
+    /// An argument that quotes keep in one word
+    pub(super) fn one_argument(&mut self, word: &Word) -> Res<()> {
         self.refuse_sets_in_names(word)?;
         self.home_in_argument(word);
         self.word(word, Use::Argument)?;
@@ -84,15 +124,26 @@ impl Editor {
     }
 
     pub(super) fn loop_items(&mut self, items: &[Word]) -> Res<()> {
-        for item in items {
-            self.refuse_bare_arguments(item)?;
-            self.refuse_sets_in_names(item)?;
-            self.refuse_caret_in_values(&item.parts)?;
-            self.word(item, Use::AsWritten)?;
-            self.dot_names(item);
-            self.brace_list(item)?;
+        items.iter().try_for_each(|item| self.split_word(item))
+    }
+
+    /// A word that the script splits on purpose. It gets no quotes.
+    pub(super) fn split_word(&mut self, word: &Word) -> Res<()> {
+        self.refuse_bare_arguments(word)?;
+        self.refuse_sets_in_names(word)?;
+        self.refuse_caret_in_values(&word.parts)?;
+        self.word(word, Use::AsWritten)?;
+        self.dot_names(word);
+        self.brace_list(word)
+    }
+
+    /// A word that names a variable for `export`, `local` or `unset`. A value can hold
+    /// a list of them, as in `export $(cat .env)`, which quotes would make one name.
+    pub(super) fn names(&mut self, word: &Word) -> Res<()> {
+        match gives_names(word) {
+            true => self.split_word(word),
+            false => self.argument(word),
         }
-        Ok(())
     }
 
     /// What bash and dash do not split alike, where the text has no quotes: empty
@@ -133,7 +184,8 @@ impl Editor {
             Part::Double { parts, .. } => self.refuse_values_in_patterns(parts),
             Part::Param { raw, inner, span } => {
                 let operator = posix_operator(operation_of(raw)).unwrap_or_default();
-                if operator.contains('=') || has_all_arguments(inner) {
+                let assigns = operator.contains('=') && raw != HOST_NAME;
+                if assigns || has_all_arguments(inner) {
                     return self.refuse_at(*span, format!("`{raw}` in a pattern"));
                 }
                 Ok(())
@@ -151,6 +203,10 @@ impl Editor {
     }
 
     fn word_joining(&mut self, word: &Word, purpose: Use, joins: Joins) -> Res<()> {
+        let purpose = match self.as_written {
+            true => Use::AsWritten,
+            false => purpose,
+        };
         self.special_tilde(word);
         self.joining(joins, |editor| {
             word.parts.iter().try_for_each(|p| editor.part(p, purpose))
@@ -344,6 +400,9 @@ impl Editor {
         if is_file_contents(body) {
             code = format!("cat {}", code.trim_start());
         }
+        if self.as_written && code == command && !is_cut {
+            return Ok(());
+        }
         let last = code.lines().last().unwrap_or_default();
         let before = if is_cut {
             "set +e; "
@@ -414,6 +473,19 @@ impl Editor {
     }
 
     // ---- brace lists -------------------------------------------------------
+
+    /// bash writes out the list in `export x={a,b}` too, so only `b` stays in `x`.
+    pub(super) fn refuse_brace_list(&mut self, word: &Word) -> Res<()> {
+        let text = self.render(word.span);
+        self.brace_list(word)?;
+        if self.render(word.span) != text {
+            return self.refuse_at(
+                word.span,
+                format!("the list `{}` in a declaration", word.text),
+            );
+        }
+        Ok(())
+    }
 
     /// Write out `{a,b}` and `{1..3}`.
     fn brace_list(&mut self, word: &Word) -> Res<()> {

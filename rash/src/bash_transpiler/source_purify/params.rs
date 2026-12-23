@@ -13,6 +13,15 @@ pub(super) struct Expansion<'a> {
     pub operation: &'a str,
 }
 
+impl Expansion<'_> {
+    /// Whether this is the value of the variable: `$x`, or `${x:-y}` and the like.
+    pub(super) fn gives_value(&self) -> bool {
+        let operation = self.operation.trim_start_matches(':');
+        let is_plain = !self.length && self.subscript.is_none();
+        is_plain && (operation.is_empty() || operation.starts_with(['-', '=', '?']))
+    }
+}
+
 /// How a parameter was written once translated.
 pub(super) struct Param {
     pub text: String,

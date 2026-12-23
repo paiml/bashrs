@@ -1,10 +1,13 @@
 //! What is known about the whole script before any of it is edited.
 
 use super::commands::static_text;
+use super::declarations::is_named_by_value;
 use super::params::cuts;
 use super::status::beginning;
 use super::text;
+use super::values::Values;
 use super::variables::FirstSet;
+use super::wrappers::Wrappers;
 use crate::bash_parser::shell_ast::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -12,6 +15,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Default)]
 pub(super) struct Facts {
     pub functions: HashSet<String>,
+    /// The commands that functions make of their arguments, as in `run() { "$@"; }`
+    pub wrappers: Wrappers,
+    /// The values that the script gives to each variable
+    pub values: Values,
     /// Functions that use the `$?` from before the call
     pub status_readers: HashSet<String>,
     /// The commands each function may run while `$?` is still that one
@@ -37,8 +44,8 @@ pub(super) struct Facts {
     pub extended_patterns: HashSet<String>,
     /// Variables given a value with `[^` in it
     caret_sets: HashSet<String>,
-    /// `source` and `eval` can set any variable
-    runs_other_code: bool,
+    /// `source`, `eval` and `export "$name=$x"` can set any variable
+    sets_any_variable: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
     /// `set -u` is in the script
@@ -86,6 +93,8 @@ impl Facts {
         }
         facts.list(program, usize::MAX);
         facts.follow_early_calls();
+        facts.wrappers.settle();
+        facts.values.settle();
         facts
     }
 
@@ -144,7 +153,7 @@ impl Facts {
         if !self.assigned.contains(name) {
             return !PLAIN_VARIABLES.contains(&name);
         }
-        if self.runs_other_code || self.doubtful.contains(name) {
+        if self.sets_any_variable || self.doubtful.contains(name) {
             return true;
         }
         if !seen.insert(name.to_string()) {
@@ -207,6 +216,7 @@ impl Facts {
     /// `parts` is a value the script gives to `name`.
     fn assign(&mut self, name: &str, parts: &[Part]) {
         self.assigned.insert(name.to_string());
+        self.wrappers.hold(name, parts, self.until);
         let value = static_text(parts);
         if text::is_echo_option(&value) {
             self.echo_options.insert(name.to_string());
@@ -269,7 +279,9 @@ impl Facts {
             Kind::Function { name, body, .. } => {
                 self.function(name, body);
                 let outer = std::mem::replace(&mut self.in_function, true);
+                let around = self.wrappers.enter(name, body.span.end);
                 self.alone(body);
+                self.wrappers.leave(around);
                 self.in_function = outer;
             }
             Kind::Redirected { body, redirects } => {
@@ -283,7 +295,11 @@ impl Facts {
     fn compound(&mut self, node: &Node) {
         let outer = self.in_loop;
         self.in_loop |= node.is_loop();
+        let place = self.wrappers.place();
         self.parts_of_compound(node);
+        if node.is_loop() {
+            self.wrappers.end_loop(place);
+        }
         self.in_loop = outer;
     }
 
@@ -311,12 +327,14 @@ impl Facts {
                 self.nodes(body);
             }
             Kind::For { var, items, body } | Kind::Select { var, items, body } => {
-                match items {
-                    Some(items) => items.iter().for_each(|w| self.assign(var, &w.parts)),
-                    None => {
-                        self.doubtful.insert(var.clone());
-                    }
+                for item in items.iter().flatten() {
+                    self.assign(var, &item.parts);
+                    self.values.give_each(var, &item.parts);
                 }
+                if items.is_none() {
+                    self.doubtful.insert(var.clone());
+                }
+                self.wrappers.hold_each(var, items.as_deref());
                 self.assigned.insert(var.clone());
                 let end = items.iter().flatten().map(|w| w.span.end).max();
                 self.sets(var, end.unwrap_or(node.span.start), node.span.end);
@@ -344,17 +362,24 @@ impl Facts {
         for assign in &simple.assignments {
             let value = assign.value.as_ref().map_or(&[][..], |w| &w.parts);
             self.assign(&assign.name, value);
+            self.values.give(&assign.name, value, assign.append);
             if simple.argv.is_empty() {
                 self.sets(&assign.name, assign.span.end, self.until);
             }
             self.sets_ifs |= assign.name == "IFS" && simple.argv.is_empty();
             self.words(assign.value.as_slice());
         }
+        self.wrappers.note(&simple.argv);
         self.words(&simple.argv);
         self.redirects(&simple.redirects);
         if let Some((name, arguments)) = simple.argv.split_first() {
             let name = name.value().unwrap_or_default();
-            self.command(&name, arguments);
+            match (name.as_str(), arguments.split_first()) {
+                ("command", Some((inner, arguments))) => {
+                    self.command(&inner.value().unwrap_or_default(), arguments);
+                }
+                _ => self.command(&name, arguments),
+            }
             let calls = 1 + usize::from(self.in_function || self.in_loop);
             *self.commands.entry(name).or_default() += calls;
         }
@@ -362,7 +387,9 @@ impl Facts {
 
     fn command(&mut self, name: &str, arguments: &[Word]) {
         match name {
+            "shift" => self.wrappers.shift(arguments, self.until),
             "set" => {
+                self.wrappers.set(arguments, self.until);
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
                 self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));
                 self.sets_nounset |= arguments.iter().any(|w| sets_option(w, 'u', "nounset"));
@@ -373,7 +400,7 @@ impl Facts {
                 let signals = arguments.iter().skip(1).filter_map(Word::value);
                 self.trapped.extend(signals.map(|s| signal_name(&s)));
             }
-            "." | "source" | "eval" => self.runs_other_code = true,
+            "." | "source" | "eval" => self.sets_any_variable = true,
             _ => {}
         }
         self.declaration(name, arguments);
@@ -391,6 +418,7 @@ impl Facts {
             let sets = |w: &&Word| reads || is_new || w.text.contains('=');
             let words: Vec<&Word> = arguments.iter().filter(sets).collect();
             self.arguments(&words, reads);
+            self.sets_any_variable |= arguments.iter().any(is_named_by_value);
         }
     }
 
@@ -399,6 +427,9 @@ impl Facts {
         for word in words {
             let variable = word.text.split('=').next().unwrap_or_default();
             self.assign(variable, &word.parts);
+            if word.text.contains('=') {
+                self.values.give(variable, &word.parts, false);
+            }
             self.sets(variable, word.span.end, self.until);
             self.sets_ifs |= word.text.starts_with("IFS=");
             if reads {
@@ -439,6 +470,7 @@ impl Facts {
                     if let Some((name, _)) = raw.trim_start_matches("${").split_once('=') {
                         // `${name:=value}`
                         self.doubtful.insert(name.trim_end_matches(':').to_string());
+                        self.values.give_default(raw);
                     }
                     self.parts(inner);
                 }
