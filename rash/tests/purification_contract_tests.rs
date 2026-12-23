@@ -283,6 +283,8 @@ const TRANSLATED_TESTS: &[&str] = &[
     "[ \"$W\" = \"x.\\\ntxt\" ]",
     "[[ $W == \"x.\\\ntxt\" ]]",
     "[ -d /\\\nusr/\\\nbin ]",
+    "[ \"$W\" = x.\\\nt\\\nxt ]",
+    "[[ $W == x\\\n.txt && 1\\\n0 -eq 10 ]]",
     "[[ $W != 'x.\\\ntxt' ]]",
     "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,

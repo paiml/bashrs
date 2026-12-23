@@ -225,6 +225,31 @@ fn test_PARSER_1356_line_continuation_joins_a_word() {
     assert_eq!(only_word(&format!("\"{inside}\"")), quoted(inside));
 }
 
+#[test]
+fn test_PARSER_1356_line_continuation_joins_names_and_numbers() {
+    let one = |input: &str| match &Lexer::new(input).tokenize().unwrap()[..] {
+        [token, Token::Eof] => token.clone(),
+        other => panic!("{input:?} is not one token: {other:?}"),
+    };
+    let name = |text: &str| Token::Identifier(text.to_string());
+    assert_eq!(one("ec\\\nho"), name("echo"));
+    assert_eq!(one("src/\\\nmain.rs"), name("src/main.rs"));
+    assert_eq!(one("a.\\\n\\\nb-\\\nc\\\n.d"), name("a.b-c.d"));
+    assert_eq!(one("el\\\nse"), Token::Else);
+    assert_eq!(one("then\\\necho"), name("thenecho"));
+    assert_eq!(one("1\\\n\\\n2"), Token::Number(12));
+    assert_eq!(one("$HO\\\nME"), Token::Variable("HOME".to_string()));
+    // A blank on the next line still ends the word
+    let words = Lexer::new("a\\\n b").tokenize().unwrap();
+    assert_eq!(words, vec![name("a"), name("b"), Token::Eof]);
+}
+
+#[test]
+fn test_PARSER_1356_line_continuation_counts_one_line() {
+    let error = Lexer::new("echo a \\\n b\\\nc\n \"x").tokenize().unwrap_err();
+    assert!(matches!(error, LexerError::UnterminatedString(4, 2)), "{error}");
+}
+
 proptest::proptest! {
     /// Wherever a double-quoted text is split, it stays the same text.
     #[test]

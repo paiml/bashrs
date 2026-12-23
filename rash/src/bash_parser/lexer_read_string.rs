@@ -327,6 +327,7 @@ impl Lexer {
 
         while !self.is_at_end() && self.current_char().is_ascii_digit() {
             num_str.push(self.advance());
+            self.join_lines();
         }
 
         // If followed by ':' + digit, treat as word (port mapping 8080:8080, version 1:2:3)
@@ -363,6 +364,7 @@ impl Lexer {
             } else {
                 break;
             }
+            self.join_lines();
         }
 
         // Keywords can only match if the identifier has no special characters
@@ -386,7 +388,7 @@ impl Lexer {
         if !matches!(ch, '-' | '.' | ':' | '@') {
             return false;
         }
-        match self.peek_char(1) {
+        match self.next_joined_char() {
             Some(next) => next.is_alphanumeric() || (ch == ':' && next == '/'),
             None => false,
         }
@@ -422,15 +424,12 @@ impl Lexer {
     fn read_bare_word(&mut self) -> Token {
         let mut word = String::new();
 
-        while !self.is_at_end() {
-            let ch = self.current_char();
-
-            // The word goes on on the next line, or ends there
-            if ch == '\\' && self.peek_char(1) == Some('\n') {
-                self.advance();
-                self.advance();
-                continue;
+        loop {
+            self.join_lines();
+            if self.is_at_end() {
+                break;
             }
+            let ch = self.current_char();
 
             // Handle escape sequences (e.g., \; in find -exec ... \;)
             if ch == '\\' {
