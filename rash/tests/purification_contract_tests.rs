@@ -413,6 +413,12 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
     r#"[ "$(false)${#?}" = 1 ]"#,
     "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // the same with a line continuation in the `$?` or the `$(`
+    "[ \"$(false)$\\\n?\" = 1 ]",
+    "[ \"$(false)${\\\n?}\" = 1 ]",
+    "[ \"$\\\n(false)$?\" = 1 ]",
+    "[ \"`false`$\\\n?\" = 1 ]",
+    "[[ -z a || \"$\\\n?\" -eq 1 ]]",
     // both shells agree on these, but telling them apart takes a parser
     r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
     r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
