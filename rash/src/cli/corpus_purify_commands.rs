@@ -1,10 +1,11 @@
 //! `bashrs corpus purify`: the score of `purify` on its own bash corpus (#1362).
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use crate::bash_transpiler::source_purify::purify_source;
 use crate::cli::args::{CorpusOutputFormat, CorpusSetArg};
-use crate::cli::logic::is_shell_script_file;
+use crate::cli::logic::is_shell_script_at;
 use crate::corpus::purify_corpus::{score_all, Results, Score, Scored, Set, Verdict};
 use crate::corpus::purify_real;
 use crate::models::{Error, Result};
@@ -40,13 +41,9 @@ pub(crate) fn corpus_purify(
 fn scripts_below(dir: &Path) -> Result<Vec<(String, String)>> {
     let mut scripts = Vec::new();
     for path in files_below(dir)? {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            // Not text, such as a picture. A `.sh` file has to be text.
-            Err(_) if !is_shell_script_file(&path, "") => continue,
-            Err(e) => return Err(Error::Validation(format!("{}: {e}", path.display()))),
-        };
-        if is_shell_script_file(&path, &text) {
+        let failed = |why: &dyn Display| Error::Validation(format!("{}: {why}", path.display()));
+        if is_shell_script_at(&path).map_err(|e| failed(&e))? {
+            let text = std::fs::read_to_string(&path).map_err(|e| failed(&e))?;
             let name = path.strip_prefix(dir).unwrap_or(&path);
             scripts.push((name.display().to_string(), text));
         }

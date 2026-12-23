@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`purify --report` lists the lines it changed** (#1357). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
 - **`format` no longer quotes variables or turns `[ ]` into `[[ ]]`** (#1358). Both change what a script does. `quote_variables` and `use_double_brackets` in `.bashrs-fmt.toml` have no effect, and `format` prints a note when a file turns them on. Use `bashrs purify` to quote variables.
 - **`purify --recursive` fails when a file is refused** (#1357). It exits with 1 and says how many files had errors. It used to exit with 0, although those files are missing from the output.
+- **`purify --recursive` names a script that it cannot read** (#1362). A script that is not UTF-8 counts as an error, and so does a `.sh` file without read permission. Both were skipped without a word. For another file that it may not read, it prints a warning.
 - **`purify --learned` compares its output with the original** (#1357). When no learned rewrite passes, it runs the normal output against the original script and stops with an error if they behave differently.
 
 ### Fixed

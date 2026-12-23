@@ -1529,3 +1529,346 @@ scripts:
     tools=.
     printf '%s\n' 'echo "lock taken"' '"$@"' 'echo "lock released"' > with-lock.sh
     bash "$tools/with-lock.sh" sh -c 'echo "building $1"' build release
+- id: found.read_with_a_time_limit
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the bash setting `TMOUT`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    TMOUT=1
+    if read -r answer; then
+      echo "answer: $answer"
+    else
+      echo "no answer"
+    fi
+- id: found.ignored_file_names
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the bash setting `GLOBIGNORE`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    touch keep.txt drop.log
+    GLOBIGNORE='*.log'
+    printf '%s\n' *
+- id: found.last_word_of_the_command_before
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the bash variable `$_`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    mkdir release
+    cd "$_" && touch done
+    ls ..
+- id: found.shell_level
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the bash variable `$SHLVL`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo "level $((SHLVL > 0))"
+- id: found.old_arithmetic
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the old arithmetic `$[...]`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    n=4
+    echo $[n * 2]
+- id: found.signal_names
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `kill -l`, a list that sh writes in another way'
+  from: 1357
+  script: |
+    #!/bin/bash
+    kill -l | head -n 1
+- id: found.list_of_exports
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `export -p`, a list that sh writes in another way'
+  from: 1357
+  script: |
+    #!/bin/bash
+    export STAGE=test
+    export -p | grep STAGE
+- id: found.list_of_traps
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `trap`, a list that sh writes in another way'
+  from: 1357
+  script: |
+    #!/bin/bash
+    trap 'echo bye' EXIT
+    trap
+- id: found.kill_by_job
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `kill` with the job %1'
+  from: 1357
+  script: |
+    #!/bin/bash
+    sleep 5 &
+    kill %1
+    echo stopped
+- id: found.jobs_in_a_substitution
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `jobs`, a list that sh writes in another way'
+  from: 1357
+  script: |
+    #!/bin/bash
+    sleep 1 &
+    running=$(jobs | wc -l)
+    echo "$running job"
+    wait
+- id: found.words_of_type
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the words of `type`, which are not the same in sh (use `command -v`)'
+  from: 1357
+  script: |
+    #!/bin/bash
+    kind=$(type cd)
+    echo "$kind"
+- id: found.process_limit
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `ulimit -u`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    ulimit -u >/dev/null && echo limited
+- id: found.alias
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the alias `greet`, which a script uses in sh and not in bash'
+  from: 1357
+  script: |
+    #!/bin/bash
+    alias greet='echo hello'
+    greet world 2>/dev/null
+    echo "status $?"
+- id: found.assignment_before_export
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: an assignment before `export`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    MODE=fast export LEVEL=2
+    echo "${MODE:-none} $LEVEL"
+- id: found.number_too_large
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the number `9223372036854775808`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo $((9223372036854775808 / 2))
+- id: found.list_in_an_export
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: the list `dir={src,test}` in a declaration'
+  from: 1357
+  script: |
+    #!/bin/bash
+    export dir={src,test}
+    echo "$dir"
+- id: found.local_through_command
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `command local`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    f() {
+      command local name=inner
+      echo "$name"
+    }
+    name=outer
+    f
+    echo "$name"
+- id: found.foreground_job
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `set -m`, job control, which sh has only at a terminal'
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -m
+    sleep 0 &
+    fg %1 >/dev/null
+    echo "finished"
+- id: found.text_before_all_arguments
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: a word that bash leaves out without arguments, `"$base$@"`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    base=dist
+    set --
+    for path in "$base$@"; do
+      echo "[$path]"
+    done
+- id: found.here_string_beside_a_substitution
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `<<<one` on one line with a `$( )` that gets a line break'
+  from: 1357
+  script: |
+    #!/bin/bash
+    cat <<<one | sed "s/one/$(cat <<<two
+    )/"
+- id: found.quote_in_a_default
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: a `''` in a quoted `${...}`, which sh reads differently'
+  from: 1357
+  script: |
+    #!/bin/bash
+    name=
+    echo "${name:-'}'}"
+- id: found.echo_option_with_a_wildcard
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `*.txt` in an `echo` with options or escapes'
+  from: 1357
+  script: |
+    #!/bin/bash
+    touch a.txt b.txt
+    echo -n *.txt
+    echo
+- id: found.test_for_the_owner
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the test `-O`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    touch note
+    if [[ -O note ]]; then
+      echo "mine"
+    fi
+- id: found.export_of_lines
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    while IFS= read -r line; do
+      export "$line" 2>/dev/null
+    done <<'EOF'
+    PORT=80
+
+    HOST=local
+    EOF
+    echo "$HOST:$PORT"
+- id: found.prints_its_own_header
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    # Prints its own header.
+    # Usage: tool FILE
+    usage() {
+      local lines=2,3p
+      sed -n "$lines" "$0"
+    }
+    usage
+- id: found.exec_after_an_empty_value
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    target=
+    exec $target echo "started"
+- id: found.translated_string_in_sh
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/sh
+    echo $"hello"
+- id: found.shell_flags
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    case $- in
+      *i*) echo interactive ;;
+      *) echo batch ;;
+    esac
+- id: found.case_arm_that_goes_on
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: a `case` arm that ends in `;&`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    case a in
+      a) echo first ;&
+      b) echo second ;;
+    esac
+- id: found.history_list
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `fc`'
+  from: 1357
+  script: |
+    #!/bin/bash
+    history() { fc -l; }
+    history 2>/dev/null
+    echo listed
+- id: found.list_in_a_local
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: the list `{a,b}` in a declaration'
+  from: 1357
+  script: |
+    #!/bin/bash
+    f() {
+      local {a,b}
+      a=1 b=2
+      echo "$a$b"
+    }
+    f

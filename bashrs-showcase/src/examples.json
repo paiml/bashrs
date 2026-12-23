@@ -40,7 +40,10 @@
     "recorded": {
       "stdout": "1 2 3 a b \none\ntwo\n",
       "exit_code": 0,
-      "files": {}
+      "files": {
+        "//DIR/WORKDIR/dir/one": "",
+        "//DIR/WORKDIR/dir/two": ""
+      }
     }
   },
   {

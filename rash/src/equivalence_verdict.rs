@@ -8,7 +8,8 @@
 pub struct Observed {
     pub stdout: String,
     pub exit_code: i32,
-    /// Files written, as (path, content), in any order.
+    /// Files written, as (path, content), in any order. An empty directory is
+    /// `//DIR/<label>/<path>`.
     pub files: Vec<(String, Vec<u8>)>,
 }
 
@@ -308,7 +309,12 @@ fn collect_observed_tree(
             let target = os_bytes(std::fs::read_link(&path)?.as_os_str());
             out.push((format!("//SYMLINK/{label}/{rel}"), norm(target)));
         } else if file_type.is_dir() {
+            let before = out.len();
             collect_observed_tree(root, &path, label, prefix, norm, out)?;
+            if out.len() == before {
+                let rel = rel_path_string(root, &path)?;
+                out.push((format!("//DIR/{label}/{rel}"), Vec::new()));
+            }
         } else if file_type.is_file() {
             let rel = rel_path_string(root, &path)?;
             out.push((format!("{prefix}{rel}"), norm(std::fs::read(&path)?)));
@@ -1217,6 +1223,25 @@ mod tests {
                 b"<RA2_WORKDIR>/t".to_vec()
             )]
         );
+    }
+
+    #[test]
+    fn test_1362_empty_directories_are_observed() {
+        let differs = |original: &str, purified: &str| {
+            let a = tempfile::tempdir().expect("tempdir");
+            let b = tempfile::tempdir().expect("tempdir");
+            let findings = equivalence_run(original, purified, a.path(), b.path());
+            !findings.expect("both run").is_empty()
+        };
+        assert!(differs("mkdir a", "mkdir b"));
+        assert!(differs("mkdir a", "true"));
+        assert!(differs("mkdir -p a/b", "mkdir a"));
+        assert!(!differs("mkdir a a/b", "mkdir -p a/b"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seen = observe_script("mkdir -p a/b; mkdir c; echo x >c/f", dir.path());
+        let files = seen.expect("it runs").files;
+        let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(names, ["//DIR/WORKDIR/a/b", "c/f"]);
     }
 
     #[cfg(unix)]

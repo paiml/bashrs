@@ -3,9 +3,10 @@ metadata:
   verification_level: L2
   kind: pattern
   description: 'The bash corpus of `bashrs purify` and its score. Each script runs under `bash` as written and under
-    `sh` after `purify`, each in its own empty directory. Compared are stdout, the exit code and the files left. Error
+    `sh` after `purify`, each in its own empty directory. Compared are stdout, the exit code and the files and
+    directories left, but not their modes. Error
     text is not compared, because each shell words it differently.'
-  verification_command: cargo test -p bashrs --lib -- purify_corpus
+  verification_command: cargo test -p bashrs --lib -- purify_corpus purify_real
   references:
   - 'GH-1362: no corpus entry tests purify'
 equations:
