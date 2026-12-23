@@ -543,8 +543,7 @@ impl Editor {
         let is_text = |p: &Part| matches!(p, Part::Single { .. } | Part::Lit { .. });
         let expansions: Vec<Part> = parts.into_iter().filter(|p| !is_text(p)).collect();
         // Quotes put around the argument itself do not belong in arithmetic
-        self.replace(expression.span, self.source(expression.span));
-        self.edits.retain(|e| e.span != expression.span);
+        self.undo(expression.span);
         let mut tokens = self.arith_tokens(expression.span, &expansions)?;
         if !whole_is_quoted {
             tokens.retain(|t| !t.is("'"));
