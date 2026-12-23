@@ -230,10 +230,14 @@ impl Lexer {
     }
 
     /// Read the character after a `\` in a double-quoted string.
-    fn read_string_escape(&mut self, string: &mut String, in_command: bool) {
+    ///
+    /// The shell drops a `\` and the line break after it. Only a string without a
+    /// `$` or a backquote needs that here, because it may be written in single
+    /// quotes. Any other stays in double quotes, where the shell does it, and the
+    /// pair may be text there: `"$(echo 'a\` with `b')"` on the next line.
+    fn read_string_escape(&mut self, string: &mut String) {
         match self.advance() {
-            // The shell joins the lines. In `$(...)` this may be text in `'...'`.
-            '\n' if !in_command => {}
+            '\n' if !string.contains(['$', '`']) => {}
             escaped => Self::push_string_escape(string, escaped),
         }
     }
@@ -306,7 +310,7 @@ impl Lexer {
             let ch = self.advance();
 
             if ch == '\\' && !self.is_at_end() {
-                self.read_string_escape(&mut string, cmd_subst_depth > 0);
+                self.read_string_escape(&mut string);
                 continue;
             }
 

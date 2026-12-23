@@ -287,6 +287,8 @@ const TRANSLATED_TESTS: &[&str] = &[
     "[[ $W == x\\\n.txt && 1\\\n0 -eq 10 ]]",
     "[[ $W != 'x.\\\ntxt' ]]",
     "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
+    "[ \"$(echo ')' 'a\\\nb' | wc -l)\" -eq 2 ]",
+    "[ \"$(case a in a) echo 'a\\\nb';; esac)\" != ab ]",
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
     // A backquoted command in double quotes runs, and one in single quotes is text
     r#"[ "`printf x`" = x ]"#,
