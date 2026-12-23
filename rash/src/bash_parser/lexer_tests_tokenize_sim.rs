@@ -221,8 +221,16 @@ fn test_PARSER_1356_line_continuation_joins_a_word() {
     assert_eq!(only_word("\"a\\\\\nb\""), quoted("a\\\nb"));
     // In single quotes both characters are text, also inside `$(...)`
     assert_eq!(only_word("'a\\\nb'"), quoted("a\\\nb"));
-    let inside = "$(echo 'a\\\nb')";
-    assert_eq!(only_word(&format!("\"{inside}\"")), quoted(inside));
+    // A string with a command in it stays in double quotes, so the shell joins it
+    for inside in [
+        "$(echo 'a\\\nb')",
+        "$(echo ')' 'a\\\nb') \\\nc",
+        "$(case a in a) echo 'a\\\nb';; esac)",
+        "$(echo # )\necho 'a\\\nb')",
+        "`echo ')'` \\\nc",
+    ] {
+        assert_eq!(only_word(&format!("\"{inside}\"")), quoted(inside));
+    }
 }
 
 #[test]
@@ -260,5 +268,14 @@ proptest::proptest! {
         let (start, end) = text.split_at(at.min(text.len()));
         let split = only_word(&format!("\"{start}\\\n{end}\""));
         proptest::prop_assert_eq!(split, (text, true));
+    }
+
+    /// The text of a command in double quotes is not touched, whatever it holds.
+    #[test]
+    fn prop_PARSER_1356_line_continuation_in_a_quoted_command(
+        text in r"([a-m )'#;]|\\\n){0,24}",
+    ) {
+        let command = format!("$({text})");
+        proptest::prop_assert_eq!(only_word(&format!("\"{command}\"")), (command, true));
     }
 }
