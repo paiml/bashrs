@@ -15,6 +15,7 @@ use thiserror::Error;
 
 mod arith;
 mod builtins;
+mod certain;
 mod commands;
 mod conditions;
 mod declarations;
@@ -72,6 +73,7 @@ mod name_tests;
 #[allow(non_snake_case)]
 mod syntax_tests;
 
+use certain::Certain;
 use declarations::assigned_names;
 use facts::Facts;
 use params::is_all_arguments;
@@ -137,7 +139,9 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
     let (body, first_line) = text::split_shebang(source)?;
     let (mut editor, program) = Editor::parse(body, first_line, text::is_sh(source))?;
     let facts = Rc::make_mut(&mut editor.facts);
-    facts.sets_errexit |= text::starts_with_errexit(source);
+    let errexit = text::starts_with_errexit(source);
+    facts.sets_errexit |= errexit;
+    editor.certain.errexit = errexit;
     editor.nodes(&program, Place::List)?;
     for node in &program {
         editor.guard_assignment(node, guards);
@@ -231,6 +235,7 @@ struct Editor {
     warnings: Vec<Warning>,
     in_function: bool,
     in_loop: bool,
+    certain: Certain,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
     /// The lines where the script reads its own text
@@ -294,7 +299,8 @@ impl Editor {
         let (program, bash_only) = parse_at(source, first_line, is_sh)?;
         let mut facts = Facts::of(&program, first_line);
         facts.is_sh = is_sh;
-        let editor = Self::over(source, first_line, Rc::new(facts), false);
+        let mut editor = Self::over(source, first_line, Rc::new(facts), false);
+        editor.certain.in_order = true;
         editor.refuse_noted(&bash_only)?;
         Ok((editor, program))
     }
@@ -313,6 +319,7 @@ impl Editor {
             warnings: Vec::new(),
             in_function,
             in_loop: false,
+            certain: Certain::default(),
             locals: HashSet::new(),
             own_text: Vec::new(),
             function: String::new(),
@@ -547,7 +554,15 @@ impl Editor {
         self.status_in_sh(node)?;
         let outer = self.in_loop;
         self.in_loop = outer || node.is_loop();
+        let Certain {
+            in_order,
+            is_looked_at,
+            ..
+        } = self.certain;
+        self.certain.enter(node, place);
         let done = self.command(node, place);
+        self.certain.in_order = in_order;
+        self.certain.is_looked_at = is_looked_at;
         self.in_loop = outer;
         done
     }
@@ -700,11 +715,15 @@ impl Editor {
             };
             self.replace(header, format!("{name}(){gap}"));
         }
+        self.certain.define(name);
+        let in_body = self.certain.called();
+        let outside = std::mem::replace(&mut self.certain, in_body);
         let outer = std::mem::replace(&mut self.in_function, true);
         let outer_loop = std::mem::replace(&mut self.in_loop, false);
         let outer_locals = std::mem::take(&mut self.locals);
         let outer_name = std::mem::replace(&mut self.function, name.to_string());
         let done = self.node(body, Place::Single);
+        self.certain = outside;
         self.function = outer_name;
         self.in_function = outer;
         self.in_loop = outer_loop;

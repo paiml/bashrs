@@ -58,6 +58,17 @@ const BUILTINS: [&str; 46] = [
     "readarray",
 ];
 
+/// The process in which bash makes the redirects of a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunsIn {
+    /// That of the script: a builtin or a function
+    Script,
+    /// A new one: a program
+    Process,
+    /// Nobody can know, as for `$command` or a function that is defined in a branch
+    Either,
+}
+
 impl Editor {
     /// `node` runs in the shell of the script or starts a process, but is no stage of a
     /// pipeline and has no `&` behind it: in those, both shells start the process first.
@@ -65,21 +76,37 @@ impl Editor {
         match &node.kind {
             _ if self.facts.is_sh => Ok(()),
             Kind::Simple(simple) => {
-                let is_program = self.is_program(simple);
-                if is_program {
+                let runs = self.runs_in(simple);
+                if runs != RunsIn::Script {
                     self.values_in_texts(&simple.redirects)?;
                     self.values_in_names(&simple.redirects)?;
                 }
-                if !is_program || simple.argv.is_empty() {
-                    self.missing_values(&simple.redirects)?;
+                if runs != RunsIn::Process {
+                    self.missing_values(&simple.redirects, self.ends_on_failure())?;
                 }
                 Ok(())
             }
             Kind::Redirected { body, redirects } if is_subshell(body) => {
                 self.values_in_names(redirects)
             }
-            Kind::Redirected { redirects, .. } => self.missing_values(redirects),
+            Kind::Redirected { redirects, .. } => {
+                self.warn_of_failed_redirect(redirects);
+                self.missing_values(redirects, false)
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// `while ...; done <missing` under `set -e`
+    fn warn_of_failed_redirect(&mut self, redirects: &[Redirect]) {
+        let mut can_fail = redirects.iter().filter(|r| super::commands::can_fail(r));
+        if let Some(redirect) = can_fail.next().filter(|_| self.can_end_on_failure()) {
+            let what = format!(
+                "if `{}` fails, `set -e` ends the script in bash; dash before 0.5.12 and \
+                 busybox print the error and go on after the block",
+                self.source(redirect.span)
+            );
+            self.warn_at(redirect.span, what);
         }
     }
 
@@ -93,25 +120,34 @@ impl Editor {
         }
     }
 
-    /// Whether bash starts a process and makes the redirects there.
-    fn is_program(&self, simple: &Simple) -> bool {
-        let in_script = |word: &Word| {
-            let name = word.value().unwrap_or_default();
-            BUILTINS.contains(&name.as_str())
-        };
+    /// Where bash makes the redirects of a command.
+    fn runs_in(&self, simple: &Simple) -> RunsIn {
+        let is_builtin = |name: &str| BUILTINS.contains(&name);
         let Some(command) = simple.argv.first() else {
             // Without a command, bash starts a process only to read
-            return simple.redirects.iter().any(|r| r.op.starts_with('<'));
+            let reads = simple.redirects.iter().any(|r| r.op.starts_with('<'));
+            return if reads {
+                RunsIn::Either
+            } else {
+                RunsIn::Script
+            };
         };
         match command.value().as_deref() {
             Some("command") => {
                 let mut operands = simple.argv[1..].iter();
                 let operand = operands.find(|word| !word.text.starts_with('-'));
                 let describes = |word: &Word| matches!(word.text.as_str(), "-v" | "-V");
-                !simple.argv[1..].iter().any(describes) && !operand.is_some_and(in_script)
+                let described = simple.argv[1..].iter().any(describes);
+                match operand.map(Word::value) {
+                    _ if described => RunsIn::Script,
+                    Some(Some(name)) if is_builtin(&name) => RunsIn::Script,
+                    Some(None) => RunsIn::Either,
+                    _ => RunsIn::Process,
+                }
             }
-            Some(name) => !self.facts.functions.contains(name) && !in_script(command),
-            None => true,
+            Some(name) if is_builtin(name) || self.is_surely_function(name) => RunsIn::Script,
+            Some(name) if !self.facts.functions.contains(name) => RunsIn::Process,
+            _ => RunsIn::Either,
         }
     }
 
@@ -177,10 +213,10 @@ impl Editor {
 
     /// `>"${log:?}"`, or `>"$log"` under `set -u`
     fn warn_of_missing_name(&mut self, word: &Word) {
+        if self.ends_on_failure() {
+            return;
+        }
         for (raw, span) in super::redirects::variables(&word.parts) {
-            if self.facts.sets_errexit {
-                return;
-            }
             let expansion = split(&raw);
             let is_tested = |e: &super::params::Expansion<'_>| {
                 e.operation.starts_with('?') || e.operation.starts_with(":?")

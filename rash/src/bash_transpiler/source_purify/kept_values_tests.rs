@@ -1,4 +1,4 @@
-//! F-PURIFY-027: values that a redirect sets.
+//! F-PURIFY-027: values that a redirect sets. F-PURIFY-028: redirects that fail.
 
 use super::option_tests::run;
 use super::purify_source;
@@ -62,34 +62,23 @@ fn script(command: &str, redirect: &str, value: &str, place: &str) -> String {
     let (redirect, body) = redirect.split_once('\n').unwrap_or((&redirect, ""));
     let line = place.replace('C', &command.replace('R', redirect));
     format!(
-        "#!/bin/bash\nprogram=cat\nn=1\nf() {{ cat; }}\n: >in.8\n: >in1\n{line}\n{body}\
-         echo \"after $v $n\"\n"
+        "program=cat\nn=1\nf() {{ cat; }}\n: >in.8\n: >in1\n{line}\n{body}\
+         echo \"after ${{v-}} $n\"\n"
     )
 }
 
-#[test]
-fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
-    let mut scripts = Vec::new();
-    for command in COMMANDS {
-        for redirect in REDIRECTS {
-            for value in VALUES {
-                scripts.extend(PLACES.map(|place| script(command, redirect, value, place)));
-            }
-        }
-    }
+/// How many do the same, how many are refused or have a warning, and what differs
+fn compare(scripts: &[String]) -> (usize, usize, Vec<String>) {
     let parent = tempfile::tempdir().unwrap();
-    let check = |(i, part): (usize, &[String])| -> (usize, usize, Vec<String>) {
+    let check = |(i, part): (usize, &[String])| {
         let (mut same, mut named, mut silent) = (0, 0, Vec::new());
         let dir = parent.path().join(i.to_string());
         for script in part {
-            let Ok(purified) = purify_source(script) else {
+            let purified = purify_source(script).ok();
+            let Some(purified) = purified.filter(|p| p.warnings.is_empty()) else {
                 named += 1;
                 continue;
             };
-            if !purified.warnings.is_empty() {
-                named += 1;
-                continue;
-            }
             let (bash, sh) = (run("bash", script, &dir), run("sh", &purified.code, &dir));
             if bash == sh {
                 same += 1;
@@ -101,9 +90,9 @@ fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
     };
     let (mut same, mut named, mut silent) = (0, 0, Vec::new());
     std::thread::scope(|scope| {
-        let parts = scripts.chunks(scripts.len().div_ceil(8)).enumerate();
         let check = &check;
-        let threads: Vec<_> = parts.map(|part| scope.spawn(move || check(part))).collect();
+        let parts = scripts.chunks(scripts.len().div_ceil(8)).enumerate();
+        let threads: Vec<_> = parts.map(|p| scope.spawn(move || check(p))).collect();
         for thread in threads {
             let found = thread.join().unwrap();
             same += found.0;
@@ -111,17 +100,86 @@ fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
             silent.extend(found.2);
         }
     });
+    (same, named, silent)
+}
+
+fn is_same_or_named(scripts: &[String]) {
+    let (same, named, mut silent) = compare(scripts);
     let count = silent.len();
     silent.truncate(40);
-    assert!(
-        silent.is_empty(),
-        "{count} differ, {same} are the same:\n{}",
-        silent.join("\n")
-    );
-    assert!(
-        same > named,
-        "{same} are the same, {named} are refused or have a warning"
-    );
+    let silent = silent.join("\n");
+    assert!(count == 0, "{count} differ, {same} are the same:\n{silent}");
+    // Most of them have to be translated
+    assert!(same > named, "{same} are the same, {named} are named");
+}
+
+#[test]
+fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
+    let mut scripts = Vec::new();
+    for command in COMMANDS {
+        for redirect in REDIRECTS {
+            for value in VALUES {
+                let of = |place| script(command, redirect, value, place);
+                scripts.extend(PLACES.map(|p| format!("#!/bin/bash\n{}", of(p))));
+            }
+        }
+    }
+    is_same_or_named(&scripts);
+}
+
+/// What stands before the command, and after it
+const AROUND: [(&str, &str); 14] = [
+    ("set -u\n", ""),
+    ("set -eu\n", ""),
+    ("set -eu\nset +e\n", ""),
+    ("set -u\nif [ $# = 1 ]; then set -e; fi\n", ""),
+    ("set -u\nstrict() { set -e; }\n", ""),
+    ("set -u\n( set -e )\n", ""),
+    ("set -u\n", "set -e\n"),
+    ("set -e\n", ""),
+    ("", "cat() { while read -r l; do echo \"$l\"; done; }\n"),
+    ("cat() { while read -r l; do echo \"$l\"; done; }\n", ""),
+    ("cat() { :; }\nunset -f cat\n", ""),
+    ("if [ $# = 1 ]; then cat() { :; }; fi\n", ""),
+    ("[ $# = 0 ] || cat() { :; }\n", ""),
+    (
+        "g() { cat <<<\"$((n++))\"; echo \"$n\"; }\n",
+        "cat() { :; }\ng\n",
+    ),
+];
+
+const LOOKED_AT: [&str; 9] = [
+    "C",
+    "C || echo no",
+    "if C; then echo yes; else echo no; fi",
+    "! C",
+    "C && echo yes",
+    "h() { C; echo in; }; h || echo no",
+    "( C; echo in ) || echo no",
+    "echo \"$(C; echo in)\"",
+    "while C; do echo in; break; done",
+];
+
+#[test]
+fn falsify_PURIFY_028_a_failed_redirect_ends_the_same_scripts_or_is_named() {
+    let mut scripts = Vec::new();
+    for (before, after) in AROUND {
+        for command in ["cat R", "read x R", "f R", "{ cat; } R", "( cat ) R"] {
+            for redirect in REDIRECTS {
+                for value in ["$none", "${none:?no}", "$((n++))", "$n"] {
+                    let of = |place| script(command, redirect, value, place);
+                    let around = |place| format!("#!/bin/bash\n{before}{}{after}", of(place));
+                    scripts.extend(LOOKED_AT.map(around));
+                }
+            }
+            for redirect in ["<missing", ">missing/file"] {
+                let of = |place| script(command, redirect, "", place);
+                let around = |place| format!("#!/bin/bash\n{before}{}{after}", of(place));
+                scripts.extend(LOOKED_AT.map(around));
+            }
+        }
+    }
+    is_same_or_named(&scripts);
 }
 
 fn refusal(script: &str) -> String {
@@ -212,7 +270,12 @@ fn test_1357_a_redirect_in_a_script_for_sh_stays() {
 #[test]
 fn test_1357_a_missing_file_name_that_ends_only_sh_is_named() {
     let warnings = |script: &str| {
-        let purified = purify_source(&format!("#!/bin/bash\n{script}\n"));
+        let shebang = if script.starts_with("#!") {
+            ""
+        } else {
+            "#!/bin/bash\n"
+        };
+        let purified = purify_source(&format!("{shebang}{script}\n"));
         purified.expect(script).warnings
     };
     for script in [
@@ -233,7 +296,76 @@ fn test_1357_a_missing_file_name_that_ends_only_sh_is_named() {
         "date >\"${log:?}\" | cat",
         "set -u\nlog=a\ndate >\"$log\"",
         "date >\"$log\"",
+        "set -eu\ndate >\"$log\"",
+        "#!/bin/bash -eu\ndate >\"$log\"",
     ] {
         assert_eq!(warnings(script), [], "{script}");
+    }
+    for script in [
+        "set -eu\ndate >\"$log\" || echo no",
+        "set -eu\nif date >\"$log\"; then echo yes; fi",
+        "set -eu\n! date >\"$log\"",
+        "set -eu\nf() { date >\"$log\"; }\nf || echo no",
+        "set -eu\nset +e\ndate >\"$log\"",
+        "set -eu\nset $options\ndate >\"$log\"",
+        "set -u\nif false; then set -e; fi\ndate >\"$log\"",
+        "set -u\ndate >\"$log\"\nset -e",
+    ] {
+        assert!(!warnings(script).is_empty(), "{script}");
+    }
+}
+
+#[test]
+fn test_1357_a_failed_redirect_of_a_block_under_errexit_is_named() {
+    let warnings = |script: &str| {
+        let purified = purify_source(&format!("#!/bin/bash\n{script}\n"));
+        purified.expect(script).warnings
+    };
+    let expected = "if `<\"$1\"` fails, `set -e` ends the script in bash; dash before 0.5.12 and \
+                    busybox print the error and go on after the block";
+    for script in [
+        "set -e\nwhile read -r x; do echo \"$x\"; done <\"$1\"",
+        "set -e\nf() { { cat; } <\"$1\"; }",
+        "set -e\ntrue && { cat; } <\"$1\"",
+    ] {
+        let found = warnings(script);
+        assert_eq!(found.len(), 1, "{script}: {found:?}");
+        assert_eq!((found[0].line, found[0].message.as_str()), (3, expected));
+    }
+    for script in [
+        "{ cat; } <\"$1\"",
+        "set -e\n{ cat; } <\"$1\" || exit 1",
+        "set -e\nif { cat; } <\"$1\"; then echo yes; fi",
+        "set -e\n( cat ) <\"$1\"",
+        "set -e\ncat <\"$1\"",
+        "set -e\n{ cat; } </dev/null",
+        "set -e\n{ cat; } <<<a",
+    ] {
+        assert_eq!(warnings(script), [], "{script}");
+    }
+}
+
+#[test]
+fn test_1357_a_name_is_a_function_only_after_its_definition() {
+    for script in [
+        "date >out.$((i++))\ndate() { :; }",
+        "if false; then date() { :; }; fi\ndate >out.$((i++))",
+        "date() { :; }\nunset -f date\ndate >out.$((i++))",
+        "date() { :; }\nunset -f \"$name\"\ndate >out.$((i++))",
+    ] {
+        assert!(
+            refusal(script).contains("bash forgets the new value"),
+            "{script}"
+        );
+    }
+    for script in [
+        "date() { :; }\ndate >out.$((i++))",
+        "{ date() { :; }; }\ndate >out.$((i++))",
+        "date() { :; }\nf() { date >out.$((i++)); }\nf",
+    ] {
+        assert!(
+            purify_source(&format!("#!/bin/bash\n{script}\n")).is_ok(),
+            "{script}"
+        );
     }
 }

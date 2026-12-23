@@ -756,7 +756,7 @@ pub(super) fn option_letters(word: &str) -> Option<&str> {
 }
 
 /// Whether opening the file of a redirect can fail.
-fn can_fail(redirect: &Redirect) -> bool {
+pub(super) fn can_fail(redirect: &Redirect) -> bool {
     let target = redirect.target.as_ref().map_or("", |w| w.text.as_str());
     match redirect.op.as_str() {
         ">&" | "<&" => !["0", "1", "2", "-"].contains(&target),

@@ -214,7 +214,8 @@ The rest print no warning, unless noted:
 - `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.
 - The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin or a redirect that fails, such as `shift 9` or `<missing`, can also give 2 where bash gives 1.
 - Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
-- A variable without a value in the name of a file, as in `date >"${log:?}"`, or `date >"$log"` under `set -u`. `sh` ends the script; bash leaves out the program and goes on, unless `set -e` is on. `purify` warns.
+- A variable without a value in the name of a file, as in `date >"${log:?}"`, or `date >"$log"` under `set -u`. `sh` ends the script. bash leaves out the program and goes on, unless `set -e` ends it. `purify` warns.
+- A redirect of a block that fails under `set -e`, as in `while read -r x; do ...; done <missing`. bash ends the script. `dash` before 0.5.12 (Ubuntu 22.04, Debian 11) and busybox print the error and go on after the block. `purify` warns. Test the file first: `[ -r "$file" ] || exit 1`.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.

@@ -48,6 +48,10 @@ pub(super) struct Facts {
     sets_any_variable: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
+    /// `set +e` is in the script, or a `set` that nobody can read
+    pub unsets_errexit: bool,
+    /// Names that `unset` removes; empty for one that nobody can read
+    pub removed: HashSet<String>,
     /// `set -u` is in the script
     pub sets_nounset: bool,
     /// The script calls `exit`
@@ -393,6 +397,11 @@ impl Facts {
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
                 self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));
                 self.sets_nounset |= arguments.iter().any(|w| sets_option(w, 'u', "nounset"));
+                self.unsets_errexit |= may_unset_errexit(arguments);
+            }
+            "unset" => {
+                let names = arguments.iter().map(|w| w.value().unwrap_or_default());
+                self.removed.extend(names);
             }
             "exit" => self.calls_exit = true,
             "trap" => {
@@ -502,8 +511,17 @@ fn prints_at_exit(arguments: &[Word]) -> bool {
     at_exit && !is_silent
 }
 
+/// `+e`, `+o errexit`, or a value that could be one of them
+fn may_unset_errexit(arguments: &[Word]) -> bool {
+    let options = arguments.iter().take_while(|w| w.text != "--");
+    options.map(Word::value).any(|word| match word {
+        Some(word) => word.starts_with('+') && word.contains(['e', 'o']),
+        None => true,
+    })
+}
+
 /// `-e`, `-eu` or `errexit`
-fn sets_option(word: &Word, letter: char, name: &str) -> bool {
+pub(super) fn sets_option(word: &Word, letter: char, name: &str) -> bool {
     let letters = word.text.strip_prefix('-').unwrap_or_default();
     word.text == name || (!letters.starts_with('-') && letters.contains(letter))
 }

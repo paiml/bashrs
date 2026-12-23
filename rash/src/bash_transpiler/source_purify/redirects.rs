@@ -94,7 +94,8 @@ impl Editor {
 
     /// If a value in the text of a here-document is missing, bash ends the script.
     /// sh goes on where it runs the command itself, as `read` or a block.
-    pub(super) fn missing_values(&mut self, redirects: &[Redirect]) -> Res<()> {
+    /// `ends` says whether `set -e` then ends it in every sh; for a block, some go on.
+    pub(super) fn missing_values(&mut self, redirects: &[Redirect], ends: bool) -> Res<()> {
         let mut params = Vec::new();
         for redirect in redirects {
             if let Some(heredoc) = &redirect.heredoc {
@@ -117,7 +118,7 @@ impl Editor {
                 let what = "in the text of a here-document, where sh goes on";
                 return self.refuse_at(span, format!("`{raw}` {what}"));
             }
-            if self.ends_if_unset(&expansion) {
+            if !ends && self.ends_if_unset(&expansion) {
                 let what = format!(
                     "if `{raw}` is not set, `set -u` ends the script here in bash; sh prints \
                      the error and goes on"
@@ -132,8 +133,7 @@ impl Editor {
     pub(super) fn ends_if_unset(&self, e: &Expansion<'_>) -> bool {
         let is_name = e.name.chars().all(is_name_char) && e.name != "0";
         let has_default = e.operation.contains(['-', '+', '=']);
-        let only_nounset = self.facts.sets_nounset && !self.facts.sets_errexit;
-        only_nounset && is_name && !has_default && !self.facts.assigned.contains(e.name)
+        self.facts.sets_nounset && is_name && !has_default && !self.facts.assigned.contains(e.name)
     }
 
     fn check_target(&self, target: &Word) -> Res<()> {
