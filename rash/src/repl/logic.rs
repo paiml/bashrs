@@ -7,7 +7,7 @@
 use crate::repl::{
     explain_bash, format_lint_results, format_parse_error, lint_bash,
     loader::{format_functions, load_script, LoadResult},
-    parse_bash, purify_bash,
+    parse_bash, purify_for_display,
     variables::expand_variables,
     ReplMode, ReplState,
 };

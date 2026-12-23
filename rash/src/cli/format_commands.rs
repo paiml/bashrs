@@ -33,9 +33,9 @@ pub(crate) fn format_command(
     }
 
     if check && !all_formatted {
-        return Err(Error::Internal(
-            "Files are not properly formatted. Run without --check to fix.".to_string(),
-        ));
+        return Err(Error::CommandFailed {
+            message: "Files are not properly formatted. Run without --check to fix.".to_string(),
+        });
     }
 
     Ok(())
@@ -49,9 +49,11 @@ pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, Strin
 
     let source = fs::read_to_string(input_path)
         .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
-    let formatted = formatter.format_source(&source).map_err(|e| {
-        Error::Internal(format!("Failed to format {}: {}", input_path.display(), e))
-    })?;
+    let formatted = formatter
+        .format_source(&source)
+        .map_err(|e| Error::CommandFailed {
+            message: format!("Failed to format {}: {}", input_path.display(), e),
+        })?;
 
     Ok((source, formatted))
 }

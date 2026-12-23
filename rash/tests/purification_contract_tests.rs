@@ -102,26 +102,13 @@ fn falsify_PURIFY_004_rm_f() {
 
 /// F-PURIFY-005: purify replaces #!/bin/bash → #!/bin/sh, in process.
 ///
-/// `purify_bash` keeps the shebang; the `bashrs purify` command parses, runs the
-/// `Purifier` and emits with `generate_purified_bash`. This test runs those three
-/// steps, the same ones `purify_single_file` runs. The process-level test of the
-/// command is `falsify_PURIFY_005_posix_shebang_cli` in
+/// This runs `purify_source`, which the `bashrs purify` command writes. The
+/// process-level test of the command is `falsify_PURIFY_005_posix_shebang_cli` in
 /// `purification_cli_contract_tests.rs`; it needs the built binary, so it cannot be
 /// part of the library test target.
 #[test]
 fn falsify_PURIFY_005_posix_shebang_generated() {
-    use bashrs::bash_parser::codegen::generate_purified_bash;
-    use bashrs::bash_parser::parser::BashParser;
-    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
-
-    let ast = BashParser::new("#!/bin/bash\necho hello\n")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let purified = Purifier::new(PurificationOptions::default())
-        .purify(&ast)
-        .unwrap();
-    let out = generate_purified_bash(&purified);
+    let out = purify_like_the_cli("#!/bin/bash\necho hello\n").unwrap();
 
     assert!(
         out.starts_with("#!/bin/sh\n"),
@@ -228,24 +215,27 @@ fn falsify_PURIFY_010_echo_literal_preserved() {
 /// F-PURIFY-011: purified output passes `shellcheck -s sh`.
 #[test]
 fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
-    use bashrs::bash_parser::codegen::generate_purified_bash;
-    use bashrs::bash_parser::parser::BashParser;
-    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
-
     let inputs = [
-        "#!/bin/bash\nx=$RANDOM\necho $x\n",
-        "#!/bin/bash\nmkdir /tmp/foo\nrm /tmp/bar\nln -s /a /b\n",
-        "#!/bin/bash\nfor f in *.txt; do echo $f; done\n",
-        "#!/bin/bash\nif [ -f /etc/hosts ]; then echo yes; fi\n",
+        "x=$RANDOM\necho $x",
+        "mkdir /tmp/foo\nrm /tmp/bar\nln -s /a /b",
+        "for f in *.txt; do echo $f; done",
+        "if [ -f /etc/hosts ]; then echo yes; fi",
+        "[[ $1 == a* || -n $2 ]] && echo match",
+        "if [[ $1 = \"$2\" && ! -d $3 ]]; then echo same; fi",
+        "if (( $# > 1 )); then echo many; fi",
+        "n=3\nfor ((i=0; i<n; i++)); do echo $i; done",
+        "x=1\nx+=2\n((x++))\necho \"$x\"",
+        "echo -e \"a\\tb\"\necho {a,b}.txt {1..3}",
+        "source /dev/null\necho $'a\\tb'",
+        "cat <<< \"$HOME\"",
+        "ls -l &> out.txt",
+        "f() { local name=$1; echo \"$name\"; }\nf x",
+        "until [[ -e /etc/hosts ]]; do sleep 1; done",
+        "v=`date +%Y`\necho \"$v\"",
+        "echo \"$@\" | tee log.txt |& cat",
     ];
-    // The `bashrs purify` path: parse, purify, generate (see F-PURIFY-005).
-    // `purify_bash` keeps the bash shebang and `[[`, so it is not that path.
     for input in inputs {
-        let ast = BashParser::new(input).unwrap().parse().unwrap();
-        let purified = Purifier::new(PurificationOptions::default())
-            .purify(&ast)
-            .unwrap();
-        let output = generate_purified_bash(&purified);
+        let output = purify_like_the_cli(&format!("#!/bin/bash\n{input}\n")).unwrap();
         let out = assert_cmd::Command::new("shellcheck")
             .args(["-s", "sh", "-"])
             .write_stdin(output.clone())
@@ -257,7 +247,7 @@ fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
             String::from_utf8_lossy(&out.stdout)
         );
     }
-    // Control: shellcheck rejects a bashism, so the passes above are not vacuous.
+    // Control: shellcheck rejects a bash feature, so the passes above mean something
     let raw = assert_cmd::Command::new("shellcheck")
         .args(["-s", "sh", "-"])
         .write_stdin("#!/bin/sh\nif [[ -e /etc/hosts ]]; then echo yes; fi\n")
@@ -292,6 +282,16 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ "$(false || echo $?)" = 1 ]"#,
     r#"[ "`false || echo $?`" -eq 1 ]"#,
     r#"[[ -n a && a != '$?' ]]"#,
+    // A `\` at the end of a line joins the lines, but not in single quotes
+    "[ \"$W\" = \"x.\\\ntxt\" ]",
+    "[[ $W == \"x.\\\ntxt\" ]]",
+    "[ -d /\\\nusr/\\\nbin ]",
+    "[ \"$W\" = x.\\\nt\\\nxt ]",
+    "[[ $W == x\\\n.txt && 1\\\n0 -eq 10 ]]",
+    "[[ $W != 'x.\\\ntxt' ]]",
+    "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
+    "[ \"$(echo ')' 'a\\\nb' | wc -l)\" -eq 2 ]",
+    "[ \"$(case a in a) echo 'a\\\nb';; esac)\" != ab ]",
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
     // A backquoted command in double quotes runs, and one in single quotes is text
     r#"[ "`printf x`" = x ]"#,
@@ -450,6 +450,12 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
     r#"[ "$(false)${#?}" = 1 ]"#,
     "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // the same with a line continuation in the `$?` or the `$(`
+    "[ \"$(false)$\\\n?\" = 1 ]",
+    "[ \"$(false)${\\\n?}\" = 1 ]",
+    "[ \"$\\\n(false)$?\" = 1 ]",
+    "[ \"`false`$\\\n?\" = 1 ]",
+    "[[ -z a || \"$\\\n?\" -eq 1 ]]",
     // `$?` after a substitution that has quoted brackets or separators in it
     r#"[ "`echo '('`$?" = "(0" ]"#,
     r#"[ "`echo '(0'`" = "($?" ]"#,

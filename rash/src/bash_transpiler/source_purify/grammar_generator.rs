@@ -73,6 +73,8 @@ const PIECES: &[&str] = &[
     "\"${u:-${e:-\"c  d\"}}\"",
     "\"${p%[!/]*}\"",
     "\"${p#\"${u:-a/}\"}\"",
+    "\"${p%[^/]*}\"",
+    "\"${y##*[^a-z\"$x\"]}\"",
 ];
 
 /// Arguments of `echo`: a backslash in a value is text to bash.
@@ -123,6 +125,11 @@ const PATTERNS: &[&str] = &[
     "one|two*",
     "[0-9]",
     "[!a-z]*",
+    "[^a-z]*",
+    "*[^[:alpha:]\"$x\"]",
+    "\"[^\"a]*",
+    "[\"$x\"]",
+    "[^\"$x\"]",
     "[[:alpha:]]*",
     "*[\"$x\"]",
     "?",

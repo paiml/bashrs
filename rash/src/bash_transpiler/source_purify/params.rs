@@ -22,7 +22,7 @@ pub(super) struct Param {
     pub why: &'static str,
 }
 
-fn split(raw: &str) -> Option<Expansion<'_>> {
+pub(super) fn split(raw: &str) -> Option<Expansion<'_>> {
     let Some(body) = raw.strip_prefix("${") else {
         return Some(Expansion {
             name: raw.strip_prefix('$')?,
@@ -135,7 +135,7 @@ impl Editor {
                 },
             });
         }
-        self.check_operation(&expansion, raw, span)?;
+        self.check_operation(&expansion, raw, span, quoting)?;
         if expansion.length && matches!(expansion.name, "@" | "*") {
             return Ok(plain("$#"));
         }
@@ -182,7 +182,13 @@ impl Editor {
         self.render(span)
     }
 
-    fn check_operation(&self, e: &Expansion<'_>, raw: &str, span: Span) -> Res<()> {
+    fn check_operation(
+        &self,
+        e: &Expansion<'_>,
+        raw: &str,
+        span: Span,
+        quoting: Quoting,
+    ) -> Res<()> {
         if e.subscript.is_some() {
             return self.refuse_at(span, format!("the array `{raw}`"));
         }
@@ -190,20 +196,68 @@ impl Editor {
             return Ok(());
         }
         let what = match posix_operator(e.operation) {
-            Some(op) if op.contains(['#', '%']) && matches!(e.name, "@" | "*") => {
-                "a pattern on every argument"
-            }
+            Some(op) if matches!(e.name, "@" | "*") => match self.other_test(e, op, quoting) {
+                Some(what) => what,
+                None => return Ok(()),
+            },
+            // `${!#}` is the last argument, not a pattern for `$!`
+            Some("#" | "##" | "?") if e.name == "!" => "an indirect variable",
             Some(_) => return Ok(()),
             None if e.name == "!" => "an indirect variable",
-            None => match e.operation.chars().next() {
-                Some('/') => "replacing text in a variable",
-                Some('^' | ',') => "changing the case of a variable",
-                Some(':') => "taking part of a variable",
-                Some('@') => "a `${x@...}` operator",
-                _ => "this expansion",
-            },
+            None => bash_operation(e.operation),
         };
         self.refuse_at(span, format!("{what}, `{raw}`"))
+    }
+
+    /// Why sh reads a `${@...}` or `${*...}` in another way than bash.
+    fn other_test(&self, e: &Expansion<'_>, op: &str, quoting: Quoting) -> Option<&'static str> {
+        if op.contains(['#', '%']) {
+            return Some("a pattern on every argument");
+        }
+        if self.facts.is_sh {
+            return None;
+        }
+        let in_quotes = quoting == Quoting::InQuotes;
+        let keeps_all = matches!(e.operation, "+\"$@\"" | "+$@");
+        if in_quotes && self.joins == Joins::No && (keeps_all || op == ":+" && e.name == "@") {
+            return Some(NO_WORD);
+        }
+        if keeps_all {
+            return None;
+        }
+        // Without arguments, `$@` is not set in bash. In sh it is set, and empty.
+        if !op.starts_with(':') {
+            return Some("a test for no arguments without a `:`");
+        }
+        // One empty argument is nothing in sh. In bash it is only nothing in quotes.
+        (!in_quotes).then_some("a test for no arguments without quotes")
+    }
+}
+
+/// Without arguments, bash gives no word at all for some quoted texts, such as
+/// `"$x$@"`. sh gives an empty word.
+pub(super) const NO_WORD: &str = "a word that bash leaves out without arguments";
+
+/// Whether an operand gives the arguments of the script.
+pub(super) fn has_all_arguments(inner: &[Part]) -> bool {
+    inner.iter().any(|part| match part {
+        Part::Double { parts, .. } => has_all_arguments(parts),
+        Part::Param { raw, inner, .. } => {
+            let all = is_all_arguments(part) || matches!(raw.as_str(), "$*" | "${*}");
+            all || !cuts(raw) && has_all_arguments(inner)
+        }
+        _ => false,
+    })
+}
+
+/// What an operator that POSIX lacks does.
+fn bash_operation(operation: &str) -> &'static str {
+    match operation.chars().next() {
+        Some('/') => "replacing text in a variable",
+        Some('^' | ',') => "changing the case of a variable",
+        Some(':') => "taking part of a variable",
+        Some('@') => "a `${x@...}` operator",
+        _ => "this expansion",
     }
 }
 

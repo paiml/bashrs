@@ -182,6 +182,16 @@ pub struct Node {
     pub span: Span,
 }
 
+impl Node {
+    /// A loop of any kind
+    pub fn is_loop(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Loop { .. } | Kind::For { .. } | Kind::Select { .. } | Kind::ArithFor { .. }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {

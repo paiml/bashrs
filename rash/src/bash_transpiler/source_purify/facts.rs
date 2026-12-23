@@ -1,6 +1,7 @@
 //! What is known about the whole script before any of it is edited.
 
 use super::commands::static_text;
+use super::params::cuts;
 use super::status::beginning;
 use super::text;
 use super::variables::FirstSet;
@@ -34,10 +35,14 @@ pub(super) struct Facts {
     pub echo_options: HashSet<String>,
     /// Variables given a value with a pattern such as `+(a)`
     pub extended_patterns: HashSet<String>,
+    /// Variables given a value with `[^` in it
+    caret_sets: HashSet<String>,
     /// `source` and `eval` can set any variable
     runs_other_code: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
+    /// `set -u` is in the script
+    pub sets_nounset: bool,
     /// The script calls `exit`
     calls_exit: bool,
     /// `trap '...' EXIT`, with an action that may print
@@ -46,8 +51,9 @@ pub(super) struct Facts {
     pub is_sh: bool,
     /// Variables for which unset and empty are not the same: `${x-a}`, `-v x`
     pub tested_for_unset: HashSet<String>,
-    /// Names of the commands the script runs
-    pub commands: HashSet<String>,
+    /// The commands the script runs, and how often. One in a function or a loop
+    /// counts as two, because it can run again.
+    pub commands: HashMap<String, usize>,
     /// Signals the script sets a trap for, as sh names them
     pub trapped: HashSet<String>,
     /// Where each variable first gets a value from the script
@@ -55,6 +61,7 @@ pub(super) struct Facts {
     /// The end of the list being read, or of the code that runs after it
     until: usize,
     in_function: bool,
+    in_loop: bool,
     first_line: usize,
 }
 
@@ -147,6 +154,22 @@ impl Facts {
         sources.iter().any(|source| self.is_doubtful(source, seen))
     }
 
+    /// Whether the script gives `name` a value with `[^`, itself or through another variable.
+    pub(super) fn gets_caret_set(&self, name: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut next = vec![name];
+        while let Some(name) = next.pop() {
+            if self.caret_sets.contains(name) {
+                return true;
+            }
+            if seen.insert(name) {
+                let sources = self.made_from.get(name).into_iter().flatten();
+                next.extend(sources.map(String::as_str));
+            }
+        }
+        false
+    }
+
     /// Whether bash, which turns `set -e` off inside `$(...)`, can go on after
     /// a failure in `body` where sh stops.
     pub(super) fn errexit_cuts(&self, body: &[Node]) -> bool {
@@ -190,6 +213,9 @@ impl Facts {
         }
         if text::has_extended_pattern(&value) {
             self.extended_patterns.insert(name.to_string());
+        }
+        if value.contains("[^") || holds_caret_set(parts) {
+            self.caret_sets.insert(name.to_string());
         }
         let sources = RefCell::new(Vec::new());
         let note = |source: &str| {
@@ -255,6 +281,13 @@ impl Facts {
     }
 
     fn compound(&mut self, node: &Node) {
+        let outer = self.in_loop;
+        self.in_loop |= node.is_loop();
+        self.parts_of_compound(node);
+        self.in_loop = outer;
+    }
+
+    fn parts_of_compound(&mut self, node: &Node) {
         match &node.kind {
             Kind::Subshell { body } => self.nodes(body),
             Kind::Group { body } => self.list(body, self.until),
@@ -322,7 +355,8 @@ impl Facts {
         if let Some((name, arguments)) = simple.argv.split_first() {
             let name = name.value().unwrap_or_default();
             self.command(&name, arguments);
-            self.commands.insert(name);
+            let calls = 1 + usize::from(self.in_function || self.in_loop);
+            *self.commands.entry(name).or_default() += calls;
         }
     }
 
@@ -330,7 +364,8 @@ impl Facts {
         match name {
             "set" => {
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
-                self.sets_errexit |= arguments.iter().any(is_errexit);
+                self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));
+                self.sets_nounset |= arguments.iter().any(|w| sets_option(w, 'u', "nounset"));
             }
             "exit" => self.calls_exit = true,
             "trap" => {
@@ -436,9 +471,18 @@ fn prints_at_exit(arguments: &[Word]) -> bool {
 }
 
 /// `-e`, `-eu` or `errexit`
-fn is_errexit(word: &Word) -> bool {
+fn sets_option(word: &Word, letter: char, name: &str) -> bool {
     let letters = word.text.strip_prefix('-').unwrap_or_default();
-    word.text == "errexit" || (!letters.starts_with('-') && letters.contains('e'))
+    word.text == name || (!letters.starts_with('-') && letters.contains(letter))
+}
+
+/// Whether a default such as `${x:-[^a]}` in a value has `[^`.
+fn holds_caret_set(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Double { parts, .. } => holds_caret_set(parts),
+        Part::Param { raw, .. } => !cuts(raw) && raw.contains("[^"),
+        _ => false,
+    })
 }
 
 fn holds_backslash(parts: &[Part], is_doubtful: &dyn Fn(&str) -> bool) -> bool {
@@ -449,9 +493,9 @@ fn holds_backslash(parts: &[Part], is_doubtful: &dyn Fn(&str) -> bool) -> bool {
             let name = raw.trim_start_matches('$');
             let name = name.trim_start_matches('{').trim_end_matches('}');
             let is_length = name.starts_with('#');
-            // The word of `${x:-word}` can be the value too
-            !is_length && (raw.contains('\\') || is_doubtful(variable_of(name)))
-                || holds_backslash(inner, is_doubtful)
+            // The word of `${x:-word}` can be the value too, that of `${x#word}` cannot
+            let word = || raw.contains('\\') || holds_backslash(inner, is_doubtful);
+            !is_length && is_doubtful(variable_of(name)) || !cuts(raw) && word()
         }
         Part::Arith { .. } => false,
         Part::AnsiC { .. } | Part::CmdSubst { .. } | Part::ProcSubst { .. } => true,

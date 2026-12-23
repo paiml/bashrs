@@ -159,6 +159,13 @@ impl Sandbox {
         }
     }
 
+    /// Whether `sh` and `dash` are the same file here, as on Debian and Ubuntu.
+    /// A script that has run under one then gives no new answer under the other.
+    pub(crate) fn sh_is_dash(&self) -> bool {
+        let file = |name| which_in(name, &self.path_env).and_then(|path| path.canonicalize().ok());
+        file("dash").is_some_and(|dash| file("sh") == Some(dash))
+    }
+
     fn run_plain(&self, secs: &str, interpreter: &str, script: &str) -> io::Result<Output> {
         Command::new(&self.timeout_bin)
             .args([secs, interpreter, "-c", script])
@@ -322,6 +329,25 @@ mod tests {
             !out.status.success() || marker.exists(),
             "either the broken bwrap failed loudly, or the script really ran"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_1360_sh_is_dash_only_when_both_are_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sh, dash) = (dir.path().join("sh"), dir.path().join("dash"));
+        let path_env = dir.path().to_str().unwrap().to_string();
+        let sandbox = Sandbox::with_parts_for_test(path_env, None);
+
+        assert!(!sandbox.sh_is_dash(), "neither is installed");
+        std::fs::write(&sh, "").unwrap();
+        assert!(!sandbox.sh_is_dash(), "no dash");
+        std::fs::write(&dash, "").unwrap();
+        assert!(!sandbox.sh_is_dash(), "two files");
+        std::fs::remove_file(&sh).unwrap();
+        assert!(!sandbox.sh_is_dash(), "no sh");
+        std::os::unix::fs::symlink("dash", &sh).unwrap();
+        assert!(sandbox.sh_is_dash(), "a link to dash");
     }
 
     #[test]

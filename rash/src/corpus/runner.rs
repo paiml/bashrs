@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 // Re-export types so `crate::corpus::runner::TypeName` paths keep working.
 pub(crate) use super::runner_helpers::{
-    check_exact_match, classify_error, detect_coverage_ratio, detect_test_exists,
+    check_exact_match, classify_error, detect_coverage_ratio, detect_test_exists, in_parallel,
 };
 pub use super::runner_types::{
     ConvergenceEntry, CorpusResult, CorpusScore, FormatScore, Regression, RegressionReport,
@@ -82,23 +82,7 @@ impl CorpusRunner {
             return entries.iter().map(|e| self.run_entry(e)).collect();
         }
 
-        let chunk_size = entries.len().div_ceil(n_threads);
-        let chunks: Vec<&[&CorpusEntry]> = entries.chunks(chunk_size).collect();
-
-        std::thread::scope(|s| {
-            let handles: Vec<_> = chunks
-                .into_iter()
-                .map(|chunk| {
-                    s.spawn(move || chunk.iter().map(|e| self.run_entry(e)).collect::<Vec<_>>())
-                })
-                .collect();
-
-            let mut results = Vec::with_capacity(entries.len());
-            for handle in handles {
-                results.extend(handle.join().expect("corpus runner thread panicked"));
-            }
-            results
-        })
+        in_parallel(entries, n_threads, |entry| self.run_entry(entry))
     }
 
     /// Run a single corpus entry and return its detailed result.

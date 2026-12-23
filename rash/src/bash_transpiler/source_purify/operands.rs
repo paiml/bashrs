@@ -2,9 +2,11 @@
 
 use super::params::{cuts, name_of, operation_of, posix_operator, Quoting};
 use super::redirects::joins_name;
+use super::sets::JOINED;
 use super::words::NO_ANSI_C;
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
+use std::collections::HashMap;
 
 /// Whether `text`, from between double quotes, has a `\` that escapes nothing there.
 fn has_plain_backslash(text: &str) -> bool {
@@ -63,6 +65,11 @@ impl Editor {
         }
         if quoting == Quoting::GetsQuotes {
             self.quoted_operand(inner, operand)?;
+        }
+        if pattern {
+            self.refuse_caret_in_values(inner)?;
+            let parts = inner.iter().map(Part::span).collect();
+            self.pattern_sets(&self.bare(parts, operand), operand.start)?;
         }
         inner
             .iter()
@@ -151,7 +158,8 @@ impl Editor {
     /// Between double quotes, `'` is an ordinary character. So when quotes go
     /// around `${x:-'a b'}`, its text must be written without them.
     fn quoted_operand(&mut self, inner: &[Part], operand: Span) -> Res<()> {
-        for piece in self.operand_quotes(inner, operand) {
+        let parts: Vec<Span> = inner.iter().map(Part::span).collect();
+        for piece in self.quotes_between(&parts, operand) {
             let source = self.source(piece);
             let value = match source.strip_prefix('\\') {
                 Some("\n") => continue,
@@ -260,29 +268,41 @@ impl Editor {
     /// The operand, with a `"` for each character that is quoted or belongs to
     /// an expansion.
     pub(super) fn bare_operand(&self, inner: &[Part], operand: Span) -> String {
-        let mut covered = self.operand_quotes(inner, operand);
-        covered.extend(inner.iter().map(Part::span));
-        let is_covered = |at: usize| covered.iter().any(|s| s.start <= at && at < s.end);
-        (operand.start..operand.end)
-            .map(|at| if is_covered(at) { '"' } else { self.src[at] })
-            .collect()
+        let bare = self.bare(inner.iter().map(Part::span).collect(), operand);
+        bare.replace(JOINED, "\"")
     }
 
-    /// The `'...'` strings and `\c` escapes that belong to `${...}` itself.
-    fn operand_quotes(&self, inner: &[Part], operand: Span) -> Vec<Span> {
+    /// The text of `whole`, with a `"` for each character of `parts` and of the
+    /// quotes and escapes between them, and `JOINED` for a `\` at the end of a line.
+    pub(super) fn bare(&self, parts: Vec<Span>, whole: Span) -> String {
+        let mut text = self.src[whole.start..whole.end].to_vec();
+        let mut covered = self.quotes_between(&parts, whole);
+        covered.extend(parts);
+        for span in covered {
+            let joins = self.src[span.start..].starts_with(&['\\', '\n']);
+            let mark = if joins { JOINED } else { '"' };
+            let end = span.end.min(whole.end);
+            text[span.start - whole.start..end - whole.start].fill(mark);
+        }
+        text.into_iter().collect()
+    }
+
+    /// The `'...'` strings and `\c` escapes that are in none of the parts.
+    fn quotes_between(&self, parts: &[Span], whole: Span) -> Vec<Span> {
+        let ends: HashMap<usize, usize> = parts.iter().map(|p| (p.start, p.end)).collect();
         let mut found = Vec::new();
-        let mut at = operand.start;
-        while at < operand.end {
-            if let Some(part) = inner.iter().find(|p| p.span().start == at) {
-                at = part.span().end;
+        let mut at = whole.start;
+        while at < whole.end {
+            if let Some(end) = ends.get(&at) {
+                at = *end;
                 continue;
             }
             let end = match self.src[at] {
                 '\\' => at + 2,
                 '\'' => {
-                    let rest = &self.src[at + 1..operand.end];
+                    let rest = &self.src[at + 1..whole.end];
                     let close = rest.iter().position(|c| *c == '\'');
-                    close.map_or(operand.end, |n| at + n + 2)
+                    close.map_or(whole.end, |n| at + n + 2)
                 }
                 _ => {
                     at += 1;

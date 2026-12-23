@@ -103,6 +103,8 @@ impl Editor {
                 at = part.span().end;
             } else if c == '"' {
                 at += 1;
+            } else if let Some(end) = self.end_of_continuations(at, content)? {
+                at = end;
             } else {
                 let token = self.plain_token(at, content.end);
                 at += token.text().chars().count();
@@ -117,6 +119,33 @@ impl Editor {
             }
         }
         Ok(tokens)
+    }
+
+    /// Where the line continuations that begin here end. sh joins the lines too, so
+    /// they can go, unless they are in the middle of a name or an operator.
+    fn end_of_continuations(&self, at: usize, content: Span) -> Res<Option<usize>> {
+        let begins = |at: usize| self.src[at..content.end].starts_with(&['\\', '\n']);
+        let mut end = at;
+        while begins(end) {
+            end += 2;
+        }
+        if end == at {
+            return Ok(None);
+        }
+        let kind = |c: char| match c {
+            c if c.is_alphanumeric() || c == '_' => Some(true),
+            c if c.is_whitespace() || "()}\"`$".contains(c) => None,
+            _ => Some(false),
+        };
+        let before = (at > content.start)
+            .then(|| kind(self.src[at - 1]))
+            .flatten();
+        let after = (end < content.end).then(|| kind(self.src[end])).flatten();
+        if before.is_some() && before == after {
+            let what = "a `\\` at the end of a line, inside a name or an operator in arithmetic";
+            return self.refuse_at(content, what);
+        }
+        Ok(Some(end))
     }
 
     fn plain_token(&self, at: usize, end: usize) -> Token {
