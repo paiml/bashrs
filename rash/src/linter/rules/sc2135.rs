@@ -20,10 +20,11 @@
 // conservative suppression. A `while`/`for` finding is dropped only when BOTH
 // hold: (a) the whole line parses as one simple one-line loop whose every
 // `then` belongs to an `if` inside the loop body (see `parses`; a quoted
-// string is one word and a comment is skipped), and (b) every line before it in
-// the file is a complete top-level statement on its own (see `line_complete`).
-// The first earlier line that is not turns suppression off for the rest of the
-// file, and those loop lines are reported as before.
+// string is one word and a comment is skipped), and (b) the lines before it
+// leave nothing open (see `Before`). Otherwise the loop line is reported as before.
+
+#[path = "sc2135_before.rs"]
+mod before;
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -329,55 +330,21 @@ fn reported(line: &str, kw: &str) -> bool {
     !parses(line, kw)
 }
 
-/// True when `line` is plain words only: bytes from `A-Za-z0-9_./=-`, separated
-/// by spaces or tabs, with no reserved word anywhere among them.
-fn plain_words(line: &str) -> bool {
-    let mut words = line.split([' ', '\t']).filter(|w| !w.is_empty()).peekable();
-    words.peek().is_some()
-        && words.all(|w| {
-            !RESERVED.contains(&w)
-                && w.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'=' | b'-')
-                })
-        })
-}
-
-/// True when `raw` is, on its own, a complete top-level statement or a comment,
-/// so it cannot leave the shell inside an open construct: a blank line, a
-/// comment line (printable ASCII and tabs only), a line of `plain_words`, or one
-/// loop the grammar accepts in full. Any other line is not complete, including
-/// one with an unclosed quote, a `\` or `$` outside quotes, a `case` or `for`
-/// header, or a CR. Only space and tab are blanks, as in `tokens`.
-fn line_complete(raw: &str) -> bool {
-    let body = raw.trim_matches(|c| c == ' ' || c == '\t');
-    if body.is_empty() {
-        return true;
-    }
-    if body.starts_with('#') {
-        return raw
-            .bytes()
-            .all(|b| b == b'\t' || (b' '..=b'~').contains(&b));
-    }
-    plain_words(body) || parses(raw, "while") || parses(raw, "for")
-}
-
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
     // Split on `\n` rather than `lines()`, which would drop the `\r` of a CRLF
     // ending. `raw` is the line the recognizer sees; `line` is the same text
     // `lines()` gives, so detection and columns are unchanged.
-    // True while every line read so far is `line_complete`. Once one is not,
-    // no later loop line is suppressed.
-    let mut prefix_complete = true;
+    let mut before = before::Before::default();
 
     for (line_num, raw) in source.split('\n').enumerate() {
         let line_num = line_num + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         // The loop on this line is judged against the lines before it. This
         // line's own status only affects the lines after it.
-        let allow_loops = prefix_complete;
-        prefix_complete = prefix_complete && line_complete(raw);
+        let allow_loops = before.is_clear();
+        before.add(raw);
 
         if line.trim_start().starts_with('#') {
             continue;
@@ -783,6 +750,23 @@ while true then echo "2"; done
             "arr=(\nwhile true; do if a; then b; fi; done\n)\n",
             "arr=(\nfor x in a; do if b; then c; fi; done\n)\n",
             "select y in a\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "case x in\n# c\nwhile true; do if a; then b; fi; done\nesac\n",
+            "case x in\na) b;;\nwhile true; do if a; then b; fi; done\nesac\n",
+            "arr=(\n$(b)\nwhile true; do if a; then b; fi; done\n)\n",
+            "select y in a # c\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "case x in\na) b;;\t# c\nwhile true; do if a; then b; fi; done\nesac\n",
+            "case x in\t# esac\nwhile true; do if a; then b; fi; done\nesac\n",
+            "case x\nin\nwhile true; do if a; then b; fi; done\nesac\n",
+            "arr=(\n  a # 1)\nwhile true; do if a; then b; fi; done\n)\n",
+            "arr=(\n\")\"\nwhile true; do if a; then b; fi; done\n)\n",
+            "for x in a b\t# do\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "if [[ -n a ||\nwhile true; do if a; then b; fi; done\n]]; then :; fi\n",
+            "for x in a \\\n  b\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "for x in \"a\nb\"\nwhile true; do if a; then b; fi; done\ndo :; done\n",
+            "for x in 1; do for y in 2\nwhile true; do if a; then b; fi; done\ndo :; done; done\n",
+            "alias w='for x in a'\nw\nwhile true; do if a; then b; fi; done\n",
+            // Here the loop is here-document text, so it stays reported.
+            "cat <<EOF \\\n \"a\nb\"\nwhile true; do if a; then b; fi; done\nEOF\n",
         ];
         let missed: Vec<&str> = cases
             .iter()
@@ -810,8 +794,31 @@ while true then echo "2"; done
     #[test]
     fn test_sc2135_blank_comment_and_plain_lines_keep_suppression() {
         let example = "while read -r cop; do if true; then echo cop; fi; done\n";
-        let code = format!("# header\n\nexport PATH=/usr/bin\n{example}");
-        assert!(!reports_sc2135(&code), "must not report: {code:?}");
+        for before in [
+            "# header\n\nexport PATH=/usr/bin\n",
+            "f() {\n",
+            "set -e; help alias; type alias; grep -r alias src; echo alias; x=\"$1\"\n",
+            "a=(1 2)\nif x; then\n",
+            "case $x in\na) b;;\nesac\n",
+            "s=\"a\nb\"\n",
+            "for f in $a; do\n",
+            "echo \"Waiting for input\"\n",
+            "s=\"\\\\\"\n",
+            "s=\"a\n# b\"\n",
+            "echo '\"' # it's\n",
+            "x=$'\\''\n",
+            "sed 's/=(/x/' f\n",
+            "[[ $a == b ]] || c\n",
+            "x=$((1<<n))\n",
+            "x=${y//[[]/_}\n",
+            "echo a \\\n  b\n",
+            "a=()\n",
+            "cat <<END-OF\nit's\nEND-OF\n",
+            "cat <<'EOF'\nit's for you\nEOF\n",
+        ] {
+            let code = format!("{before}{example}");
+            assert!(!reports_sc2135(&code), "must not report: {code:?}");
+        }
     }
 
     #[test]
