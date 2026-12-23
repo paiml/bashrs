@@ -389,6 +389,7 @@ impl Editor {
         inner.as_written = self.as_written;
         inner.function.clone_from(&self.function);
         inner.readonly.clone_from(&self.readonly);
+        inner.certain = self.certain.called();
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         Ok(inner)
