@@ -213,32 +213,8 @@ falsification_tests:
   if_fails: 'Contract violation: an unknown plain identifier call is refused, dropped, or emitted as something other than a call to that command'
 kani_harnesses:
 - id: KANI-TRANSPILER_STDLIB-001
-  obligation: All mapped functions produce equivalent behavior
-  property: All mapped functions produce equivalent behavior
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_stdlib_behavioral_equiv
-- id: KANI-TRANSPILER_STDLIB-002
-  obligation: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
-  property: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_stdlib_unlowered_method_refused
-- id: KANI-TRANSPILER_STDLIB-003
-  obligation: capture() produces $(...) command substitution in assignment context
-  property: capture() produces $(...) command substitution in assignment context
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_stdlib_capture_subst
-- id: KANI-TRANSPILER_STDLIB-004
-  obligation: glob() emits unquoted pattern for shell expansion
-  property: glob(pattern) emits unquoted pattern for shell expansion
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_stdlib_glob_unquoted
-- id: KANI-TRANSPILER_STDLIB-005
-  obligation: mkdir/chmod/mv produce correct POSIX commands
-  property: mkdir/chmod/mv produce correct POSIX commands
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_stdlib_fs_commands
+  obligation: 'Slice only: capture() routes metacharacter commands through sh -c (the obligation All mapped functions produce equivalent behavior is NOT proven)'
+  property: 'forall char c: every shell metacharacter and quote is special and no ASCII alphanumeric or plain path character is, so a capture command with a quote or operator goes to sh -c and a plain argv keeps the fast path (the stdlib mappings themselves are not proven)'
+  bound: 1114111
+  strategy: bounded_int
+  harness: verify_plain_words_stay_plain_and_metacharacters_are_special

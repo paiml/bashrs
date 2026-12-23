@@ -109,10 +109,3 @@ falsification_tests:
     '
   test: test_PMAT224_mcdc_multiple_decisions
   if_fails: Multiple decisions not counted correctly
-kani_harnesses:
-- id: KANI-MCDC_COVERAGE-001
-  obligation: Each condition is independently testable
-  property: Each condition is independently testable
-  bound: 4
-  strategy: stub_float
-  harness: verify_mcdc_coverage_invariant

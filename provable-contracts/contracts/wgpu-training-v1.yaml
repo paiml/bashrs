@@ -33,7 +33,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Backward shader has numerical bug
   severity: critical
-  rule: WGPU backward matches CPU within tolerance
   test: 'Verify: PASS'
 - id: FALSIFY-WGPU-002
   description: 'Train lm_head on toy data via WGPU. Loss decreases by >10% in 50 steps. Verified by test_falsify_wgpu_002_toy_convergence.
@@ -42,7 +41,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Gradient flow broken
   severity: critical
-  rule: WGPU training converges on toy problem
   test: 'Verify: PASS'
 - id: FALSIFY-WGPU-003
   description: 'Dequantize Qwen3-4B layer 0 NF4 on GPU. All values finite, >50% non-zero. Per-layer < 60MB. Verified by test_load_qwen3_4b_layer0_nf4.
@@ -51,7 +49,6 @@ falsification_tests:
   prediction: PASS
   if_fails: NF4 codebook or nibble ordering mismatch
   severity: critical
-  rule: 'NF4 dequant parity: WGPU vs CPU'
   test: 'Verify: PASS'
 - id: FALSIFY-WGPU-004
   description: 'Run same batch on GPU0 and GPU1 (AMD W5700X pair). Gradients identical.
@@ -60,7 +57,6 @@ falsification_tests:
   prediction: PENDING
   if_fails: Non-determinism between GPUs
   severity: high
-  rule: Multi-GPU gradient parity
   test: 'Verify: PENDING'
 - id: FALSIFY-WGPU-CKPT-001
   description: 'Save/load LoRA adapters (A, B, optimizer state) via JSON checkpoint. Round-trip produces bit-identical weights.
@@ -69,7 +65,6 @@ falsification_tests:
   prediction: PASS
   if_fails: Serialization precision loss or field mismatch
   severity: critical
-  rule: Checkpoint round-trip preserves LoRA weights
   test: 'Verify: PASS'
 - id: FALSIFY-WGPU-CKPT-002
   description: 'Loading checkpoint from model with hidden_size=8 into model with hidden_size=16 must fail with descriptive
@@ -79,12 +74,4 @@ falsification_tests:
   prediction: PASS
   if_fails: Missing validation in load_checkpoint
   severity: high
-  rule: Checkpoint rejects dimension mismatch
   test: 'Verify: PASS'
-kani_harnesses:
-- id: KANI-WGPU_TRAINING-001
-  obligation: Loss decreases over training steps
-  property: Loss decreases over training steps
-  bound: 4
-  strategy: stub_float
-  harness: verify_wgpu_training_invariant

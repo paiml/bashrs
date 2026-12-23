@@ -523,12 +523,16 @@ pub fn admit_checkpoint(checkpoint: &Checkpoint, ledger: &RunLedger) -> bool {
     if sha256_bytes(&checkpoint.weights) != checkpoint.sha256 {
         return false;
     }
-    match checkpoint.origin {
+    recorded_by_a_run(checkpoint.origin, checkpoint.sha256, ledger)
+}
+
+/// The origin of a checkpoint whose weights hash to `sha256` is a ledger run with at least one round
+/// that ended at the claimed `final_hash` and recorded `sha256`; imported weights are never recorded.
+fn recorded_by_a_run(origin: CheckpointOrigin, sha256: [u8; 32], ledger: &RunLedger) -> bool {
+    match origin {
         CheckpointOrigin::Imported => false,
         CheckpointOrigin::SelfPlay(run_hash) => ledger.iter().any(|run| {
-            !run.rounds.is_empty()
-                && run.final_hash == run_hash
-                && run.checkpoint == Some(checkpoint.sha256)
+            !run.rounds.is_empty() && run.final_hash == run_hash && run.checkpoint == Some(sha256)
         }),
     }
 }
@@ -1020,6 +1024,110 @@ mod f64_bits {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
         Ok(f64::from_bits(u64::deserialize(d)?))
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn reference_row(licence: &str, reward: f64) -> BundleRow {
+        BundleRow {
+            origin: RowOrigin::Reference(ReferenceSource {
+                repository: "org/repo".to_string(),
+                commit: "0".repeat(40),
+                path: "a.sh".to_string(),
+                licence: licence.to_string(),
+                hash: [0; 32],
+            }),
+            dirty: None,
+            purified: None,
+            receipt_hash: [0; 32],
+            reward,
+        }
+    }
+
+    fn hello() -> Hello {
+        Hello {
+            protocol: 1,
+            contract: String::new(),
+            model_hash: String::new(),
+        }
+    }
+
+    /// selfplay-bundle-v1 "Only verified rows of permitted origin enter the bundle", in three parts.
+    ///
+    /// (1) For every `f64` reward (NaN, both infinities, negatives and -0.0 included) and each of six
+    /// licences (the four permissive ones, `GPL-3.0-only` and the empty text), `admit` of a reference row
+    /// with a bounded source and no text holds exactly when its licence is permissive and its reward is in
+    /// (0, 1]; an admitted row has a finite reward.
+    ///
+    /// (2) A generated row is never admitted against an empty ledger, whatever its reward (it must equal one
+    /// round of a ledger run).
+    ///
+    /// (3) `recorded_by_a_run` (the part of `admit_checkpoint` after the weights hash is checked), for every
+    /// claimed run hash and checkpoint hash against a ledger of one run with no round whose final hash and
+    /// recorded checkpoint are any values (so also the claimed ones): a `SelfPlay` origin is refused and an
+    /// `Imported` origin is refused (a run with at least one round is required).
+    ///
+    /// Slice only, NOT proven: a generated row against a ledger that has rounds, a run that has rounds (no
+    /// positive case of (3)), a ledger of several runs, source fields other than the one bounded source used,
+    /// and the weights-hash check of `admit_checkpoint` (SHA-256 in `sha2` uses `cpuid`, which Kani does not
+    /// support).
+    #[kani::proof]
+    #[kani::unwind(50)]
+    fn verify_admit_only_verified_rows_of_permitted_origin() {
+        let reward: f64 = kani::any();
+        let pick: usize = kani::any();
+        kani::assume(pick < 6);
+        let licences = [
+            PERMISSIVE_LICENCES[0],
+            PERMISSIVE_LICENCES[1],
+            PERMISSIVE_LICENCES[2],
+            PERMISSIVE_LICENCES[3],
+            "GPL-3.0-only",
+            "",
+        ];
+        let permitted = pick < 4;
+        let empty: RunLedger = Vec::new();
+
+        let row = reference_row(licences[pick], reward);
+        let admitted = admit(&row, &empty);
+        assert!(admitted == (permitted && reward > 0.0 && reward <= 1.0));
+        if admitted {
+            assert!(reward.is_finite());
+        }
+
+        let generated = BundleRow {
+            origin: RowOrigin::Generated,
+            dirty: Some(String::new()),
+            purified: Some(String::new()),
+            receipt_hash: [0; 32],
+            reward,
+        };
+        assert!(!admit(&generated, &empty));
+
+        let sha256: [u8; 32] = kani::any();
+        let run_hash: [u8; 32] = kani::any();
+        let roundless = RunRecord {
+            teacher_hello: hello(),
+            student_hello: hello(),
+            rounds: Vec::new(),
+            final_hash: kani::any(),
+            checkpoint: kani::any(),
+            seal: kani::any(),
+        };
+        let ledger: RunLedger = vec![roundless];
+        assert!(!recorded_by_a_run(
+            CheckpointOrigin::SelfPlay(run_hash),
+            sha256,
+            &ledger
+        ));
+        assert!(!recorded_by_a_run(
+            CheckpointOrigin::Imported,
+            sha256,
+            &ledger
+        ));
     }
 }
 

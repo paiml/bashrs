@@ -44,8 +44,8 @@ falsification_tests:
   if_fails: Non-deterministic embedding — floating point or state dependency
 kani_harnesses:
 - id: KANI-LINEAR_PROBE_CLASSIFIER-001
-  obligation: Encoder frozen
-  property: Encoder frozen
-  bound: 4
-  strategy: stub_float
-  harness: verify_linear_probe_classifier_invariant
+  obligation: Probability simplex
+  property: 'forall p in [0,1]: the label is the likelier of the two classes p and 1-p and the reported confidence is its probability, in [0.5, 1] (binary head only; the exp inside sigmoid and a softmax over more classes are not modelled; frozen encoder not proven)'
+  bound: 2
+  strategy: bounded_int
+  harness: verify_label_is_the_likelier_class_with_confidence_at_least_half

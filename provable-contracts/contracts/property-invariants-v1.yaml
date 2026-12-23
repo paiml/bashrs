@@ -120,17 +120,6 @@ falsification_tests:
   procedure: ∀var,val. transpile(prog) == transpile(prog)
   if_fails: 'Contract violation: ∀ valid let+println programs: transpile is deterministic'
 kani_harnesses:
-- id: KANI-PROPERTY_INVARIANTS-001
-  obligation: Idempotency checks detect missing -p/-f flags
-  property: Idempotency checks detect missing -p/-f flags
-  bound: 4
-  strategy: stub_float
-  status: UNDISCHARGED — no Kani harness exists for this obligation
-- id: KANI-PROPERTY_INVARIANTS-002
-  obligation: Determinism property detects $RANDOM usage
-  property: Determinism property detects $RANDOM usage
-  bound: 4
-  strategy: stub_float
 - id: KANI-PROPERTY_INVARIANTS-003
   obligation: 'All strings: escape_shell_string never returns empty'
   property: 'All strings: escape_shell_string never returns empty'
@@ -146,13 +135,3 @@ kani_harnesses:
   property: 'All safe strings: escape preserves content (no false modification)'
   bound: 4
   harness: verify_escape_safety
-- id: KANI-PROPERTY_INVARIANTS-006
-  obligation: 'All inputs: purify(purify(x)) == purify(x) (idempotent)'
-  property: 'All inputs: purify(purify(x)) == purify(x) (idempotent)'
-  bound: 4
-  strategy: stub_float
-- id: KANI-PROPERTY_INVARIANTS-007
-  obligation: 'All inputs: determinism — purify is a function (same input → same output)'
-  property: 'All inputs: determinism — purify is a function (same input → same output)'
-  bound: 4
-  strategy: stub_float

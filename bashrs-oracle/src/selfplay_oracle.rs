@@ -241,13 +241,16 @@ fn only(receipt: &OracleReceipt, shell: Shell) -> Option<&ShellObservation> {
     found.next().is_none().then_some(first)
 }
 
-/// The one observation of `shell`, if it finished and was captured whole: a run that timed out, or
-/// whose output or work directory was cut, is not evidence of what the shell does.
-fn ran(receipt: &OracleReceipt, shell: Shell) -> Option<&ShellObservation> {
-    only(receipt, shell).filter(|o| !o.timed_out && !o.truncated)
+/// What `parity` reads of the one observation of `shell`: whether the run was cut (it timed out, or
+/// its output or work directory was truncated, so it is not evidence of what the shell does) and its
+/// behaviour. `None` when the shell was not observed exactly once.
+fn read(receipt: &OracleReceipt, shell: Shell) -> Option<(bool, Behaviour<'_>)> {
+    only(receipt, shell).map(|o| (o.timed_out || o.truncated, behaviour(o)))
 }
 
-fn behaviour(obs: &ShellObservation) -> (&[u8], Option<i32>, Vec<&FsEntry>) {
+type Behaviour<'a> = (&'a [u8], Option<i32>, Vec<&'a FsEntry>);
+
+fn behaviour(obs: &ShellObservation) -> Behaviour<'_> {
     let mut fs: Vec<&FsEntry> = obs.fs_entries.iter().collect();
     fs.sort();
     (&obs.stdout, obs.exit_code, fs)
@@ -259,14 +262,24 @@ fn behaviour(obs: &ShellObservation) -> (&[u8], Option<i32>, Vec<&FsEntry>) {
 #[must_use]
 #[contract("selfplay-oracle-v1", equation = "parity")]
 pub fn parity(receipt: &OracleReceipt) -> bool {
-    let (Some(dash), Some(bash), Some(ash)) = (
-        ran(receipt, Shell::Dash),
-        ran(receipt, Shell::BashPosix),
-        ran(receipt, Shell::BusyboxAsh),
-    ) else {
+    all_agree(
+        read(receipt, Shell::Dash),
+        read(receipt, Shell::BashPosix),
+        read(receipt, Shell::BusyboxAsh),
+    )
+}
+
+/// Each shell was observed, none of the three runs was cut, and the three behaviours are equal.
+fn all_agree<B: PartialEq>(
+    dash: Option<(bool, B)>,
+    bash: Option<(bool, B)>,
+    ash: Option<(bool, B)>,
+) -> bool {
+    let (Some((dash_cut, dash)), Some((bash_cut, bash)), Some((ash_cut, ash))) = (dash, bash, ash)
+    else {
         return false;
     };
-    behaviour(dash) == behaviour(bash) && behaviour(bash) == behaviour(ash)
+    !dash_cut && !bash_cut && !ash_cut && dash == bash && bash == ash
 }
 
 /// The receipts are exactly the fixed input set, in order, and every one has parity. Parity on
@@ -420,6 +433,40 @@ pub fn run_suite(
         .iter()
         .map(|input| run_oracle(spec, script, input, lookup, runner))
         .collect()
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// selfplay-oracle-v1 "Parity is true only when all three parity shells agree": `all_agree`, which
+    /// `parity` calls with `read` of `dash`, `bash --posix` and `busybox ash`, over every combination of
+    /// observed or missing shells, any `cut` flag (timed out or truncated) and any behaviour (here an exit
+    /// code, `None` included, and a stdout byte): it is true exactly when all three shells were observed,
+    /// none of the three runs was cut and the three behaviours are equal. A missing shell, a cut run or one
+    /// differing behaviour makes it false. Slice only: that `parity` passes `read` of exactly those three
+    /// shells (so `zsh` is never read), that `read` returns `None` for a shell not observed exactly once,
+    /// and the filesystem part of the behaviour (its sort) are NOT proven here; a harness over `parity`
+    /// with the real receipt types returned no verdict in 900 s (three shapes).
+    #[kani::proof]
+    fn verify_parity_needs_three_agreeing_complete_runs() {
+        let present: [bool; 3] = [kani::any(), kani::any(), kani::any()];
+        let cut: [bool; 3] = [kani::any(), kani::any(), kani::any()];
+        let exits: [Option<i32>; 3] = [kani::any(), kani::any(), kani::any()];
+        let bytes: [u8; 3] = [kani::any(), kani::any(), kani::any()];
+        let run = |i: usize| present[i].then_some((cut[i], (exits[i], bytes[i])));
+        let expected = present[0]
+            && present[1]
+            && present[2]
+            && !cut[0]
+            && !cut[1]
+            && !cut[2]
+            && exits[0] == exits[1]
+            && bytes[0] == bytes[1]
+            && exits[1] == exits[2]
+            && bytes[1] == bytes[2];
+        assert!(all_agree(run(0), run(1), run(2)) == expected);
+    }
 }
 
 #[cfg(test)]

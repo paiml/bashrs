@@ -6,6 +6,14 @@
 use super::{PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
 
+/// `arg` is an option cluster (`-p`, `-pv`, `-vp`) that carries `flag`.
+///
+/// mkdir looks for `p` and rm for `f`; a command that already has its flag is left alone, so purifying twice
+/// adds the flag once.
+fn is_flag_cluster_with(arg: &[u8], flag: u8) -> bool {
+    arg.first() == Some(&b'-') && arg.contains(&flag)
+}
+
 impl Purifier {
     /// Purify command-related statements: Command, Pipeline, AndList, OrList, BraceGroup, Coproc
     pub(super) fn purify_command_stmt(&mut self, stmt: &BashStmt) -> PurificationResult<BashStmt> {
@@ -148,10 +156,9 @@ impl Purifier {
             args.iter().map(|arg| self.purify_expression(arg)).collect();
         let purified_args = purified_args?;
 
-        let mut mkdir_args = if !purified_args
-            .iter()
-            .any(|arg| matches!(arg, BashExpr::Literal(s) if s.starts_with('-') && s.contains('p')))
-        {
+        let mut mkdir_args = if !purified_args.iter().any(
+            |arg| matches!(arg, BashExpr::Literal(s) if is_flag_cluster_with(s.as_bytes(), b'p')),
+        ) {
             vec![BashExpr::Literal("-p".to_string())]
         } else {
             vec![]
@@ -177,7 +184,7 @@ impl Purifier {
         span: Span,
     ) -> PurificationResult<(Vec<BashStmt>, Option<String>)> {
         let has_f_flag = args.iter().any(
-            |arg| matches!(arg, BashExpr::Literal(s) if s.starts_with('-') && s.contains('f')),
+            |arg| matches!(arg, BashExpr::Literal(s) if is_flag_cluster_with(s.as_bytes(), b'f')),
         );
         if !has_f_flag {
             let purified_args: Result<Vec<_>, _> =
@@ -218,5 +225,44 @@ impl Purifier {
             }],
             fix_msg,
         ))
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// purification-pipeline-v1 "Operations made idempotent with -p/-f flags": the test mkdir (`p`) and rm
+    /// (`f`) use to decide that a flag is already there. For every argument of up to 4 bytes it holds exactly
+    /// when the argument starts with `-` and contains the flag byte, so a bare word (`p`, `dir`) is never taken
+    /// for the flag and the `-p` / `-f` that purification inserts is itself recognised, which makes a second
+    /// purification a no-op.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_inserted_flag_is_recognised_and_bare_words_are_not() {
+        let buf: [u8; 4] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let arg = &buf[..len];
+        let flag: u8 = kani::any();
+        kani::assume(flag == b'p' || flag == b'f');
+
+        let mut expected = false;
+        if len > 0 && arg[0] == b'-' {
+            let mut i = 0;
+            while i < len {
+                if arg[i] == flag {
+                    expected = true;
+                }
+                i += 1;
+            }
+        }
+        assert!(is_flag_cluster_with(arg, flag) == expected);
+
+        assert!(is_flag_cluster_with(b"-p", b'p'));
+        assert!(is_flag_cluster_with(b"-f", b'f'));
+        assert!(!is_flag_cluster_with(b"p", b'p'));
+        assert!(!is_flag_cluster_with(b"", b'p'));
+        assert!(!is_flag_cluster_with(b"-f", b'p'));
     }
 }

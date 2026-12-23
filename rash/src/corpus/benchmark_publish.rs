@@ -80,25 +80,39 @@ fn write_jsonl(path: &Path, entries: &[SplitEntry]) -> Result<()> {
     Ok(())
 }
 
-/// Compute summary statistics from split data.
-pub fn compute_summary(
-    train: &[SplitEntry],
-    val: &[SplitEntry],
-    test: &[SplitEntry],
-) -> PublishSummary {
-    let total = train.len() + val.len() + test.len();
-    let unsafe_count = train
-        .iter()
-        .chain(val)
-        .chain(test)
-        .filter(|e| e.label == 1)
-        .count();
+/// Totals of a publication: the number of entries over the three splits, how many are safe (the rest of
+/// them are unsafe), and the unsafe share in percent. `unsafe_count` is at most the total, and an empty
+/// publication has an unsafe share of 0.
+fn summary_counts(
+    train_len: usize,
+    val_len: usize,
+    test_len: usize,
+    unsafe_count: usize,
+) -> (usize, usize, f64) {
+    let total = train_len + val_len + test_len;
     let safe_count = total - unsafe_count;
     let unsafe_pct = if total > 0 {
         (unsafe_count as f64 / total as f64) * 100.0
     } else {
         0.0
     };
+    (total, safe_count, unsafe_pct)
+}
+
+/// Compute summary statistics from split data.
+pub fn compute_summary(
+    train: &[SplitEntry],
+    val: &[SplitEntry],
+    test: &[SplitEntry],
+) -> PublishSummary {
+    let unsafe_count = train
+        .iter()
+        .chain(val)
+        .chain(test)
+        .filter(|e| e.label == 1)
+        .count();
+    let (total, safe_count, unsafe_pct) =
+        summary_counts(train.len(), val.len(), test.len(), unsafe_count);
     PublishSummary {
         train_count: train.len(),
         val_count: val.len(),
@@ -339,3 +353,29 @@ pub fn publish_benchmark(
 #[cfg(test)]
 #[path = "benchmark_publish_tests_extracted_write.rs"]
 mod tests_extracted;
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// hf-publish-v1: the summary written next to the published splits is consistent with them. The total is
+    /// the sum of the three splits, safe and unsafe entries add up to it, and the unsafe share is a
+    /// percentage in [0, 100] (0 for an empty publication).
+    #[kani::proof]
+    fn verify_summary_counts_consistent() {
+        let train_len: usize = kani::any();
+        let val_len: usize = kani::any();
+        let test_len: usize = kani::any();
+        let unsafe_count: usize = kani::any();
+        kani::assume(train_len <= 1 << 20 && val_len <= 1 << 20 && test_len <= 1 << 20);
+        kani::assume(unsafe_count <= train_len + val_len + test_len);
+        let (total, safe_count, unsafe_pct) =
+            summary_counts(train_len, val_len, test_len, unsafe_count);
+        assert!(total == train_len + val_len + test_len);
+        assert!(safe_count + unsafe_count == total);
+        assert!(unsafe_pct >= 0.0 && unsafe_pct <= 100.0);
+        if total == 0 {
+            assert!(unsafe_pct == 0.0);
+        }
+    }
+}

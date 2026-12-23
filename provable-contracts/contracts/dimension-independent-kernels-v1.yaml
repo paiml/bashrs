@@ -34,7 +34,6 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: Kernel still bakes dimensions — not fully parameterized
   severity: critical
-  rule: Kernel PTX has no baked dimensions
   test: 'Verify: PASS_AFTER_FIX'
 - id: FALSIFY-DIM-002
   description: 'Generate PTX for gemm_forward with (M=4, K=64, N=64) and (M=8, K=128, N=256). The PTX source must be IDENTICAL
@@ -44,7 +43,6 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: PTX differs between dimensions — still baking constants
   severity: critical
-  rule: Same PTX for different dimensions
   test: 'Verify: PASS_AFTER_FIX'
 - id: FALSIFY-DIM-003
   description: 'After refactor, count distinct kernel types (unique PTX templates). Must be <= 20 (currently ~50+ dimension
@@ -54,7 +52,6 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: Too many kernel variants — some dimension still baked in
   severity: high
-  rule: Total unique kernel count <= 20
   test: 'Verify: PASS_AFTER_FIX'
 - id: FALSIFY-DIM-004
   description: 'Load a pre-compiled cubin via cuModuleLoadData. Verify: (a) No PTX-JIT messages in stderr (b) Load time <
@@ -64,7 +61,6 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: cubin loading triggers JIT — binary format wrong or arch mismatch
   severity: critical
-  rule: Pre-compiled cubin loads without JIT
   test: 'Verify: PASS_AFTER_FIX'
 - id: FALSIFY-DIM-005
   description: 'Run one complete training step (forward + backward + optimizer) with pre-compiled cubins. Verify no cuModuleLoadData
@@ -74,12 +70,4 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: JIT still happening during training — some kernel not pre-compiled
   severity: critical
-  rule: Zero JIT compilation during full training step
   test: 'Verify: PASS_AFTER_FIX'
-kani_harnesses:
-- id: KANI-DIMENSION_INDEPENDENT_KERNELS-001
-  obligation: Kernel works for any power-of-2 dimension
-  property: Kernel works for any power-of-2 dimension
-  bound: 4
-  strategy: stub_float
-  harness: verify_dimension_independent_kernels_invariant

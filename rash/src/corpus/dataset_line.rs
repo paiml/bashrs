@@ -1,3 +1,26 @@
+/// Flip the quote state if `b` is a quote character that is live in the current state.
+///
+/// A single quote toggles single-quoting unless inside double quotes, and a double quote toggles
+/// double-quoting unless inside single quotes. Returns true when `b` was consumed as a quote.
+fn toggle_quote(b: u8, in_double_quotes: &mut bool, in_single_quotes: &mut bool) -> bool {
+    if b == b'\'' && !*in_double_quotes {
+        *in_single_quotes = !*in_single_quotes;
+        true
+    } else if b == b'"' && !*in_single_quotes {
+        *in_double_quotes = !*in_double_quotes;
+        true
+    } else {
+        false
+    }
+}
+
+/// True when the `$` at `i` is followed by a letter, `_` or `{` (the start of a variable reference).
+fn dollar_starts_variable(bytes: &[u8], i: usize) -> bool {
+    bytes
+        .get(i + 1)
+        .is_some_and(|&next| next.is_ascii_alphabetic() || next == b'_' || next == b'{')
+}
+
 fn line_has_unquoted_var(line: &str) -> bool {
     let bytes = line.as_bytes();
     let mut in_double_quotes = false;
@@ -7,14 +30,7 @@ fn line_has_unquoted_var(line: &str) -> bool {
     while i < bytes.len() {
         let b = bytes[i];
 
-        // Track quote state
-        if b == b'\'' && !in_double_quotes {
-            in_single_quotes = !in_single_quotes;
-            i += 1;
-            continue;
-        }
-        if b == b'"' && !in_single_quotes {
-            in_double_quotes = !in_double_quotes;
+        if toggle_quote(b, &mut in_double_quotes, &mut in_single_quotes) {
             i += 1;
             continue;
         }
@@ -26,14 +42,8 @@ fn line_has_unquoted_var(line: &str) -> bool {
         }
 
         // Check for $ outside quotes
-        if b == b'$' && !in_single_quotes && !in_double_quotes {
-            // Check if followed by alphanumeric/underscore or {
-            if i + 1 < bytes.len() {
-                let next = bytes[i + 1];
-                if next.is_ascii_alphabetic() || next == b'_' || next == b'{' {
-                    return true;
-                }
-            }
+        if b == b'$' && !in_single_quotes && !in_double_quotes && dollar_starts_variable(bytes, i) {
+            return true;
         }
 
         i += 1;

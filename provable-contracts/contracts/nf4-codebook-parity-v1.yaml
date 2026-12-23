@@ -32,7 +32,6 @@ falsification_tests:
   prediction: FAIL
   if_fails: Codebook values diverge — trueno uses different quantile computation
   severity: critical
-  rule: NF4 codebook values match bitsandbytes
   test: 'Verify: FAIL'
 - id: FALSIFY-NF4-002
   description: 'Given a weight value w, quantize with trueno and bitsandbytes independently. The resulting nibble value must
@@ -43,7 +42,6 @@ falsification_tests:
   prediction: FAIL
   if_fails: Nibble encoding differs — trueno quantizes weights to different nibble indices than bitsandbytes
   severity: critical
-  rule: NF4 nibble encoding matches bitsandbytes packing
   test: 'Verify: FAIL'
 - id: FALSIFY-NF4-003
   description: 'Load the same safetensors weight (e.g., model.layers.0.self_attn.q_proj.weight), quantize to NF4 with both
@@ -53,7 +51,6 @@ falsification_tests:
   prediction: FAIL
   if_fails: Dequantized weights diverge > 0.01 — confirms the codebook mapping bug
   severity: critical
-  rule: 'Dequantized weight parity: trueno vs bitsandbytes'
   test: 'Verify: FAIL'
 - id: FALSIFY-NF4-004
   description: 'After fixing the codebook mapping (trueno#195), run a single forward pass with identical inputs. Loss must
@@ -63,7 +60,6 @@ falsification_tests:
   prediction: PASS_AFTER_FIX
   if_fails: Additional forward pass bugs beyond codebook mapping
   severity: high
-  rule: Forward pass loss parity after codebook fix
   test: 'Verify: PASS_AFTER_FIX'
 - id: FALSIFY-NF4-005
   description: 'The 74x throughput gap (15.5 vs 1150 tok/s) is independent of codebook mapping. This is a kernel performance
@@ -73,12 +69,4 @@ falsification_tests:
   prediction: PASS
   if_fails: Throughput gap has additional causes beyond kernel performance
   severity: medium
-  rule: Throughput gap is NOT caused by codebook mapping
   test: 'Verify: PASS'
-kani_harnesses:
-- id: KANI-NF4_CODEBOOK_PARITY-001
-  obligation: Codebook matches reference NormalFloat4 values
-  property: Codebook matches reference NormalFloat4 values
-  bound: 4
-  strategy: stub_float
-  harness: verify_nf4_codebook_parity_invariant

@@ -160,20 +160,8 @@ falsification_tests:
   if_fails: 'Contract violation: bashrs format changed the result of a test expression'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
-  obligation: Purified output passes shellcheck -s sh
-  property: Purified output passes shellcheck -s sh
-  bound: 4
-  strategy: stub_float
-  harness: verify_purification_pipeline_invariant
-- id: KANI-PURIFICATION_PIPELINE-002
-  obligation: All $RANDOM/timestamps removed
-  property: All $RANDOM/timestamps removed
-  bound: 4
-  strategy: stub_float
-  harness: verify_purification_no_random_timestamps
-- id: KANI-PURIFICATION_PIPELINE-003
   obligation: Operations made idempotent with -p/-f flags
-  property: Operations made idempotent with -p/-f flags
+  property: 'forall byte strings of up to 4 bytes: the already-has-the-flag test of mkdir (p) and rm (f) holds iff the argument starts with - and contains the flag byte, so the inserted -p or -f is recognised and a bare word is not (the rest of purification is not proven)'
   bound: 4
-  strategy: stub_float
-  harness: verify_purification_idempotent_flags
+  strategy: bounded_int
+  harness: verify_inserted_flag_is_recognised_and_bare_words_are_not

@@ -943,11 +943,53 @@ pub fn score_heldout(
 #[must_use]
 #[contract("selfplay-loop-v1", equation = "generation")]
 pub fn next_generation(teacher: Champion, student: Champion) -> Champion {
-    let promoted = promote(&student.candidate, &teacher.candidate);
     let next = next_teacher(student.candidate, teacher.candidate);
-    let champion = if promoted { student } else { teacher };
-    debug_assert_eq!(champion.candidate, next);
-    champion
+    let (policy, candidate) = pick_champion(
+        (teacher.policy, teacher.candidate),
+        (student.policy, student.candidate),
+    );
+    debug_assert_eq!(candidate, next);
+    Champion { policy, candidate }
+}
+
+/// The (policy, candidate) pair of the next generation's champion: the student's only when
+/// [`promote`] holds (strictly higher held-out score), the teacher's otherwise. `P` is whatever
+/// the champion carries beside its candidate, so the decision is proved apart from the policy.
+fn pick_champion<P>(teacher: (P, Candidate), student: (P, Candidate)) -> (P, Candidate) {
+    if promote(&student.1, &teacher.1) {
+        student
+    } else {
+        teacher
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Slice only: the champion decision of `next_generation` on symbolic held-out scores. The
+    /// champion carried is the student's exactly when the student's score is strictly higher,
+    /// and the teacher's on a tie or a lower score; the candidate is that of the champion.
+    /// Not proved here: the policy, the scoring of the held-out list, the oracle, the sessions.
+    #[kani::proof]
+    fn verify_champion_changes_only_on_strictly_higher_heldout() {
+        let teacher_score: u32 = kani::any();
+        let student_score: u32 = kani::any();
+        kani::assume(teacher_score <= 200 && student_score <= 200);
+        let (Ok(teacher), Ok(student)) = (
+            Candidate::new(Hash32([0; 32]), teacher_score),
+            Candidate::new(Hash32([1; 32]), student_score),
+        ) else {
+            panic!("a score in 0..=200 is a candidate");
+        };
+        let (tag, chosen) = pick_champion((0_u8, teacher), (1_u8, student));
+        if student_score > teacher_score {
+            assert!(tag == 1 && chosen == student);
+        } else {
+            assert!(tag == 0 && chosen == teacher);
+        }
+        assert!(chosen.heldout() >= teacher_score);
+    }
 }
 
 /// One generation: what the two sessions recorded, the student after training, and who teaches

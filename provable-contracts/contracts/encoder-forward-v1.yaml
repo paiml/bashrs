@@ -54,7 +54,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-ENCODER_FORWARD-001
   obligation: Shape preservation
-  property: Shape preservation
-  bound: 4
-  strategy: stub_float
-  harness: verify_encoder_forward_invariant
+  property: 'forall seq_len <= 2^20, pos < seq_len, h < 12, d < 64: 12 * 64 = 768 and head_offset(pos, h, d) < seq_len * 768'
+  bound: 1048576
+  strategy: bounded_int
+  harness: verify_hidden_offsets_in_shape

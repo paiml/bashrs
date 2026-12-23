@@ -48,8 +48,8 @@ falsification_tests:
   if_fails: Softmax normalization broken — weights do not sum to 1
 kani_harnesses:
 - id: KANI-BIDIRECTIONAL_ATTENTION-001
-  obligation: Causal parity on single-token input
-  property: Causal parity on single-token input
-  bound: 4
-  strategy: stub_float
-  harness: verify_bidirectional_attention_invariant
+  obligation: 'Full attention density (index structure only: every key position, future ones included, has its own slot in the score row)'
+  property: 'forall seq_len <= 514, i, j, j2 < seq_len: score_index(i, j) < seq_len^2 and row i spans score_index(i, 0)..score_index(i, seq_len) and (j != j2 -> score_index(i, j) != score_index(i, j2))'
+  bound: 514
+  strategy: bounded_int
+  harness: verify_score_row_covers_every_key

@@ -141,25 +141,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-PARSER_SOUNDNESS-001
   obligation: Valid bash always parses without error
-  property: Valid bash always parses without error
-  bound: 4
-  strategy: stub_float
-  harness: verify_parser_soundness_invariant
-- id: KANI-PARSER_SOUNDNESS-002
-  obligation: Roundtrip preserves semantic meaning
-  property: Roundtrip preserves semantic meaning
-  bound: 4
-  strategy: stub_float
-  harness: verify_parser_roundtrip_semantic
-- id: KANI-PARSER_SOUNDNESS-003
-  obligation: Parse is deterministic — same input produces identical AST
-  property: 'Parse is deterministic: same input produces identical AST'
-  bound: 4
-  strategy: stub_float
-  harness: verify_parser_determinism
-- id: KANI-PARSER_SOUNDNESS-004
-  obligation: No constructs are silently dropped during parsing
-  property: No constructs are silently dropped during parsing
-  bound: 4
-  strategy: stub_float
-  harness: verify_parser_no_silent_drop
+  property: 'forall char c and depth in 0..=1000000: the bracket depth of the regex reader never goes negative, opens by exactly one on [ and closes by exactly one on ] above zero (one lexer helper; the parser as a whole is not proven)'
+  bound: 1000000
+  strategy: bounded_int
+  harness: verify_bracket_depth_never_goes_negative

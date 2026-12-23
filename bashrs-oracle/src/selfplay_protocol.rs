@@ -908,6 +908,51 @@ pub fn run_student_observing<R: BufRead, W: Write>(
     }
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// selfplay-protocol-v1 "Promotion happens only on strict held-out improvement": for every pair of model
+    /// hashes and every pair of held-out scores, a candidate is built exactly when its score is at most
+    /// `HELDOUT_COUNT` (a higher score is refused, so it cannot be promoted); `promote` holds exactly when the
+    /// student's score is strictly higher than the teacher's (never on equal scores, never both ways);
+    /// `next_teacher` is then the student, otherwise the teacher unchanged, so the teaching model's held-out
+    /// score never falls. Slice only: the decision given two scores. How a score is counted from rewards
+    /// (`heldout_score`) and how the held-out task list is fixed are not proven here.
+    #[kani::proof]
+    fn verify_promotion_only_on_strict_heldout_improvement() {
+        let student_hash: [u8; 32] = kani::any();
+        let teacher_hash: [u8; 32] = kani::any();
+        let student_score: u32 = kani::any();
+        let teacher_score: u32 = kani::any();
+        let limit = HELDOUT_COUNT as u32;
+
+        let student = Candidate::new(Hash32(student_hash), student_score);
+        let teacher = Candidate::new(Hash32(teacher_hash), teacher_score);
+        assert!(student.is_ok() == (student_score <= limit));
+        assert!(teacher.is_ok() == (teacher_score <= limit));
+        let (Ok(student), Ok(teacher)) = (student, teacher) else {
+            return;
+        };
+
+        let promoted = promote(&student, &teacher);
+        assert!(promoted == (student_score > teacher_score));
+        if student_score == teacher_score {
+            assert!(!promoted);
+        }
+        assert!(!(promoted && promote(&teacher, &student)));
+
+        let next = next_teacher(student, teacher);
+        if promoted {
+            assert!(next == student);
+        } else {
+            assert!(next == teacher);
+        }
+        assert!(next.heldout() >= teacher_score);
+        assert!(next.heldout() <= limit);
+    }
+}
+
 #[cfg(test)]
 #[path = "selfplay_protocol_tests.rs"]
 mod tests;

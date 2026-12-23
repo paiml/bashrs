@@ -164,10 +164,11 @@ invariants:
 - The parity shells are exactly dash, bash --posix and busybox ash
 kani_harnesses:
 - id: KANI-SELFPLAY_ORACLE-001
-  obligation: Parity is true only when all three parity shells agree on stdout, exit code and filesystem diff
-  property: Parity is true only when all three parity shells agree on stdout, exit code and filesystem diff
-  bound: 4
+  obligation: 'Slice only: parity is true only when all three parity shells were observed, none run was cut and the three behaviours are equal, given the three optional behaviours (the selection of the three shells, the zsh exclusion and the filesystem comparison are NOT proven)'
+  property: 'forall presence flags, cut flags (timed out or truncated), exit codes (None included) and stdout bytes of three shells: all_agree (called by parity with read of dash, bash --posix and busybox ash) is true iff all three are present, none is cut and the three behaviours are equal. That parity passes read of exactly those three shells (zsh is never read) and that read refuses a shell not observed exactly once are read from the code, not proven; the filesystem entries and their sort are not modelled: a harness over parity with the real receipt types returned no verdict in 900 s (three shapes)'
+  bound: 3
   strategy: bounded_int
+  harness: verify_parity_needs_three_agreeing_complete_runs
 falsification_tests:
 - id: F-SPO-001
   obligation: PO-001

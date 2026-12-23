@@ -66,7 +66,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-HF_PUBLISH-001
   obligation: All splits present and non-empty
-  property: All splits present and non-empty
-  bound: 4
-  strategy: stub_float
-  harness: verify_hf_publish_invariant
+  property: 'forall train, val, test <= 2^20, unsafe <= total: summary_counts gives total = train + val + test, safe + unsafe = total, and 0 <= unsafe_pct <= 100 (0 when total = 0)'
+  bound: 1048576
+  strategy: bounded_int
+  harness: verify_summary_counts_consistent

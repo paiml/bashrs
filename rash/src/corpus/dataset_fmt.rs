@@ -7,7 +7,11 @@
 ///
 /// Stable: same input always maps to same split, even if corpus order changes.
 fn assign_split(input: &str) -> Split {
-    let hash = fnv1a_hash(input.as_bytes());
+    split_for_hash(fnv1a_hash(input.as_bytes()))
+}
+
+/// The split a hash value falls in: residues 0..=7 train, 8 val, 9 test.
+fn split_for_hash(hash: u64) -> Split {
     match hash % 10 {
         0..=7 => Split::Train,
         8 => Split::Val,
@@ -253,3 +257,34 @@ pub fn has_unquoted_variable(script: &str) -> bool {
 /// Check a single line for unquoted variable references.
 
 include!("dataset_line.rs");
+
+#[cfg(kani)]
+mod kani_split_proofs {
+    use super::*;
+
+    /// shellsafetybench-v1 "Class balance within acceptable range" and "No exact duplicates between train and
+    /// test": `split_for_hash` depends only on the hash residue mod 10 (so equal inputs, which hash equal, can
+    /// never land in two splits), and the ten residues divide 8 train, 1 val, 1 test.
+    #[kani::proof]
+    #[kani::unwind(11)]
+    fn verify_split_is_a_fixed_80_10_10_partition() {
+        let hash: u64 = kani::any();
+        assert!(split_for_hash(hash) == split_for_hash(hash % 10));
+
+        let mut train = 0u32;
+        let mut val = 0u32;
+        let mut test = 0u32;
+        let mut residue = 0u64;
+        while residue < 10 {
+            match split_for_hash(residue) {
+                Split::Train => train += 1,
+                Split::Val => val += 1,
+                Split::Test => test += 1,
+            }
+            residue += 1;
+        }
+        assert!(train == 8);
+        assert!(val == 1);
+        assert!(test == 1);
+    }
+}

@@ -333,10 +333,11 @@ proof_obligations:
   applies_to: all
 kani_harnesses:
 - id: KANI-SELFPLAY_LOOP-001
-  obligation: The champion changes only on a strictly higher held-out score
-  property: The champion changes only on a strictly higher held-out score
-  bound: 4
+  obligation: 'Slice only: the champion decision of next_generation (the student is carried only on a strictly higher held-out score; a tie or a lower score keeps the teacher); the policy a champion carries, the scoring of the held-out list, the oracle and the sessions are NOT proven'
+  property: 'forall held-out scores of 0..=200 (the range Candidate::new accepts) for teacher and student: pick_champion (extracted from next_generation, behaviour unchanged, generic over what the champion carries beside its candidate) returns the student pair iff student > teacher and the teacher pair otherwise, the candidate returned is that of the pair chosen, and its score is never below the teacher score'
+  bound: 200
   strategy: bounded_int
+  harness: verify_champion_changes_only_on_strictly_higher_heldout
 falsification_tests:
 - id: F-SPL-001
   obligation: PO-001

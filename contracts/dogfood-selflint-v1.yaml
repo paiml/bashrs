@@ -112,17 +112,11 @@ invariants:
 
 kani_harnesses:
 - id: KANI-DOGFOOD_SELFLINT-001
-  obligation: the per-file verdict is total and exclusive over (count, row) up to the bound
-  property: 'forall count in 0..64, row in {undefined} + 0..64: exactly one of {REGRESSION, IMPROVED, AT_RATCHET, NEW_DEBT, CLEAN} holds'
-  bound: 64
+  obligation: a tool that is not installed is ABSENT and says so; a tool that ran is judged on its result
+  property: 'forall probe in {installed, absent} and check in {passed, failed, not spawned}: an absent tool is ABSENT and its check is never read, an installed tool is never ABSENT, and the outcome is CLEAN iff the check passed, so an unspawnable check is a violation (PMAT-266 cargo deny classification only; the per-file ratchet verdict lives in scripts/dogfood/selflint.sh and is not proven)'
+  bound: 2
   strategy: bounded_int
-  harness: verify_selflint_verdict_is_total
-- id: KANI-DOGFOOD_SELFLINT-002
-  obligation: the exit code is 0 iff no file fails, for every multiset of verdicts up to the bound
-  property: 'forall verdicts with len <= 8: exit(verdicts) = 0 <=> forall v in verdicts: v not in {UNMEASURED, REGRESSION, NEW_DEBT}'
-  bound: 8
-  strategy: bounded_int
-  harness: verify_selflint_exit_matches_failures
+  harness: verify_absent_tool_is_not_a_verdict_and_unmeasured_is_not_clean
 
 falsification_tests:
 - id: F-DOG-001

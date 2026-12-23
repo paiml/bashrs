@@ -39,7 +39,6 @@ falsification_tests:
 
     '
   severity: critical
-  rule: 'Single q_proj GEMM: fused NF4 vs cuBLAS on dequantized weights'
   test: 'Verify: PASS'
 - id: FALSIFY-PARITY-V2-002
   description: 'bitsandbytes: HIGH nibble → even index, LOW nibble → odd index (kernels.cu:520-521). trueno: LOW nibble →
@@ -52,7 +51,6 @@ falsification_tests:
   prediction: PASS
   if_fails: trueno round-trip has unexpected error > 0.16 per element
   severity: medium
-  rule: 'Nibble unpack order: trueno vs bitsandbytes'
   test: 'Verify: PASS'
 - id: FALSIFY-PARITY-V2-003
   description: 'Upload a known f32 vector [1.0, 2.0, 3.0, ...] via from_host. Download via copy_to_host. Verify exact match.
@@ -62,7 +60,6 @@ falsification_tests:
   prediction: PASS
   if_fails: GPU memory transfer bug — from_host doesn't actually copy data
   severity: critical
-  rule: GpuBuffer from_host upload verifiable
   test: 'Verify: PASS'
 - id: FALSIFY-PARITY-V2-004
   description: 'A = [[1,0],[0,1]] (identity 2x2), B = [[3,4],[5,6]]. C = A @ B should be [[3,4],[5,6]]. Run via cublas.gemm_f32
@@ -72,7 +69,6 @@ falsification_tests:
   prediction: PASS
   if_fails: cuBLAS GEMM itself is broken — check handle, stream, compute type
   severity: critical
-  rule: cuBLAS gemm_f32 produces correct output for known input
   test: 'Verify: PASS'
 - id: FALSIFY-PARITY-V2-005
   description: 'Load model, run one forward pass with cuBLAS weights, verify output logits are not all zero. This is the end-to-end
@@ -82,12 +78,4 @@ falsification_tests:
   prediction: FAIL_UNTIL_FIXED
   if_fails: cuBLAS GEMM path still produces zeros — parity tests above should isolate which component
   severity: critical
-  rule: Full forward pass output is non-zero
   test: 'Verify: FAIL_UNTIL_FIXED'
-kani_harnesses:
-- id: KANI-NF4_CUBLAS_PARITY-001
-  obligation: NF4 GEMM matches dequantized f32 GEMM within tolerance
-  property: NF4 GEMM matches dequantized f32 GEMM within tolerance
-  bound: 4
-  strategy: stub_float
-  harness: verify_nf4_cublas_parity_invariant

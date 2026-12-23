@@ -319,3 +319,36 @@ find . -type f -exec chmod 644 {} +"#;
         assert_eq!(result.diagnostics.len(), 0);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// linter-security-rules-v1 "SEC rules do NOT false-positive on safe code": for every four-character line
+    /// and every index, the three character predicates SEC003 scans with are total (an index at or past the
+    /// end gives `braces_at` false, never a panic), `{}` needs both braces in range, and a double quote that
+    /// a backslash precedes never toggles the quote state.
+    #[kani::proof]
+    fn verify_sec003_scan_predicates_are_total_and_respect_escapes() {
+        let chars: [char; 4] = kani::any();
+        let i: usize = kani::any();
+        kani::assume(i < 5);
+
+        if braces_at(&chars, i) {
+            assert!(i + 1 < chars.len());
+            assert!(chars[i] == '{' && chars[i + 1] == '}');
+        }
+        if i + 1 >= chars.len() {
+            assert!(!braces_at(&chars, i));
+        }
+        if i < chars.len() {
+            if i > 0 && chars[i - 1] == '\\' {
+                assert!(!is_unescaped_double_quote(&chars, i));
+            }
+            if is_unescaped_double_quote(&chars, i) {
+                assert!(chars[i] == '"');
+            }
+            assert!(is_single_quote(&chars, i) == (chars[i] == '\''));
+        }
+    }
+}

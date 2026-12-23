@@ -278,3 +278,39 @@ mod tests {
         assert!(!should_suggest_healthcheck(&analysis));
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// linter-docker-make-v1 "Dockerfile rules fire on known-bad Dockerfiles": the three HEALTHCHECK
+    /// thresholds DOCKER010 reports against. An interval under 5 s, a timeout of 0 s and 0 retries are
+    /// flagged and nothing above them is; each predicate is monotone in its argument, so no value above a
+    /// flagged one slips through; a HEALTHCHECK that follows CMD is flagged only when a CMD line exists.
+    #[kani::proof]
+    fn verify_healthcheck_thresholds_are_exact_and_monotone() {
+        let s: u32 = kani::any();
+        let t: u32 = kani::any();
+        kani::assume(t > s);
+
+        assert!(is_interval_too_aggressive(4) && !is_interval_too_aggressive(5));
+        assert!(is_timeout_too_short(0) && !is_timeout_too_short(1));
+        assert!(is_retries_too_low(0) && !is_retries_too_low(1));
+        if is_interval_too_aggressive(t) {
+            assert!(is_interval_too_aggressive(s));
+        }
+        if is_timeout_too_short(t) {
+            assert!(is_timeout_too_short(s));
+        }
+        if is_retries_too_low(t) {
+            assert!(is_retries_too_low(s));
+        }
+
+        let healthcheck_line: usize = kani::any();
+        let cmd_line: usize = kani::any();
+        if is_healthcheck_after_cmd(healthcheck_line, cmd_line) {
+            assert!(cmd_line > 0 && healthcheck_line > cmd_line);
+        }
+        assert!(!is_healthcheck_after_cmd(healthcheck_line, 0));
+    }
+}

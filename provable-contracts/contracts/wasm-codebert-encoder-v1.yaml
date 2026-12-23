@@ -45,8 +45,8 @@ falsification_tests:
   if_fails: 'Contract violation: Encoder too slow for interactive use'
 kani_harnesses:
 - id: KANI-WASM_CODEBERT_ENCODER-001
-  obligation: WASM and native produce equivalent embeddings
-  property: WASM and native produce equivalent embeddings
-  bound: 4
-  strategy: stub_float
-  harness: verify_wasm_codebert_encoder_invariant
+  obligation: every byte token read from the word-embedding table is a row inside the vocabulary
+  property: 'forall b in 0..256, t in u32, c in 0..768: byte_token(b) < 50265 and token_index(t) < 50265 and row_offset(token_index(t), c) < 50265 * 768'
+  bound: 256
+  strategy: bounded_int
+  harness: verify_token_index_in_vocab

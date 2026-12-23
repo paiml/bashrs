@@ -105,12 +105,6 @@ kani_harnesses:
   bound: 1024
   strategy: bounded_int
   harness: verify_weight_guard
-- id: KANI-TRAINING_CONFIG-002
-  obligation: the minority class never carries the smaller weight
-  property: 'forall t in 1..1024, s + u = t, s > 0, u > 0: u <= s -> w(u, t) >= w(s, t)'
-  bound: 1024
-  strategy: bounded_int
-  harness: verify_minority_weight_dominates
 falsification_tests:
 - id: F-TC-001
   obligation: PO-001

@@ -402,28 +402,7 @@ falsification_tests:
 kani_harnesses:
 - id: KANI-LINTER_DET_IDEM-001
   obligation: DET rules detect all non-deterministic constructs
-  property: DET rules detect all non-deterministic constructs
-  bound: 4
-  strategy: stub_float
-  harness: verify_linter_det_idem_invariant
-- id: KANI-LINTER_DET_IDEM-002
-  obligation: DET rules do NOT false-positive on deterministic code
-  property: DET rules do NOT false-positive on deterministic code
-  bound: 4
-  strategy: stub_float
-  harness: verify_det_idem_no_false_positives
-- id: KANI-LINTER_DET_IDEM-003
-  obligation: DET rules detect all non-deterministic constructs ($RANDOM, timestamps, system state)
-  property: DET rules detect all non-deterministic constructs ($RANDOM, timestamps, system state)
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_DET_IDEM-004
-  obligation: IDEM rules detect non-idempotent operations (mkdir without -p, rm without -f)
-  property: IDEM rules detect non-idempotent operations (mkdir without -p, rm without -f)
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_DET_IDEM-005
-  obligation: IDEM rules do NOT false-positive on idempotent operations
-  property: IDEM rules do NOT false-positive on idempotent operations
-  bound: 4
-  strategy: stub_float
+  property: 'forall prev char: a # starts a comment only at line start or after whitespace or semicolon, so a RANDOM use after a word-internal # is still found (DET001 comment cut-off; timestamps and the IDEM rules are not proven)'
+  bound: 1114111
+  strategy: bounded_int
+  harness: verify_hash_only_comments_after_a_separator

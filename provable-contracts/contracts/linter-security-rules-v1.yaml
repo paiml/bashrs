@@ -243,34 +243,8 @@ falsification_tests:
     after the GH-264 guard-recognition change'
 kani_harnesses:
 - id: KANI-LINTER_SECURITY_RULES-001
-  obligation: SEC rules detect all OWASP-class vulnerabilities
-  property: SEC rules detect all OWASP-class vulnerabilities
-  bound: 4
-  strategy: stub_float
-  harness: verify_linter_security_rules_invariant
-- id: KANI-LINTER_SECURITY_RULES-002
   obligation: SEC rules do NOT false-positive on safe code
-  property: SEC rules do NOT false-positive on safe code
+  property: 'forall 4-character lines and indices: braces_at needs both braces in range and is false at the last index; a double quote preceded by a backslash is never an unescaped quote (SEC003 scan predicates; the SEC rules as a whole are not proven)'
   bound: 4
-  strategy: stub_float
-  harness: verify_security_rules_no_false_positives
-- id: KANI-LINTER_SECURITY_RULES-003
-  obligation: Each SEC rule detects known-vulnerable patterns (soundness)
-  property: Each SEC rule detects known-vulnerable patterns (soundness)
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_SECURITY_RULES-004
-  obligation: Each SEC rule does NOT flag known-safe patterns (precision)
-  property: Each SEC rule does NOT flag known-safe patterns (precision)
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_SECURITY_RULES-005
-  obligation: SEC001-SEC008 cover OWASP top shell injection vectors
-  property: SEC001-SEC008 cover OWASP top shell injection vectors
-  bound: 4
-  strategy: stub_float
-- id: KANI-LINTER_SECURITY_RULES-006
-  obligation: 'Rules are independent: disabling one does not affect others'
-  property: 'Rules are independent: disabling one does not affect others'
-  bound: 4
-  strategy: stub_float
+  strategy: bounded_int
+  harness: verify_sec003_scan_predicates_are_total_and_respect_escapes
