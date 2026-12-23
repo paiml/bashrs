@@ -74,6 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`grep -oE` is no longer read as an output file named `E`** (#1099). For `grep`, `egrep`, `fgrep` and `rg`, `-o` means print only the match. Other programs keep the strict reading, and `--output-file`, `--output-document` and `--output-directory`, also shortened as in `--output-dir`, are now checked like `--output`.
 - **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused, and `/usr/bin/git bisect run` where `git bisect run` was refused.
 - **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
+- **SC2086 no longer flags a command word after `;`, `then`, `do`, `else`, `elif`, `if`, `while`, `until` or `exec` on one line** (Refs #1291).
+- **SC2105 no longer takes an argument for a command** (#1382). `[ "$o" = continue ]`, `[[ $o == break ]]`, `log continue` and `echo a > break` were reported as a `break` or `continue` outside a loop, and so were `local x=continue` and `x+=break`. `builtin break`, `function f { break; }` and a `case` arm still are.
+- **SC2317 no longer calls the line after a one-line block unreachable** (#1382). It took the `exit 1` of `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm for the end of the script, and so it did with `exit 1 | cat`, `sudo exit 1` and an `exit 1` in a here-document or an awk program. On 673 real scripts all of its 362 findings were wrong.
+- **Lint rules read `2>&1`, `>&2` and `>|` as redirections** (#1382). In `2>/dev/null rm $x` the shared command reader took `2` for the command, and `>&2` ended it.
+- **Lint rules find the command after `x+=1`, `a[0]=1`, `function f {` and `coproc c if`** (#1382). They took the assignment or `f` for the command, and what it runs for an argument.
+- **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Loops with a pipe or an unquoted `$` are reported as before.
 
 ## [8.0.0] - 2026-12-21
 
