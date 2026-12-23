@@ -1,7 +1,5 @@
-//! PMAT-257 coverage tests for `corpus_ssb_commands`, kept in a sibling file:
-//! the source file holds legacy functions above the pre-commit complexity gate
-//! (corpus_pipeline_check, cognitive 39), so staging it fails the hook even for
-//! a tests-only change. This file is wired from `commands.rs`.
+//! PMAT-257 coverage tests for `corpus_ssb_commands`, kept in a sibling file
+//! that is wired from `commands.rs`.
 
 // PMAT-257: coverage for the SSB pipeline handlers. This file has no
 // CorpusRunner references, but `corpus_shellcheck_validate` falls back to
@@ -59,7 +57,7 @@ mod pmat257_cov_tests {
 
     #[test]
     fn test_PMAT257_cov_pipeline_check_both_json_values() {
-        // verificar/alimentar are required tools that are not installed in
+        // aprender-verify/aprender-data are required tools that are not installed in
         // this sandbox, so the preflight check is expected to fail overall;
         // both branches (text and json) still exercise every print path.
         let json_result = corpus_pipeline_check(true);
@@ -67,5 +65,36 @@ mod pmat257_cov_tests {
         // Whichever way it comes out, it must not panic, and the two calls
         // must agree since they inspect the same environment.
         assert_eq!(json_result.is_ok(), text_result.is_ok());
+    }
+
+    /// The program each `command: >` block in a pipeline file starts, and each
+    /// one that follows `&&` at the end of a line.
+    fn pipeline_programs(yaml: &str) -> Vec<&str> {
+        let mut programs = Vec::new();
+        let mut starts_program = false;
+        for line in yaml.lines().map(str::trim) {
+            if starts_program {
+                programs.extend(line.split_whitespace().next());
+            }
+            starts_program = line == "command: >" || line.ends_with("&&");
+        }
+        programs
+    }
+
+    #[test]
+    fn test_ISSUE_1365_precheck_covers_every_program_the_pipeline_runs() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/pipeline/ssc.yaml");
+        let yaml = std::fs::read_to_string(path).expect("pipeline config");
+        let programs = pipeline_programs(&yaml);
+        assert!(
+            programs.contains(&"aprender-verify") && programs.contains(&"apr"),
+            "the pipeline's programs were not found: {programs:?}"
+        );
+        for program in programs {
+            assert!(
+                PIPELINE_TOOLS.iter().any(|tool| tool.command == program),
+                "{program} is run by the pipeline but not checked beforehand"
+            );
+        }
     }
 }
