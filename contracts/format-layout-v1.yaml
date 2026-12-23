@@ -1,0 +1,61 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  kind: pattern
+  description: 'What `bashrs format` may change. It edits the text of a script in place: indentation, blanks at line
+    ends, blank lines, function headers, and the line `then` and `do` stand on. Every other character stays as
+    written. The result is parsed, and it is written only if its syntax tree is the one of the original. The tree is
+    the one bashrs builds, so a difference that tree does not hold would not be seen; F-FMT-003 runs both scripts for
+    that reason.'
+  verification_command: cargo test -p bashrs --lib -- source_format
+  references:
+  - 'GH-1358: format drops or changes parts of a script'
+equations:
+  layout_only:
+    formula: 'format(s) == Ok(t) => tree(t) == tree(s)'
+    domain: 's: the text of a bash or sh script; tree: the syntax tree without positions, with here-document text taken from the source'
+    codomain: 'Result<String, FormatError>'
+    invariants:
+    - format(t) == Ok(t), so formatting twice is formatting once
+    - A script that does not parse is Err with its line, and a result with another tree is Err; the caller writes nothing
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: the formatted script is the same script
+  formal: 'format(s) == Ok(t) => tree(t) == tree(s)'
+  applies_to: all
+- type: idempotency
+  id: PO-002
+  property: formatting again changes nothing
+  formal: 'format(s) == Ok(t) => format(t) == Ok(t)'
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: a result that is another script is never returned
+  formal: 'tree(t) != tree(s) => accept(s, t) is Err'
+  applies_to: all
+falsification_tests:
+- id: F-FMT-001
+  obligation: PO-001
+  rule: Redirects, here-documents, background jobs, subshells, quotes and arithmetic stay as written
+  prediction: 'each form of GH-1358, already laid out, comes back byte for byte'
+  test: cargo test -p bashrs --lib falsify_FMT_001_nothing_is_dropped_or_changed
+  if_fails: 'Contract violation: bashrs format drops or changes part of a script'
+- id: F-FMT-002
+  obligation: PO-002
+  rule: Any script of the grammar can be formatted, and formatted twice is formatted once
+  prediction: 'for 256 random scripts, with random indentation, trailing blanks and blank lines added, format succeeds and is idempotent'
+  test: cargo test -p bashrs --lib falsify_FMT_002_random_scripts_keep_their_tree
+  if_fails: 'Contract violation: format refuses a script it can read, or does not settle'
+- id: F-FMT-003
+  obligation: PO-001
+  rule: The formatted script does the same
+  prediction: 'for 100 random scripts, bash gives the same output, exit status and files before and after format'
+  test: cargo test -p bashrs --lib falsify_FMT_003_formatted_scripts_run_the_same
+  if_fails: 'Contract violation: the syntax trees agree but the scripts do not'
+- id: F-FMT-004
+  obligation: PO-003
+  rule: A result that is another script is refused
+  prediction: 'a planted change of a blank in quotes, a quote, a redirect or a command, and a result that does not parse, each give FormatError::Changed'
+  test: cargo test -p bashrs --lib falsify_FMT_004_a_result_that_is_another_script_is_refused
+  if_fails: 'Contract violation: the check that protects the file cannot fail'

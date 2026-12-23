@@ -20,9 +20,11 @@ mod formatter_expr;
 pub mod linter;
 pub mod scoring;
 pub mod scoring_config;
+mod source_format;
 pub mod testing;
 
 // Re-export for convenience
 pub use formatter::Formatter;
 pub use formatter_config::FormatterConfig;
 pub use scoring_config::{calculate_grade, ScoringWeights};
+pub use source_format::FormatError;

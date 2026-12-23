@@ -11,8 +11,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 mod operand;
+mod pattern;
 mod split_token;
 use operand::Text;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use pattern::parse_for_format;
 
 pub type R<T> = Result<T, Unparsed>;
 
@@ -62,6 +65,11 @@ pub struct Parser {
     in_string: bool,
     /// Where bash and sh read the same text differently, read it as sh does
     sh: bool,
+    /// Read `@(a|b)` as a word, and not as an error
+    patterns: bool,
+    /// In a word of `[[ ]]`, where a pattern is read as several words, as
+    /// `purify` expects
+    in_test: bool,
     /// How many commands, `${...}` and arithmetic expressions we are inside
     nesting: usize,
     /// How many levels the tree has below the command being read
@@ -98,6 +106,8 @@ impl Parser {
             heredoc: false,
             in_string: false,
             sh: false,
+            patterns: false,
+            in_test: false,
             nesting: 0,
             height: 0,
             not_arith: HashSet::new(),
@@ -853,9 +863,10 @@ impl Parser {
         };
         self.adv(name.chars().count());
         self.skip_blanks();
-        if self.peek() == Some('(') {
-            self.bump();
-            self.expect_char(')')?;
+        // `function f ( list )` has a subshell as its body, not a `()`.
+        let end = self.blanks_end(1);
+        if self.peek() == Some('(') && self.at(end) == Some(')') {
+            self.adv(end + 1);
         }
         self.function_body(name, start)
     }
@@ -944,7 +955,10 @@ impl Parser {
             return Ok(None);
         }
         let s = self.i;
-        let w = self.read_word()?;
+        let in_test = std::mem::replace(&mut self.in_test, true);
+        let w = self.read_word();
+        self.in_test = in_test;
+        let w = w?;
         if self.i == s {
             return self.err(format!("unexpected {} inside `[[`", self.describe()));
         }
@@ -1417,6 +1431,7 @@ impl Parser {
                 sub.base = self.base + start;
                 sub.heredoc = true;
                 sub.sh = self.sh;
+                sub.patterns = self.patterns;
                 sub.nesting = self.nesting;
                 let parts = sub.read_dq(Text::HereDocument)?;
                 self.height = self.height.max(sub.height);
@@ -1504,11 +1519,8 @@ impl Parser {
                     }
                 }
                 _ => {
-                    self.bump();
                     let word_start = parts.is_empty() && lit.is_empty();
-                    glob |= is_glob_char(c, word_start, open_brace, &lit);
-                    open_brace |= c == '{';
-                    lit.push(c);
+                    glob |= self.read_plain(c, word_start, &mut open_brace, &mut lit)?;
                 }
             }
         }
@@ -1520,6 +1532,17 @@ impl Parser {
             parts,
             span: self.span(start),
         })
+    }
+
+    /// `src` is the text this parser was made for.
+    fn parse_whole(&mut self, src: &str) -> R<Vec<Node>> {
+        if src.contains('\0') {
+            return Err(Unparsed {
+                line: 1,
+                reason: "input contains a NUL byte".to_string(),
+            });
+        }
+        self.parse_program()
     }
 
     /// A backslash inside double quotes (the backslash is not yet consumed).
@@ -1796,6 +1819,7 @@ impl Parser {
         }
         let mut sub = Parser::new(&buf, first_line);
         sub.sh = self.sh;
+        sub.patterns = self.patterns;
         sub.nesting = self.nesting;
         let body = sub.parse_program()?;
         self.height = self.height.max(sub.height);
@@ -1822,8 +1846,10 @@ impl Parser {
         let here_strings = std::mem::take(&mut self.here_strings);
         let heredoc = std::mem::take(&mut self.heredoc);
         let placed = std::mem::take(&mut self.placed);
+        let in_test = std::mem::take(&mut self.in_test);
         let line = self.line;
         let body = self.parse_to_paren();
+        self.in_test = in_test;
         if !self.pending.is_empty() {
             let what =
                 "a here-document in `$( )` with its text after the `)`: bash reads that text \
@@ -1898,15 +1924,9 @@ pub fn parse_script(src: &str) -> R<Vec<Node>> {
 /// The same, plus the bash-only syntax that the tree leaves out. `sh` is for a
 /// script that sh runs and not bash.
 pub(crate) fn parse_for_purify(src: &str, sh: bool) -> R<(Vec<Node>, Vec<BashOnly>)> {
-    if src.contains('\0') {
-        return Err(Unparsed {
-            line: 1,
-            reason: "input contains a NUL byte".to_string(),
-        });
-    }
     let mut parser = Parser::new(src, 1);
     parser.sh = sh;
-    let program = parser.parse_program()?;
+    let program = parser.parse_whole(src)?;
     Ok((program, parser.bash_only))
 }
 
