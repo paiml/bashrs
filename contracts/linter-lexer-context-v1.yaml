@@ -145,8 +145,9 @@ invariants:
 - 'SC1078 never reports an apostrophe inside "..." (GH-235); SC1140 never reports a trailing # comment after ] (GH-258)'
 - 'bashrs corpus run over the full 17,942-entry corpus scores no worse than the 7.0.2 baseline (84.4/100 B, 333 failures)'
 - 'SC2105 processes loop-start keywords, done and break/continue in the byte order they occur on a physical line, not by summing a whole line''s keyword counts before checking break/continue (PMAT-244); a bare break/continue outside any loop still fires'
-- 'SC2105 reports break and continue only where they are commands: a word that shell_words gives the role Argument or RedirectTarget is not reported (GH-1382), unless `builtin` or the `{` of `function f { ...; }` stands before it in the same command'
-- 'shell_words reads digits right before `<` or `>`, and the second character of `>&`, `<&` and `>|`, as part of the redirection: they are no word and end no command (GH-1382)'
+- 'SC2105 reports break and continue only where they are commands: a word that shell_words gives the role Argument or RedirectTarget is not reported, and no part of a longer word without quotes and expansions, such as `x=break` (GH-1382)'
+- 'shell_words reads digits or a `{name}` right before `<` or `>`, and the second character of `>&`, `<&` and `>|`, as part of the redirection: they are no word and end no command (GH-1382)'
+- 'shell_words reads `x+=1`, `a[0]=1`, `a[i + 1]=1` and `builtin` before a command, and the name and the `{` of `function f {` and `coproc c {`, as no command of their own: the name of the command follows them (GH-1382)'
 - 'shell_words::Expansion covers command substitutions ($( ), nested $( $( ) ), and backticks, including inside double quotes) as well as $NAME/${NAME}; SC2046 has no private quote-aware scanner of its own (PMAT-250)'
 - 'SC2075 never reports a single-quoted string whose content ends in a backslash when the closing quote is followed by a space, a shell operator, another quote or the end of the line - inside ''...'' a backslash is literal and the next quote closes (GH-439); it still reports `echo ''it\''s''`, where the closing quote runs into a word and a later quote closes the string its author meant, and not `echo ''a\''b` with no later quote, the valid word a\b'
 
@@ -259,12 +260,12 @@ falsification_tests:
   if_fails: 'Contract violation: the PMAT-244 fix regressed the pre-existing multi-line loop-depth tracking'
 - id: F-SC2105-GH1382-ARGUMENT-CLEAN
   rule: 'A word that another command gets as its argument, or the file of a redirection, is no break or continue command (GH-1382)'
-  prediction: 'lint_shell of `[ "$o" = continue ] && echo a` and of 16 more such lines reports NO SC2105'
+  prediction: 'lint_shell of `[ "$o" = continue ] && echo a` and of 30 more such lines reports NO SC2105'
   test: cargo test -p bashrs --lib test_SC2105_1382_arguments_are_no_commands
   if_fails: 'Contract violation: SC2105 takes a word for a command without asking shell_words for its role'
 - id: F-SC2105-GH1382-COMMAND-STILL-FIRES
   rule: 'break and continue as commands are still reported next to such words, after wrappers, in functions and in case arms (GH-1382 true positives)'
-  prediction: 'lint_shell of `[ "$o" = continue ] && continue`, `builtin break`, `function f { break; }`, a case arm `a) break ;;` and 25 more reports one SC2105 each'
+  prediction: 'lint_shell of `[ "$o" = continue ] && continue`, `builtin break`, `function f { break; }`, `x+=1 break`, a case arm `a) break ;;` and 34 more reports one SC2105 each'
   test: cargo test -p bashrs --lib test_SC2105_1382_commands_are_still_reported
   if_fails: 'Contract violation: the GH-1382 fix traded the false positive for a false negative'
 - id: F-SHELLWORDS-GH1382-REDIRECTION-OPERATORS
@@ -272,6 +273,11 @@ falsification_tests:
   prediction: 'shell_words::simple_commands gives one command with the words `cat f g` for `cat f 2>&1 g`, and `rm f` for `2>/dev/null rm f`'
   test: cargo test -p bashrs --lib test_SW_1382_redirection_operators_end_no_command
   if_fails: 'Contract violation: shell_words takes the `&` of `>&2` for the end of a command, or the `2` of `2>` for its name'
+- id: F-SHELLWORDS-GH1382-PREFIXES
+  rule: 'The name of a command is the word after its assignments, redirections and wrappers, however they are written (GH-1382)'
+  prediction: 'shell_words::simple_commands gives the name `rm` for `a[i + 1]=1 rm f`, `{fd}>/dev/null rm f`, `function f { rm f` and 12 more such lines, and `echo` for `echo { rm f`'
+  test: cargo test -p bashrs --lib test_SW_1382_the_command_after_a_prefix_has_the_name
+  if_fails: 'Contract violation: shell_words takes an assignment or a function name for the command, and what it runs for an argument'
 - id: F-SC2105-PMAT244-TOPLEVEL-STILL-FIRES
   obligation: PO-006
   rule: 'A bare break outside any loop is still reported (PMAT-244 true positive)'

@@ -152,7 +152,7 @@ const RESERVED_WORDS: &[&str] = &[
 /// one is the full delegation set every rule built on [`simple_commands`] needs.
 const WRAPPER_COMMANDS: &[&str] = &[
     "sudo", "doas", "env", "command", "exec", "eval", "nohup", "nice", "ionice", "setsid",
-    "stdbuf", "time", "timeout", "busybox", "xargs",
+    "stdbuf", "time", "timeout", "busybox", "xargs", "builtin",
 ];
 
 /// `find` predicates whose operand is a fresh command line (terminated by `;`
@@ -386,15 +386,15 @@ impl<'a> WordLexer<'a> {
         }
     }
 
-    /// A redirection operator. Digits right before it (`2>`) and the second
-    /// character of `>&`, `<&` and `>|` belong to it: they are no word of the
-    /// command and do not end it (GH-1382).
+    /// A redirection operator. Digits or a `{name}` right before it (`2>`, `{fd}>`)
+    /// and the second character of `>&`, `<&` and `>|` belong to it: they are no
+    /// word of the command and do not end it (GH-1382).
     fn redirection(&mut self, b: u8) -> bool {
         let word = self
             .cur
             .as_ref()
             .and_then(|w| self.bytes.get(w.start..self.i));
-        if word.is_some_and(|w| w.iter().all(u8::is_ascii_digit)) {
+        if word.is_some_and(is_descriptor) {
             self.cur = None;
         }
         self.emit_sep(Some(Tok::Redir));
@@ -747,27 +747,58 @@ fn brace_var_name(body: &str) -> Option<&str> {
     }
 }
 
-/// `NAME` when `raw` starts with an unquoted POSIX assignment prefix `NAME=`.
-/// A valid NAME contains no quote and no `$`, so matching on `raw` is exact:
-/// `FOO=$X` -> `Some("FOO")`, `myapp=myapp:$V` -> `Some("myapp")`,
-/// `-d'='` -> `None`, `"docker"` -> `None`.
-fn assignment_name(raw: &str) -> Option<&str> {
-    let bytes = raw.as_bytes();
-    let first = *bytes.first()?;
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return None;
+/// `2` or `{fd}`, the descriptor that a redirection right after it opens.
+fn is_descriptor(word: &[u8]) -> bool {
+    let name = word
+        .strip_prefix(b"{")
+        .and_then(|rest| rest.strip_suffix(b"}"));
+    match name {
+        Some(name) => !name.is_empty() && name.iter().all(|b| is_name_byte(*b)),
+        None => word.iter().all(u8::is_ascii_digit),
     }
-    let mut i = 1;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'=' {
-            return raw.get(..i);
+}
+
+/// `NAME` when `raw` starts with an unquoted assignment prefix: `NAME=`, `NAME+=`,
+/// `NAME[1]=` or `NAME[1]+=`. A valid NAME contains no quote and no `$`, so
+/// matching on `raw` is exact: `FOO=$X` -> `Some("FOO")`,
+/// `myapp=myapp:$V` -> `Some("myapp")`, `-d'='` -> `None`, `"docker"` -> `None`.
+fn assignment_name(raw: &str) -> Option<&str> {
+    let (name, rest) = split_name(raw)?;
+    let rest = match rest.strip_prefix('[') {
+        Some(subscript) => after_subscript(subscript)?,
+        None => rest,
+    };
+    let rest = rest.strip_prefix('+').unwrap_or(rest);
+    rest.starts_with('=').then_some(name)
+}
+
+/// The variable name at the start of `raw`, and what follows it.
+fn split_name(raw: &str) -> Option<(&str, &str)> {
+    let end = raw.bytes().position(|b| !is_name_byte(b))?;
+    let is_name = end > 0 && !raw.starts_with(|c: char| c.is_ascii_digit());
+    is_name.then(|| raw.split_at(end))
+}
+
+/// What follows the `]` that closes a subscript. `text` starts after its `[`.
+fn after_subscript(text: &str) -> Option<&str> {
+    let mut depth = 1;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            _ => {}
         }
-        if !is_name_byte(b) {
-            return None;
+        if depth == 0 {
+            return text.get(at + 1..);
         }
-        i += 1;
     }
     None
+}
+
+/// `a[i`, the first word of `a[i + 1]=x`.
+fn opens_subscript(raw: &str) -> bool {
+    let subscript = split_name(raw).and_then(|(_, rest)| rest.strip_prefix('['));
+    subscript.is_some_and(|text| after_subscript(text).is_none())
 }
 
 /// A wrapper's own option or numeric operand: `-E`, `5`, `30s`, `1.5m`.
@@ -808,6 +839,8 @@ struct CmdState {
     stage: Stage,
     wrappers: u8,
     redirect: bool,
+    /// Inside the `[i + 1]` of an assignment
+    subscript: bool,
 }
 
 impl CmdState {
@@ -818,6 +851,7 @@ impl CmdState {
             stage: Stage::Prefix,
             wrappers: 0,
             redirect: false,
+            subscript: false,
         }
     }
 
@@ -827,9 +861,9 @@ impl CmdState {
             return WordRole::RedirectTarget;
         }
         if self.stage == Stage::Args {
-            return WordRole::Argument;
+            return self.role_after_name(w);
         }
-        if assignment_name(&w.raw).is_some() {
+        if self.is_assignment(&w.raw) {
             return WordRole::AssignPrefix;
         }
         if w.expansions.is_empty() && RESERVED_WORDS.contains(&w.literal.as_str()) {
@@ -843,6 +877,33 @@ impl CmdState {
             return WordRole::Reserved;
         }
         WordRole::CommandName
+    }
+
+    /// An assignment before the command, or a part of one: `a[i + 1]=x` is three words.
+    fn is_assignment(&mut self, raw: &str) -> bool {
+        if self.subscript || opens_subscript(raw) {
+            self.subscript = !raw.contains("]=") && !raw.contains("]+=");
+            return true;
+        }
+        assignment_name(raw).is_some()
+    }
+
+    /// The `{` of `function f {` and `coproc c {` opens a block: the next word is a
+    /// command. Any other word after the name of the command is its argument.
+    fn role_after_name(&mut self, w: &ShellWord) -> WordRole {
+        let names_block = |w: &ShellWord| matches!(w.raw.as_str(), "function" | "coproc");
+        let is_block = match self.words.as_slice() {
+            [.., keyword, _] => {
+                w.raw == "{" && keyword.role == WordRole::Reserved && names_block(keyword)
+            }
+            _ => false,
+        };
+        if !is_block {
+            return WordRole::Argument;
+        }
+        self.stage = Stage::Prefix;
+        self.name = None;
+        WordRole::Reserved
     }
 
     /// `wrappers > 0` gates the operand rule deliberately: without it a numbered
@@ -1175,6 +1236,48 @@ mod tests {
         }
         assert_eq!(cmd_names("a & b"), cmd_names("a | b"));
         assert_eq!(simple_commands("cat <(break) >(sort) x").len(), 4);
+    }
+
+    /// GH-1382: every form of an assignment before a command, and `{fd}>`, leave
+    /// the next word the name of the command. A block can have a name before it.
+    #[test]
+    fn test_SW_1382_the_command_after_a_prefix_has_the_name() {
+        for line in [
+            "x=1 rm f",
+            "x+=1 rm f",
+            "a[0]=1 rm f",
+            "a[$i]+=1 rm f",
+            "a[b[1]]=1 rm f",
+            "a[i + 1]=1 rm f",
+            "a[$i - 1]+=1 x=2 rm f",
+            "a[\"x y\"]=1 rm f",
+            "{fd}>/dev/null rm f",
+            "{fd}<&- rm f",
+            "builtin rm f",
+            "\\builtin rm f",
+            "builtin -- rm f",
+            "function f { rm f",
+            "coproc c { rm f",
+        ] {
+            let cmds = simple_commands(line);
+            assert_eq!(cmds.len(), 1, "{line}");
+            assert_eq!(cmds[0].name.as_deref(), Some("rm"), "{line}");
+            let last = cmds[0].words.last().map(|w| w.role);
+            assert_eq!(last, Some(WordRole::Argument), "{line}");
+        }
+        for (line, name) in [
+            ("a[0] rm", "a[0]"),
+            ("echo a[i + 1]=1 rm", "echo"),
+            ("echo {fd}>f rm", "echo"),
+            ("echo { rm f", "echo"),
+            ("echo function f { rm f", "echo"),
+            ("x{fd}>f rm", "x{fd}"),
+            ("{}>f rm", "{}"),
+            ("1a+=1 rm", "1a+=1"),
+        ] {
+            let cmds = simple_commands(line);
+            assert_eq!(cmds[0].name.as_deref(), Some(name), "{line}");
+        }
     }
 
     #[test]

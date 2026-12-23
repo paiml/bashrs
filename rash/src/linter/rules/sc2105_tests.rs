@@ -229,9 +229,9 @@ const TABLE: &[(&str, usize)] = &[
     ("echo $(break)\n", 1),
     ("echo `break`\n", 1),
     ("FOO=1 break\n", 1),
-    ("FOO=1 x=break foo\n", 1),
-    ("x=break foo\n", 1),
-    ("x=break # c\n", 1),
+    ("FOO=1 x=break foo\n", 0), // main: 1
+    ("x=break foo\n", 0),       // main: 1
+    ("x=break # c\n", 0),       // main: 1
     ("break>/dev/null\n", 1),
     ("break>&2\n", 1),
     ("break 2>&1\n", 1),
@@ -319,6 +319,20 @@ fn test_SC2105_1382_arguments_are_no_commands() {
         "echo a > break",
         "cat < continue",
         "words=(a break)",
+        "x+=(a break)",
+        "echo builtin break",
+        "printf %s builtin break",
+        "echo { break",
+        "echo { continue }",
+        "echo function f { break",
+        "echo {fd}>/dev/null break",
+        "local action=continue",
+        "export x=break",
+        "x+=break",
+        "a[0]=break",
+        "a[i + 1]=break",
+        "break+=1",
+        "dd if=break",
         "case $x in continue) echo a;; esac",
     ] {
         assert_eq!(findings(code), 0, "{code}");
@@ -326,7 +340,8 @@ fn test_SC2105_1382_arguments_are_no_commands() {
 }
 
 /// GH-1382, the other direction: each of these runs `break` or `continue`
-/// outside a loop. shellcheck reports them too, all but `command builtin`.
+/// outside a loop. shellcheck reports them too, all but `command builtin`,
+/// `builtin --` and `{fd}>`.
 #[test]
 fn test_SC2105_1382_commands_are_still_reported() {
     for code in [
@@ -337,6 +352,9 @@ fn test_SC2105_1382_commands_are_still_reported() {
         "command break",
         "builtin break",
         "command builtin continue",
+        "builtin -- break",
+        "\"builtin\" break",
+        "\\builtin break",
         "function f { break; }",
         "function f { echo a; break; }",
         "coproc f { break; }",
@@ -355,6 +373,13 @@ fn test_SC2105_1382_commands_are_still_reported() {
         "2>/dev/null break",
         ">|f break",
         "x=1 break",
+        "x+=1 break",
+        "x=1 y+=a continue",
+        "a[0]=1 break",
+        "a[$i]+=1 continue",
+        "a[i + 1]=1 break",
+        "a[\"x y\"]=1 break",
+        "{fd}>/dev/null continue",
         "log $(break)",
         "log \"$(continue)\"",
         "log `break`",
