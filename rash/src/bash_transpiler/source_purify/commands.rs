@@ -142,7 +142,10 @@ impl Editor {
             "exit" | "return" | "break" | "continue" | "shift" => {
                 self.one_number(name, arguments, span)
             }
-            "set" => self.set(argv, span),
+            "set" => {
+                self.arguments_set(argv, span)?;
+                self.set(argv, span)
+            }
             "let" => self.let_command(argv, span),
             "eval" => self.eval(arguments, span),
             "command" if !arguments.is_empty() && !arguments[0].text.starts_with('-') => {

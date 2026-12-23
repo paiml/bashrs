@@ -28,8 +28,10 @@ mod redirects;
 mod sets;
 mod status;
 mod text;
+mod values;
 mod variables;
 mod words;
+mod wrappers;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -241,6 +243,9 @@ struct Editor {
     /// The code cannot be edited: only what sh does in another way counts, not
     /// quotes or `rm -f`
     as_written: bool,
+    /// How many functions deep the command is that is looked at, and how many
+    /// commands in functions were looked at for one call
+    calls: (usize, usize),
     /// This code runs a command that a value names
     runs_a_value: bool,
 }
@@ -310,6 +315,7 @@ impl Editor {
             in_quoted_substitution: false,
             is_subshell: false,
             as_written: false,
+            calls: (0, 0),
             runs_a_value: false,
         }
     }

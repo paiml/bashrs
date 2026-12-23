@@ -1,15 +1,34 @@
 //! Commands that the script does not spell out: `$SUDO rm x`, `run echo -e x` with
 //! `run() { "$@"; }`, and code in a string, as in `trap "rm $tmp" EXIT`.
 
+use super::commands::static_text;
 use super::declarations::is_named_by_value;
-use super::facts::variable_in;
 use super::params::has_all_arguments;
+use super::wrappers::{Call, Wrapped};
 use super::{text, Editor, Place, Res, SourceError};
 use crate::bash_parser::shell_ast::*;
 use std::rc::Rc;
 
 /// A value in the text of code that is only read
 const VALUE: char = '\u{1}';
+
+/// How many functions deep a command is followed
+const DEEPEST: usize = 20;
+
+/// How many commands in functions are looked at for one call
+const MOST_LOOKS: usize = 200;
+
+/// The command that `command` or `command --` runs
+pub(super) fn after_command(mut argv: &[Word]) -> &[Word] {
+    while let Some((_, rest)) = argv
+        .split_first()
+        .filter(|(first, _)| first.text == "command")
+    {
+        let is_marked = rest.first().is_some_and(|w| w.text == "--");
+        argv = &rest[usize::from(is_marked)..];
+    }
+    argv
+}
 
 /// Whether the word is one value without quotes, such as `$cmd` or `$(cmd)`, but not
 /// `$dir/cmd`.
@@ -50,7 +69,7 @@ fn stand_in(before: &str, after: &str) -> &'static str {
         "1"
     } else if before.ends_with("..") {
         "9"
-    } else if in_name || is_part || after.starts_with("+=") {
+    } else if in_name || is_part || after.starts_with("+=") || before.ends_with("for ") {
         "a_value"
     } else {
         "$a_value"
@@ -95,8 +114,8 @@ fn shown(words: &[Word]) -> String {
     line.lines().next().unwrap_or_default().to_string()
 }
 
-/// The word `text`, which comes from the value of `runner`
-fn plain_word(text: &str, runner: &Word) -> Word {
+/// The word `text`, in the place of `runner`
+pub(super) fn plain_word(text: &str, runner: &Word) -> Word {
     let part = Part::Lit {
         value: text.to_string(),
         glob: false,
@@ -137,42 +156,134 @@ impl Editor {
     /// The command that a value or a function runs: `$SUDO echo -e x`, `run echo -e x`,
     /// and `$E x` after `E="echo -e"`.
     pub(super) fn handed_on(&mut self, argv: &[Word], span: Span) -> Res<()> {
-        let argv = &argv[argv.iter().take_while(|w| w.text == "command").count()..];
+        let argv = after_command(argv);
         let Some((runner, rest)) = argv.split_first().filter(|_| !self.facts.is_sh) else {
             return Ok(());
         };
         let facts = Rc::clone(&self.facts);
-        if let Some(shifts) = facts.runs_arguments.get(&runner.text) {
-            self.arguments_run(runner, rest, *shifts, span)?;
-        } else if is_one_value(runner) && self.as_it_is(runner, rest, span).is_err() {
-            let (runner, rest) = (&runner.text, shown(rest));
-            let what = format!("with an empty `{runner}`, sh does not run `{rest}` as bash does");
-            self.warn_at(span, what);
+        if let Some(name) = runner.value() {
+            let mut commands = facts.wrappers.of_call(&name);
+            return commands.try_for_each(|one| self.wrapped(runner, one, rest, runner, span));
         }
-        let values = variable_in(runner).and_then(|name| facts.values.get(name));
-        for value in values.into_iter().flatten() {
-            let words = value.split_whitespace().map(|w| plain_word(w, runner));
+        let values = facts.values.of(&runner.parts);
+        if self.calls.0 == 0 {
+            self.without_a_name(runner, rest, &values, span);
+        }
+        self.without_a_known_name(runner, rest, &values, span);
+        for value in values {
+            let is_split = !matches!(runner.parts.as_slice(), [Part::Double { .. }]);
+            let words: Vec<&str> = match is_split {
+                true => value.split_whitespace().collect(),
+                false => vec![&value],
+            };
+            let words = words.into_iter().map(|text| plain_word(text, runner));
             let argv: Vec<Word> = words.chain(rest.iter().cloned()).collect();
             self.as_it_is(runner, &argv, span)?;
         }
         Ok(())
     }
 
-    /// The function `runner` runs its arguments `argv`. After a `shift`, nobody knows
-    /// where the command in them starts.
-    fn arguments_run(&mut self, runner: &Word, argv: &[Word], shifts: bool, span: Span) -> Res<()> {
-        if !shifts {
-            return self.as_it_is(runner, argv, span);
+    /// `set -- echo -e x` gives a command that a later `"$@"` runs.
+    pub(super) fn arguments_set(&mut self, argv: &[Word], span: Span) -> Res<()> {
+        let Some(at) = argv.iter().position(|w| w.text == "--") else {
+            return Ok(());
+        };
+        let (facts, function) = (Rc::clone(&self.facts), self.function.clone());
+        let mut commands = facts.wrappers.of_set(&function);
+        commands.try_for_each(|one| self.wrapped(one.name(), one, &argv[at + 1..], &argv[0], span))
+    }
+
+    /// The command that a function makes of its `arguments`, in the call at `place`
+    fn wrapped(
+        &mut self,
+        runner: &Word,
+        wrapped: &Wrapped,
+        arguments: &[Word],
+        place: &Word,
+        span: Span,
+    ) -> Res<()> {
+        let (depth, looks) = self.calls;
+        if depth == 0 {
+            self.calls.1 = 0;
+        } else if depth > DEEPEST || looks > MOST_LOOKS {
+            let what = format!(
+                "`{}` calls too many functions to check what they run",
+                runner.text
+            );
+            self.warn_at(span, what);
+            return Ok(());
         }
-        for start in 0..argv.len() {
-            if self.as_it_is(runner, &argv[start..], span).is_err() {
-                let (runner, rest) = (&runner.text, shown(&argv[start..]));
-                let what = format!("if `{runner}` runs `{rest}`, sh does not do it as bash does");
-                self.warn_at(span, what);
-                break;
+        self.calls.0 += 1;
+        self.calls.1 += 1;
+        let call = |skipped| Call {
+            arguments,
+            skipped,
+            span: place.span,
+        };
+        let done = match wrapped.floats() {
+            false => self.as_it_is(runner, &wrapped.words(&call(0)), span),
+            true => {
+                let mut ways = (0..=arguments.len()).map(|skipped| wrapped.words(&call(skipped)));
+                if let Some(argv) = ways.find(|argv| self.differs(argv, span)) {
+                    let (runner, argv) = (&runner.text, shown(&argv));
+                    let what =
+                        format!("if `{runner}` runs `{argv}`, sh does not do it as bash does");
+                    self.warn_at(span, what);
+                }
+                Ok(())
             }
+        };
+        self.calls.0 -= 1;
+        done
+    }
+
+    /// Without a value, `$SUDO` leaves the words after it as the command.
+    fn without_a_name(&mut self, runner: &Word, rest: &[Word], values: &[String], span: Span) {
+        let can_be_empty = values.is_empty() || values.iter().any(|v| v.trim().is_empty());
+        // `$TOOL .` is about a folder
+        let is_folder = matches!(rest, [word] if word.text == ".");
+        if can_be_empty && is_one_value(runner) && !is_folder && self.differs(rest, span) {
+            let (runner, rest) = (&runner.text, shown(rest));
+            let what = format!("with an empty `{runner}`, sh does not run `{rest}` as bash does");
+            self.warn_at(span, what);
         }
-        Ok(())
+    }
+
+    /// Nothing in the script shows what `$cmd` runs, but sh has no `echo -e` and no
+    /// `test a == b`.
+    fn without_a_known_name(
+        &mut self,
+        runner: &Word,
+        rest: &[Word],
+        values: &[String],
+        span: Span,
+    ) {
+        if !values.is_empty() || static_text(&runner.parts).contains('/') {
+            return;
+        }
+        let first = rest.first().and_then(Word::value).unwrap_or_default();
+        let runner = &runner.text;
+        if text::is_echo_option(&first) && first != "-n" {
+            self.warn_at(
+                span,
+                format!("if `{runner}` is `echo`, sh prints the `{first}`"),
+            );
+        } else if rest.iter().any(|w| w.text == "==") {
+            self.warn_at(
+                span,
+                format!("if `{runner}` is `test`, sh does not know `==`"),
+            );
+        }
+    }
+
+    /// Whether sh needs another form of a command that the script may run.
+    fn differs(&mut self, argv: &[Word], span: Span) -> bool {
+        let known = self.warnings.len();
+        let differs = argv
+            .first()
+            .is_some_and(|first| self.as_it_is(first, argv, span).is_err());
+        self.warnings.truncate(known);
+        differs
     }
 
     /// `runner` runs `argv` as it is written, so it is refused if sh needs another

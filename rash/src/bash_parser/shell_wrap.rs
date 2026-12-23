@@ -301,7 +301,7 @@ fn peel(base: &str, argv: &[Word], idx: usize) -> R<Option<(usize, Wrapper)>> {
 }
 
 fn parse_embedded(kind: &str, shell: &str, text: &str, line: usize) -> R<Embedded> {
-    let mut p = Parser::new(text, line);
+    let mut p = Parser::of_string(text, line);
     let nodes = p.parse_program().map_err(|e| Unparsed {
         line: e.line,
         reason: format!("in {kind} string: {}", e.reason),

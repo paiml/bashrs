@@ -1,7 +1,8 @@
 //! F-PURIFY-026: commands that the script does not spell out.
 //!
 //! `$SUDO rm x` and `$E x` get the command from a value, `run rm x` with
-//! `run() { "$@"; }` runs it later, and `eval` and `trap` hold it in a string.
+//! `run() { "$@"; }` or `run() { cmd=$1; shift; "$cmd" "$@"; }` runs it later,
+//! and `eval` and `trap` hold it in a string.
 
 use super::option_tests::run;
 use super::{purify_source, SourceError};
@@ -85,6 +86,7 @@ eval "$(echo 'x=1')"; echo "$x"
 eval $(echo 'x=1'); echo "$x"
 rc=3; trap "exit $rc" TERM; kill $$
 n=2; set -- a b c; eval "shift $n"; echo "$1"
+n=2; eval "f$n() { echo f$n; }"; f2
 for i in 1 2; do eval "v$i=$i"; done; echo "$v1$v2"
 eval "$@"
 eval
@@ -104,6 +106,7 @@ n=1; eval "v_$n=\"a b\""; echo "$v_1"
 n=2; set -- a b c; eval "echo \$$n"
 n=2; set -- a b c; eval "echo \${$n}"
 n=v; eval "export $n=5"; echo "$v"
+n=v; eval "local_$n() { echo hi; }" 2>/dev/null; echo "$?"
 n=v; v=1; eval "unset $n"; echo "${v-unset}"
 n=v; eval "read $n" <<< "5"; echo "$v"
 t=$(mktemp); trap "rm -f \"$t\"" EXIT; ls "$t" >/dev/null && echo made
@@ -152,6 +155,56 @@ cmd='echo a | tr a b'; eval "$cmd"
 cmd='echo a &> f'; eval "$cmd"; cat f
 out=$(eval "echo \$HOME"); [ "$out" = "$HOME" ] && echo same
 eval "$(printf 'f() { echo "in f"; }')"; f
+r() { "${1}" x; }; r 'echo'; r true
+p='C:\new'; r() { local cmd=$1; shift; "$cmd" "$@"; }; r echo "$p"
+set -- echo x; "$@"
+set -- -e x; echo "$#"
+f() { set -- printf '%s\n' "$@"; "$@"; }; f x y
+f() { "$1" -e x; }; f true
+f() { $1 x; }; f 'echo'
+: "${G:=echo}"; $G x
+r() { local label=$1; shift; echo "== $label"; "$@"; }; r build echo x
+r() { local label="$1"; shift; echo "== $label"; "$@"; }; r "test a == a" true
+r() { while [ "$1" = -q ]; do shift; done; "$@"; }; r -q -q echo x
+r() { local cmd="$*"; echo "+ $cmd"; $cmd; }; r printf '%s\n' x
+r() { eval "$@"; }; r "test a = a && echo yes"
+on_exit() { trap "$1" EXIT; }; on_exit 'echo bye'
+try() { local n=$1; shift; run "$@"; }; run() { "$@"; }; try 3 echo x
+main() { local sub=$1; shift; "cmd_$sub" "$@"; }; cmd_build() { echo "$@"; }; main build a b
+f() { [ $# -gt 3 ] && return; f x "$@"; }; f a; echo done
+k=a; eval "f_$k() { echo dyn; }"; f_a
+v=i; eval "for $v in 1 2; do echo \"\$$v\"; done"
+r() { exec "$@"; }; r echo -e x
+SUDO=sudo; [ -n "$SUDO" ] && echo yes
+LINT=true; $LINT .
+$LINTER_NOT_SET . 2>/dev/null; echo done
+r() { local cmd=$1; cmd=true; shift; "$cmd" "$@"; }; r echo -e x
+r() { "$1"; }; r 'echo -e'; echo "$?"
+E="echo -e"; "$E" x; echo "$?"
+E=/bin/echo; $E -e x
+f() { "$2" "$1"; }; f x
+f() { "${2:-true}" "$1"; }; f '-e'
+f() { "${10}" x; }; f 1 2 3 4 5 6 7 8 9 echo
+f() { shift $#; "$@"; echo "$?"; }; f echo -e x
+f() { if [ "$1" = -q ]; then shift; "$@" >/dev/null; else "$@"; fi; }; f -q echo -e x
+f() { for arg; do case $arg in -*) ;; *) "$arg" -e x;; esac; done; }; f true
+f() { set -- "$@" x; "$@"; }; f echo
+f() { local a=$1; g() { "$1" x; }; g "$a"; }; f 'echo'
+CMDS="true echo"; for c in $CMDS; do $c x; done
+for c in "echo" true; do $c x; done
+f() { eval "$1=\"\$2\""; }; f v "a b"; echo "$v"
+f() { eval "$1 x"; }; f echo
+f() { trap "rm -f $1" EXIT; }; f a.txt; echo x
+f() { "$@" <<< "x"; }; f cat
+f() { env "$@"; }; f echo -e x
+f() { local c=$1; shift; "$c" -n "$@"; }; f echo x
+f() { local c=$1; shift; "$c" -ne "$@"; }; f printf x 2>/dev/null; echo "$?"
+f() { local x; for x in "$@"; do "$x"; done; }; g() { echo -e a; }; f g
+f() { [ $# -gt 40 ] && return; f x "$@"; "$@"; }; f true 2>/dev/null; echo done
+hanoi() { [ "$1" -eq 0 ] && return; hanoi "$(($1 - 1))" "$2" "$4" "$3"; echo "$2 $3"; hanoi "$(($1 - 1))" "$4" "$3" "$2"; }; hanoi 2 a b c
+walk() { for w in "$1"/*; do [ -d "$w" ] && walk "$w"; done; echo "$1"; }; mkdir -p d/e; walk d
+f() { set -- "$@" x; "$@"; }; f printf '%s '
+f() { set -- -x "$@"; echo "$@"; }; f a
 "##;
 
 /// sh can do something else, and `purify` says so.
@@ -169,7 +222,6 @@ printf '[[ a == a ]] && x=1\n' > lib.sh; . ./lib.sh; echo "$x"
 S=$1; $S echo -e 'a\tb'
 E=shift; set --; $E 5; echo "$?"
 run() { "$@"; }; run . ./nofile; echo "$?"
-retry() { shift; "$@"; }; retry 3 echo -e 'a\tb'
 opts="-n x"; echo $opts
 k=a-b; eval "export $k=1"; echo end
 k=a-b; run() { "$@"; }; run export "$k=1"; echo end
@@ -178,6 +230,24 @@ k=a-b; eval "unset $k"; echo end
 k=a-b; run() { "$@"; }; run unset "$k"; echo end
 d=x; eval "echo hi >&$d"; ls
 eval "$(printf 'f() { local -a x=(1); echo "in f"; }')"; f
+$(command -v echo) -e x
+f() { "$@"; }; f "$(printf echo)" -e x
+r() { while [ "$1" = -q ]; do shift; done; "$@"; }; r -q -q echo -e x
+r() { while [ $# -gt 0 ]; do "$1" -e x; shift; done; }; r true echo
+r() { for c in "$@"; do "$c" -e x; done; }; r true echo
+r() { for c; do $c x; done; }; r true "echo -e"
+r() { (shift; "$@"); }; r a echo -e x
+r() { local cmd=$1; shift; set -- -e "$@"; "$cmd" "$@"; }; r echo x
+r() { local opts=-e; "$1" $opts x; }; r echo
+p='C:\temp'; r() { local cmd=$1; shift; "$cmd" "$@"; }; r echo "$p"
+f() { "${2:-echo}" "$1"; }; f '-e'
+f() { shift "$1"; "$@"; }; f 1 echo -e x
+f() { while getopts q o; do :; done; shift $((OPTIND - 1)); "$@"; }; f -q echo -e x
+f() { if [ "$1" = -q ]; then shift; "$@" >/dev/null; else "$@"; fi; }; f echo -e x
+f() { set -- "$@" x; "$@"; }; f echo -e
+f() { set -- echo; set -- "$@" -e x; "$@"; }; f
+x="echo -e"; y=x; eval "\$$y z"
+f() { local c; read -r c <<< "$1"; shift; "$c" "$@"; }; f echo -e x
 "##;
 
 /// `purify` names what sh cannot do.
@@ -219,6 +289,7 @@ S=; $S source ./nofile; echo "$?"
 t=x; trap "[[ -n $t ]] && echo bye" EXIT
 t=x; trap "echo -e 'a\tb' $t" EXIT
 t=x; eval "[[ $t == x ]] && echo yes"
+n=2; eval "f$n() { local x=(1 2); echo f$n; }"; f2
 i=1; eval "echo \${a[$i]}"
 eval -- 'echo a'
 for c in "echo -e" ls; do $c "a\tb" 2>/dev/null; done
@@ -233,8 +304,76 @@ t=x; trap "function f { rm $t; }; f" EXIT; echo a
 run() { "$@"; }; run command echo -e 'a\tb'
 run() { command "$@"; }; run echo -e 'a\tb'
 try() { run "$@"; }; run() { "$@"; }; try echo -e 'a\tb'
+retry() { shift; "$@"; }; retry 3 echo -e 'a\tb'
 s=pipefail; eval "set -o $s"; false | true; echo "$?"
 x=5; eval "[ $x == 5 ]" && echo same
+r() { local cmd=$1; shift; "$cmd" "$@"; }; r test x == x && echo yes
+r() { local cmd=$1; shift; "$cmd" "$@"; }; r echo -e x
+r() { local cmd=$1; shift; $cmd "$@"; }; r echo -e x
+r() { c=$1; shift; "$c" "$@"; }; r echo -e x
+r() { "$1" "$2" "$3" "$4"; }; r test a == a; echo "$?"
+r() { local cmd=$1; shift; "$cmd" "$@"; }; r echo "a\tb"
+command_line() { command -- "$@"; }; command_line echo -e x
+set -- echo -e x; "$@"
+set -- test a == a; "$@" && echo yes
+f() { set -- echo -e "$@"; "$@"; }; f x
+E=echo; E="$E -e"; $E x
+E=echo; E+=" -e"; $E x
+E="echo -e"; F=$E; $F x
+f() { "$1" -e x; }; f echo
+f() { $1 x; }; f 'echo -e'
+F=${F:-"echo -e"}; $F x
+: ${G:="echo -e"}; $G x
+${H:-"echo -e"} x
+r() { local label=$1; shift; echo "== $label"; "$@"; }; r build echo -e x
+r() { local n=$1; shift; while [ "$n" -gt 0 ]; do "$@"; n=$((n - 1)); done; }; r 2 echo -e x
+r() { local cmd="$*"; $cmd; }; r echo -e x
+r() { eval "$1"; }; r "echo -e x"
+r() { eval "$*"; }; r echo -e x
+r() { eval "$@"; }; r "[[ a == a ]] && echo yes"
+on_exit() { trap "$1" EXIT; }; on_exit 'echo -e bye'
+try() { run "$@"; }; run() { "$@"; }; try echo -e x
+try() { local n=$1; shift; run "$@"; }; run() { "$@"; }; try 3 echo -e x
+main() { local sub=$1; shift; "cmd_$sub" "$@"; }; cmd_build() { "$@"; }; main build echo -e x
+main() { local sub=$1; shift; cmd_"$sub" "$@"; }; cmd_build() { "$@"; }; main build test a == b; echo "$?"
+f() { f2 "$1" "$2"; }; f2() { "$1" "$2" x; }; f echo -e
+f() { shift; [ $# -gt 0 ] && f "$@"; "$@"; }; f a echo -e x 2>/dev/null
+r() { "$@" || echo "failed: $*"; }; r [ 1 == 1 ]
+r() { local -; "$@"; }; r echo x
+r() { local out; out=$("$@"); echo "$out"; }; r echo -e "a b"
+r() ( "$@" ); r echo -e x
+r() { "$@"; } 2>&1; r echo -e x
+k=a; eval "f_$k() { echo -e dyn; }"; f_a
+r() { command "$@"; }; r echo -e x
+C="$A $B"; A=echo; B=-e; C="$A $B"; $C x
+r() { local cmd=$1 arg=$2; "$cmd" "$arg" x; }; r echo -e
+r() { local cmd=${1:-true}; shift; "$cmd" "$@"; }; r echo -e x
+E="ec"; "${E}ho" -e x
+E="ec"; ${E}ho -e x
+r() { "$@" x; }; r echo -e
+r() { local cmd=$1; shift; case $cmd in b) "$@";; *) "$cmd" "$@";; esac; }; r b echo -e x
+v=i; eval "for $v in 1 2; do echo -e x; done"
+f() { "$1" "$2"; }; f echo '\t'
+f() { "$2" "$1"; }; f '\t' echo
+f() { "${10}" -e x; }; f 1 2 3 4 5 6 7 8 9 echo
+f() { shift 2; "$@"; }; f a b echo -e x
+f() { local a=$1 b=$2; shift 2; "$b" "$a" "$@"; }; f -e echo x
+f() { local a=$1; g() { "$1" -e x; }; g "$a"; }; f 'echo'
+CMDS="true echo"; for c in $CMDS; do $c -e x; done
+for c in "echo -e" true; do $c x; done
+f() { eval "$1 -e x"; }; f echo
+f() { trap "echo -e $1" EXIT; }; f a.txt; echo x
+f() { "$@" 2>&1 | cat; }; f echo -e x
+f() { time "$@"; }; f true 2>/dev/null
+f() { ! "$@"; }; f test a == b; echo "$?"
+f() { [ -n "$2" ] && "$1" "$2"; }; f echo -e
+f() { local c; c=$1; shift; "$c" "$@"; }; f echo -e x
+f() { local c; c="$1"; shift; "$c" "$@"; }; f echo -e x
+f() { readonly c=$1; shift; "$c" "$@"; }; f echo -e x
+f() { local IFS=,; "$@"; }; f echo -e x
+a() { b "$@"; }; b() { c "$@"; }; c() { d "$@"; }; d() { "$@"; }; a echo -e x
+a() { b "$@"; }; b() { c "$@"; }; c() { d "$@"; }; d() { e "$@"; }; e() { g "$@"; }; g() { h "$@"; }; h() { i "$@"; }; i() { j "$@"; }; j() { k "$@"; }; k() { "$@"; }; a echo -e x
+a() { a2 "$@"; a2 "$@"; }; a2() { a3 "$@"; a3 "$@"; }; a3() { "$@"; "$@"; }; a echo -e x
 "##;
 
 /// What becomes of a script. "silent" is what may not happen: sh does something else,
