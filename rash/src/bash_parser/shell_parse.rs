@@ -158,6 +158,14 @@ impl Parser {
         })
     }
 
+    /// The text ends before the end of what starts on `line`.
+    fn unterminated<T>(&self, line: usize, what: &str) -> R<T> {
+        Err(Unparsed {
+            line,
+            reason: format!("unterminated {what}"),
+        })
+    }
+
     fn peek(&self) -> Option<char> {
         self.s.get(self.i).copied()
     }
@@ -754,6 +762,7 @@ impl Parser {
     }
 
     fn parse_case(&mut self) -> R<Kind> {
+        let first_line = self.line;
         self.adv(4);
         self.skip_blanks();
         let start = self.i;
@@ -768,7 +777,7 @@ impl Parser {
         loop {
             self.skip_blanks_and_newlines()?;
             if self.eof() {
-                return self.err("unterminated `case`");
+                return self.unterminated(first_line, "`case`");
             }
             if self.at_esac(first) {
                 self.adv(4);
@@ -904,13 +913,14 @@ impl Parser {
     }
 
     fn parse_cond(&mut self) -> R<Kind> {
+        let first_line = self.line;
         self.adv(2);
         let mut words = Vec::new();
         loop {
             self.skip_blanks();
             let (line, start) = (self.line, self.i);
             match self.peek() {
-                None => return self.err("unterminated `[[`"),
+                None => return self.unterminated(first_line, "`[[`"),
                 Some('\n') => {
                     self.bump();
                     self.read_heredocs()?;
@@ -1068,12 +1078,13 @@ impl Parser {
 
     /// At `(`: reads `( word ... )` of an array assignment.
     fn read_array_elements(&mut self) -> R<Vec<Word>> {
+        let first_line = self.line;
         self.bump();
         let mut elements = Vec::new();
         loop {
             self.skip_blanks();
             match self.peek() {
-                None => return self.err("unterminated array assignment"),
+                None => return self.unterminated(first_line, "array assignment"),
                 Some('\n') => {
                     self.bump();
                     self.read_heredocs()?;
@@ -1321,13 +1332,15 @@ impl Parser {
     /// Called right after a newline was consumed: reads every pending body.
     fn read_heredocs(&mut self) -> R<()> {
         let pending = std::mem::take(&mut self.pending);
+        let first_line = self.line.saturating_sub(1);
         for p in pending {
             let (start_line, start) = (self.line, self.i);
             let mut text = String::new();
             let mut lines = 0;
             loop {
                 if self.eof() {
-                    return self.err(format!("unterminated here-document `{}`", p.delim));
+                    let what = format!("here-document `{}`", p.delim);
+                    return self.unterminated(first_line, &what);
                 }
                 let l = self.read_raw_line();
                 let cmp = if p.strip {
@@ -1369,7 +1382,7 @@ impl Parser {
 
     /// One quoting or expansion construct at `c`; `None` is a lone `$`.
     fn word_expansion(&mut self, c: char) -> R<Option<Part>> {
-        let start = self.i;
+        let (start, first_line) = (self.i, self.line);
         Ok(Some(match c {
             '<' | '>' => self.parse_procsub()?,
             '\'' => {
@@ -1377,7 +1390,7 @@ impl Parser {
                 let mut value = String::new();
                 loop {
                     match self.bump() {
-                        None => return self.err("unterminated single quote"),
+                        None => return self.unterminated(first_line, "single quote"),
                         Some('\'') => break,
                         Some(ch) => value.push(ch),
                     }
@@ -1471,13 +1484,14 @@ impl Parser {
     /// a here-document body there is no closing quote and EOF ends the text.
     fn read_dq(&mut self, text: Text) -> R<Vec<Part>> {
         let heredoc = text == Text::HereDocument;
+        let first_line = self.line;
         let mut parts = Vec::new();
         let mut lit = String::new();
         let mut lit_start = self.i;
         loop {
             match self.peek() {
                 None if heredoc => break,
-                None => return self.err("unterminated double quote"),
+                None => return self.unterminated(first_line, "double quote"),
                 Some('"') if !heredoc => {
                     push_lit(&mut parts, &mut lit, self.span(lit_start));
                     if text == Text::QuotedInside {
@@ -1514,10 +1528,11 @@ impl Parser {
     }
 
     fn parse_ansi_c(&mut self, start: usize) -> R<Part> {
+        let first_line = self.line;
         self.adv(2);
         loop {
             match self.bump() {
-                None => return self.err("unterminated $'...' string"),
+                None => return self.unterminated(first_line, "$'...' string"),
                 Some('\\') => {
                     self.bump();
                 }
@@ -1704,7 +1719,7 @@ impl Parser {
         let mut buf = String::new();
         loop {
             match self.bump() {
-                None => return self.err("unterminated backtick command substitution"),
+                None => return self.unterminated(first_line, "backtick command substitution"),
                 Some('`') => break,
                 Some('\\') => match self.peek() {
                     Some(c) if matches!(c, '`' | '\\' | '$') || (quote_escaped && c == '"') => {

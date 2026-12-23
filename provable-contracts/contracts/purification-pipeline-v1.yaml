@@ -68,7 +68,7 @@ proof_obligations:
     notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. bashrs purify now uses source_purify, with the same rewrites; the model follows the older library code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
 invariants:
 - 'Purified output is deterministic: same input produces identical output'
-- $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0; dates and $$ are kept, and bashrs lint reports them
+- $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0; dates and $$ are kept
 - 'mkdir becomes mkdir -p and rm becomes rm -f; other commands, such as ln -s, are kept'
 - Output starts with #!/bin/sh, and shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
 - Variables are double-quoted to prevent injection
