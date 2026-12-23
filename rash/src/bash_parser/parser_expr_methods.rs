@@ -1,6 +1,32 @@
 impl BashParser {
 
+    /// Parse a condition: one test or command, or several joined by `&&` and `||`.
+    /// The shell gives the two equal precedence and groups them from the left.
     pub(crate) fn parse_test_expression(&mut self) -> ParseResult<BashExpr> {
+        // Helper to extract TestExpr from BashExpr::Test, or wrap in StringNonEmpty
+        fn unwrap_test(expr: BashExpr) -> Box<TestExpr> {
+            match expr {
+                BashExpr::Test(inner) => inner,
+                other => Box::new(TestExpr::StringNonEmpty(other)),
+            }
+        }
+
+        let mut left = self.parse_single_condition()?;
+        while self.check(&Token::And) || self.check(&Token::Or) {
+            let is_and = self.check(&Token::And);
+            self.advance();
+            let right = unwrap_test(self.parse_single_condition()?);
+            let left_test = unwrap_test(left);
+            left = BashExpr::Test(Box::new(if is_and {
+                TestExpr::And(left_test, right)
+            } else {
+                TestExpr::Or(left_test, right)
+            }));
+        }
+        Ok(left)
+    }
+
+    fn parse_single_condition(&mut self) -> ParseResult<BashExpr> {
         // Handle [ ... ] test syntax
         if self.check(&Token::LeftBracket) {
             return self.parse_single_bracket_test();
@@ -44,39 +70,17 @@ impl BashParser {
     /// Parse `[ cond1 -a cond2 ]` single-bracket test expression.
     fn parse_single_bracket_test(&mut self) -> ParseResult<BashExpr> {
         self.advance(); // consume [
-        let mut expr = self.parse_test_condition()?;
-        // Handle -a (AND) and -o (OR) inside [ ]
-        while matches!(self.peek(), Some(Token::Identifier(s)) if s == "-a" || s == "-o") {
-            let is_and = matches!(self.peek(), Some(Token::Identifier(s)) if s == "-a");
-            self.advance();
-            let right = self.parse_test_condition()?;
-            expr = if is_and {
-                TestExpr::And(Box::new(expr), Box::new(right))
-            } else {
-                TestExpr::Or(Box::new(expr), Box::new(right))
-            };
-        }
+        let expr = self.parse_test_body(false)?;
         self.expect(Token::RightBracket)?;
-        self.parse_compound_test(BashExpr::Test(Box::new(expr)))
+        Ok(BashExpr::Test(Box::new(expr)))
     }
 
     /// Parse `[[ cond1 && cond2 ]]` double-bracket test expression.
     fn parse_double_bracket_test(&mut self) -> ParseResult<BashExpr> {
         self.advance(); // consume [[
-        let mut expr = self.parse_test_condition()?;
-        // Handle && and || inside [[ ]]
-        while self.check(&Token::And) || self.check(&Token::Or) {
-            let is_and = self.check(&Token::And);
-            self.advance();
-            let right = self.parse_test_condition()?;
-            expr = if is_and {
-                TestExpr::And(Box::new(expr), Box::new(right))
-            } else {
-                TestExpr::Or(Box::new(expr), Box::new(right))
-            };
-        }
+        let expr = self.parse_test_body(true)?;
         self.expect(Token::DoubleRightBracket)?;
-        self.parse_compound_test(BashExpr::Test(Box::new(expr)))
+        Ok(BashExpr::Test(Box::new(expr)))
     }
 
     /// Check if current position looks like an assignment-as-condition.
@@ -109,14 +113,14 @@ impl BashParser {
             span: Span::new(self.current_line, 0, self.current_line, 0),
         };
         let final_stmt = self.maybe_negate(assign_stmt, negated);
-        self.parse_compound_test(BashExpr::CommandCondition(Box::new(final_stmt)))
+        Ok(BashExpr::CommandCondition(Box::new(final_stmt)))
     }
 
     /// Parse subshell as condition: `if ( cmd1; cmd2 ); then`
     fn parse_subshell_condition(&mut self, negated: bool) -> ParseResult<BashExpr> {
         let subshell = self.parse_subshell()?;
         let final_stmt = self.maybe_negate(subshell, negated);
-        self.parse_compound_test(BashExpr::CommandCondition(Box::new(final_stmt)))
+        Ok(BashExpr::CommandCondition(Box::new(final_stmt)))
     }
 
     /// Check if current token starts a bare command condition.
@@ -138,7 +142,7 @@ impl BashParser {
             cmd
         };
         let final_stmt = self.maybe_negate(stmt, negated);
-        self.parse_compound_test(BashExpr::CommandCondition(Box::new(final_stmt)))
+        Ok(BashExpr::CommandCondition(Box::new(final_stmt)))
     }
 
     /// Build a pipeline from an initial command.
@@ -168,7 +172,7 @@ impl BashParser {
 
     /// Handle `! <test_expression>` when no command was found after `!`.
     fn parse_negated_test_fallback(&mut self) -> ParseResult<BashExpr> {
-        let inner = self.parse_test_expression()?;
+        let inner = self.parse_single_condition()?;
         match inner {
             BashExpr::Test(test_expr) => Ok(BashExpr::Test(Box::new(TestExpr::Not(test_expr)))),
             other => Ok(BashExpr::Test(Box::new(TestExpr::Not(Box::new(
@@ -177,34 +181,6 @@ impl BashParser {
         }
     }
 
-    /// Handle compound test conditions: `[ cond1 ] && [ cond2 ]` or `[ cond1 ] || [ cond2 ]`
-    pub(crate) fn parse_compound_test(&mut self, left: BashExpr) -> ParseResult<BashExpr> {
-        // Helper to extract TestExpr from BashExpr::Test, or wrap in StringNonEmpty
-        fn unwrap_test(expr: BashExpr) -> TestExpr {
-            match expr {
-                BashExpr::Test(inner) => *inner,
-                other => TestExpr::StringNonEmpty(other),
-            }
-        }
-
-        if self.check(&Token::And) {
-            self.advance(); // consume &&
-            let right = self.parse_test_expression()?;
-            Ok(BashExpr::Test(Box::new(TestExpr::And(
-                Box::new(unwrap_test(left)),
-                Box::new(unwrap_test(right)),
-            ))))
-        } else if self.check(&Token::Or) {
-            self.advance(); // consume ||
-            let right = self.parse_test_expression()?;
-            Ok(BashExpr::Test(Box::new(TestExpr::Or(
-                Box::new(unwrap_test(left)),
-                Box::new(unwrap_test(right)),
-            ))))
-        } else {
-            Ok(left)
-        }
-    }
 }
 
 include!("parser_expr_methods_more.rs");

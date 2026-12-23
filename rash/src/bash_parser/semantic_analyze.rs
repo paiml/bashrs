@@ -456,16 +456,28 @@ impl SemanticAnalyzer {
             | TestExpr::IntLt(a, b)
             | TestExpr::IntLe(a, b)
             | TestExpr::IntGt(a, b)
-            | TestExpr::IntGe(a, b) => {
+            | TestExpr::IntGe(a, b)
+            | TestExpr::StringLt(a, b)
+            | TestExpr::StringGt(a, b) => {
                 self.analyze_expression(a, scope)?;
                 self.analyze_expression(b, scope)?;
+            }
+
+            TestExpr::StringEmpty(s)
+            | TestExpr::StringNonEmpty(s)
+            | TestExpr::PatternEq(s, _)
+            | TestExpr::PatternNe(s, _)
+            | TestExpr::RegexMatch(s, _)
+            | TestExpr::UnaryOp('t' | 'v', s) => {
+                self.analyze_expression(s, scope)?;
             }
 
             TestExpr::FileExists(path)
             | TestExpr::FileReadable(path)
             | TestExpr::FileWritable(path)
             | TestExpr::FileExecutable(path)
-            | TestExpr::FileDirectory(path) => {
+            | TestExpr::FileDirectory(path)
+            | TestExpr::UnaryOp(_, path) => {
                 self.analyze_expression(path, scope)?;
                 // File tests imply file reads
                 if let BashExpr::Literal(p) = path {
@@ -473,9 +485,6 @@ impl SemanticAnalyzer {
                 }
             }
 
-            TestExpr::StringEmpty(s) | TestExpr::StringNonEmpty(s) => {
-                self.analyze_expression(s, scope)?;
-            }
 
 
 }
