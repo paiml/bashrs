@@ -92,7 +92,7 @@ These keep their meaning in plain `sh`.
 | `(( a > b ))` | `[ "$((a > b))" -ne 0 ]` |
 | `for ((i=0; i<3; i++))` | a `while` loop |
 | `{a,b}` and `{1..4}` | the words, written out |
-| `cat <<< text` | a here-document |
+| `cat <<< text` | a here-document; refused where a `$( )` on the same line would get a line break |
 | `cmd &> file` | `cmd >file 2>&1` |
 | `a \|& b` | `a 2>&1 \| b` |
 | `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |

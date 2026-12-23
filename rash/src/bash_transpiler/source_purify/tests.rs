@@ -220,15 +220,16 @@ fn test_1357_errexit_in_a_command_substitution() {
 #[test]
 fn test_1357_local_without_a_value() {
     for (body, code) in [
-        ("local x", "local x="),
+        ("local x", "local x=''"),
+        ("local x y", "local x='' y=''"),
         ("local x=1; local x", "local x=1; local x"),
         (
             "local x y=1; a \"${x-u}\"",
-            "{ local x= y=1; unset x; }; a \"${x-u}\"",
+            "{ local x='' y=1; unset x; }; a \"${x-u}\"",
         ),
         (
             "declare x; [ -v x ]",
-            "{ local x=; unset x; }; [ -n \"${x+x}\" ]",
+            "{ local x=''; unset x; }; [ -n \"${x+x}\" ]",
         ),
     ] {
         let purified = purify_fragment(&format!("f() {{ {body}; }}\n")).unwrap();

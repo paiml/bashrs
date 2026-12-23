@@ -67,6 +67,7 @@ rules:
 - {id: test.number_with_a_quoted_operand, status: refused, names: "as a number", scripts: ["[[ 1${u:-'0'} -eq 10 ]]"]}
 - {id: redirect.here_string_other_home, status: refused, names: "`<<<", scripts: ["cat <<<a:~", "cat <<<~root"]}
 - {id: redirect.here_string_operand, status: refused, names: "in a `${...}` after `<<<`", scripts: ["cat <<<${u:-'a\"b'}"]}
+- {id: redirect.here_string_split, status: refused, names: "on one line with a `$( )` that gets a line break", scripts: ["cat <<<a | sed \"s/a/$(cat <<<b)/\"", "cat <<<a | sed \"s/a/`cat <<<b`/\"", "cat <<<a | sed \"s/a/$(\necho b)/\"", "cat <<<a | sed \"s/a/`\necho b`/\"", "cat <<E | sed \"s/a/$(cat <<<b)/\"\na\nE", "cat <<E | sed \"s/a/`cat <<<b`/\"\na\nE", "cat <<E | sed \"s/a/$(echo `cat <<<b`)/\"\na\nE"]}
 - {id: parameter.error, status: translated, scripts: ["x=1; echo \"${x:?missing}\""]}
 - {id: parameter.strip, status: translated, scripts: ["x=a/b/c.d; echo ${x#*/} ${x##*/} ${x%/*} ${x%%/*}"]}
 - {id: parameter.string_operand, status: translated, scripts: ["x=a-b; printf '%s|' ${y:-$'t'} \"${x%%$'-'*}\" ${x#$'a'}"]}
@@ -117,7 +118,7 @@ rules:
 - {id: redirect.read_write, status: translated, scripts: ["echo a >f; cat <>f"]}
 - {id: redirect.both, status: translated, scripts: ["{ echo a; echo b >&2; } &>f; cat f", "echo a &>>f; cat f"]}
 - {id: redirect.here_document, status: translated, scripts: ["x=1; cat <<EOF\na $x\nEOF", "cat <<'EOF'\na $x\nEOF", "cat <<-EOF\n\ta\n\tEOF", "cat <<'EOF'\n\" \\\nb\nEOF"]}
-- {id: redirect.here_string, status: translated, scripts: ["x='a  b'; cat <<<$x", "cat <<<\"a b\"", "cat <<<~; cat <<<~/a\"$n\"", "y=1; cat <<<\"d $y\"a; cat <<<$y\"\"'b'\"$y\"_; cat <<<\"$y\"$'c'\"$y\"-$y; cat <<<\"\\$y\"a; set -- p; cat <<<\"$1\"7\"$1\"a"]}
+- {id: redirect.here_string, status: translated, scripts: ["cat <<<a | sed \"s/a/$(echo b)/\" && x=$(echo c) && cat <<<\"$x\"", "x=$(cat <<<a) && cat <<<\"$x\"", "echo \"$(\ncat <<<a\n)\" && cat <<<b", "echo \"$(cat <<<\"$(cat <<<a)\")\"", "x='a  b'; cat <<<$x", "cat <<<\"a b\"", "cat <<<~; cat <<<~/a\"$n\"", "y=1; cat <<<\"d $y\"a; cat <<<$y\"\"'b'\"$y\"_; cat <<<\"$y\"$'c'\"$y\"-$y; cat <<<\"\\$y\"a; set -- p; cat <<<\"$1\"7\"$1\"a"]}
 - {id: redirect.network, status: refused, names: "/dev/tcp", scripts: ["echo a >/dev/tcp/localhost/1"]}
 - {id: redirect.high_descriptor, status: refused, names: "above 9", scripts: ["exec 10>f"]}
 - {id: redirect.named_descriptor, status: unparsed, names: "named file-descriptor redirect", scripts: ["exec {fd}>f"]}

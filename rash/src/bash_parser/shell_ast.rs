@@ -333,6 +333,9 @@ pub struct Redirect {
 pub struct BodyAt {
     pub at: usize,
     pub needs_newline: bool,
+    /// A `$( )` puts a line break between the operator and the body. bash and
+    /// dash skip it, busybox and shellcheck look for the body there.
+    pub split: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

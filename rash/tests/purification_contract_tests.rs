@@ -798,10 +798,7 @@ const REDIRECT_SCRIPTS: &[&str] = &[
     "cat <<EOF; echo \"$(echo in\necho two)\"\nout $x\nEOF\necho after",
     "cat <<EOF; (echo in\nout $x\nEOF\necho two)\necho after",
     "cat <<A; echo \"$(cat <<B; echo \"$(cat <<C\nc\nC\n)\"\nb\nB\n)\"\na\nA\necho after",
-    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
     "echo \"$(cat <<< \"i $x\")\" && cat <<< \"o $x\"; echo after",
-    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
-    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
     "{ sleep 0.3; echo late; } & echo first; wait",
     "sleep 0.3 && echo late & echo first; wait",
 ];
@@ -846,10 +843,25 @@ fn falsify_PURIFY_014_words_keep_their_meaning() {
     assert_none_changed(WORD_SCRIPTS);
 }
 
-/// F-PURIFY-015: redirects, heredocs and `&` are kept.
+/// Two `<<<` on a line, the second in a `$( )`. As here-documents, bash and dash
+/// would find both bodies; busybox and shellcheck look for the first one in the
+/// `$( )`.
+const SPLIT_HERE_STRINGS: &[&str] = &[
+    "cat <<< \"o $x\" && echo \"$(cat <<< \"i $x\")\"; echo after",
+    "cat <<< a; echo \"$(cat <<< b; echo \"$(cat <<< c)\")\"; cat <<< d; echo after",
+    "cat <<< a; echo \"$((cat <<< b); echo c)\"; echo after",
+];
+
+/// F-PURIFY-015: redirects, heredocs and `&` are kept, or refused where the
+/// shells disagree on what they mean.
 #[test]
 fn falsify_PURIFY_015_redirects_and_background_keep_their_meaning() {
     assert_none_changed(REDIRECT_SCRIPTS);
+    for script in SPLIT_HERE_STRINGS {
+        let result = purify_like_the_cli(&format!("#!/bin/bash\n{script}\n"));
+        let error = result.expect_err(script);
+        assert!(error.contains("gets a line break"), "{script}: {error}");
+    }
 }
 
 /// One word made of adjacent parts with different quoting.
