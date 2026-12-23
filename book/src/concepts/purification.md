@@ -111,7 +111,7 @@ These keep their meaning in plain `sh`.
 
 The last five keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:`, `exec`, `export`, `readonly` or `unset` ends the whole script, for example a `shift` with no arguments left, or an `export "$name=1"` when `name` is empty. In bash the script goes on, and `command` makes `sh` go on too. A `readonly x=1` in a loop, or in a function that is called more than once, gets a `command` for the same reason. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these five are left out.
 
-`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script gets the line `# shellcheck disable=SC3043` for it, below the comments at its top. A script that reads its own text, as in `sed -n '2,9p' "$0"`, does not get that line.
+`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script gets the line `# shellcheck disable=SC3043` for it, below the comments at its top. A script with a command that reads `$0`, as in `sed -n '2,9p' "$0"`, does not get that line.
 
 ## What Is Refused
 
@@ -183,7 +183,7 @@ bashrs purify deploy.sh --verify    # also run shellcheck on the result
 
 The purified script can behave differently from the original in these cases. The first group prints a warning:
 
-- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one. `$(seq 5)` and `$(pgrep x)` get no quotes, because they print a list.
+- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one. `$(seq 5)` and `$(pgrep x)` get no quotes, because they print a list. The exception is an `echo` that becomes a `printf`, as in `echo "$x" $(seq 5)`: there they get quotes and a warning, and the numbers stand on lines of their own.
 - An unquoted `${x:+a b}` stays unquoted, so that it stays two words.
 - `export $(cat .env)`, `local $x` and `unset $names` stay unquoted, because one value can hold several names. After a name that is not valid, sh leaves out the rest; bash goes on. Without any name, `export` prints a list, which looks different in `sh`.
 - `>$file` is put in quotes. If the value holds a blank or a `*`, bash reports an ambiguous redirect and does not run the command. The purified script uses it as the name of the file.
@@ -198,7 +198,7 @@ The purified script can behave differently from the original in these cases. The
 - `return` outside a function. bash reports an error and goes on, `sh` ends the script.
 - `getopts` in a function that does not set `OPTIND=1`. `sh` starts again at each call, bash goes on from the last one.
 - `type cmd` prints other words in `sh`.
-- A script that reads its own text, as in `sed -n '2,9p' "$0"`, reads the purified text. `purify` warns when the number of lines changes.
+- A script that reads its own text, as in `sed -n '2,9p' "$0"`, reads the purified text. `purify` warns when the number of lines changes and the command names `$0` or `$BASH_SOURCE`. It does not see `self=$0; sed -n '2,9p' "$self"`.
 
 The rest print no warning, unless noted:
 
