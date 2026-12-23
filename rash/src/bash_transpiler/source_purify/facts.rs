@@ -2,7 +2,7 @@
 
 use super::commands::static_text;
 use super::declarations::is_named_by_value;
-use super::params::cuts;
+use super::params::{cuts, has_all_arguments, name_of, operation_of};
 use super::status::beginning;
 use super::text;
 use super::variables::FirstSet;
@@ -13,6 +13,15 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Default)]
 pub(super) struct Facts {
     pub functions: HashSet<String>,
+    /// Functions that run their arguments, as in `run() { "$@"; }`, and whether they
+    /// drop some of them first with `shift`
+    pub runs_arguments: HashMap<String, bool>,
+    /// The functions that a function gives all its arguments, with the same
+    hands_on: Vec<(String, String, bool)>,
+    /// The values without an expansion that the script gives to each variable
+    pub values: HashMap<String, Vec<String>>,
+    /// The function being read, and whether a `shift` came up in it
+    function: (String, bool),
     /// Functions that use the `$?` from before the call
     pub status_readers: HashSet<String>,
     /// The commands each function may run while `$?` is still that one
@@ -66,6 +75,18 @@ pub(super) struct Facts {
     first_line: usize,
 }
 
+/// `x` for the word `$x`, `${x}` or `"$x"`
+pub(super) fn variable_in(word: &Word) -> Option<&str> {
+    let parts = match word.parts.as_slice() {
+        [Part::Double { parts, .. }] => parts.as_slice(),
+        parts => parts,
+    };
+    match parts {
+        [Part::Param { raw, .. }] if operation_of(raw).is_empty() => Some(name_of(raw)),
+        _ => None,
+    }
+}
+
 /// `SIGINT`, `int` and `INT` are one signal, and sh takes only the last name.
 pub(super) fn signal_name(signal: &str) -> String {
     let upper = signal.to_uppercase();
@@ -87,7 +108,21 @@ impl Facts {
         }
         facts.list(program, usize::MAX);
         facts.follow_early_calls();
+        facts.follow_arguments();
         facts
+    }
+
+    /// `try() { run "$@"; }` runs its arguments if `run` does.
+    fn follow_arguments(&mut self) {
+        let runners = &mut self.runs_arguments;
+        for _ in 0..self.hands_on.len() {
+            for (function, callee, shifts) in &self.hands_on {
+                if let Some(also) = runners.get(callee).copied() {
+                    let known = runners.entry(function.clone()).or_default();
+                    *known |= *shifts || also;
+                }
+            }
+        }
     }
 
     /// A function that first calls one that uses `$?` passes it on.
@@ -209,6 +244,12 @@ impl Facts {
     fn assign(&mut self, name: &str, parts: &[Part]) {
         self.assigned.insert(name.to_string());
         let value = static_text(parts);
+        if parts.iter().all(Part::is_static) {
+            let prefix = format!("{name}=");
+            let value = value.strip_prefix(&prefix).unwrap_or(&value);
+            let values = self.values.entry(name.to_string()).or_default();
+            values.push(value.to_string());
+        }
         if text::is_echo_option(&value) {
             self.echo_options.insert(name.to_string());
         }
@@ -270,7 +311,9 @@ impl Facts {
             Kind::Function { name, body, .. } => {
                 self.function(name, body);
                 let outer = std::mem::replace(&mut self.in_function, true);
+                let around = std::mem::replace(&mut self.function, (name.clone(), false));
                 self.alone(body);
+                self.function = around;
                 self.in_function = outer;
             }
             Kind::Redirected { body, redirects } => {
@@ -351,6 +394,7 @@ impl Facts {
             self.sets_ifs |= assign.name == "IFS" && simple.argv.is_empty();
             self.words(assign.value.as_slice());
         }
+        self.all_arguments(&simple.argv);
         self.words(&simple.argv);
         self.redirects(&simple.redirects);
         if let Some((name, arguments)) = simple.argv.split_first() {
@@ -366,8 +410,25 @@ impl Facts {
         }
     }
 
+    /// Notes a function that runs its arguments, or gives them all to another one.
+    fn all_arguments(&mut self, argv: &[Word]) {
+        let mut words = argv.iter().filter(|w| w.text != "command");
+        let all = words.position(|w| has_all_arguments(&w.parts));
+        let (function, shifts) = self.function.clone();
+        match all {
+            Some(0) if self.in_function => {
+                *self.runs_arguments.entry(function).or_default() |= shifts;
+            }
+            Some(1) if self.in_function => {
+                self.hands_on.push((function, argv[0].text.clone(), shifts));
+            }
+            _ => {}
+        }
+    }
+
     fn command(&mut self, name: &str, arguments: &[Word]) {
         match name {
+            "shift" => self.function.1 = true,
             "set" => {
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
                 self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));

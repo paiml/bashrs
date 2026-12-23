@@ -96,6 +96,7 @@ deploy-messy.sh:12: warning: `$SECONDS` is now 0, so that every run gives the sa
 deploy-messy.sh:16: warning: `$RELEASE_TAG` is now quoted, so it is always one word
 deploy-messy.sh:19: warning: `$RELEASE_TAG` is now quoted, so it is always one word
 deploy-messy.sh:22: warning: `$RELEASE_TAG` is now quoted, so it is always one word
+deploy-messy.sh:25: warning: `$LOG_FILE` is now always one word; if its value has a blank or a `*`, bash reports an ambiguous redirect
 ```
 
 The changed lines are now:

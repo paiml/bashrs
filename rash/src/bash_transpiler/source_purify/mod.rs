@@ -19,6 +19,7 @@ mod commands;
 mod conditions;
 mod declarations;
 mod facts;
+mod handed_on;
 mod loops;
 mod operands;
 mod params;
@@ -53,6 +54,9 @@ mod argument_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod error_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod handed_on_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod name_tests;
@@ -234,6 +238,11 @@ struct Editor {
     in_quoted_substitution: bool,
     /// Inside `( )`, `$( )` or backquotes
     is_subshell: bool,
+    /// The code cannot be edited: only what sh does in another way counts, not
+    /// quotes or `rm -f`
+    as_written: bool,
+    /// This code runs a command that a value names
+    runs_a_value: bool,
 }
 
 /// What `"$@"` means where the current text is.
@@ -300,24 +309,14 @@ impl Editor {
             joins: Joins::No,
             in_quoted_substitution: false,
             is_subshell: false,
+            as_written: false,
+            runs_a_value: false,
         }
     }
 
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
     fn nested(&mut self, code: &str, line: usize) -> Res<String> {
-        let (program, bash_only) = parse_at(code, line, self.facts.is_sh)?;
-        if let Some(line) = self.facts.pipefail_reaches(&program, line) {
-            return self.refuse_pipefail(line, line);
-        }
-        let facts = Rc::new(self.facts.and(&program, line));
-        let mut inner = Self::over(code, line, facts, self.in_function);
-        inner.inside_pipelines.clone_from(&self.inside_pipelines);
-        inner.in_quoted_substitution = self.in_quoted_substitution;
-        inner.is_subshell = self.is_subshell;
-        inner.function.clone_from(&self.function);
-        inner.readonly.clone_from(&self.readonly);
-        inner.refuse_noted(&bash_only)?;
-        inner.nodes(&program, Place::List)?;
+        let mut inner = self.inner(code, line)?;
         self.warnings.append(&mut inner.warnings);
         Ok(inner.render_all())
     }

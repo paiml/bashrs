@@ -81,6 +81,8 @@ A variable in the list of a `for` loop stays unquoted, because splitting it is t
 for file in $FILES; do echo "$file"; done
 ```
 
+The word that names the command stays as it is too. `$SUDO rm x` has to run `rm` when `$SUDO` is empty, and `$CMD x` can hold a command with its first arguments.
+
 ## What Is Translated
 
 These keep their meaning in plain `sh`.
@@ -140,6 +142,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
 - `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`), `ulimit -u`, `cd -e`, `kill -n` (write `kill -s`), `getopts --` and `fc`
 - `export x={a,b}`, where bash keeps only the last one, `local {a,b}`, and `command local`
+- a command that `sh` needs in another form, where `purify` cannot change it: `run echo -e x` when the function `run` runs its arguments with `"$@"`, `$E x` after `E="echo -e"`, and code with a value in it, as in `trap "[[ -f $tmp ]] && rm $tmp" EXIT`. Put such code in a function.
 - `exit abc`, `break 0`, `shift 1 2`, `export a-b=1` and the like. They are errors, and only one of the two shells goes on after them.
 - `if [[ a ]] then b; fi` without a `;`, which only bash 5.2 and later read
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
@@ -185,6 +188,8 @@ The purified script can behave differently from the original in these cases. The
 - `export $(cat .env)`, `local $x` and `unset $names` stay unquoted, because one value can hold several names. After a name that is not valid, sh leaves out the rest; bash goes on. Without any name, `export` prints a list, which looks different in `sh`.
 - `>$file` is put in quotes. If the value holds a blank or a `*`, bash reports an ambiguous redirect and does not run the command. The purified script uses it as the name of the file.
 - `>&$fd` when the value is not a number. bash writes to a file with that name, `sh` ends the script.
+- A command that comes from outside the script, as in `"$1" x`. `purify` cannot see which one runs, so it cannot tell that `echo -e` or `source` would not work in `sh`. For `eval "$code"` and `trap "$code" EXIT` it warns.
+- A file that the script reads with `.` or `source` is not changed. It now runs in `sh` too, so `purify` warns: purify that file as well.
 - `$-` holds other letters in `sh`. `case $- in *i*)` works in both shells and gives no warning.
 - `.*` also matches `.` and `..` in `sh`, as it did in bash before 5.2.
 - `$COLUMNS` and `$LINES` come from the terminal in bash. `sh` does not set them.

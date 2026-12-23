@@ -171,6 +171,10 @@ rules:
 - {id: builtin.brace_list_of_names, status: translated, scripts: ["export {A,B}=1; echo \"$A+$B\"", "A=1; B=2; unset {A,B}; echo \"${A-u}+${B-u}\""]}
 - {id: builtin.brace_list_in_a_value, status: refused, names: "in a declaration", scripts: ["export A={1,2}", "f() { local {a,b}; }; f", "f() { declare a={1,2}; }; f"]}
 - {id: builtin.behind_command, status: refused, names: "`command ", scripts: ["f() { command local x=1; }; f", "command declare -i n=1", "command export -n A", "command typeset x"]}
+- {id: command.from_a_value, status: translated, scripts: ["SUDO=; $SUDO echo a; CMD='echo b'; $CMD c", "run() { $@; }; run echo a b", "CMD='echo a'; command $CMD b; (exec $CMD b)", "f() { $1 x; }; f 'echo a'"]}
+- {id: command.from_a_value_that_sh_runs_differently, status: refused, names: "` behind `", scripts: ["E='echo -e'; $E x", "run() { \"$@\"; }; run test a == a", "try() { run \"$@\"; }; run() { \"$@\"; }; try let x=1"]}
+- {id: code.with_a_value, status: translated, scripts: ["n=a; eval \"$n=5\"; echo \"$a\"", "n=a; a=3; eval \"echo \\${$n}\"", "x=a; trap \"echo $x\" EXIT"]}
+- {id: code.with_a_value_that_sh_reads_differently, status: refused, names: "with a value in it", scripts: ["x=a; eval \"[[ $x == a ]] && echo yes\"", "a=1; b=3; eval \"echo {$a..$b}\"", "x=a; trap \"echo -e $x\" EXIT"]}
 - {id: builtin.job_control, status: refused, names: "job control", scripts: ["set -m", "set -eo monitor", "fg %1", "bg"]}
 - {id: builtin.list, status: refused, names: "a list that sh writes", scripts: ["kill -l", "set", "trap", "export -p", "readonly", "alias", "jobs", "hash", "times", "umask -p", "ulimit -a"]}
 - {id: builtin.jobs, status: refused, names: "where sh has no jobs", scripts: ["sleep 1 & kill $(jobs -p)", "sleep 1 & (jobs -p)"]}

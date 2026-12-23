@@ -85,7 +85,7 @@ const WORDS: [&str; 75] = [
 ];
 
 /// Places for a word, which is `W` here
-const PLACES: [&str; 46] = [
+const PLACES: [&str; 51] = [
     "echo W",
     "echo a W",
     "echo W b",
@@ -125,6 +125,11 @@ const PLACES: [&str; 46] = [
     "echo W | cat",
     "x=(W); echo ${#x[@]}",
     "echo {a,W}",
+    "W 2>/dev/null",
+    "W x 2>/dev/null",
+    "command W 2>/dev/null",
+    "(exec W 2>/dev/null)",
+    "x=1 W 2>/dev/null || echo no",
     r#"export W 2>/dev/null; echo "$a+$b""#,
     r#"command export W 2>/dev/null; echo "$a+$b""#,
     r#"local W 2>/dev/null; echo "$a+$b""#,
@@ -135,7 +140,7 @@ const PLACES: [&str; 46] = [
 ];
 
 /// The calls that each script gets
-const CALLS: [&str; 12] = [
+const CALLS: [&str; 13] = [
     "t",
     r#"t """#,
     r#"t "" """#,
@@ -147,6 +152,7 @@ const CALLS: [&str; 12] = [
     r"t 'a\tb' c",
     "t 1 2 3",
     "t a=1 b=2",
+    r#"t echo "b  c""#,
     r#"t "a=1 b=2" a=3"#,
 ];
 

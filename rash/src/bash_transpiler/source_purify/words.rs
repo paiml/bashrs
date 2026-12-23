@@ -98,7 +98,7 @@ impl Editor {
     }
 
     /// A word that the script splits on purpose. It gets no quotes.
-    fn split_word(&mut self, word: &Word) -> Res<()> {
+    pub(super) fn split_word(&mut self, word: &Word) -> Res<()> {
         self.refuse_bare_arguments(word)?;
         self.refuse_sets_in_names(word)?;
         self.refuse_caret_in_values(&word.parts)?;
@@ -173,6 +173,10 @@ impl Editor {
     }
 
     fn word_joining(&mut self, word: &Word, purpose: Use, joins: Joins) -> Res<()> {
+        let purpose = match self.as_written {
+            true => Use::AsWritten,
+            false => purpose,
+        };
         self.special_tilde(word);
         self.joining(joins, |editor| {
             word.parts.iter().try_for_each(|p| editor.part(p, purpose))
@@ -360,6 +364,9 @@ impl Editor {
         let mut code = self.in_subshell(|e| e.nested(command, line))?;
         if is_file_contents(body) {
             code = format!("cat {}", code.trim_start());
+        }
+        if self.as_written && code == command && !is_cut {
+            return Ok(());
         }
         let last = code.lines().last().unwrap_or_default();
         let before = if is_cut {

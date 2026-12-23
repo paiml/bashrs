@@ -1,6 +1,6 @@
 //! A command such as `export` or `unset` whose names come from a value (#1357).
 
-use super::option_tests::run;
+use super::handed_on_tests::others;
 use super::purify_source;
 
 /// These do the same in both shells, whether `purify` warns or not.
@@ -70,30 +70,11 @@ echo x > $(echo a b); ls; echo end
 f() { echo x > "$@"; ls; echo end; }; f a b
 "#;
 
-fn is_same(script: &str) -> (bool, bool) {
-    let parent = tempfile::tempdir().unwrap();
-    let dir = parent.path().join("w");
-    let source = format!("#!/bin/bash\n{script}\n");
-    let purified = purify_source(&source).unwrap_or_else(|e| panic!("{script}: {e}"));
-    let same = run("bash", &source, &dir) == run("sh", &purified.code, &dir);
-    (same, !purified.warnings.is_empty())
-}
-
 /// F-PURIFY-025: a list of names stays a list. Quotes would make one name of it.
 #[test]
 fn falsify_PURIFY_025_a_list_of_names_stays_a_list() {
-    let wrong: Vec<&str> = SAME
-        .trim()
-        .lines()
-        .filter(|script| !is_same(script).0)
-        .collect();
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let silent: Vec<&str> = WARNED
-        .trim()
-        .lines()
-        .filter(|script| is_same(script) != (false, true))
-        .collect();
-    assert!(silent.is_empty(), "not warned:\n{}", silent.join("\n"));
+    let others = others(&[("same", SAME), ("warned", WARNED)]);
+    assert!(others.is_empty(), "{}", others.join("\n"));
 }
 
 #[test]
