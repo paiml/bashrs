@@ -333,10 +333,10 @@ fn test_parse_test_file_exists() {
     let expr = parse_condition("[ -f /tmp/file ]");
     let test = unwrap_test(expr);
     match test {
-        TestExpr::FileExists(BashExpr::Literal(path)) => {
+        TestExpr::UnaryOp('f', BashExpr::Literal(path)) => {
             assert!(path.contains("tmp") || path.contains("file"));
         }
-        other => panic!("expected FileExists, got: {other:?}"),
+        other => panic!("expected UnaryOp('f'), got: {other:?}"),
     }
 }
 

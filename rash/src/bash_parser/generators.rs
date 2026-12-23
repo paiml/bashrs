@@ -4,6 +4,10 @@
 //! Also includes purified bash generation for the bash→rust→purified pipeline.
 
 use super::ast::*;
+#[cfg(test)]
+use super::codegen_test_expr::{
+    condition as generate_test_expr, condition as generate_test_condition,
+};
 use proptest::prelude::*;
 use proptest::strategy::BoxedStrategy;
 
@@ -108,6 +112,9 @@ fn append_indented_body(output: &mut String, body: &[BashStmt]) {
 
 /// Generate a command statement: name arg1 arg2 ...
 fn generate_stmt_command(name: &str, args: &[BashExpr]) -> String {
+    if let Some(test) = super::codegen::bracket_test(name, args) {
+        return super::codegen_test_expr::statement(test);
+    }
     let mut cmd = name.to_string();
     for arg in args {
         cmd.push(' ');

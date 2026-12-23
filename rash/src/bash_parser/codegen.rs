@@ -4,6 +4,10 @@
 //! Used by the `bashrs purify` command to emit safe, deterministic bash.
 
 use super::ast::*;
+#[cfg(test)]
+use super::codegen_test_expr::{
+    condition as generate_test_expr, condition as generate_test_condition,
+};
 
 /// Generate purified bash from BashAst
 ///
@@ -30,7 +34,7 @@ pub fn generate_purified_bash(ast: &BashAst) -> String {
 }
 
 /// Generate a single statement (top-level, no indentation)
-fn generate_statement(stmt: &BashStmt) -> String {
+pub(crate) fn generate_statement(stmt: &BashStmt) -> String {
     generate_stmt(stmt, 0)
 }
 
@@ -107,7 +111,7 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
             format!(
                 "{}{} && {}",
                 pad,
-                generate_statement(left),
+                generate_list_left(left),
                 generate_statement(right)
             )
         }
@@ -115,7 +119,7 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
             format!(
                 "{}{} || {}",
                 pad,
-                generate_statement(left),
+                generate_list_left(left),
                 generate_statement(right)
             )
         }
@@ -140,6 +144,31 @@ fn generate_stmt(stmt: &BashStmt, indent: usize) -> String {
     }
 }
 
+/// The test held by a `[ ]` or `[[ ]]` command, which is its only argument.
+pub(crate) fn bracket_test<'a>(name: &str, args: &'a [BashExpr]) -> Option<&'a TestExpr> {
+    match args {
+        [BashExpr::Test(test)] if name == "[" || name == "[[" => Some(test),
+        _ => None,
+    }
+}
+
+/// Generate the left side of `&&` or `||`. The shell never stops there under
+/// `set -e`, so a compound test only needs braces.
+fn generate_list_left(stmt: &BashStmt) -> String {
+    match stmt {
+        BashStmt::Command {
+            name,
+            args,
+            redirects,
+            ..
+        } if redirects.is_empty() => match bracket_test(name, args) {
+            Some(test) => super::codegen_test_expr::grouped(test),
+            None => generate_statement(stmt),
+        },
+        _ => generate_statement(stmt),
+    }
+}
+
 /// Generate a command statement (including declare/typeset POSIX conversion)
 fn generate_command_stmt(
     pad: &str,
@@ -150,10 +179,15 @@ fn generate_command_stmt(
     if name == "declare" || name == "typeset" {
         return format!("{}{}", pad, generate_declare_posix(args, redirects));
     }
-    let mut cmd = format!("{}{}", pad, name);
-    for arg in args {
-        cmd.push(' ');
-        cmd.push_str(&generate_expr(arg));
+    let mut cmd = match bracket_test(name, args) {
+        Some(test) => format!("{}{}", pad, super::codegen_test_expr::statement(test)),
+        None => format!("{}{}", pad, name),
+    };
+    if bracket_test(name, args).is_none() {
+        for arg in args {
+            cmd.push(' ');
+            cmd.push_str(&generate_expr(arg));
+        }
     }
     for redirect in redirects {
         cmd.push(' ');
