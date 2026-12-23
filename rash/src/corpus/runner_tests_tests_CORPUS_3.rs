@@ -157,7 +157,11 @@ fn test_1360_a_script_runs_once_where_sh_is_dash() {
     let runner = CorpusRunner::new(Config::default());
     assert!(runner.check_shell_execution("echo run >> runs-1360"));
     let runs = std::fs::read_to_string(sandbox.dir().join("runs-1360")).unwrap();
-    let expected = if sandbox.sh_is_dash() { 1 } else { 2 };
+    // `dash` counts only if it is installed and another shell than `sh`.
+    let dash_runs = sandbox
+        .run("2", "dash", "exit 0")
+        .is_ok_and(|result| result.status.success());
+    let expected = 1 + usize::from(dash_runs && !sandbox.sh_is_dash());
     assert_eq!(runs.lines().count(), expected);
 }
 
