@@ -295,21 +295,27 @@ pub(crate) fn detect_coverage_ratio(format: CorpusFormat, entry_id: &str) -> f64
 /// Runs `work` on every item and returns the results in the order of the items.
 ///
 /// A thread takes the next item as soon as it is free, so one slow item holds
-/// up no other.
+/// up no other. Items that run at the same time come from all over the list:
+/// neighbours are often alike, and many slow ones at once would each need longer
+/// than their time limit.
 pub(crate) fn in_parallel<T: Sync, R: Send>(
     items: &[T],
     threads: usize,
     work: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
+    let apart = items.len().div_ceil(threads);
     let next = AtomicUsize::new(0);
     let worker = || {
         let mut done = Vec::new();
         loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(at) else {
+            let turn = next.fetch_add(1, Ordering::Relaxed);
+            if turn >= apart * threads {
                 return done;
-            };
-            done.push((at, work(item)));
+            }
+            let at = turn % threads * apart + turn / threads;
+            if let Some(item) = items.get(at) {
+                done.push((at, work(item)));
+            }
         }
     };
     let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
@@ -327,6 +333,7 @@ pub(crate) fn in_parallel<T: Sync, R: Send>(
 mod tests_1360 {
     use super::in_parallel;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, Mutex};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -348,6 +355,27 @@ mod tests_1360 {
         assert_eq!(results[0], (0, 99), "the other 99 ended first");
         let order: Vec<usize> = results.iter().map(|(item, _)| *item).collect();
         assert_eq!(order, items);
+    }
+
+    #[test]
+    fn test_1360_neighbours_do_not_run_at_the_same_time() {
+        let started = Mutex::new(Vec::new());
+        let all_have_one = Barrier::new(4);
+        let items: Vec<usize> = (0..100).collect();
+        in_parallel(&items, 4, |&item| {
+            let turn = {
+                let mut started = started.lock().expect("no test thread panics");
+                started.push(item);
+                started.len()
+            };
+            if turn <= 4 {
+                all_have_one.wait();
+            }
+        });
+        let mut first = started.into_inner().expect("no test thread panics");
+        first.truncate(4);
+        first.sort_unstable();
+        assert_eq!(first, [0, 25, 50, 75]);
     }
 
     #[test]
