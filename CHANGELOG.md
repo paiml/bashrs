@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused, and `/usr/bin/git bisect run` where `git bisect run` was refused.
 - **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
 - **SC2086 no longer flags a command word after `;`, `then`, `do`, `else`, `elif`, `if`, `while`, `until` or `exec` on one line** (Refs #1291).
+- **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Loops with a pipe or an unquoted `$` are reported as before.
 
 ## [8.0.0] - 2026-12-21
 
