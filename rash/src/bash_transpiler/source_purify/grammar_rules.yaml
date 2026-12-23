@@ -171,6 +171,15 @@ rules:
 - {id: builtin.brace_list_of_names, status: translated, scripts: ["export {A,B}=1; echo \"$A+$B\"", "A=1; B=2; unset {A,B}; echo \"${A-u}+${B-u}\""]}
 - {id: builtin.brace_list_in_a_value, status: refused, names: "in a declaration", scripts: ["export A={1,2}", "f() { local {a,b}; }; f", "f() { declare a={1,2}; }; f"]}
 - {id: builtin.behind_command, status: refused, names: "`command ", scripts: ["f() { command local x=1; }; f", "command declare -i n=1", "command export -n A", "command typeset x"]}
+- {id: command.shell_that_runs_a_file, status: translated, scripts: ["d=.; echo 'echo \"$@\"' > x.sh; bash \"$d/x.sh\" -c 'a b' c", "s=x; echo 'echo \"$@\"' > x.sh; bash \"$s.sh\" run -- bash -c 'echo a'"]}
+- {id: word.list_from_a_command, status: translated, scripts: ["printf 'a%.0s' $(seq 3); echo", "set -- $(seq 4); echo $#", "echo $(seq 3) `seq 2`"]}
+- {id: command.from_a_value, status: translated, scripts: ["SUDO=; $SUDO echo a; CMD='echo b'; $CMD c", "run() { $@; }; run echo a b", "CMD='echo a'; command $CMD b; (exec $CMD b)", "f() { $1 x; }; f 'echo a'"]}
+- {id: command.from_a_value_that_sh_runs_differently, status: refused, names: "` behind `", scripts: ["E='echo -e'; $E x", "run() { \"$@\"; }; run test a == a", "try() { run \"$@\"; }; run() { \"$@\"; }; try let x=1"]}
+- {id: command.from_an_argument, status: translated, scripts: ["run() { c=$1; shift; \"$c\" \"$@\"; }; run echo a b", "f() { $1 x; }; f 'echo a'", "f() { \"cmd_$1\" b; }; cmd_a() { echo \"$1\"; }; f a", "set -- echo a; \"$@\""]}
+- {id: command.from_an_argument_that_sh_runs_differently, status: refused, names: "` behind `", scripts: ["run() { c=$1; shift; \"$c\" \"$@\"; }; run echo -e a", "f() { \"$1\" a == a; }; f test", "f() { shift; \"$@\"; }; f x let y=1", "f() { eval \"$1\"; }; f '[[ a == a ]]'", "set -- echo -e a; \"$@\""]}
+- {id: command.from_a_value_made_of_others, status: refused, names: "` behind `", scripts: ["E=echo; E=\"$E -e\"; $E x", "E=echo; E+=' -e'; $E x", "A='echo -e'; B=$A; $B x", "${E:-echo -e} x"]}
+- {id: code.with_a_value, status: translated, scripts: ["n=a; eval \"$n=5\"; echo \"$a\"", "n=a; a=3; eval \"echo \\${$n}\"", "x=a; trap \"echo $x\" EXIT"]}
+- {id: code.with_a_value_that_sh_reads_differently, status: refused, names: "with a value in it", scripts: ["x=a; eval \"[[ $x == a ]] && echo yes\"", "a=1; b=3; eval \"echo {$a..$b}\"", "x=a; trap \"echo -e $x\" EXIT"]}
 - {id: builtin.job_control, status: refused, names: "job control", scripts: ["set -m", "set -eo monitor", "fg %1", "bg"]}
 - {id: builtin.list, status: refused, names: "a list that sh writes", scripts: ["kill -l", "set", "trap", "export -p", "readonly", "alias", "jobs", "hash", "times", "umask -p", "ulimit -a"]}
 - {id: builtin.jobs, status: refused, names: "where sh has no jobs", scripts: ["sleep 1 & kill $(jobs -p)", "sleep 1 & (jobs -p)"]}

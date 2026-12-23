@@ -1,4 +1,4 @@
-use super::{purify_fragment, purify_source, SourceError};
+use super::{purify_fragment, purify_source, SourceError, Warning};
 use crate::bash_parser::shell_ast::*;
 use crate::bash_parser::shell_parse::parse_for_purify;
 
@@ -1536,4 +1536,74 @@ fn test_1357_an_array_assignment_with_a_blank_is_refused() {
     // An argument is split at its blanks, and `a[bc]` is a name with a wildcard
     let same = "echo a[i + 1]=x\na[bc]d 1";
     assert_eq!(fragment(same).trim_end(), same);
+}
+
+/// What a script file prints under `shell`
+fn output_of_file(shell: &str, code: &str) -> String {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("script.sh");
+    std::fs::write(&file, code).expect("a script");
+    let mut command = assert_cmd::Command::new(shell);
+    let output = command.arg(&file).output().expect("output");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The comment that `purify` adds for shellcheck moved the lines of such a script.
+#[test]
+fn test_1357_a_script_that_prints_its_own_header() {
+    let header = "#!/bin/bash\n# usage: tool FILE\n#   FILE  what to read\nshow() { local text=$1; echo \"$text\"; }\n";
+    let readers = [
+        "sed -n '2,3p' \"$0\"",
+        "head -n 3 \"${BASH_SOURCE[0]}\" | tail -n 2",
+        "while read -r line; do echo \"$line\"; done < \"$0\" | grep -c '^# '",
+        "awk 'NR == 2' \"${0}\"",
+        "grep '^#  ' $0",
+        "usage=`sed -n '2,3p' \"$0\"`; show \"$usage\"",
+        "trap 'sed -n 2,3p \"$0\"' EXIT",
+    ];
+    for reader in readers {
+        let script = format!("{header}{reader}\nshow end\n");
+        let purified = purify_source(&script).expect(reader);
+        assert!(!purified.code.contains("shellcheck"), "{reader}");
+        let moved = |w: &Warning| w.message.contains("other line numbers");
+        assert!(!purified.warnings.iter().any(moved), "{reader}");
+        let expected = output_of_file("bash", &script);
+        assert_eq!(output_of_file("sh", &purified.code), expected, "{reader}");
+    }
+}
+
+/// The comment stands after the header, so the header keeps its line numbers.
+#[test]
+fn test_1357_the_comment_for_shellcheck_stands_after_the_header() {
+    let script =
+        "#!/bin/bash\n# é: tool FILE\n#   FILE  what to read\n\nf() { local a=$1; }\nf 1\n\
+                  self=$0; sed -n '2,3p' \"$self\"\n";
+    let purified = purify_source(script).expect("purified");
+    let start =
+        "#!/bin/sh\n# é: tool FILE\n#   FILE  what to read\n\n# shellcheck disable=SC3043\nf() {";
+    assert!(purified.code.starts_with(start), "{}", purified.code);
+    let expected = output_of_file("bash", script);
+    assert_eq!(output_of_file("sh", &purified.code), expected);
+    let no_header = purify_source("f() { local a=1; }\n").expect("purified");
+    let expected = "#!/bin/sh\n# shellcheck disable=SC3043\nf() { local a=1; }\n";
+    assert_eq!(no_header.code, expected);
+}
+
+#[test]
+fn test_1357_a_script_that_reads_its_moved_lines_gets_a_warning() {
+    let warnings = |script: &str| purify_source(script).expect(script).warnings;
+    // The here-document takes two lines more than `<<<`, and `#!/bin/sh` is a new line
+    let moved = [
+        "#!/bin/bash\n# usage\ncat <<< a\ntail -n 1 \"$0\"\n",
+        "# usage\ncat < \"$0\"\n",
+    ];
+    for script in moved {
+        let found = warnings(script);
+        let named = found
+            .iter()
+            .filter(|w| w.message.contains("other line numbers"));
+        assert_eq!(named.count(), 1, "{script}: {found:?}");
+    }
+    let same = "#!/bin/bash\n# usage\ncat <<< a\nbasename \"$0\"\necho \"$0\"\n";
+    assert!(warnings(same).is_empty());
 }

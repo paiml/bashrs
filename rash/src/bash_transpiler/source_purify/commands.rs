@@ -75,8 +75,11 @@ impl Editor {
         if is_function || matches!(name.as_str(), "read" | "." | "source" | "eval" | "command") {
             self.missing_values(&simple.redirects)?;
         }
+        self.note_value(command);
+        self.note_reader(&name, &simple.argv);
         if is_function {
-            return simple.argv.iter().try_for_each(|w| self.argument(w));
+            simple.argv.iter().try_for_each(|w| self.argument(w))?;
+            return self.handed_on(&simple.argv, span);
         }
         if !simple.assignments.is_empty() && keeps_assignments(&name) {
             return self.refuse_at(span, format!("an assignment before `{name}`"));
@@ -90,13 +93,7 @@ impl Editor {
         self.idempotent(simple);
         self.builtin(&name, &simple.argv, span)?;
         self.survive_errors(&name, simple);
-        Ok(())
-    }
-
-    fn words_of(&mut self, argv: &[Word]) -> Res<()> {
-        let (words, names) = argv.split_at(first_name(argv).min(argv.len()));
-        words.iter().try_for_each(|word| self.argument(word))?;
-        names.iter().try_for_each(|word| self.names(word))
+        self.handed_on(&simple.argv, span)
     }
 
     /// An error in one of these ends the script in sh, but not in bash.
@@ -112,18 +109,26 @@ impl Editor {
             return;
         }
         match name {
-            ":" => self.replace(simple.argv[0].span, "true"),
+            ":" if !self.as_written => self.replace(simple.argv[0].span, "true"),
             _ => self.go_on_after_an_error(simple),
         }
     }
 
     pub(super) fn go_on_after_an_error(&mut self, simple: &Simple) {
-        let command = simple.argv[0].span;
-        let safe = format!("command {}", self.render(command));
-        self.replace(command, safe);
+        let command = &simple.argv[0];
+        if self.as_written {
+            return self.warn_of_end(&command.text, command.span);
+        }
+        let safe = format!("command {}", self.render(command.span));
+        self.replace(command.span, safe);
     }
 
-    fn builtin(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
+    pub(super) fn warn_of_end(&mut self, name: &str, span: Span) {
+        let what = format!("if `{name}` fails here, sh ends the script; bash goes on");
+        self.warn_at(span, what);
+    }
+
+    pub(super) fn builtin(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
         let arguments = &argv[1..];
         self.other_in_sh(name, arguments, span)?;
         match name {
@@ -138,7 +143,10 @@ impl Editor {
             "exit" | "return" | "break" | "continue" | "shift" => {
                 self.one_number(name, arguments, span)
             }
-            "set" => self.set(argv, span),
+            "set" => {
+                self.arguments_set(argv, span)?;
+                self.set(argv, span)
+            }
             "let" => self.let_command(argv, span),
             "eval" => self.eval(arguments, span),
             "command" if !arguments.is_empty() && !arguments[0].text.starts_with('-') => {
@@ -186,6 +194,9 @@ impl Editor {
 
     /// `mkdir -p` and `rm -f` succeed however often they run.
     fn idempotent(&mut self, simple: &Simple) {
+        if self.as_written {
+            return;
+        }
         let index = match simple.argv.first().map(|w| w.text.as_str()) {
             Some("command") => 1,
             _ => simple.exec_index,
@@ -227,8 +238,16 @@ impl Editor {
         let Some(field) = field else {
             return Ok(());
         };
+        if self.as_written {
+            self.replace(argv[0].span, "printf");
+            return Ok(());
+        }
         let blanks = blanks_between(words);
         for (index, word) in words.iter().enumerate() {
+            if self.prints_a_list(word) {
+                // One `%s` prints one word
+                self.one_argument(word)?;
+            }
             self.one_field(word, blanks[index])?;
             if field == "%b" && flags.contains('e') {
                 self.echo_escapes(word)?;
@@ -253,7 +272,9 @@ impl Editor {
         let has_backslash =
             |w: &Word| static_text(&w.parts).contains('\\') || escapes_in_operand(&w.parts);
         let backslash = words.iter().any(has_backslash);
-        if flags.is_empty() && !backslash && self.stays_echo(words) {
+        // Both shells know `-n`
+        let is_plain = flags.is_empty() || (self.as_written && !flags.contains(['e', 'E']));
+        if is_plain && !backslash && self.stays_echo(words) {
             return Ok(None);
         }
         Ok(Some(format_of(flags)))
@@ -288,11 +309,13 @@ impl Editor {
     /// Whether an `echo` without options or escapes is left as it is. Warns if a
     /// value could then print differently.
     fn stays_echo(&mut self, words: &[Word]) -> bool {
-        let may_hold = |w: &Word| self.facts.may_hold_backslash(&w.parts);
-        if !words.iter().any(may_hold) {
+        let may_hold =
+            |w: &&Word| !self.prints_a_list(w) && self.facts.may_hold_backslash(&w.parts);
+        let Some(held) = words.iter().find(may_hold) else {
             return true;
-        }
-        let Some(word) = words.iter().find(|w| self.may_be_several(w)) else {
+        };
+        let several = words.iter().find(|w| self.may_be_several(w));
+        let Some(word) = several.or(self.as_written.then_some(held)) else {
             return false;
         };
         let what = format!(
@@ -451,6 +474,13 @@ impl Editor {
         if command.text != "." {
             self.replace(command.span, ".");
         }
+        if !self.facts.is_sh {
+            let what = format!(
+                "sh now runs the code in `{}`: purify that file too",
+                file.text
+            );
+            self.warn_at(file.span, what);
+        }
         if file.value().is_some_and(|f| !f.contains('/')) {
             let path = format!("./{}", self.render(file.span));
             self.replace(file.span, path);
@@ -513,26 +543,14 @@ impl Editor {
                 self.replace(signal.span, posix);
             }
         }
-        self.code_argument(action)
+        self.code_in_words("trap", std::slice::from_ref(action))
     }
 
-    /// Purify a script that is the argument of `trap` or `eval`.
-    fn code_argument(&mut self, word: &Word) -> Res<()> {
-        let Some(code) = word.value().filter(|c| !c.is_empty() && c != "-") else {
-            return Ok(());
-        };
-        let purified = self.nested(&code, self.line_at(word.span.start))?;
-        if purified != code {
-            self.replace(word.span, text::single_quoted(&purified));
+    fn eval(&mut self, arguments: &[Word], span: Span) -> Res<()> {
+        if arguments.first().is_some_and(|w| w.text == "--") {
+            return self.refuse_at(span, "`eval --`");
         }
-        Ok(())
-    }
-
-    fn eval(&mut self, arguments: &[Word], _span: Span) -> Res<()> {
-        match arguments {
-            [code] => self.code_argument(code),
-            _ => Ok(()),
-        }
+        self.code_in_words("eval", arguments)
     }
 
     fn kill(&mut self, arguments: &[Word]) -> Res<()> {
@@ -688,16 +706,6 @@ fn format_of(flags: &str) -> &'static str {
         "%b"
     } else {
         "%s"
-    }
-}
-
-/// Where the names of variables start in `unset x` and `command export x`.
-fn first_name(argv: &[Word]) -> usize {
-    let text = |index: usize| argv.get(index).map_or("", |w| w.text.as_str());
-    match (text(0), text(1)) {
-        ("unset", _) => 1,
-        ("command", "export" | "readonly" | "unset") => 2,
-        _ => usize::MAX,
     }
 }
 
