@@ -8,7 +8,7 @@ pub fn process_purify_command(line: &str) -> PurifyCommandResult {
 
     let bash_code = parts.get(1).unwrap_or(&"");
 
-    match purify_bash(bash_code) {
+    match purify_for_display(bash_code) {
         Ok(result) => PurifyCommandResult::Success(result),
         Err(e) => PurifyCommandResult::Error(e.to_string()),
     }
@@ -102,7 +102,7 @@ pub fn process_command_by_mode(line: &str, state: &ReplState) -> ModeProcessResu
             let result = execute_command(&expanded_line);
             ModeProcessResult::Executed(result.format())
         }
-        ReplMode::Purify => match purify_bash(&expanded_line) {
+        ReplMode::Purify => match purify_for_display(&expanded_line) {
             Ok(result) => ModeProcessResult::Purified(result),
             Err(e) => ModeProcessResult::Error(format!("✗ Purification error: {}", e)),
         },

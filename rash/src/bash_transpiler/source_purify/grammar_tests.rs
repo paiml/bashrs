@@ -266,3 +266,34 @@ fn falsify_PURIFY_020_a_line_continuation_changes_no_rule() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(same > 3 * refused, "{same} the same, {refused} refused");
 }
+
+/// F-PURIFY-011: no translated rule leaves a feature that POSIX sh does not have,
+/// which shellcheck reports as SC3xxx. What else it reports is about style, and
+/// the original has it too.
+#[test]
+fn falsify_PURIFY_011_no_rule_leaves_a_bash_feature() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut files = Vec::new();
+    for rule in rules() {
+        for (n, script) in rule.scripts.iter().enumerate() {
+            // A refused rule gives no script
+            let Ok(purified) = purify_source(&format!("#!/bin/bash\n{script}\n")) else {
+                continue;
+            };
+            let file = dir.path().join(format!("{}.{n}", rule.id));
+            std::fs::write(&file, purified.code).expect("the script is written");
+            files.push(file);
+        }
+    }
+    assert!(files.len() > 100, "only {} purified scripts", files.len());
+
+    let found = assert_cmd::Command::new("shellcheck")
+        .args(["-s", "sh", "-f", "gcc"])
+        .args(&files)
+        .output()
+        .expect("shellcheck must be installed to check the contract");
+    let found = String::from_utf8_lossy(&found.stdout);
+    assert!(found.contains("[SC"), "shellcheck finds nothing at all");
+    let bash_only: Vec<&str> = found.lines().filter(|l| l.contains("[SC3")).collect();
+    assert!(bash_only.is_empty(), "{bash_only:#?}");
+}

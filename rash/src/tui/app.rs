@@ -262,8 +262,8 @@ impl App {
         self.status = "Purifying...".to_string();
 
         // Use existing purifier infrastructure
-        use crate::repl::purifier::purify_bash;
-        match purify_bash(&self.editor_content) {
+        use crate::repl::purifier::purify_for_display;
+        match purify_for_display(&self.editor_content) {
             Ok(result) => {
                 self.purified_output = result;
                 self.status = "Purified successfully".to_string();
