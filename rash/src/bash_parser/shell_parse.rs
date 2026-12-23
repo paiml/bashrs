@@ -14,6 +14,7 @@ mod operand;
 mod pattern;
 mod split_token;
 use operand::Text;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pattern::parse_for_format;
 
 pub type R<T> = Result<T, Unparsed>;
