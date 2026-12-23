@@ -170,12 +170,19 @@ impl Editor {
         }
     }
 
+    /// The expression for sh. It is a whole one: the caller puts `$(( ))` around it.
     pub(super) fn posix_arith(&mut self, tokens: &[Token], span: Span) -> Res<String> {
         let mut out = String::new();
         let mut at = 0;
         while at < tokens.len() {
             let (text, used) = self.step(&tokens[at..], span)?;
-            out.push_str(&text);
+            let mut others = tokens[..at].iter().chain(&tokens[at + used..]);
+            if used > 1 && others.all(|t| matches!(t, Token::Blank(_))) {
+                // `x++` and nothing else needs no parentheses of its own
+                out.push_str(&text[1..text.len() - 1]);
+            } else {
+                out.push_str(&text);
+            }
             at += used;
         }
         Ok(out)
