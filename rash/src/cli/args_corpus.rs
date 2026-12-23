@@ -42,6 +42,14 @@ pub enum CorpusCommands {
         /// Only the scripts of one set
         #[arg(long, value_enum)]
         set: Option<CorpusSetArg>,
+
+        /// List of real scripts; they are purified but not run (use with --wild-dir)
+        #[arg(long, requires = "wild_dir")]
+        wild_manifest: Option<std::path::PathBuf>,
+
+        /// Directory filled by scripts/fetch-wild-bash.sh
+        #[arg(long, requires = "wild_manifest")]
+        wild_dir: Option<std::path::PathBuf>,
     },
 
     /// Corpus version and metadata info

@@ -17,7 +17,7 @@ use bashrs_oracle::triage_labels::{
 };
 use bashrs_oracle::triage_sources::{
     fix_history_row, load_wild_scripts, parse_fix_history, parse_mutations_jsonl,
-    parse_wild_manifest, FixHistoryRow, FixOutcome, DEFAULT_FIX_HISTORY,
+    parse_wild_manifest, FixHistoryRow, FixOutcome, WildScript, DEFAULT_FIX_HISTORY,
 };
 use std::io::Write;
 use std::path::Path;
@@ -235,14 +235,18 @@ fn mutation_subjects(args: &ExportTriageArgs) -> Result<Vec<Subject>> {
     Ok(subjects)
 }
 
+/// The scripts that `manifest` lists, read from `dir`. Each must have the checksum listed.
+pub(crate) fn wild_scripts(manifest: &Path, dir: &Path) -> Result<Vec<WildScript>> {
+    let entries =
+        parse_wild_manifest(&read_text(manifest, "wild manifest")?).map_err(|e| invalid(e.0))?;
+    load_wild_scripts(&entries, dir).map_err(|e| invalid(e.0))
+}
+
 fn wild_subjects(args: &ExportTriageArgs) -> Result<Vec<Subject>> {
     let (Some(manifest), Some(dir)) = (&args.wild_manifest, &args.wild_dir) else {
         return Ok(Vec::new());
     };
-    let entries =
-        parse_wild_manifest(&read_text(manifest, "wild manifest")?).map_err(|e| invalid(e.0))?;
-    let scripts = load_wild_scripts(&entries, dir).map_err(|e| invalid(e.0))?;
-    Ok(scripts
+    Ok(wild_scripts(manifest, dir)?
         .into_iter()
         .map(|s| Subject {
             source: Source::Wild,

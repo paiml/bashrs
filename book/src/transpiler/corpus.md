@@ -144,3 +144,24 @@ directory. It then counts as one of three:
 
 The command fails if a script gets another result than its entry asks for. So refusing
 everything does not give a good score, and one wrong script fails the test job.
+
+The report counts two groups apart: scripts written for the corpus, among them one for every
+bug found in `purify`, and random scripts that a generator made from the shell grammar.
+
+### Real scripts
+
+The repository also lists 23 scripts from well-known projects, by link and checksum. They are
+not copied into it. Fetch them and add them to the run:
+
+```bash
+list=bashrs-oracle/data/wild-bash-manifest.tsv
+scripts/fetch-wild-bash.sh "$list" wild
+bashrs corpus purify --wild-manifest "$list" --wild-dir wild
+```
+
+These scripts install software and change settings, so nothing runs them. They are a third
+group in the report:
+
+- **purified**: `purify` wrote a script and `sh -n` can read it. It may still do something else.
+- **refused**: `purify` stopped. The report names the line and the reason.
+- **sh cannot read**: a bug in `purify`. The command fails.

@@ -588,6 +588,12 @@ bindings:
   file: rash/src/corpus/purify_corpus.rs
   function: score
   module_path: bashrs::corpus::purify_corpus
+- contract: purify-corpus-v1.yaml
+  equation: real_verdict
+  status: implemented
+  file: rash/src/corpus/purify_real.rs
+  function: score
+  module_path: bashrs::corpus::purify_real
 - contract: action-outputs-v1.yaml
   equation: step_outputs
   status: implemented

@@ -13,9 +13,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::purify_real;
 use crate::equivalence_verdict::{equivalence_findings, observe_script, Observed};
 
-const SCRIPTS: &str = include_str!("purify_corpus.yaml");
+const WRITTEN: &str = include_str!("purify_corpus.yaml");
+const GENERATED: &str = include_str!("purify_corpus_generated.yaml");
 
 /// Who may see a script
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -101,11 +103,49 @@ pub struct Score {
     pub scripts: Vec<Scored>,
 }
 
-/// The scripts of the corpus, all or those of one set.
-pub fn entries(set: Option<Set>) -> Result<Vec<Entry>, String> {
-    let all: Scripts = serde_saphyr::from_str(SCRIPTS).map_err(|e| e.to_string())?;
+/// What `bashrs corpus purify` reports, each kind of script apart
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Results {
+    /// The scripts written for the corpus
+    pub written: Score,
+    /// Random scripts from the shell grammar
+    pub generated: Score,
+    /// Real scripts, if any were given
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub real: Option<purify_real::Score>,
+}
+
+/// The scripts written for the corpus, all or those of one set.
+pub fn written(set: Option<Set>) -> Result<Vec<Entry>, String> {
+    read(WRITTEN, set)
+}
+
+/// The random scripts, all or those of one set.
+pub fn generated(set: Option<Set>) -> Result<Vec<Entry>, String> {
+    read(GENERATED, set)
+}
+
+fn read(yaml: &str, set: Option<Set>) -> Result<Vec<Entry>, String> {
+    let all: Scripts = serde_saphyr::from_str(yaml).map_err(|e| e.to_string())?;
     let wanted = |e: &Entry| set.is_none_or(|s| s == e.set);
     Ok(all.scripts.into_iter().filter(wanted).collect())
+}
+
+/// Scores the scripts of the corpus, all or those of one set, and `real` ones, which are
+/// given as path and text and are not run.
+pub fn run(
+    set: Option<Set>,
+    real: Option<&[(String, String)]>,
+    purify: impl Fn(&str) -> Result<String, String>,
+) -> std::io::Result<Results> {
+    let scored = |entries: Result<Vec<Entry>, String>| {
+        score(&entries.map_err(std::io::Error::other)?, &purify)
+    };
+    Ok(Results {
+        written: scored(written(set))?,
+        generated: scored(generated(set))?,
+        real: real.map(|r| purify_real::score(r, &purify)).transpose()?,
+    })
 }
 
 /// Purifies and runs every script. `purify` is an argument so that a test can plant a wrong one.
