@@ -7,14 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The allowlist can say which arguments a program writes** (#1129, #1099). A program or subcommand takes an optional `writes:` with `flags` (`-o`), `target_flags` (`-t` of `cp`: its value is written and the operands are only read), `prefixes` (`of=`) and `operands` (`last` or `all`). `bashrs action build` refuses a step whose marked output is not in the contract's `side_effects.paths`. A gate step may not name a marked output at all. A marked `-o` or `-ro` written as `-o=V` or `-ro=V` counts as writing both `V` and `=V`, and a param operand of a program with `prefixes` counts as a write. A listed flag that goes around a marked one is refused: `-rt` beside a marked `-t`, or `--targ` beside a marked `--target-directory`. Mark every spelling you list, by its full name: a mark on `--targ` alone does not cover `--target-directory`. Contract `action-outputs-v1`.
+
 ### Changed
 
+- **Deprecated tool names replaced** (Refs #1365). `bashrs-oracle` no longer lists `verificar`, because nothing there used it. The `golden-*` Makefile targets, `docs/GOLDEN_TRACE.md` and the golden trace test helper now use `aprender-profile` instead of `renacer`. The SSC pipeline pre-check looks for `aprender-verify` and `aprender-data`, the names the current crates install, instead of `verificar` and `alimentar`, and `configs/pipeline/ssc.yaml` runs those programs. A test fails if the pipeline runs a program the pre-check does not look for.
 - **`bashrs corpus publish-dataset` transpiles and lints the corpus once, not three times** (Refs #1360). The model card and the training configuration are now derived from the same labelled entries as the split files. The written files are unchanged.
 - **SC2086 and SC2154 compile their fixed regexes once per process**, not once per linted script (Refs #1360).
+- **Development builds of `bashrs` no longer record the commit** (Refs #1360). `bashrs --version` says `commit: not recorded in development builds`, and a commit or checkout alone no longer rebuilds the crate. Release builds still record it. A development build records it too when `GIT_COMMIT` or `BASHRS_REQUIRE_COMMIT=1` is set.
+- **The library tests take about half as long** (Refs #1360). The sampled corpus entries run on all cores, and the stress tests run their sustained load for 1 second instead of 10. The tests and what they check are the same. `StressTester::with_sustained_load` sets the time; the default is still 10 seconds.
 - **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
 
 ### Fixed
 
+- **`bashrs action build` no longer accepts undeclared writes by `cp`, `tee`, `dd of=` and similar programs** (#1129). A listed program that exists to write files, such as `cp`, `mv`, `rm`, `tee`, `dd`, `install` or `touch`, now needs a `writes:` mark in the allowlist before an action may use it. An existing action with a step that runs one without a mark stops building; a gate, or an unmarked entry that no action step uses, does not.
+- **`grep -oE` is no longer read as an output file named `E`** (#1099). For `grep`, `egrep`, `fgrep` and `rg`, `-o` means print only the match. Other programs keep the strict reading, and `--output-file`, `--output-document` and `--output-directory`, also shortened as in `--output-dir`, are now checked like `--output`.
+- **A program that runs other programs cannot be listed by its path** (#1129). `/bin/sh` was accepted where `sh` was refused, and `/usr/bin/git bisect run` where `git bisect run` was refused.
 - **`rash/build.rs` checks the worktree being built** (Refs #1360). It took its directory from `env!`, fixed when the script was compiled, so a script reused from another worktree checked that worktree's contracts.
 - **SC2086 no longer flags a command word after `;`, `then`, `do`, `else`, `elif`, `if`, `while`, `until` or `exec` on one line** (Refs #1291).
 

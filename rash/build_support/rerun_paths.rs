@@ -7,6 +7,56 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What `bashrs --version` shows instead of a commit in a development build.
+pub(crate) const DEV_COMMIT: &str = "not recorded in development builds";
+
+/// Whether this build records the commit it was made from (#1360).
+///
+/// `profile` is cargo's `PROFILE`: `debug` for every profile that inherits from `dev`, `release`
+/// for the others. `asked` is true when `GIT_COMMIT` or `BASHRS_REQUIRE_COMMIT=1` is set.
+pub(crate) fn records_commit(profile: &str, asked: bool) -> bool {
+    asked || profile != "debug"
+}
+
+/// The lines the build script prints to embed the commit as `BASHRS_GIT_COMMIT` (issue #393).
+///
+/// Order: `GIT_COMMIT`, then `from_git`. With neither, the value is `unknown`, unless
+/// `BASHRS_REQUIRE_COMMIT=1`, which is an error. A development build that nobody asked for a commit
+/// neither asks git nor watches it, so a commit or checkout does not rebuild it (#1360).
+/// `env` reads one environment variable of the build.
+pub(crate) fn commit_lines(
+    env: impl Fn(&str) -> Option<String>,
+    repo_root: &Path,
+    from_git: impl FnOnce() -> Option<String>,
+) -> Result<Vec<String>, String> {
+    let mut lines = vec![
+        "cargo:rerun-if-env-changed=GIT_COMMIT".to_string(),
+        "cargo:rerun-if-env-changed=BASHRS_REQUIRE_COMMIT".to_string(),
+    ];
+    let from_env = env("GIT_COMMIT");
+    let required = env("BASHRS_REQUIRE_COMMIT").as_deref() == Some("1");
+    let profile = env("PROFILE").unwrap_or_default();
+    if !records_commit(&profile, from_env.is_some() || required) {
+        lines.push(format!("cargo:rustc-env=BASHRS_GIT_COMMIT={DEV_COMMIT}"));
+        return Ok(lines);
+    }
+    for path in git_rerun_paths(repo_root) {
+        lines.push(format!("cargo:rerun-if-changed={}", path.display()));
+    }
+    let sha = from_env
+        .or_else(from_git)
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()));
+    match sha {
+        Some(s) => lines.push(format!("cargo:rustc-env=BASHRS_GIT_COMMIT={s}")),
+        None if required => {
+            return Err("BASHRS_REQUIRE_COMMIT=1 but no git commit found (set GIT_COMMIT)".into())
+        }
+        None => lines.push("cargo:rustc-env=BASHRS_GIT_COMMIT=unknown".to_string()),
+    }
+    Ok(lines)
+}
+
 /// Returns existing paths to watch for `binding.yaml`: the file itself when present,
 /// otherwise its parent directory when present, otherwise empty.
 pub(crate) fn binding_rerun_paths(binding_path: &Path) -> Vec<PathBuf> {
