@@ -428,3 +428,15 @@ fn test_REPL_006_001_help_shows_lint() {
         .stdout(predicate::str::contains(":lint"))
         .stdout(predicate::str::contains("Lint bash code"));
 }
+
+/// The REPL shows the warnings that `bashrs purify` prints to stderr
+#[test]
+fn test_1357_purify_shows_warnings_as_comments() {
+    for commands in [":purify echo $RANDOM $x", ":mode purify\necho $RANDOM $x"] {
+        bashrs_repl()
+            .write_stdin(format!("{commands}\nquit\n"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("# warning, line 1: ").count(2));
+    }
+}

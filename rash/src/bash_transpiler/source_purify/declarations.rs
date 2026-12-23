@@ -224,3 +224,18 @@ fn all_words(simple: &Simple) -> Span {
         end: simple.argv.last().map_or(first.end, |w| w.span.end),
     }
 }
+
+/// The variables that a simple command sets for the rest of the script.
+pub(super) fn assigned_names(simple: &Simple) -> Vec<&str> {
+    let Some((command, arguments)) = simple.argv.split_first() else {
+        let assigned = simple.assignments.iter();
+        return assigned.map(|a| a.name.as_str()).collect();
+    };
+    // `NAME=value command` sets the variable for that command only
+    let declares = ["export", "readonly", "declare", "typeset"];
+    if !declares.contains(&command.text.as_str()) {
+        return Vec::new();
+    }
+    let with_value = arguments.iter().filter_map(|w| w.text.split_once('='));
+    with_value.map(|(name, _)| name).collect()
+}

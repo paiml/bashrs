@@ -41,6 +41,7 @@ mod grammar_tests;
 #[allow(clippy::unwrap_used, non_snake_case)]
 pub(crate) mod grammar_generator;
 
+use declarations::assigned_names;
 use facts::Facts;
 use params::is_all_arguments;
 
@@ -416,13 +417,9 @@ impl Editor {
         let Kind::Simple(simple) = &node.kind else {
             return;
         };
-        // `NAME=value command` sets the variable for that command only.
-        if !simple.argv.is_empty() {
-            return;
-        }
-        let assigned = simple.assignments.iter();
-        let found: Vec<&str> = assigned
-            .filter_map(|a| guards.get(&a.name))
+        let found: Vec<&str> = assigned_names(simple)
+            .into_iter()
+            .filter_map(|name| guards.get(name))
             .map(|g| g.trim_end())
             .collect();
         if !found.is_empty() {

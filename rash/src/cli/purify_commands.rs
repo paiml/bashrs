@@ -435,7 +435,10 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
 
     eprintln!("Processed {count} shell script(s)");
     if !errors.is_empty() {
-        eprintln!("{} file(s) had errors", errors.len());
+        return Err(Error::Validation(format!(
+            "{} of {count} shell script(s) had errors",
+            errors.len()
+        )));
     }
 
     Ok(())
