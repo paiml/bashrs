@@ -4,9 +4,12 @@
 //! tree has no place for their parts, so only `format` asks for them: it needs
 //! to know where the word ends, and keeps its text.
 
-use super::{is_glob_char, Node, Parser, R};
+#[cfg(not(target_arch = "wasm32"))]
+use super::Node;
+use super::{is_glob_char, Parser, R};
 
 /// Parse a script for `format`, which keeps extended patterns as they are.
+#[cfg(not(target_arch = "wasm32"))] // `format` is not in the browser build
 pub(crate) fn parse_for_format(src: &str) -> R<Vec<Node>> {
     let mut parser = Parser::new(src, 1);
     parser.patterns = true;
