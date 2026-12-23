@@ -196,6 +196,52 @@ fn test_1358_settings() {
 }
 
 #[test]
+fn test_1358_extended_patterns_are_kept() {
+    check(&[
+        (
+            "case $x in\n@(b|c)) a ;;\n+([0-9])|?(x y)) b ;;\nesac\n",
+            "case $x in\n  @(b|c)) a ;;\n  +([0-9])|?(x y)) b ;;\nesac\n",
+        ),
+        (
+            "{\nrm -- !(a|*.(b)|'c )'|\"$(d ')')\"|\\))\n}\n",
+            "{\n  rm -- !(a|*.(b)|'c )'|\"$(d ')')\"|\\))\n}\n",
+        ),
+        (
+            "for f in x*(a|+(b))y; do\n[[ $f == @(c|d) ]]\ndone\n",
+            "for f in x*(a|+(b))y; do\n  [[ $f == @(c|d) ]]\ndone\n",
+        ),
+        ("{\na=`echo @(b|c)`\n}\n", "{\n  a=`echo @(b|c)`\n}\n"),
+        // no patterns: a function, and `!` before a subshell
+        ("f+( )\n{\na\n}\n", "f+( )\n{\n  a\n}\n"),
+        ("{\n!(a)\n}\n", "{\n  !(a)\n}\n"),
+    ]);
+    for bad in [
+        "echo @(a|b\n",
+        "echo @(a|\nb)\n",
+        "echo @(a|\\\nb)\n",
+        "echo a(b)\n",
+    ] {
+        let error = format_source(bad, &FormatterConfig::default()).unwrap_err();
+        assert!(
+            matches!(error, FormatError::Unparsed { line: 1 | 2, .. }),
+            "{bad}: {error}"
+        );
+    }
+    // a tree without the parts of the pattern would mislead every other reader
+    assert!(crate::bash_parser::shell_parse::parse_script("echo @(a|b)\n").is_err());
+}
+
+#[test]
+fn test_1358_an_error_names_windows_line_ends() {
+    let error = |source: &str| {
+        let result = format_source(source, &FormatterConfig::default());
+        result.unwrap_err().to_string()
+    };
+    assert!(error("if a\r\nthen\r\nb\r\nfi\r\n").contains("carriage return"));
+    assert!(!error("if a\nthen\nb\n").contains("carriage return"));
+}
+
+#[test]
 fn test_1358_what_cannot_be_read_is_an_error_with_its_line() {
     let error = format_source("a\nif b; then\n", &FormatterConfig::default()).unwrap_err();
     assert!(matches!(error, FormatError::Unparsed { .. }), "{error}");
