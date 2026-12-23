@@ -25,6 +25,38 @@ fn shared_full() -> &'static bashrs::corpus::CorpusRegistry {
     FULL.get_or_init(bashrs::corpus::CorpusRegistry::load_full)
 }
 
+/// One run of the full corpus, for every test that only reads its results. It
+/// takes minutes in a debug build.
+fn shared_run() -> &'static bashrs::corpus::CorpusScore {
+    static RUN: std::sync::OnceLock<bashrs::corpus::CorpusScore> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        bashrs::corpus::CorpusRunner::new(bashrs::Config::default()).run(shared_full())
+    })
+}
+
+/// Every entry of the format in the full corpus transpiles.
+fn all_transpile(format: bashrs::corpus::CorpusFormat) {
+    let score = shared_run();
+    let of_format = shared_full().entries.iter().zip(&score.results);
+    let of_format = of_format.filter(|(entry, _)| entry.format == format);
+    let failed: Vec<_> = of_format
+        .filter(|(_, result)| !result.transpiled)
+        .map(|(entry, result)| (&entry.id, &result.error))
+        .collect();
+    assert!(failed.is_empty(), "{format:?}: {failed:?}");
+    let formats = &score.format_scores;
+    let score = formats.iter().find(|s| s.format == format).unwrap();
+    assert!(score.total > 0);
+    eprintln!(
+        "{format:?} FULL: {}/{} passed ({:.1}%), score: {:.1}, grade: {}",
+        score.passed,
+        score.total,
+        score.rate * 100.0,
+        score.score,
+        score.grade
+    );
+}
+
 // =============================================================================
 // Registry Tests
 // =============================================================================
