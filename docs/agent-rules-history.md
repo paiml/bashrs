@@ -895,6 +895,19 @@ patch release. Yanking does not break existing lockfiles.
 - [ ] ✅ **crates.io listing updated**: Verify version on crates.io
 - [ ] ✅ **Installation works**: Test `cargo install bashrs`
 - [ ] ✅ **Documentation builds**: Check docs.rs/bashrs
+- [ ] ✅ **Public site updated** (#1386): the book and the `purify` page, from a clean checkout of the tag
+  ```bash
+  make site
+  git worktree add ../bashrs-pages gh-pages
+  cp -R target/site/. ../bashrs-pages/
+  cd ../bashrs-pages
+  git add -A
+  git commit -m "site: v<version>"
+  git push origin gh-pages
+  ```
+  - Never force-push `gh-pages`: to undo, revert the commit and push
+  - Read it back: `curl -s https://paiml.github.io/bashrs/ | grep '<version>'`, and purify a script at
+    <https://paiml.github.io/bashrs/showcase/>. The page can take some minutes to change
 
 ### Release Types (SemVer)
 - **MAJOR**: Breaking changes
