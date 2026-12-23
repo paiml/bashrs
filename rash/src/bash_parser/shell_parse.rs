@@ -1824,6 +1824,12 @@ impl Parser {
         let placed = std::mem::take(&mut self.placed);
         let line = self.line;
         let body = self.parse_to_paren();
+        if !self.pending.is_empty() {
+            let what =
+                "a here-document in `$( )` with its text after the `)`: bash reads that text \
+                        from version 5.2 on, other shells run it as commands";
+            self.bash_only.push(BashOnly { line, what });
+        }
         self.heredoc = heredoc;
         self.pending.splice(0..0, pending);
         self.here_strings.splice(0..0, here_strings);

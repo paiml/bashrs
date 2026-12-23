@@ -87,7 +87,7 @@ fn bash_reads(script: &str) -> bool {
         .output()
         .expect("bash is installed");
     let said = String::from_utf8_lossy(&read.stderr);
-    read.status.success() && !said.contains("unexpected")
+    read.status.success() && said.lines().all(|line| line.contains("warning: "))
 }
 
 #[test]

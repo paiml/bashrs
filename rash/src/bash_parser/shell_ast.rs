@@ -127,7 +127,7 @@ impl Part {
         }
     }
 
-    fn value_into(&self, out: &mut String) {
+    pub(crate) fn value_into(&self, out: &mut String) {
         match self {
             Part::Lit { value, .. } | Part::Single { value, .. } => out.push_str(value),
             Part::Double { parts, .. } => parts.iter().for_each(|p| p.value_into(out)),

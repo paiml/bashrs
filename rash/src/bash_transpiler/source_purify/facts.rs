@@ -2,13 +2,16 @@
 
 use super::commands::static_text;
 use super::declarations::is_named_by_value;
+use super::handed_on::plain_word;
 use super::params::cuts;
+use super::set_options::SetOptions;
 use super::status::beginning;
 use super::text;
 use super::values::Values;
 use super::variables::FirstSet;
 use super::wrappers::Wrappers;
 use crate::bash_parser::shell_ast::*;
+use crate::bash_parser::shell_parse::parse_script;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +51,10 @@ pub(super) struct Facts {
     sets_any_variable: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
+    /// `set +e` is in the script, or a `set` that nobody can read
+    pub unsets_errexit: bool,
+    /// Names that `unset` removes; empty for one that nobody can read
+    pub removed: HashSet<String>,
     /// `set -u` is in the script
     pub sets_nounset: bool,
     /// The script calls `exit`
@@ -65,6 +72,12 @@ pub(super) struct Facts {
     pub trapped: HashSet<String>,
     /// Where each variable first gets a value from the script
     pub first_set: HashMap<String, FirstSet>,
+    /// Commands that a value names, with arguments that turn `set -e` on if it is `set`
+    may_set_errexit: Vec<Word>,
+    /// Words of a `set` with a value that can be an option
+    unread_options: Vec<Word>,
+    /// The words of each `eval`, with spaces between them
+    evaluated: Vec<Vec<Part>>,
     /// The end of the list being read, or of the code that runs after it
     until: usize,
     in_function: bool,
@@ -95,6 +108,7 @@ impl Facts {
         facts.follow_early_calls();
         facts.wrappers.settle();
         facts.values.settle();
+        facts.options_in_values();
         facts
     }
 
@@ -374,6 +388,9 @@ impl Facts {
         self.redirects(&simple.redirects);
         if let Some((name, arguments)) = simple.argv.split_first() {
             let name = name.value().unwrap_or_default();
+            if name.is_empty() && SetOptions::of(arguments).turns_on("e", "errexit") {
+                self.may_set_errexit.push(simple.argv[0].clone());
+            }
             match (name.as_str(), arguments.split_first()) {
                 ("command", Some((inner, arguments))) => {
                     self.command(&inner.value().unwrap_or_default(), arguments);
@@ -385,14 +402,47 @@ impl Facts {
         }
     }
 
+    /// `x=-e; set $x`, `S=set; $S -e` and `eval "set $x"`
+    fn options_in_values(&mut self) {
+        let named = self.may_set_errexit.iter();
+        let mut values = named.flat_map(|command| self.values.of(&command.parts));
+        let sets = values.any(|value| value.split_whitespace().next_back() == Some("set"));
+        self.sets_errexit |= sets;
+        for word in std::mem::take(&mut self.unread_options) {
+            for value in self.values.of(&word.parts) {
+                let words = value.split_whitespace().map(|text| plain_word(text, &word));
+                let options = SetOptions::of(&words.collect::<Vec<Word>>());
+                self.sets_errexit |= options.turns_on("e", "errexit");
+                self.sets_nounset |= options.turns_on("u", "nounset");
+            }
+        }
+        for words in std::mem::take(&mut self.evaluated) {
+            let programs = self.values.of(&words);
+            for program in programs.iter().filter_map(|code| parse_script(code).ok()) {
+                let inner = Self::of(&program, 1);
+                self.sets_errexit |= inner.sets_errexit;
+                self.sets_nounset |= inner.sets_nounset;
+                self.unsets_errexit |= inner.unsets_errexit;
+                self.removed.extend(inner.removed);
+            }
+        }
+    }
+
     fn command(&mut self, name: &str, arguments: &[Word]) {
         match name {
             "shift" => self.wrappers.shift(arguments, self.until),
             "set" => {
                 self.wrappers.set(arguments, self.until);
+                let options = SetOptions::of(arguments);
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
-                self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));
-                self.sets_nounset |= arguments.iter().any(|w| sets_option(w, 'u', "nounset"));
+                self.sets_errexit |= options.turns_on("e", "errexit");
+                self.sets_nounset |= options.turns_on("u", "nounset");
+                self.unsets_errexit |= options.may_turn_off("e", "errexit");
+                self.unread_options.extend(options.unknown);
+            }
+            "unset" => {
+                let names = arguments.iter().map(|w| w.value().unwrap_or_default());
+                self.removed.extend(names);
             }
             "exit" => self.calls_exit = true,
             "trap" => {
@@ -400,7 +450,13 @@ impl Facts {
                 let signals = arguments.iter().skip(1).filter_map(Word::value);
                 self.trapped.extend(signals.map(|s| signal_name(&s)));
             }
-            "." | "source" | "eval" => self.sets_any_variable = true,
+            "." | "source" => self.sets_any_variable = true,
+            "eval" => {
+                self.sets_any_variable = true;
+                let space = |word| plain_word(" ", word).parts;
+                let words = arguments.iter().flat_map(|w| [w.parts.clone(), space(w)]);
+                self.evaluated.push(words.flatten().collect());
+            }
             _ => {}
         }
         self.declaration(name, arguments);
@@ -500,12 +556,6 @@ fn prints_at_exit(arguments: &[Word]) -> bool {
     let is_silent = matches!(action.as_str(), "" | "-")
         || (action.starts_with("rm ") && !action.contains([';', '&', '|', '\n']));
     at_exit && !is_silent
-}
-
-/// `-e`, `-eu` or `errexit`
-fn sets_option(word: &Word, letter: char, name: &str) -> bool {
-    let letters = word.text.strip_prefix('-').unwrap_or_default();
-    word.text == name || (!letters.starts_with('-') && letters.contains(letter))
 }
 
 /// Whether a default such as `${x:-[^a]}` in a value has `[^`.
