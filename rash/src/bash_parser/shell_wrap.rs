@@ -364,7 +364,8 @@ fn shell_options(base: &str, argv: &[Word], idx: usize) -> R<ShellOpts> {
         let v = match argv[o.next].value() {
             Some(v) => v,
             None => {
-                o.dynamic = true;
+                // No option has a `/` or a `.`, so `"$dir/x.sh"` is the script to run
+                o.dynamic = !argv[o.next].literal().contains(['/', '.']);
                 break;
             }
         };

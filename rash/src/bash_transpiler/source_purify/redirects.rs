@@ -1,5 +1,6 @@
 //! Redirects, here-documents and here-strings.
 
+use super::own_text::is_the_script;
 use super::params::{is_all_arguments, split, Expansion, Quoting};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
@@ -29,6 +30,9 @@ impl Editor {
             return self.here_string(redirect, target);
         }
         self.check_target(target)?;
+        if redirect.op == "<" && is_the_script(target) {
+            self.own_text.push(self.line_at(target.span.start));
+        }
         self.unsplit_word(target)?;
         if !redirect.op.ends_with("&") {
             self.warn_of_ambiguous_target(target);

@@ -96,3 +96,71 @@ fn test_1357_a_list_of_names_gets_no_quotes() {
         assert_eq!(line(script), (expected.to_string(), warnings), "{script}");
     }
 }
+
+/// `$(seq 5)` and `$(pgrep x)` print a list. As arguments they keep their form.
+const PRINTED_SAME: &str = r#"
+printf 'a%.0s' $(seq 1 5); echo
+s="$(printf 'a%.0s' $(seq 1 5))"; echo "$s"
+printf 'a%.0s' `seq 1 5`; echo
+echo $(seq 3)
+echo $(seq 3) $(seq 2)
+echo "x" $(seq 3)
+set -- $(seq 4); echo $#
+f() { echo "$#"; }; f $(seq 4)
+f() { echo "$#"; }; f $(seq 0)
+f() { "$@"; }; f echo $(seq 3)
+IFS=,; f() { echo "$#"; }; f $(seq 3)
+IFS=,; echo $(seq -s, 3)
+kill $(pgrep no-such-program) 2>/dev/null; echo $?
+[ $(seq 1) -eq 1 ] && echo yes
+[ -n $(pgrep no-such-program) ] && echo yes
+x=$(seq 3); echo "$x"
+x="$(seq 3)"; echo "$x"
+local_() { local x=$(seq 3); echo "$x"; }; local_
+export x=$(seq 3); echo "$x"
+for i in $(seq 3); do echo "$i"; done
+case $(seq 1) in 1) echo one;; esac
+seq() { echo 'a\tb'; }; echo $(seq)
+printf '%s\n' $(seq 3 | cat)
+printf '%s\n' $(seq 3; seq 2)
+printf '%s\n' $(command seq 3)
+printf '%s\n' $(FOO=1 seq 3)
+cat <<< $(seq 3)
+echo $(seq 3) > $(seq 1); cat 1
+printf '%s\n' $(seq 3) "$HOME" | wc -l
+echo $(seq "$(echo -e '3')")
+f() { echo $(seq "$1"); }; f 3
+"#;
+
+/// Here they get quotes, and `purify` says so.
+const PRINTED_WARNED: &str = r#"
+echo -n $(seq 3)
+echo -e "x\t" $(seq 3)
+echo x$(seq 3)
+seq() { echo '*'; }; echo > a; echo $(seq)
+printf '%s ' $(seq 2){a,b}; echo
+echo -e "x\t" `seq 2`
+x='a\tb'; echo "$x" $(seq 3)
+echo $(seq 3) "$(date +%Y | cut -c1)"
+echo -n "$(seq 3)" $(seq 2)
+echo $(seq 3)$(seq 2)
+"#;
+
+#[test]
+fn test_1357_a_list_that_a_command_prints_stays_a_list() {
+    let others = others(&[("same", PRINTED_SAME), ("warned", PRINTED_WARNED)]);
+    assert!(others.is_empty(), "{}", others.join("\n"));
+    let line = |script: &str| {
+        let purified = purify_source(&format!("#!/bin/bash\n{script}\n")).expect(script);
+        let last = purified.code.lines().last().map(str::to_string);
+        (last.expect("a line"), purified.warnings.len())
+    };
+    for (script, expected, warnings) in [
+        ("printf 'a%.0s' $(seq 5)", "printf 'a%.0s' $(seq 5)", 0),
+        ("kill `pgrep x`", "kill $(pgrep x)", 0),
+        ("echo $(seq 5)", "echo $(seq 5)", 0),
+        ("kill $(pidof x)", "kill \"$(pidof x)\"", 1),
+    ] {
+        assert_eq!(line(script), (expected.to_string(), warnings), "{script}");
+    }
+}

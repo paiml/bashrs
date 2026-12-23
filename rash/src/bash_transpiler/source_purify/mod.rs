@@ -22,6 +22,7 @@ mod facts;
 mod handed_on;
 mod loops;
 mod operands;
+mod own_text;
 mod params;
 mod quote_bytes;
 mod redirects;
@@ -138,15 +139,12 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
         editor.guard_assignment(node, guards);
     }
     let mut code = text::posix_shebang(source);
-    if editor.facts.uses_local && !body.contains(text::LOCAL_DIRECTIVE) {
-        code.push_str(text::LOCAL_DIRECTIVE);
-        code.push('\n');
-    }
-    code.push_str(&editor.render_all());
+    code.push_str(&editor.with_directive(&program));
     if !code.ends_with(['\n', '\\']) {
         code.push('\n');
     }
     check_settled(&code)?;
+    editor.warn_of_own_text(source, &code);
     let mut purified = editor.finish(code);
     let before = source.lines().next().filter(|l| l.starts_with("#!"));
     let before = before.unwrap_or_default();
@@ -229,6 +227,8 @@ struct Editor {
     in_loop: bool,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
+    /// The lines where the script reads its own text
+    own_text: Vec<usize>,
     /// The current function; empty outside one
     function: String,
     /// Variables that the script has made readonly so far
@@ -308,6 +308,7 @@ impl Editor {
             in_function,
             in_loop: false,
             locals: HashSet::new(),
+            own_text: Vec::new(),
             function: String::new(),
             readonly: HashSet::new(),
             inside_pipelines: Vec::new(),
@@ -320,10 +321,28 @@ impl Editor {
         }
     }
 
+    /// The whole purified text, with the comment that shellcheck needs for `local`. The
+    /// comment stands after the header, whose lines a script may print by their numbers.
+    fn with_directive(&self, program: &[Node]) -> String {
+        let code = self.render_all();
+        let is_there = code.contains(text::LOCAL_DIRECTIVE);
+        // A script that reads its own text could print the comment too
+        if !self.facts.uses_local || !self.own_text.is_empty() || is_there {
+            return code;
+        }
+        let first = program.first().map(|node| self.whole_lines(node.span));
+        let end = first.map_or(0, |line| line.start);
+        // Nothing before the first command is changed, so `code` starts with the same header
+        let header = self.source(Span { start: 0, end });
+        let commands = &code[header.len()..];
+        format!("{header}{}\n{commands}", text::LOCAL_DIRECTIVE)
+    }
+
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
     fn nested(&mut self, code: &str, line: usize) -> Res<String> {
         let mut inner = self.inner(code, line)?;
         self.warnings.append(&mut inner.warnings);
+        self.own_text.append(&mut inner.own_text);
         Ok(inner.render_all())
     }
 

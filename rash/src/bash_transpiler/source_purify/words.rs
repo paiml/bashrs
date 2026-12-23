@@ -61,7 +61,34 @@ impl Editor {
         self.word(word, Use::Whole)
     }
 
+    /// Whether the word is `$(seq 5)` or `$(pgrep x)`. They print a list, and quotes
+    /// would make one word of it. shellcheck asks for no quotes there either.
+    pub(super) fn prints_a_list(&self, word: &Word) -> bool {
+        let [Part::CmdSubst { body, .. }] = word.parts.as_slice() else {
+            return false;
+        };
+        let [Node {
+            kind: Kind::Simple(simple),
+            ..
+        }] = body.as_slice()
+        else {
+            return false;
+        };
+        let name = simple.argv.first().and_then(Word::value);
+        name.is_some_and(|name| {
+            matches!(name.as_str(), "seq" | "pgrep") && !self.facts.functions.contains(&name)
+        })
+    }
+
     pub(super) fn argument(&mut self, word: &Word) -> Res<()> {
+        match self.prints_a_list(word) {
+            true => self.split_word(word),
+            false => self.one_argument(word),
+        }
+    }
+
+    /// An argument that quotes keep in one word
+    pub(super) fn one_argument(&mut self, word: &Word) -> Res<()> {
         self.refuse_sets_in_names(word)?;
         self.home_in_argument(word);
         self.word(word, Use::Argument)?;

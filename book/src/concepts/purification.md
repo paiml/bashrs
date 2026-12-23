@@ -111,7 +111,7 @@ These keep their meaning in plain `sh`.
 
 The last five keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:`, `exec`, `export`, `readonly` or `unset` ends the whole script, for example a `shift` with no arguments left, or an `export "$name=1"` when `name` is empty. In bash the script goes on, and `command` makes `sh` go on too. A `readonly x=1` in a loop, or in a function that is called more than once, gets a `command` for the same reason. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these five are left out.
 
-`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script carries a `# shellcheck disable=SC3043` line for it.
+`local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script gets the line `# shellcheck disable=SC3043` for it, below the comments at its top. A script that reads its own text, as in `sed -n '2,9p' "$0"`, does not get that line.
 
 ## What Is Refused
 
@@ -183,7 +183,7 @@ bashrs purify deploy.sh --verify    # also run shellcheck on the result
 
 The purified script can behave differently from the original in these cases. The first group prints a warning:
 
-- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one.
+- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one. `$(seq 5)` and `$(pgrep x)` get no quotes, because they print a list.
 - An unquoted `${x:+a b}` stays unquoted, so that it stays two words.
 - `export $(cat .env)`, `local $x` and `unset $names` stay unquoted, because one value can hold several names. After a name that is not valid, sh leaves out the rest; bash goes on. Without any name, `export` prints a list, which looks different in `sh`.
 - `>$file` is put in quotes. If the value holds a blank or a `*`, bash reports an ambiguous redirect and does not run the command. The purified script uses it as the name of the file.
@@ -198,12 +198,15 @@ The purified script can behave differently from the original in these cases. The
 - `return` outside a function. bash reports an error and goes on, `sh` ends the script.
 - `getopts` in a function that does not set `OPTIND=1`. `sh` starts again at each call, bash goes on from the last one.
 - `type cmd` prints other words in `sh`.
+- A script that reads its own text, as in `sed -n '2,9p' "$0"`, reads the purified text. `purify` warns when the number of lines changes.
 
 The rest print no warning, unless noted:
 
 - `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
+- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. It ends the script in `sh`; bash goes on with the next command.
+- `cd "$dir"` when `dir` is empty. bash 5.3 reports an error. Older versions and `sh` stay where they are.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
 - A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.
 - `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.

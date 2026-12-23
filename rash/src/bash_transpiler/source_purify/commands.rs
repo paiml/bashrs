@@ -76,6 +76,7 @@ impl Editor {
             self.missing_values(&simple.redirects)?;
         }
         self.note_value(command);
+        self.note_reader(&name, &simple.argv);
         if is_function {
             simple.argv.iter().try_for_each(|w| self.argument(w))?;
             return self.handed_on(&simple.argv, span);
@@ -243,6 +244,10 @@ impl Editor {
         }
         let blanks = blanks_between(words);
         for (index, word) in words.iter().enumerate() {
+            if self.prints_a_list(word) {
+                // One `%s` prints one word
+                self.one_argument(word)?;
+            }
             self.one_field(word, blanks[index])?;
             if field == "%b" && flags.contains('e') {
                 self.echo_escapes(word)?;
@@ -304,7 +309,8 @@ impl Editor {
     /// Whether an `echo` without options or escapes is left as it is. Warns if a
     /// value could then print differently.
     fn stays_echo(&mut self, words: &[Word]) -> bool {
-        let may_hold = |w: &&Word| self.facts.may_hold_backslash(&w.parts);
+        let may_hold =
+            |w: &&Word| !self.prints_a_list(w) && self.facts.may_hold_backslash(&w.parts);
         let Some(held) = words.iter().find(may_hold) else {
             return true;
         };
