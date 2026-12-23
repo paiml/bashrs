@@ -5,6 +5,7 @@
 
 use crate::corpus::registry::CorpusFormat;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 /// Valid Dockerfile instruction prefixes (per Dockerfile reference).
@@ -288,5 +289,81 @@ pub(crate) fn detect_coverage_ratio(format: CorpusFormat, entry_id: &str) -> f64
         1.0
     } else {
         0.0
+    }
+}
+
+/// Runs `work` on every item and returns the results in the order of the items.
+///
+/// A thread takes the next item as soon as it is free, so one slow item holds
+/// up no other.
+pub(crate) fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("corpus runner thread panicked"))
+            .collect()
+    });
+    results.sort_by_key(|(at, _)| *at);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+#[cfg(test)]
+mod tests_1360 {
+    use super::in_parallel;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_1360_a_slow_entry_holds_up_no_other() {
+        let finished = AtomicUsize::new(0);
+        let items: Vec<usize> = (0..100).collect();
+        let results = in_parallel(&items, 4, |&item| {
+            if item == 0 {
+                let start = Instant::now();
+                while finished.load(Ordering::SeqCst) < 99
+                    && start.elapsed() < Duration::from_secs(20)
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                return (item, finished.load(Ordering::SeqCst));
+            }
+            (item, finished.fetch_add(1, Ordering::SeqCst))
+        });
+        assert_eq!(results[0], (0, 99), "the other 99 ended first");
+        let order: Vec<usize> = results.iter().map(|(item, _)| *item).collect();
+        assert_eq!(order, items);
+    }
+
+    #[test]
+    fn test_1360_every_entry_runs_once_whatever_the_number_of_threads() {
+        for threads in [1, 3, 64] {
+            for length in [0, 1, 7, 130] {
+                let items: Vec<usize> = (0..length).collect();
+                let runs = AtomicUsize::new(0);
+                let results = in_parallel(&items, threads, |&item| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    item * 2
+                });
+                let expected: Vec<usize> = items.iter().map(|item| item * 2).collect();
+                assert_eq!(results, expected, "{length} entries, {threads} threads");
+                assert_eq!(runs.into_inner(), length);
+            }
+        }
     }
 }
