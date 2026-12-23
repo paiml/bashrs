@@ -160,6 +160,7 @@ const STATUS: &[&str] = &[
     "\"$?$(true)\"",
     "\"$(false; echo $?)\"",
     "\"$(seen)\"",
+    "\"$(echo $?; late)\"",
     "\"$(true)$(late)\"",
     "\"$(exit)\"",
 ];

@@ -261,31 +261,17 @@ impl Editor {
         else {
             return Ok(());
         };
+        // bash turns `set -e` off in here
+        let is_cut = self.facts.errexit_cuts(body) && !raw.starts_with("$(set +e");
+        if is_cut {
+            self.status_after_set(body, *span)?;
+        }
         if *backtick {
-            let line = self.line_at(span.start);
-            let mut code = self.in_subshell(|e| e.nested(command, line))?;
-            if is_file_contents(body) {
-                code = format!("cat {}", code.trim_start());
-            }
-            let last = code.lines().last().unwrap_or_default();
-            let before = if self.facts.errexit_cuts(body) {
-                "set +e; "
-            } else if code.starts_with('(') {
-                " "
-            } else {
-                ""
-            };
-            let after = if last.contains('#') || last.ends_with('\\') {
-                "\n"
-            } else {
-                ""
-            };
-            self.replace(*span, format!("$({before}{code}{after})"));
-            return Ok(());
+            return self.backquoted(command, body, is_cut, *span);
         }
         self.in_subshell(|e| e.quoting(quoted, |e| e.nodes(body, super::Place::List)))?;
         self.file_contents(body);
-        if self.facts.errexit_cuts(body) && !raw.starts_with("$(set +e") {
+        if is_cut {
             let code = self.render(*span);
             self.replace(
                 *span,
@@ -296,6 +282,30 @@ impl Editor {
             let code = self.render(*span);
             self.replace(*span, format!("$( {}", &code[2..]));
         }
+        Ok(())
+    }
+
+    /// Backquotes become `$(...)`.
+    fn backquoted(&mut self, command: &str, body: &[Node], is_cut: bool, span: Span) -> Res<()> {
+        let line = self.line_at(span.start);
+        let mut code = self.in_subshell(|e| e.nested(command, line))?;
+        if is_file_contents(body) {
+            code = format!("cat {}", code.trim_start());
+        }
+        let last = code.lines().last().unwrap_or_default();
+        let before = if is_cut {
+            "set +e; "
+        } else if code.starts_with('(') {
+            " "
+        } else {
+            ""
+        };
+        let after = if last.contains('#') || last.ends_with('\\') {
+            "\n"
+        } else {
+            ""
+        };
+        self.replace(span, format!("$({before}{code}{after})"));
         Ok(())
     }
 
