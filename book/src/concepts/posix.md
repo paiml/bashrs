@@ -436,7 +436,7 @@ fi
 
 ## Purification Transforms
 
-Rash purification automatically converts bash-isms to POSIX:
+`bashrs purify` translates the bash features that have a POSIX equivalent. It stops with an error, and names the line, for those that do not. [What is Purification?](./purification.md) lists both.
 
 ### Before: Bash-Specific
 
@@ -459,36 +459,34 @@ filename="${CONFIG%.conf}"
 diff <(ps aux) <(ps aux)
 ```
 
-### After: POSIX-Compliant
+`purify` refuses this script:
+
+```text
+Unsupported feature: No POSIX sh equivalent: line 5: the array `servers`
+```
+
+### After Your Own Changes
+
+Rewrite the array and the process substitution by hand:
 
 ```bash
-#!/bin/sh
-# Purified by Rash v6.30.1 (POSIX compliant)
+#!/bin/bash
+for server in web1 web2 web3; do
+    echo "$server"
+done
 
-# Space-separated list
-servers="web1 web2 web3"
-
-# Single brackets
-if [ -f "$CONFIG" ] && [ -r "$CONFIG" ]; then
+if [[ -f "$CONFIG" && -r "$CONFIG" ]]; then
     echo "Config exists"
 fi
 
-# basename command
-filename=$(basename "$CONFIG" .conf)
+filename="${CONFIG%.conf}"
 
-# Temporary files
-ps aux > /tmp/ps1
-ps aux > /tmp/ps2
-diff /tmp/ps1 /tmp/ps2
-rm -f /tmp/ps1 /tmp/ps2
+ps aux > before.txt
+ps aux > after.txt
+diff before.txt after.txt
 ```
 
-**Transformations**:
-- ✅ `declare -a` → space-separated list
-- ✅ `[[ ]]` → `[ ]`
-- ✅ `${var%.ext}` → `basename`
-- ✅ `<(...)` → temporary files
-- ✅ `#!/bin/bash` → `#!/bin/sh`
+`purify` then translates the rest: the `#!` line becomes `#!/bin/sh`, and the test becomes `[ -f "$CONFIG" ] && [ -r "$CONFIG" ]`. `${CONFIG%.conf}` is already POSIX and stays as it is.
 
 ## Best Practices
 

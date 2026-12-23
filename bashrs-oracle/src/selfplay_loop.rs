@@ -659,6 +659,70 @@ pub fn select_verified_rewrite(
     }
 }
 
+/// What the oracle says about the rules-only output of `bashrs purify --learned` (#1357).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RulesOnlyCheck {
+    /// On every input case the output behaves as the original does under bash.
+    Same,
+    /// On the named input case it behaves differently: it must not be returned.
+    Differs(String),
+    /// The original timed out or behaved differently in its own two runs on the named input case,
+    /// so nothing was learned about the output.
+    NotComparable(String),
+}
+
+/// Compare `rules_only` with `original` in the container oracle: the original runs twice under
+/// bash, the output runs under dash (it is a `sh` script), and stdout, exit code and files are
+/// compared on every input case. A difference wins over a case that cannot be compared.
+///
+/// # Errors
+/// An error of the oracle: the comparison did not happen.
+#[contract("selfplay-loop-v1", equation = "rules_only_check")]
+pub fn check_rules_only(
+    original: &str,
+    rules_only: &str,
+    env: &Environment<'_>,
+) -> Result<RulesOnlyCheck, LoopError> {
+    preflight(env)?;
+    let first = to_case_receipts(&suite(env, original)?)?;
+    let again = to_case_receipts(&suite(env, original)?)?;
+    let output = to_case_receipts(&suite(env, rules_only)?)?;
+    let mut verdict = RulesOnlyCheck::Same;
+    for ((first, again), output) in first.iter().zip(&again).zip(&output) {
+        match compare_case(first, again, output) {
+            RulesOnlyCheck::Same => {}
+            differs @ RulesOnlyCheck::Differs(_) => return Ok(differs),
+            unknown => verdict = unknown,
+        }
+    }
+    Ok(verdict)
+}
+
+/// The verdict of one input case.
+fn compare_case(first: &CaseReceipt, again: &CaseReceipt, output: &CaseReceipt) -> RulesOnlyCheck {
+    let run = |receipt: &CaseReceipt, shell: ParityShell| {
+        receipt.runs.iter().find(|r| r.shell == shell).cloned()
+    };
+    let bash = ParityShell::BashPosix;
+    let name = || first.case.name.clone();
+    match (
+        run(first, bash),
+        run(again, bash),
+        run(output, ParityShell::Dash),
+    ) {
+        (Some(a), Some(b), Some(out)) if !a.timed_out && !b.timed_out => {
+            if !a.behaviour.same_as(&b.behaviour) {
+                RulesOnlyCheck::NotComparable(name())
+            } else if out.timed_out || !a.behaviour.same_as(&out.behaviour) {
+                RulesOnlyCheck::Differs(name())
+            } else {
+                RulesOnlyCheck::Same
+            }
+        }
+        _ => RulesOnlyCheck::NotComparable(name()),
+    }
+}
+
 /// The reward as the policy sees it: `clamp01` and then parts per million, truncated. NaN and
 /// negative rewards give 0, values above 1 give 1.0.
 #[must_use]

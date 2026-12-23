@@ -40,7 +40,7 @@ ln -s /app/releases/$RELEASE_TAG /app/current  # ❌ Fails on second run
 echo "Session $SESSION_ID: Deployed $RELEASE_TAG at $(date)" >> $LOG_FILE
 
 echo "Deployment complete: $RELEASE_TAG"
-```text
+```
 
 ### Issues Detected by Rash
 
@@ -88,90 +88,57 @@ deploy-messy.sh:23:1: IDEM003 [Error] Non-idempotent: ln -s without cleanup
 bashrs purify deploy-messy.sh -o deploy-purified.sh --report
 ```
 
-### Purified Output
+`purify` prints a warning for each edit that can change the result:
+
+```text
+deploy-messy.sh:5: warning: `$RANDOM` is now 0, so that every run gives the same result
+deploy-messy.sh:12: warning: `$SECONDS` is now 0, so that every run gives the same result
+deploy-messy.sh:16: warning: `$RELEASE_TAG` is now quoted, so it is always one word
+deploy-messy.sh:19: warning: `$RELEASE_TAG` is now quoted, so it is always one word
+deploy-messy.sh:22: warning: `$RELEASE_TAG` is now quoted, so it is always one word
+deploy-messy.sh:25: warning: `$LOG_FILE` is now always one word; if its value has a blank or a `*`, bash reports an ambiguous redirect
+```
+
+The changed lines are now:
 
 ```bash
 #!/bin/sh
-# deploy-purified.sh - Purified by bashrs v6.32.1
-# This is safe, deterministic, idempotent POSIX shell
+SESSION_ID=0
+LOG_FILE="/var/log/deploy-0.log"
+rm -f /app/current
+mkdir -p /app/releases/"$RELEASE_TAG"
+tar xzf app.tar.gz -C /app/releases/"$RELEASE_TAG"
+ln -s /app/releases/"$RELEASE_TAG" /app/current
+printf '%s\n' "Session $SESSION_ID: Deployed $RELEASE_TAG at $(date)" >> "$LOG_FILE"
+printf '%s\n' "Deployment complete: $RELEASE_TAG"
+```
 
-deploy_app() {
-    _version="$1"
-    _build_dir="$2"
+### Step 2: Finish by Hand
 
-    # ✅ Purified: Deterministic (was $RANDOM and timestamp)
-    session_id="session-${_version}"
-    release_tag="release-${_version}"
+`purify` does not invent a release name or an error-handling policy. Two problems are left: the release name still comes from the clock, and `$$` still differs between runs. This version takes the release and the build directory as arguments:
 
-    # ✅ Purified: All variables quoted (was SC2086)
-    target_dir="/app/releases/${release_tag}"
+```bash
+#!/bin/sh
+# deploy-purified.sh - put a release in place
+set -eu
 
-    # ✅ Purified: Idempotent (was mkdir)
-    mkdir -p "${target_dir}" || return 1
+version="$1"
+build_dir="${2:-/app/build}"
+release="release-$version"
+target="/app/releases/$release"
 
-    # ✅ Purified: Safe directory iteration (was unquoted $(ls))
-    if [ ! -d "${_build_dir}" ]; then
-        printf 'Build directory does not exist: %s\n' "${_build_dir}" >&2
-        return 1
-    fi
+if [ ! -d "$build_dir" ]; then
+    printf 'Build directory does not exist: %s\n' "$build_dir" >&2
+    exit 1
+fi
 
-    # ✅ Purified: Properly quoted iteration (was SC2046)
-    for entry in "${_build_dir}"/*; do
-        if [ -f "${entry}" ]; then
-            cp "${entry}" "${target_dir}/" || return 1
-        elif [ -d "${entry}" ]; then
-            cp -r "${entry}" "${target_dir}/" || return 1
-        fi
-    done
+mkdir -p "$target"
+cp -R "$build_dir"/. "$target"/
 
-    # ✅ Purified: Idempotent (remove if exists, then create)
-    current_link="/app/current"
-    if [ -e "${current_link}" ] || [ -L "${current_link}" ]; then
-        rm -f "${current_link}" || return 1
-    fi
+rm -f /app/current
+ln -s "$target" /app/current
 
-    # ✅ Purified: All variables quoted
-    ln -s "${target_dir}" "${current_link}" || return 1
-
-    printf 'Deployed %s to %s\n' "${release_tag}" "${target_dir}"
-    return 0
-}
-
-# Main execution
-_version="${1:-1.0.0}"
-_build_dir="${2:-/app/build}"
-
-deploy_app "${_version}" "${_build_dir}"
-```text
-
-### Purification Report
-
-```text
-Purification Report
-===================
-
-Issues Fixed: 7
-
-Determinism (4 fixes):
-  1. $RANDOM → version-based ID (session-${_version})
-  2. $(date +%Y%m%d-%H%M%S) → version-based tag (release-${_version})
-  3. $$ (process ID) → removed (using input parameter)
-  4. $SECONDS → removed (using version-based naming)
-
-Idempotency (3 fixes):
-  1. mkdir → mkdir -p (safe to re-run)
-  2. rm → rm -f with existence check (no error if missing)
-  3. ln -s → rm -f before ln -s (idempotent symlink)
-
-Safety (all operations):
-  - All variables quoted
-  - Error checking on all operations (|| return 1)
-  - Input validation (directory existence checks)
-
-POSIX Compliance:
-  ✅ Passes shellcheck -s sh
-  ✅ Works on sh, dash, ash, bash, busybox
-  ✅ No bash-isms
+printf 'Deployed %s to %s\n' "$release" "$target"
 ```
 
 ---
@@ -248,7 +215,6 @@ For production deployments, add error handling, logging, and health checks:
 ```bash
 #!/bin/sh
 # deploy-production.sh - Production-ready deployment script
-# Purified by bashrs v6.32.1
 
 set -eu
 
@@ -432,7 +398,7 @@ bashrs lint deploy-messy.sh
 
 ```bash
 bashrs purify deploy-messy.sh -o deploy-purified.sh --report
-# Fixes all 7 issues automatically
+# Fixes mkdir, rm, quoting, $RANDOM and $SECONDS; finish the rest by hand
 ```
 
 ### Step 3: Verify Purified Script
@@ -679,8 +645,8 @@ deploy:
 # Lint to find issues
 bashrs lint deploy.sh
 
-# Purify to fix
-bashrs purify deploy.sh --fix
+# Purify fixes mkdir and rm; fix ln -s and >> by hand
+bashrs purify deploy.sh -o deploy-purified.sh
 ```
 
 ### Issue: Deployment Not Deterministic
@@ -706,7 +672,7 @@ bashrs lint deploy.sh --format json | grep DET
 shellcheck -s sh deploy.sh
 
 # Purify for POSIX
-bashrs purify deploy.sh --target posix
+bashrs purify deploy.sh -o deploy-purified.sh
 ```
 
 ---
@@ -724,7 +690,7 @@ bashrs purify deploy.sh --target posix
 
 **Results**:
 - **Before**: 7 issues (determinism + idempotency)
-- **After**: 0 issues, production-ready, portable
+- **After**: `purify` fixes the mechanical ones, and you choose the release name
 
 **Next Steps**:
 - [Bootstrap Installer Example](./bootstrap-installer.md)

@@ -433,6 +433,19 @@ fn unparsed_shell_dash_c_without_string_or_bad_inner() {
 }
 
 #[test]
+fn a_word_with_a_slash_or_a_dot_is_the_script_that_the_shell_runs() {
+    for script in ["\"$d/x.sh\"", "$d/x", "\"$name.sh\"", "\"$d\"/x"] {
+        let c = commands(&format!("bash {script} run -- bash -c 'docker rm -f x'\n"));
+        assert_eq!(
+            c.len(),
+            1,
+            "{script}: the string is an argument of the script"
+        );
+        assert_eq!(argv(&c[0])[0], "bash");
+    }
+}
+
+#[test]
 fn unparsed_dynamic_option_hiding_dash_c() {
     assert_unparsed("sh $OPT -c 'docker rm -f x'\n");
 }

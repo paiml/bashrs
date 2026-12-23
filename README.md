@@ -136,17 +136,17 @@ bashrs build install.rs -o install.sh
 **Before** (unsafe bash):
 ```text
 #!/bin/bash
-SESSION_ID=$RANDOM                      # Non-deterministic
-mkdir /app/releases/$RELEASE            # Non-idempotent
+SESSION_ID=$RANDOM                      # Different on every run
+mkdir /app/releases/$RELEASE            # Fails on the second run
 rm /app/current                         # Fails if missing
 ```
 
 **After** (purified by Rash):
 ```text
 #!/bin/sh
-session_id="session-${version}"         # Deterministic
-mkdir -p "/app/releases/${release}"     # Idempotent
-rm -f "/app/current"                    # Safe removal
+SESSION_ID=0                            # Different on every run
+mkdir -p /app/releases/"$RELEASE"       # Fails on the second run
+rm -f /app/current                      # Fails if missing
 ```
 
 ### CLI Usage
@@ -197,8 +197,8 @@ bashrs mutate script.sh --count 10
 
 | ShellCheck | bashrs |
 |------------|--------|
-| Warns about unquoted variables | Quotes all variables automatically |
-| Warns about non-deterministic `$RANDOM` | Rewrites to version-based deterministic IDs |
+| Warns about unquoted variables | Quotes them, and names each line where that matters |
+| Warns about non-deterministic `$RANDOM` | Replaces it with 0, with a warning |
 | Warns about non-idempotent `mkdir` | Transforms to `mkdir -p` |
 | Static pattern matching | Full AST semantic understanding |
 | Read-only analysis | Read-write transformation |

@@ -8,12 +8,42 @@
 // - Integration tests: CLI workflow
 // - Complexity: <10 per function
 
-use crate::bash_parser::BashParser;
-use crate::bash_quality::Formatter;
-use crate::bash_transpiler::{PurificationOptions, PurificationReport, Purifier};
+use crate::bash_transpiler::source_purify::purify_fragment;
+use crate::bash_transpiler::PurificationReport;
 use crate::linter::{lint_shell, Diagnostic, LintResult};
 
-/// Purify bash input and return purified AST with report
+/// Purify bash input into the text that the REPL and the TUI show: the purified
+/// code, then each warning as a comment
+///
+/// `bashrs purify` prints its warnings to stderr. Here is only one output, so
+/// they go into comments, and the text stays a valid script.
+///
+/// # Examples
+///
+/// ```
+/// use bashrs::repl::purifier::purify_for_display;
+///
+/// let shown = purify_for_display("echo $x").unwrap();
+/// assert!(shown.starts_with("echo \"$x\"\n# warning, line 1: "));
+/// ```
+pub fn purify_for_display(input: &str) -> anyhow::Result<String> {
+    let purified = purify_fragment(input)?;
+    let mut shown = purified.code;
+    for warning in &purified.warnings {
+        if !shown.ends_with('\n') {
+            shown.push('\n');
+        }
+        shown.push_str(&format!(
+            "# warning, line {}: {}",
+            warning.line, warning.message
+        ));
+    }
+    Ok(shown)
+}
+
+/// Purify bash input into POSIX sh, as `bashrs purify` does
+///
+/// The result is only the code. [`purify_for_display`] has the warnings too.
 ///
 /// # Examples
 ///
@@ -24,20 +54,7 @@ use crate::linter::{lint_shell, Diagnostic, LintResult};
 /// assert!(result.is_ok());
 /// ```
 pub fn purify_bash(input: &str) -> anyhow::Result<String> {
-    // Parse input
-    let mut parser = BashParser::new(input)?;
-    let ast = parser.parse()?;
-
-    // Purify AST
-    let options = PurificationOptions::default();
-    let mut purifier = Purifier::new(options);
-    let purified_ast = purifier.purify(&ast)?;
-
-    // Format purified AST back to bash code
-    let formatter = Formatter::new();
-    let purified_code = formatter.format(&purified_ast)?;
-
-    Ok(purified_code)
+    Ok(purify_fragment(input)?.code)
 }
 
 // ===== REPL-014-001: Auto-run bashrs linter on purified output =====

@@ -193,3 +193,27 @@ fn test_PURIFY_in_main_help() {
         .stdout(predicate::str::contains("purify"))
         .stdout(predicate::str::contains("Purify bash scripts"));
 }
+
+#[test]
+fn test_1357_refusal_names_the_interpreter_not_a_later_line() {
+    let mut script = NamedTempFile::new().expect("temp file");
+    writeln!(script, "#!/bin/zsh\na=(1 2)\necho $(( ${{a[1]}} + 1 ))").expect("write");
+    bashrs_cmd()
+        .arg("purify")
+        .arg(script.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the interpreter line"));
+}
+
+#[test]
+fn test_1357_refusal_names_a_line_when_the_older_parser_cannot() {
+    let mut script = NamedTempFile::new().expect("temp file");
+    writeln!(script, "#!/bin/bash\nbash \"$sh\" -c true\nx=$((a[1] + 1))").expect("write");
+    bashrs_cmd()
+        .arg("purify")
+        .arg(script.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("line 2: cannot parse"));
+}

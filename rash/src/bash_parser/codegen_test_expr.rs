@@ -117,6 +117,14 @@ fn test_words(test: &TestExpr) -> Option<String> {
         // POSIX has no `-v`; `${NAME+x}` is non-empty exactly when NAME is set
         TestExpr::UnaryOp('v', BashExpr::Literal(name)) => Some(format!("-n \"${{{name}+x}}\"")),
         TestExpr::UnaryOp(op, a) => unary(*op, a),
-        _ => None,
+        // Listed, not `_`, so a new kind of test does not compile until it is handled
+        TestExpr::And(..)
+        | TestExpr::Or(..)
+        | TestExpr::Not(_)
+        | TestExpr::PatternEq(..)
+        | TestExpr::PatternNe(..)
+        | TestExpr::StringLt(..)
+        | TestExpr::StringGt(..)
+        | TestExpr::RegexMatch(..) => None,
     }
 }

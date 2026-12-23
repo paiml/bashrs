@@ -196,7 +196,7 @@ pub fn generate_purified_bash_with_guards(
     let mut output = String::new();
     output.push_str("#!/bin/sh\n");
 
-    for stmt in &ast.statements {
+    for stmt in ast.statements.iter().filter(|s| !is_shebang(s)) {
         let stmt_str = generate_statement(stmt);
         output.push_str(&stmt_str);
         output.push('\n');
@@ -219,6 +219,24 @@ pub fn generate_purified_bash_with_guards(
     }
 
     output
+}
+
+/// The guard for each variable that has a type annotation and is assigned at the top level.
+pub fn type_guards_by_name(
+    ast: &BashAst,
+    checker: &crate::bash_transpiler::type_check::TypeChecker,
+) -> std::collections::BTreeMap<String, String> {
+    let guard = |stmt: &BashStmt| {
+        let BashStmt::Assignment { name, .. } = stmt else {
+            return None;
+        };
+        let hint = checker.annotation_hint(name)?;
+        let ty = checker.context().lookup(name)?;
+        let guard =
+            crate::bash_transpiler::type_check::generate_guard_for_type(name, ty, Some(hint))?;
+        Some((name.clone(), guard))
+    };
+    ast.statements.iter().filter_map(guard).collect()
 }
 
 #[cfg(test)]

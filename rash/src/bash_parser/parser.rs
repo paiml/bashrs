@@ -61,7 +61,12 @@ pub struct BashParser {
     pub(crate) tracer: Option<crate::tracing::TraceManager>,
     /// Original source code, stored for error diagnostics
     pub(crate) source: String,
+    /// How many statements the current one is inside
+    pub(crate) depth: usize,
 }
+
+/// Deeper statements or arithmetic are an error, as each level needs stack space.
+const MAX_DEPTH: usize = 200;
 
 impl BashParser {
     /// Create a new Bash parser from source code.
@@ -122,6 +127,7 @@ impl BashParser {
             current_line: 1,
             tracer: None,
             source: input.to_string(),
+            depth: 0,
         })
     }
 
@@ -268,6 +274,17 @@ impl BashParser {
     }
 
     pub(crate) fn parse_statement(&mut self) -> ParseResult<BashStmt> {
+        if self.depth == MAX_DEPTH {
+            let what = format!("nested more than {MAX_DEPTH} levels deep");
+            return Err(ParseError::InvalidSyntax(what));
+        }
+        self.depth += 1;
+        let statement = self.parse_statement_here();
+        self.depth -= 1;
+        statement
+    }
+
+    fn parse_statement_here(&mut self) -> ParseResult<BashStmt> {
         // Skip comments and collect them
         if let Some(Token::Comment(text)) = self.peek() {
             let comment = text.clone();

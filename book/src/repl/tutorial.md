@@ -198,32 +198,31 @@ Now try some non-idempotent commands:
 ```bash
 bashrs [purify]> mkdir /tmp/myapp
 ✓ Purified:
-mkdir -p "/tmp/myapp"
+mkdir -p /tmp/myapp
 
 bashrs [purify]> rm /tmp/old_file
 ✓ Purified:
-rm -f "/tmp/old_file"
+rm -f /tmp/old_file
 
 bashrs [purify]> ln -s /tmp/source /tmp/link
 ✓ Purified:
-ln -sf "/tmp/source" "/tmp/link"
+ln -s /tmp/source /tmp/link
 ```
 
 **What happened?**
 - `mkdir` became `mkdir -p` (won't fail if directory exists)
 - `rm` became `rm -f` (won't fail if file doesn't exist)
-- `ln -s` became `ln -sf` (won't fail if link already exists)
-- All paths are quoted for safety
+- `ln -s` did not change. It still fails if the link already exists.
 
 **Try it**: Test non-deterministic code:
 
 ```bash
-bashrs [purify]> SESSION_ID=$RANDOM
+bashrs [purify]> echo $RANDOM
 ✓ Purified:
-SESSION_ID="$(date +%s)-$$"
+printf '%s\n' 0
 ```
 
-The purifier replaced `$RANDOM` (non-deterministic) with a timestamp-based ID (deterministic).
+The purifier replaced `$RANDOM`, which differs on every run, with 0.
 
 ## Step 7: Learning with Explain Mode
 
