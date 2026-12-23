@@ -250,14 +250,31 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
         sample.len()
     );
 
+    let run = |entries: &[&CorpusEntry]| -> Vec<(String, bool, bool)> {
+        let results = entries.iter().map(|entry| {
+            let result = runner.run_entry_with_trace(entry);
+            (entry.id.clone(), result.transpiled, result.output_contains)
+        });
+        results.collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let results: Vec<(String, bool, bool)> = std::thread::scope(|scope| {
+        let parts: Vec<_> = sample
+            .chunks(sample.len().div_ceil(threads))
+            .map(|part| scope.spawn(|| run(part)))
+            .collect();
+        let part = |handle: std::thread::ScopedJoinHandle<'_, _>| handle.join().unwrap();
+        parts.into_iter().flat_map(part).collect()
+    });
+    assert_eq!(results.len(), sample.len(), "every sampled entry ran");
+
     let mut not_transpiled = Vec::new();
     let mut not_contained = Vec::new();
-    for entry in &sample {
-        let result = runner.run_entry_with_trace(entry);
-        if !result.transpiled {
-            not_transpiled.push(entry.id.clone());
-        } else if !result.output_contains {
-            not_contained.push(entry.id.clone());
+    for (id, transpiled, output_contains) in results {
+        if !transpiled {
+            not_transpiled.push(id);
+        } else if !output_contains {
+            not_contained.push(id);
         }
     }
     // Dimension A (transpilation) measured 17942/17942 at the restore.

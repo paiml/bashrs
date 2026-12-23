@@ -2,6 +2,7 @@
 
 use super::stress::*;
 use crate::models::{Config, ShellDialect, VerificationLevel};
+use std::time::Duration;
 
 fn get_test_config() -> Config {
     Config {
@@ -17,9 +18,8 @@ fn get_test_config() -> Config {
 #[test]
 fn test_stress_tester_new() {
     let config = get_test_config();
-    let tester = StressTester::new(config);
+    let tester = StressTester::new(config).with_sustained_load(Duration::from_secs(1));
 
-    // This would be a real stress test, but we'll make it quick for CI
     let result = tester.run_stress_tests();
     assert!(result.is_ok());
 }
@@ -130,7 +130,7 @@ fn test_stress_tester_with_different_configs() {
     ];
 
     for config in configs {
-        let tester = StressTester::new(config);
+        let tester = StressTester::new(config).with_sustained_load(Duration::from_secs(1));
         let result = tester.run_stress_tests();
         assert!(result.is_ok());
 
