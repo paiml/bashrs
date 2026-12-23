@@ -1108,4 +1108,4 @@ bashrs performance optimization follows these principles:
 
 bashrs achieves production-grade performance through systematic profiling, targeted optimizations, and continuous performance testing.
 
-For more on comprehensive quality, see [AST Transformation](./ast-transformation.md), [Property Testing](./property-testing.md), and [Mutation Testing](./mutation-testing.md).
+For more on comprehensive quality, see [Property Testing](./property-testing.md) and [Mutation Testing](./mutation-testing.md).
