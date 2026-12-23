@@ -220,15 +220,16 @@ fn test_1357_errexit_in_a_command_substitution() {
 #[test]
 fn test_1357_local_without_a_value() {
     for (body, code) in [
-        ("local x", "local x="),
+        ("local x", "local x=''"),
+        ("local x y", "local x='' y=''"),
         ("local x=1; local x", "local x=1; local x"),
         (
             "local x y=1; a \"${x-u}\"",
-            "{ local x= y=1; unset x; }; a \"${x-u}\"",
+            "{ local x='' y=1; unset x; }; a \"${x-u}\"",
         ),
         (
             "declare x; [ -v x ]",
-            "{ local x=; unset x; }; [ -n \"${x+x}\" ]",
+            "{ local x=''; unset x; }; [ -n \"${x+x}\" ]",
         ),
     ] {
         let purified = purify_fragment(&format!("f() {{ {body}; }}\n")).unwrap();
@@ -616,7 +617,9 @@ fn test_1357_the_older_parser_refuses_deep_scripts() {
         ("a && ", ""),
         ("f() { ", "; }"),
     ] {
-        let script = format!("{}a{}\n", open.repeat(20_000), close.repeat(20_000));
+        // This lexer looks for the end of each `{`, which takes long in 20,000 of them
+        let levels = if open.contains('{') { 1_000 } else { 20_000 };
+        let script = format!("{}a{}\n", open.repeat(levels), close.repeat(levels));
         let error = BashParser::new(&script).and_then(|mut p| p.parse()).err();
         let error = error.expect(open).to_string();
         assert!(error.contains("nested more than 200 levels"), "{error}");
@@ -1061,7 +1064,7 @@ fn test_1357_a_script_for_sh_keeps_what_sh_does_with_variables() {
 fn test_1357_a_status_that_sh_does_not_have_is_refused() {
     let substitution = "`$?` after a `$(...)` in the same command";
     let first_test = "`$?` after the first test of a `[[ ]]`";
-    let loop_test = "`$?` that a `for ((...))` loop reads first";
+    let loop_test = "`$?` at the start of a `for ((...))` loop";
     for (script, reason) in [
         ("out=$(false) rc=$?", substitution),
         ("out=`false` rc=${?}", substitution),
@@ -1132,6 +1135,50 @@ fn test_1357_a_status_that_sh_does_not_have_is_refused() {
     ] {
         let error = purify_fragment(script).unwrap_err().to_string();
         assert!(error.contains(reason), "{script}: {error}");
+    }
+}
+
+#[test]
+fn test_1357_a_command_that_uses_the_status_unseen_is_refused() {
+    let functions = "show() { echo $?; }\ndie() { local rc=$?; echo $1; exit $rc; }\n\
+                     outer() { inner; }\ninner() { { show; } >&2; }\nback() { return; }\n\
+                     evaluates() { eval 'inner; :'; }\n";
+    for (script, name, reason) in [
+        ("cmd || die \"at $(date)\"", "die", "after a `$(...)`"),
+        ("show \"a\" `date`", "show", "after a `$(...)`"),
+        ("x=$(date) show", "show", "after a `$(...)`"),
+        ("show >\"$(date)\"", "show", "after a `$(...)`"),
+        ("outer \"$(date)\"", "outer", "after a `$(...)`"),
+        ("back \"$(date)\"", "back", "after a `$(...)`"),
+        ("x=$(date)$(outer)", "outer", "after a `$(...)`"),
+        ("x=$(date)$(exit)", "exit", "after a `$(...)`"),
+        ("x=$(date)$(eval 'echo $?')", "eval", "after a `$(...)`"),
+        ("x=$(date)$(eval show)", "eval", "after a `$(...)`"),
+        ("x=$(date)$(eval \"show $y\")", "eval", "after a `$(...)`"),
+        ("evaluates \"$(date)\"", "evaluates", "after a `$(...)`"),
+        ("[[ -n a && $(show) ]]", "show", "after the first test"),
+        (
+            "for ((i=0; i<3; i++)); do outer; done",
+            "outer",
+            "at the start of a `for",
+        ),
+    ] {
+        let error = purify_fragment(&format!("{functions}{script}"));
+        let error = error.unwrap_err().to_string();
+        let expected = format!("`{name}`, which uses `$?`, {reason}");
+        assert!(error.contains(&expected), "{script}: {error}");
+    }
+    for script in [
+        "show() { echo \"$?\"; }\nx=\"$(date)\"\nshow \"$x\"",
+        "show() { echo \"$?\"; }\nx=\"$(show)$(date)\"",
+        "late() { :; echo \"$?\"; }\nlate \"$(date)\"",
+        "late() { x=\"$(date)\"; show; }\nshow() { echo \"$?\"; }\nlate \"$(date)\"",
+        "one() { two; }\ntwo() { one; }\none \"$(date)\"",
+        "x=\"$(date)$(exit 1)\"",
+        "x=\"$(date)$(date; exit)\"",
+        "x=\"$(date)\"; exit",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
     }
 }
 

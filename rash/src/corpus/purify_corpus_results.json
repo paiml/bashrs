@@ -1,6 +1,6 @@
 {
-  "same": 87,
-  "refused": 19,
+  "same": 92,
+  "refused": 26,
   "wrong": 0,
   "unexpected": 0,
   "scripts": [
@@ -1138,6 +1138,110 @@
         "exit_code": 0,
         "files": {}
       }
+    },
+    {
+      "id": "found.status_after_substitution",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `$?` after a `$(...)` in the same command, where sh still has the older status",
+      "as_expected": true
+    },
+    {
+      "id": "found.status_on_its_own_line",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "0 1\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.status_in_a_function_with_a_substitution",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 7: `die`, which uses `$?`, after a `$(...)` in the same command, where sh still has the older status",
+      "as_expected": true
+    },
+    {
+      "id": "found.status_in_a_function",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "failed in job\n",
+        "exit_code": 1,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.status_in_a_later_test",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `$?` after the first test of a `[[ ]]`, where sh has the status of that test",
+      "as_expected": true
+    },
+    {
+      "id": "found.status_in_the_first_test",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "failed\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.status_after_a_command_in_a_list",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "not found\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.status_first_in_a_counting_loop",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `$?` at the start of a `for ((...))` loop, where sh has the status of the loop's own test",
+      "as_expected": true
+    },
+    {
+      "id": "found.line_number",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `$LINENO`, which is empty in some shells",
+      "as_expected": true
+    },
+    {
+      "id": "found.user_id",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "same\n1\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.several_names_to_command",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 2: `command -v` with more than one name",
+      "as_expected": true
+    },
+    {
+      "id": "found.unset_function",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: `unset greet` for a function (write `unset -f greet`)",
+      "as_expected": true
     }
   ]
 }

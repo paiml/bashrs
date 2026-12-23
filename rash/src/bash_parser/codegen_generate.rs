@@ -239,8 +239,8 @@ fn generate_literal_expr(s: &str) -> String {
         return format!("\"{}\"", s);
     }
 
-    let needs_double_quotes = s.contains("$(") || s.contains("${") || s.contains('$');
-    if needs_double_quotes {
+    // The lexer escapes both in single-quoted text, so here they start an expansion
+    if s.contains(['$', '`']) {
         in_double_quotes(s)
     } else {
         let escaped = s.replace('\'', "'\\''");

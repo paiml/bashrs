@@ -100,6 +100,11 @@ impl Editor {
         if self.has_other_home(word, home) || rest.contains("<<") {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         }
+        let place = redirect.body_at.get();
+        if place.split {
+            let what = "on one line with a `$( )` that gets a line break";
+            return self.refuse_at(span, format!("`{}` {what}", self.source(span)));
+        }
         let fd = redirect.fd.clone().unwrap_or_default();
         let is_fixed = |p: &Part| p.is_static() || matches!(p, Part::Lit { .. });
         let fixed = !home && word.parts.iter().all(is_fixed);
@@ -114,7 +119,6 @@ impl Editor {
         } else {
             delimiter.clone()
         };
-        let place = redirect.body_at.get();
         let has_newline =
             !place.needs_newline || self.inserts.iter().any(|(at, _)| *at == place.at);
         let before = if has_newline { "" } else { "\n" };
