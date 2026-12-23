@@ -1,6 +1,7 @@
 //! What is known about the whole script before any of it is edited.
 
 use super::commands::static_text;
+use super::declarations::is_named_by_value;
 use super::params::cuts;
 use super::status::beginning;
 use super::text;
@@ -37,8 +38,8 @@ pub(super) struct Facts {
     pub extended_patterns: HashSet<String>,
     /// Variables given a value with `[^` in it
     caret_sets: HashSet<String>,
-    /// `source` and `eval` can set any variable
-    runs_other_code: bool,
+    /// `source`, `eval` and `export "$name=$x"` can set any variable
+    sets_any_variable: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
     /// `set -u` is in the script
@@ -144,7 +145,7 @@ impl Facts {
         if !self.assigned.contains(name) {
             return !PLAIN_VARIABLES.contains(&name);
         }
-        if self.runs_other_code || self.doubtful.contains(name) {
+        if self.sets_any_variable || self.doubtful.contains(name) {
             return true;
         }
         if !seen.insert(name.to_string()) {
@@ -354,7 +355,12 @@ impl Facts {
         self.redirects(&simple.redirects);
         if let Some((name, arguments)) = simple.argv.split_first() {
             let name = name.value().unwrap_or_default();
-            self.command(&name, arguments);
+            match (name.as_str(), arguments.split_first()) {
+                ("command", Some((inner, arguments))) => {
+                    self.command(&inner.value().unwrap_or_default(), arguments);
+                }
+                _ => self.command(&name, arguments),
+            }
             let calls = 1 + usize::from(self.in_function || self.in_loop);
             *self.commands.entry(name).or_default() += calls;
         }
@@ -373,7 +379,7 @@ impl Facts {
                 let signals = arguments.iter().skip(1).filter_map(Word::value);
                 self.trapped.extend(signals.map(|s| signal_name(&s)));
             }
-            "." | "source" | "eval" => self.runs_other_code = true,
+            "." | "source" | "eval" => self.sets_any_variable = true,
             _ => {}
         }
         self.declaration(name, arguments);
@@ -391,6 +397,7 @@ impl Facts {
             let sets = |w: &&Word| reads || is_new || w.text.contains('=');
             let words: Vec<&Word> = arguments.iter().filter(sets).collect();
             self.arguments(&words, reads);
+            self.sets_any_variable |= arguments.iter().any(is_named_by_value);
         }
     }
 

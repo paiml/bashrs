@@ -1,5 +1,6 @@
 //! Assignments and `local`, `declare`, `export`, `readonly`.
 
+use super::words::gives_names;
 use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -65,7 +66,9 @@ impl Editor {
         // In a function, `local HOSTNAME` and `declare HOSTNAME` make a new variable
         let is_new = self.in_function && !matches!(keyword, "export" | "readonly");
         for word in names {
-            if !is_new {
+            if is_new {
+                self.refuse_brace_list(word)?;
+            } else {
                 self.check_name(word)?;
             }
             declared.push(self.declared(word)?);
@@ -98,12 +101,23 @@ impl Editor {
         } else {
             self.survive_errors(keyword, simple);
         }
-        let before_the_last = &names[..names.len().saturating_sub(1)];
-        for word in before_the_last.iter().filter(|w| is_named_by_value(w)) {
-            self.warn_of_name(word, "leaves out the names after it");
-        }
+        self.warn_of_no_names(keyword, names);
         if keyword == "readonly" {
             self.make_readonly(names);
+        }
+    }
+
+    /// After a name that is not valid, bash goes on with the next one.
+    pub(super) fn warn_of_no_names(&mut self, keyword: &str, names: &[Word]) {
+        for (index, word) in names.iter().enumerate() {
+            if gives_names(word) {
+                self.warn_of_names(word, "leaves out those after it");
+            } else if is_named_by_value(word) && index + 1 < names.len() {
+                self.warn_of_name(word, "leaves out the names after it");
+            }
+        }
+        if let [word] = names {
+            self.warn_of_no_name(keyword, word);
         }
     }
 
@@ -124,7 +138,7 @@ impl Editor {
         if !text::is_name(name) {
             // `export "$name=1"`, `local "$@"`
             self.check_written_name(word)?;
-            self.unsplit_word(word)?;
+            self.names(word)?;
             return Ok(Declared {
                 name: self.render(word.span),
                 value: None,
@@ -137,6 +151,9 @@ impl Editor {
             self.check_change(name, word.span);
         }
         self.unsplit_word(word)?;
+        if !self.facts.is_sh {
+            self.refuse_brace_list(word)?;
+        }
         let rendered = self.render(word.span);
         Ok(Declared {
             name: name.to_string(),
@@ -203,7 +220,10 @@ impl Editor {
     /// Both keep the value of an `x` that is local already.
     fn declare_local(&mut self, declared: &[Declared], simple: &Simple) -> Res<()> {
         for word in simple.argv[1..].iter().filter(|w| is_named_by_value(w)) {
-            self.warn_of_name(word, "ends the script; bash goes on");
+            self.warn_of_local(word);
+        }
+        if let [_, word] = &simple.argv[..] {
+            self.warn_of_no_name("local", word);
         }
         let fresh = self.fresh_locals(declared, simple.argv[0].span);
         let mut unset = fresh.clone();
@@ -252,7 +272,15 @@ impl Editor {
 /// `"$name=1"`: only the value says which variable this is.
 pub(super) fn is_named_by_value(word: &Word) -> bool {
     let written = word.text.split('=').next().unwrap_or_default();
-    word.value().is_none() && !text::is_name(written)
+    has_value(&word.parts) && !text::is_name(written)
+}
+
+fn has_value(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Double { parts, .. } => has_value(parts),
+        Part::Lit { .. } | Part::Single { .. } => false,
+        _ => true,
+    })
 }
 
 /// From the command name to its last argument.

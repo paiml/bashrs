@@ -85,14 +85,18 @@ impl Editor {
             self.other_in_sh(&name, &simple.argv[1..], span)?;
             return self.declaration(&name, simple);
         }
-        for word in &simple.argv {
-            self.argument(word)?;
-        }
+        self.words_of(&simple.argv)?;
         self.description(&name, simple, span)?;
         self.idempotent(simple);
         self.builtin(&name, &simple.argv, span)?;
         self.survive_errors(&name, simple);
         Ok(())
+    }
+
+    fn words_of(&mut self, argv: &[Word]) -> Res<()> {
+        let (words, names) = argv.split_at(first_name(argv).min(argv.len()));
+        words.iter().try_for_each(|word| self.argument(word))?;
+        names.iter().try_for_each(|word| self.names(word))
     }
 
     /// An error in one of these ends the script in sh, but not in bash.
@@ -139,11 +143,27 @@ impl Editor {
             "eval" => self.eval(arguments, span),
             "command" if !arguments.is_empty() && !arguments[0].text.starts_with('-') => {
                 let inner = arguments[0].value().unwrap_or_default();
+                self.behind_command(&inner, arguments, span)?;
                 self.builtin(&inner, arguments, span)
             }
             _ if BASH_COMMANDS.contains(&name) => self.refuse_at(span, format!("`{name}`")),
             _ => self.refuse_bash_flags(name, arguments, span),
         }
+    }
+
+    /// sh takes `command export` and `command readonly`, without options, but not
+    /// `command local`.
+    fn behind_command(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
+        let has_flag = argv.get(1).is_some_and(|w| w.text.starts_with('-'));
+        let hands_on = matches!(name, "export" | "readonly");
+        let is_other = hands_on && has_flag || matches!(name, "declare" | "typeset" | "local");
+        if is_other && !self.facts.is_sh {
+            return self.refuse_at(span, format!("`command {name}`"));
+        }
+        if hands_on {
+            self.warn_of_no_names(name, &argv[1..]);
+        }
+        Ok(())
     }
 
     fn refuse_bash_flags(&self, name: &str, arguments: &[Word], span: Span) -> Res<()> {
@@ -668,6 +688,16 @@ fn format_of(flags: &str) -> &'static str {
         "%b"
     } else {
         "%s"
+    }
+}
+
+/// Where the names of variables start in `unset x` and `command export x`.
+fn first_name(argv: &[Word]) -> usize {
+    let text = |index: usize| argv.get(index).map_or("", |w| w.text.as_str());
+    match (text(0), text(1)) {
+        ("unset", _) => 1,
+        ("command", "export" | "readonly" | "unset") => 2,
+        _ => usize::MAX,
     }
 }
 

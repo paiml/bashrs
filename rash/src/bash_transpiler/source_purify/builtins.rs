@@ -2,6 +2,7 @@
 
 use super::commands::option_letters;
 use super::declarations::is_named_by_value;
+use super::words::gives_names;
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -70,7 +71,9 @@ impl Editor {
             }
             self.check_written_name(word)?;
             self.check_change(&name, word.span);
-            if is_named_by_value(word) {
+            if gives_names(word) {
+                self.warn_of_names(word, "leaves out those after it");
+            } else if is_named_by_value(word) {
                 self.warn_of_name(word, "prints an error; bash does not");
             }
         }
