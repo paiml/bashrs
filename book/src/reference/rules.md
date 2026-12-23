@@ -918,35 +918,21 @@ on the line *above* the code it means to suppress, it does nothing, and
 bashrs now reports that placement too (`BASHRS001`) rather than staying
 silent about it.
 
-### Configuration File
+### For a Project
 
-Disable rules project-wide:
+List the rules in a `.bashrsignore` file, one on each line. See [Ignore File](./ignore-file.md).
 
-```toml
-# bashrs.toml
-[linter]
-disabled_rules = [
-    "SC2034",   # Allow unused variables
-    "SC2154",   # Variables from sourced files
-    "DET002",   # Timestamps allowed in this project
-]
+```text
+# Variables come from sourced files
+SC2154
+# Dates are wanted in these scripts
+DET002
 ```
 
-### Environment Variable
-
-Disable rules at runtime:
+### For One Run
 
 ```bash
-export BASHRS_DISABLE_RULES="SC2119,SC2120,DET002"
-bashrs lint script.sh
-```
-
-### CLI Argument
-
-Disable rules per invocation:
-
-```bash
-bashrs lint --disable SC2034,SC2154 script.sh
+bashrs lint --ignore SC2034,SC2154 script.sh
 ```
 
 ## Custom Rule Development

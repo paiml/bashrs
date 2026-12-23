@@ -621,8 +621,6 @@ $ bashrs compile script.sh       # Optimized
 $ bashrs compile --no-optimize script.sh
 ```
 
-**Documentation**: See the optimization configuration in `bashrs.toml` for complete details.
-
 ## Real-World bashrs Optimizations
 
 ### Optimization 1: Tokenizer Speedup (2.5× faster)

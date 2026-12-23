@@ -1436,33 +1436,13 @@ bashrs bench script.sh --verify-determinism -o bench.json
 
 ## Exit Codes
 
-All commands follow standard exit code conventions:
-
-- `0` - Success
-- `1` - Error (linting issues, compilation failure, etc.)
-- `2` - Invalid usage (missing arguments, invalid options)
+Every command exits with 0, 1 or 2. [Exit Codes](./exit-codes.md) says what they mean for each command.
 
 ---
 
 ## Environment Variables
 
-### `RASH_DEBUG`
-Enable debug logging:
-```bash
-RASH_DEBUG=1 bashrs build src/main.rs
-```
-
-### `RASH_NO_COLOR`
-Disable colored output:
-```bash
-RASH_NO_COLOR=1 bashrs lint script.sh
-```
-
-### `RASH_STRICT`
-Enable strict mode globally:
-```bash
-RASH_STRICT=1 bashrs audit script.sh
-```
+See [Configuration](./configuration.md#environment-variables).
 
 ---
 
