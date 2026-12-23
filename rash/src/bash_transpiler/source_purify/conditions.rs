@@ -1,5 +1,6 @@
 //! `[[ ... ]]` and `[ ... ]`.
 
+use super::params::Quoting;
 use super::{Editor, Place, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -23,6 +24,9 @@ const NUMERIC: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
 const BASH_COMPARISONS: [&str; 6] = ["-nt", "-ot", "-ef", "=~", "<", ">"];
 const POSIX_UNARY: &str = "bcdefghLnprsStuwxz";
 const BASH_UNARY: &str = "abcdefghknoprstuvwxzGLNORS";
+
+/// How many `!`, `(`, `&&` and `||` one `[[ ]]` may have
+const MOST_CONNECTIVES: usize = 50;
 
 struct Words<'a> {
     words: &'a [Word],
@@ -59,6 +63,11 @@ impl<'a> Words<'a> {
 impl Editor {
     /// `[[ ... ]]`
     pub(super) fn condition(&mut self, span: Span, words: &[Word], place: Place) -> Res<()> {
+        let connects = |w: &&Word| ["!", "(", "&&", "||"].contains(&w.text.as_str());
+        if words.iter().filter(connects).count() > MOST_CONNECTIVES {
+            let what = format!("a test with more than {MOST_CONNECTIVES} `!`, `(`, `&&` and `||`");
+            return self.refuse_at(span, what);
+        }
         let mut words = Words { words, at: 0 };
         if let Some(word) = words.extended_glob() {
             return self.refuse_at(word.span, "an extended pattern such as `@(a|b)`");
@@ -123,6 +132,10 @@ impl Editor {
     }
 
     fn whole(&mut self, word: &Word) -> Res<String> {
+        if word.text.trim_matches('"') == "$-" {
+            // `[[ $- == *i* ]]` gives the same answer in both shells
+            return Ok("\"$-\"".to_string());
+        }
         self.unsplit_word(word)?;
         for (i, part) in word.parts.iter().enumerate() {
             if let Part::Lit { value, span, .. } = part {
@@ -189,6 +202,7 @@ impl Editor {
             "=" | "==" | "!=" => {
                 let word = self.whole(left)?;
                 if is_pattern(right) {
+                    self.refuse_extended_pattern(right)?;
                     self.pattern_word(right)?;
                     return Ok(Test::Matches {
                         word,
@@ -209,6 +223,18 @@ impl Editor {
         }
     }
 
+    /// `[[` also reads `+(a)` as a pattern when it comes from a variable.
+    fn refuse_extended_pattern(&self, word: &Word) -> Res<()> {
+        for part in &word.parts {
+            if let Part::Param { raw, inner, span } = part {
+                if self.gives_extended_pattern(raw, inner, *span) {
+                    return self.refuse_at(*span, format!("the extended pattern in `{raw}`"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// In `[[`, both sides of `-lt` are arithmetic: a name, or `$x + 1`, works
     /// and nothing counts as 0.
     fn number(&mut self, word: &Word) -> Res<String> {
@@ -216,23 +242,28 @@ impl Editor {
             if is_plain_number(&value) {
                 return Ok(value);
             }
-            if is_not_arithmetic(&value) {
+            if is_not_arithmetic(&value) || word.text.contains('\\') {
                 return self.refuse_at(word.span, format!("comparing `{}` as a number", word.text));
             }
         }
-        let only = match &word.parts[..] {
-            [Part::Double { parts, .. }] => &parts[..],
-            parts => parts,
+        let (only, quoting) = match &word.parts[..] {
+            [Part::Double { parts, .. }] => (&parts[..], Quoting::InQuotes),
+            parts => (parts, Quoting::GetsQuotes),
         };
         match only {
-            [Part::Param { raw, inner, span }] => self.number_in_variable(raw, inner, *span),
+            [Part::Param { raw, inner, span }] => {
+                self.number_in_variable(raw, inner, *span, quoting)
+            }
             [part @ Part::CmdSubst { span, .. }] => {
-                self.part_in_quotes(part)?;
+                self.substitution(part, quoting == Quoting::InQuotes)?;
                 Ok(format!("\"$(({} + 0))\"", self.render(*span)))
             }
             [part @ Part::Arith { span, .. }] => {
                 self.part_in_quotes(part)?;
                 Ok(format!("\"{}\"", self.render(*span)))
+            }
+            _ if word.parts.iter().any(has_quoted_operand) => {
+                self.refuse_at(word.span, format!("comparing `{}` as a number", word.text))
             }
             _ => {
                 let inner: Vec<Part> = word.parts.iter().flat_map(flat).collect();
@@ -243,8 +274,14 @@ impl Editor {
     }
 
     /// An empty or unset variable counts as 0.
-    fn number_in_variable(&mut self, raw: &str, inner: &[Part], span: Span) -> Res<String> {
-        let param = self.param(raw, inner, span, true)?;
+    fn number_in_variable(
+        &mut self,
+        raw: &str,
+        inner: &[Part],
+        span: Span,
+        quoting: Quoting,
+    ) -> Res<String> {
+        let param = self.param(raw, inner, span, quoting)?;
         let name = raw.trim_start_matches(['$', '{']).trim_end_matches('}');
         let simple = super::text::is_name(name) || name.parse::<u32>().is_ok();
         Ok(
@@ -302,6 +339,11 @@ fn flat(part: &Part) -> Vec<Part> {
         Part::Double { parts, .. } => parts.clone(),
         other => vec![other.clone()],
     }
+}
+
+/// Whether some of the text in a `${x:-text}` is quoted or escaped.
+fn has_quoted_operand(part: &Part) -> bool {
+    matches!(part, Part::Param { raw, .. } if raw.contains(['\'', '"', '\\']))
 }
 
 /// After `==`, only what is unquoted is a pattern.

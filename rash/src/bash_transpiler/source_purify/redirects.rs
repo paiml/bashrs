@@ -1,5 +1,6 @@
 //! Redirects, here-documents and here-strings.
 
+use super::params::Quoting;
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -27,6 +28,9 @@ impl Editor {
         self.check_target(target)?;
         self.unsplit_word(target)?;
         let file = self.render(target.span);
+        if redirect.op.starts_with("&>") {
+            self.warn_of_bash_syntax(span, &format!("`{}`", redirect.op));
+        }
         match redirect.op.as_str() {
             "&>" => self.replace(span, format!(">{file} 2>&1")),
             "&>>" => self.replace(span, format!(">>{file} 2>&1")),
@@ -89,7 +93,7 @@ impl Editor {
         let rest = self.src[span.end..].iter().take_while(|c| **c != '\n');
         let rest: String = rest.collect::<String>().replace("<<<", "");
         let home = is_home(word);
-        if (word.text.starts_with('~') && !home) || rest.contains("<<") {
+        if self.has_other_home(word, home) || rest.contains("<<") {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         }
         let fd = redirect.fd.clone().unwrap_or_default();
@@ -116,6 +120,13 @@ impl Editor {
         Ok(())
     }
 
+    /// `~user` and `a:~`: bash has a directory in their place.
+    fn has_other_home(&self, word: &Word, home: bool) -> bool {
+        let is_text = |p: &&Part| matches!(p, Part::Lit { .. });
+        let mut texts = word.parts.iter().filter(is_text);
+        word.text.starts_with('~') && !home || texts.any(|p| self.source(p.span()).contains(":~"))
+    }
+
     /// The shell does not expand `~` in a here-document.
     fn here_word(&mut self, word: &Word, home: bool) -> Res<String> {
         let text = self.joining(Joins::HereDocument, |e| e.here_text(&word.parts))?;
@@ -128,8 +139,8 @@ impl Editor {
         let mut out = String::new();
         // Where the last part starts, and whether a character would join its name
         let mut last: (usize, fn(char) -> bool) = (0, |_| false);
-        for part in unquoted(parts) {
-            let text = self.here_part(part)?;
+        for (part, quoted) in unquoted(parts, false) {
+            let text = self.quoting(quoted, |e| e.here_part(part, quoted))?;
             if text.is_empty() {
                 continue;
             }
@@ -145,7 +156,8 @@ impl Editor {
         Ok(out)
     }
 
-    fn here_part(&mut self, part: &Part) -> Res<String> {
+    /// `quoted`: whether the part was between double quotes.
+    fn here_part(&mut self, part: &Part, quoted: bool) -> Res<String> {
         match part {
             Part::Lit { value, .. } | Part::Single { value, .. } => {
                 Ok(text::in_here_document(value))
@@ -153,6 +165,11 @@ impl Editor {
             Part::AnsiC { raw, span } => Ok(text::in_here_document(&self.ansi_c(raw, *span)?)),
             Part::ProcSubst { raw, span, .. } => {
                 self.refuse_at(*span, format!("process substitution, `{raw}`"))
+            }
+            Part::Param { raw, inner, span } if !quoted => {
+                let param = self.param(raw, inner, *span, Quoting::GetsQuotes)?;
+                self.replace_if_changed(*span, param.text);
+                Ok(self.render(*span))
             }
             other => {
                 self.part_in_quotes(other)?;
@@ -162,11 +179,11 @@ impl Editor {
     }
 }
 
-/// The parts, with those inside double quotes in place of the quotes.
-fn unquoted<'a>(parts: &'a [Part]) -> Vec<&'a Part> {
+/// The parts, with those inside double quotes (`true`) in place of the quotes.
+fn unquoted<'a>(parts: &'a [Part], quoted: bool) -> Vec<(&'a Part, bool)> {
     let inner = |part: &'a Part| match part {
-        Part::Double { parts, .. } => unquoted(parts),
-        other => vec![other],
+        Part::Double { parts, .. } => unquoted(parts, true),
+        other => vec![(other, quoted)],
     };
     parts.iter().flat_map(inner).collect()
 }

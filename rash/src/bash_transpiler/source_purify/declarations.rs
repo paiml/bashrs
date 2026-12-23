@@ -34,6 +34,8 @@ impl Editor {
         if assign.elements.is_some() || !text::is_name(&assign.name) {
             return self.refuse_at(assign.span, format!("the array `{}`", assign.name));
         }
+        let value = assign.value.as_ref().map_or("", |v| v.text.as_str());
+        self.check_setting(&assign.name, value, assign.span)?;
         if let Some(value) = &assign.value {
             self.unsplit_word(value)?;
         }
@@ -57,7 +59,12 @@ impl Editor {
             .collect();
         let names = &arguments[arguments.iter().take_while(is_flag).count()..];
         let mut declared = Vec::new();
+        // In a function, `local HOSTNAME` and `declare HOSTNAME` make a new variable
+        let is_new = self.in_function && !matches!(keyword, "export" | "readonly");
         for word in names {
+            if !is_new {
+                self.check_name(word)?;
+            }
             declared.push(self.declared(word)?);
         }
         let line = simple.argv[0].span;
@@ -103,6 +110,8 @@ impl Editor {
                 runs_command: false,
             });
         }
+        let value = source.split_once('=').map_or("", |(_, value)| value);
+        self.check_setting(name, value, word.span)?;
         self.unsplit_word(word)?;
         let rendered = self.render(word.span);
         Ok(Declared {

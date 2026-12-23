@@ -1,5 +1,8 @@
 //! What is known about the whole script before any of it is edited.
 
+use super::commands::static_text;
+use super::text;
+use super::variables::FirstSet;
 use crate::bash_parser::shell_ast::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +25,10 @@ pub(super) struct Facts {
     doubtful: HashSet<String>,
     /// The variables in the values the script gives to each variable
     made_from: HashMap<String, Vec<String>>,
+    /// Variables given a value that bash's `echo` reads as an option, such as `-n`
+    pub echo_options: HashSet<String>,
+    /// Variables given a value with a pattern such as `+(a)`
+    pub extended_patterns: HashSet<String>,
     /// `source` and `eval` can set any variable
     runs_other_code: bool,
     /// `set -e` is in the script
@@ -34,8 +41,22 @@ pub(super) struct Facts {
     pub is_sh: bool,
     /// Variables for which unset and empty are not the same: `${x-a}`, `-v x`
     pub tested_for_unset: HashSet<String>,
+    /// Names of the commands the script runs
+    pub commands: HashSet<String>,
+    /// Signals the script sets a trap for, as sh names them
+    pub trapped: HashSet<String>,
+    /// Where each variable first gets a value from the script
+    pub first_set: HashMap<String, FirstSet>,
+    /// The end of the list being read, or of the code that runs after it
+    until: usize,
     in_function: bool,
     first_line: usize,
+}
+
+/// `SIGINT`, `int` and `INT` are one signal, and sh takes only the last name.
+pub(super) fn signal_name(signal: &str) -> String {
+    let upper = signal.to_uppercase();
+    upper.strip_prefix("SIG").unwrap_or(&upper).to_string()
 }
 
 impl Facts {
@@ -47,7 +68,11 @@ impl Facts {
     pub(super) fn and(&self, program: &[Node], first_line: usize) -> Self {
         let mut facts = self.clone();
         facts.first_line = first_line;
-        facts.nodes(program);
+        // Nobody knows when a program held in a string runs
+        for first in facts.first_set.values_mut() {
+            *first = FirstSet { end: 0, until: 0 };
+        }
+        facts.list(program, usize::MAX);
         facts
     }
 
@@ -129,6 +154,13 @@ impl Facts {
     /// `parts` is a value the script gives to `name`.
     fn assign(&mut self, name: &str, parts: &[Part]) {
         self.assigned.insert(name.to_string());
+        let value = static_text(parts);
+        if text::is_echo_option(&value) {
+            self.echo_options.insert(name.to_string());
+        }
+        if text::has_extended_pattern(&value) {
+            self.extended_patterns.insert(name.to_string());
+        }
         let sources = RefCell::new(Vec::new());
         let note = |source: &str| {
             sources.borrow_mut().push(source.to_string());
@@ -141,8 +173,27 @@ impl Facts {
         known.append(&mut sources.into_inner());
     }
 
-    fn nodes(&mut self, nodes: &[Node]) {
+    /// The script gives `name` a value in a command that ends at `end`.
+    fn sets(&mut self, name: &str, end: usize, until: usize) {
+        let first = FirstSet { end, until };
+        self.first_set.entry(name.to_string()).or_insert(first);
+    }
+
+    /// Commands that all run if the first one does, and nothing after `until`
+    /// needs them to have run.
+    fn list(&mut self, nodes: &[Node], until: usize) {
+        let outer = std::mem::replace(&mut self.until, until);
         nodes.iter().for_each(|n| self.node(n));
+        self.until = outer;
+    }
+
+    /// Commands that may not run, or that run in a shell of their own
+    fn nodes(&mut self, nodes: &[Node]) {
+        self.list(nodes, nodes.last().map_or(0, |n| n.span.end));
+    }
+
+    fn alone(&mut self, node: &Node) {
+        self.nodes(std::slice::from_ref(node));
     }
 
     fn node(&mut self, node: &Node) {
@@ -152,17 +203,17 @@ impl Facts {
                 if stages.len() > 1 {
                     self.pipelines.push(node.line + self.first_line - 1);
                 }
-                self.nodes(stages);
+                stages.iter().for_each(|stage| self.alone(stage));
             }
             Kind::AndOr { left, right, .. } => {
                 self.node(left);
-                self.node(right);
+                self.alone(right);
             }
-            Kind::Background { body } | Kind::Coproc { body, .. } => self.node(body),
+            Kind::Background { body } | Kind::Coproc { body, .. } => self.alone(body),
             Kind::Function { name, body, .. } => {
                 self.functions.insert(name.clone());
                 let outer = std::mem::replace(&mut self.in_function, true);
-                self.node(body);
+                self.alone(body);
                 self.in_function = outer;
             }
             Kind::Redirected { body, redirects } => {
@@ -175,23 +226,25 @@ impl Facts {
 
     fn compound(&mut self, node: &Node) {
         match &node.kind {
-            Kind::Subshell { body } | Kind::Group { body } => self.nodes(body),
+            Kind::Subshell { body } => self.nodes(body),
+            Kind::Group { body } => self.list(body, self.until),
             Kind::If {
                 cond,
                 then_body,
                 elifs,
                 else_body,
             } => {
-                self.nodes(cond);
+                self.list(cond, self.until);
                 self.nodes(then_body);
                 for elif in elifs {
-                    self.nodes(&elif.cond);
+                    let end = elif.body.last().map_or(0, |n| n.span.end);
+                    self.list(&elif.cond, end);
                     self.nodes(&elif.body);
                 }
                 self.nodes(else_body.as_deref().unwrap_or_default());
             }
             Kind::Loop { cond, body, .. } => {
-                self.nodes(cond);
+                self.list(cond, self.until);
                 self.nodes(body);
             }
             Kind::For { var, items, body } | Kind::Select { var, items, body } => {
@@ -202,6 +255,8 @@ impl Facts {
                     }
                 }
                 self.assigned.insert(var.clone());
+                let end = items.iter().flatten().map(|w| w.span.end).max();
+                self.sets(var, end.unwrap_or(node.span.start), node.span.end);
                 self.words(items.as_deref().unwrap_or_default());
                 self.nodes(body);
             }
@@ -226,13 +281,18 @@ impl Facts {
         for assign in &simple.assignments {
             let value = assign.value.as_ref().map_or(&[][..], |w| &w.parts);
             self.assign(&assign.name, value);
+            if simple.argv.is_empty() {
+                self.sets(&assign.name, assign.span.end, self.until);
+            }
             self.sets_ifs |= assign.name == "IFS" && simple.argv.is_empty();
             self.words(assign.value.as_slice());
         }
         self.words(&simple.argv);
         self.redirects(&simple.redirects);
         if let Some((name, arguments)) = simple.argv.split_first() {
-            self.command(&name.value().unwrap_or_default(), arguments);
+            let name = name.value().unwrap_or_default();
+            self.command(&name, arguments);
+            self.commands.insert(name);
         }
     }
 
@@ -243,23 +303,38 @@ impl Facts {
                 self.sets_errexit |= arguments.iter().any(is_errexit);
             }
             "exit" => self.calls_exit = true,
-            "trap" => self.prints_at_exit |= prints_at_exit(arguments),
+            "trap" => {
+                self.prints_at_exit |= prints_at_exit(arguments);
+                let signals = arguments.iter().skip(1).filter_map(Word::value);
+                self.trapped.extend(signals.map(|s| signal_name(&s)));
+            }
             "." | "source" | "eval" => self.runs_other_code = true,
             _ => {}
         }
+        self.declaration(name, arguments);
+    }
+
+    /// `local`, `export`, `read` and the like
+    fn declaration(&mut self, name: &str, arguments: &[Word]) {
         let declares = matches!(name, "local" | "declare" | "typeset");
         self.uses_local |= name == "local" || (declares && self.in_function);
         let reads = matches!(name, "read" | "getopts");
-        if declares || reads || matches!(name, "export" | "readonly") {
-            self.arguments(arguments, reads);
+        let hands_on = matches!(name, "export" | "readonly");
+        if declares || reads || hands_on {
+            // Without a value, only a new variable or `read` sets anything
+            let is_new = name == "local" || (declares && self.in_function);
+            let sets = |w: &&Word| reads || is_new || w.text.contains('=');
+            let words: Vec<&Word> = arguments.iter().filter(sets).collect();
+            self.arguments(&words, reads);
         }
     }
 
     /// The variables that a command such as `export` or `read` sets.
-    fn arguments(&mut self, words: &[Word], reads: bool) {
+    fn arguments(&mut self, words: &[&Word], reads: bool) {
         for word in words {
             let variable = word.text.split('=').next().unwrap_or_default();
             self.assign(variable, &word.parts);
+            self.sets(variable, word.span.end, self.until);
             self.sets_ifs |= word.text.starts_with("IFS=");
             if reads {
                 self.doubtful.insert(variable.to_string());

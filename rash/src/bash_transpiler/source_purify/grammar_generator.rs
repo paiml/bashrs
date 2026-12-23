@@ -48,6 +48,10 @@ const PIECES: &[&str] = &[
     "${p#*/}",
     "${p%%.*}",
     "\"${y#two}\"",
+    "${u:-$'t\\tu'}",
+    "${x:+$'t\\tu' v}",
+    "\"${y%%$' '*}\"",
+    "\"${p#'a.'}\"",
     "$((n + 1))",
     "$(( (n * 3) % 4 ))",
     "$(echo st)",
@@ -61,6 +65,12 @@ const PIECES: &[&str] = &[
     "\"$1\"",
     "$#",
     "\"$*\"",
+    "\"`echo \\\"a b\\\"`\"",
+    "${u:-~/b}",
+    "${u:-'~'}",
+    "\"${u:-${e:-\"c  d\"}}\"",
+    "\"${p%[!/]*}\"",
+    "\"${p#\"${u:-a/}\"}\"",
 ];
 
 /// Arguments of `echo`: a backslash in a value is text to bash.
@@ -75,6 +85,16 @@ const ECHOES: &[&str] = &[
     "\"${u:-$b}\"",
     "'a\tb' \"$x\"",
     "-e \"a\tb$x\"",
+];
+
+/// Arguments that can be several words: `echo` with options or escapes refuses them.
+const SEVERAL_WORDS: &[&str] = &[
+    "$x{,.b}",
+    "*.txt",
+    "[ab].txt",
+    "{1,2}",
+    "{1..3}",
+    "${x:+$'t\\tu' v}",
 ];
 
 /// Failures that end a script in sh, but not in bash. Not here: `\x41`. A script
@@ -101,6 +121,8 @@ const PATTERNS: &[&str] = &[
     "one|two*",
     "[0-9]",
     "[!a-z]*",
+    "[[:alpha:]]*",
+    "*[\"$x\"]",
     "?",
     "'q  r'",
     "*\\ *",
@@ -194,8 +216,8 @@ fn simple() -> impl Strategy<Value = String> {
         2 => word().prop_map(|w| format!("echo {w}").replace("\\$", "'$'")),
         // `echo -n` with a pattern is refused
         1 => words().prop_map(|w| {
-            let one = |w: String, pattern| w.replace(pattern, "t");
-            let w = ["$x{,.b}", "*.txt", "[ab].txt", "{1,2}", "{1..3}"].into_iter().fold(w, one);
+            let one = |w: String, pattern: &&str| w.replace(pattern, "t");
+            let w = SEVERAL_WORDS.iter().fold(w, one);
             format!("echo -n {w}")
         }),
         1 => Just("echo -e 'a\\tb\\\\c'".to_string()),
@@ -208,7 +230,10 @@ fn simple() -> impl Strategy<Value = String> {
         1 => select(ARITHMETIC).prop_map(|a| format!("let \"{a}\"; echo $n")),
         1 => condition().prop_map(|c| format!("[[ {c} ]]")),
         1 => Just("[ \"$x\" = one -a -n \"$y\" ]".to_string()),
-        1 => word().prop_map(|w| format!("cat <<<{w}")),
+        1 => word()
+            // `$'...'` in a `${...}` there is refused
+            .prop_filter("no special quotes", |w| !w.contains("$'t\\tu'}") && !w.contains("$'t\\tu' v"))
+            .prop_map(|w| format!("cat <<<{w}")),
         1 => Just("while IFS= read -r l; do echo \"<$l>\"; done <in".to_string()),
         1 => select(&["true", "false", ":", "source ./lib", ". ./lib", "sort in", "cat -- in"][..])
             .prop_map(str::to_string),
@@ -250,8 +275,11 @@ fn command() -> impl Strategy<Value = String> {
             body().prop_map(|b| format!("{{\n{b}\n}} &\nwait")),
             body().prop_map(|b| format!("{{\n{b}\n}} >f 2>&1; cat f")),
             body().prop_map(|b| format!("(\n{b}\n) &>f; cat f")),
-            body().prop_map(|b| format!("v=$(\n{b}\n); printf '%s' \"$v\"")),
-            body().prop_map(|b| format!("printf '[%s]' \"$(\n{b}\n)\"")),
+            body().prop_map(|b| format!("v=$(\n{}\n); printf '%s' \"$v\"", in_substitution(&b))),
+            body().prop_map(|b| {
+                let b = in_quoted_substitution(&in_substitution(&b));
+                format!("printf '[%s]' \"$(\n{b}\n)\"")
+            }),
             // To a file, as bash and dash differ in where a trap prints if the script
             // stops inside `{ ...; } >f`. purify warns of that.
             body().prop_map(|b| format!("(\ntrap 'printf bye >>t' EXIT\n{b}\n)")),
@@ -288,11 +316,33 @@ fn command() -> impl Strategy<Value = String> {
 /// A word as text of a here-document. Quotes would be printed there, but those
 /// inside `$(...)` belong to its command.
 fn in_here_document(word: &str) -> String {
-    if word.contains("$(") {
+    if word.contains("$(") || word.contains('`') {
         word.trim_matches('"').to_string()
     } else {
-        word.replace('"', "")
+        // bash 5.1 reads a `$'...'` pattern here in another way than 5.2
+        word.replace("%%$' '*", "%%' '*").replace('"', "")
     }
+}
+
+/// bash 5.1 ends a `$(...)` too early where a line that ends in a word of four
+/// small letters, such as `sort`, comes right before a `case`.
+fn in_substitution(body: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        let word = lines.last().and_then(|before| before.rsplit(' ').next());
+        let is_short = |w: &str| w.len() == 4 && w.chars().all(|c| c.is_ascii_lowercase());
+        if line.starts_with("case ") && word.is_some_and(is_short) {
+            lines.push("");
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// bash 5.1 splits a `$'...'` in an unquoted `${...}` here, and 5.2 does not.
+fn in_quoted_substitution(body: &str) -> String {
+    body.replace("$'t\\tu'}", "$'t.u'}")
+        .replace("$'t\\tu' v}", "$'t.u' v}")
 }
 
 fn script() -> impl Strategy<Value = String> {
@@ -439,7 +489,8 @@ fn falsify_PURIFY_018_every_rule_holds_in_every_nesting() {
         {
             let source = format!("#!/bin/bash\n{nesting}\n").replace("HOLE", script);
             let place = format!("{} in {nesting:?}: ", rule.id);
-            if rule.status == Status::Translated {
+            let is_fine_here = rule.outside_functions && nesting.starts_with("outer()");
+            if rule.status == Status::Translated || is_fine_here {
                 wrong.extend(check_same(&source).err().map(|e| place + &e));
                 continue;
             }

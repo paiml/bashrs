@@ -198,14 +198,21 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
 
     let parse_start = Instant::now();
     if let Err(error) = check_syntax(&source) {
-        if matches!(error, SourceError::Unparsed { .. }) {
-            let file = opts.input.display().to_string();
-            if let Some(diagnostic) = older_diagnostic(&source, &file) {
-                let message = diagnostic.to_string();
-                return Err(Error::CommandFailed { message });
+        return Err(match error {
+            SourceError::Unparsed { ref reason, .. } => {
+                let file = opts.input.display().to_string();
+                // The older parser has other limits, so it would point at something else
+                let too_big = reason.contains(" more than ");
+                let older = (!too_big).then(|| older_diagnostic(&source, &file));
+                match older.flatten() {
+                    Some(diagnostic) => Error::CommandFailed {
+                        message: diagnostic.to_string(),
+                    },
+                    None => error.into(),
+                }
             }
-        }
-        return Err(error.into());
+            _ => error.into(),
+        });
     }
     let parse_time = parse_start.elapsed();
 

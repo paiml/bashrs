@@ -45,6 +45,26 @@ pub(crate) enum ArithToken {
     LogicalNot, // !
 }
 
+/// The parser below needs stack space for each operator, much more for each `(`,
+/// and it copies the condition of each `?`.
+fn check_arith_size(tokens: &[ArithToken]) -> ParseResult<()> {
+    let count = |counted: fn(&ArithToken) -> bool| tokens.iter().filter(|t| counted(t)).count();
+    let operators = count(|t| {
+        !matches!(
+            t,
+            ArithToken::Number(_) | ArithToken::Variable(_) | ArithToken::RightParen
+        )
+    });
+    let parens = count(|t| *t == ArithToken::LeftParen);
+    let ternaries = count(|t| *t == ArithToken::Question);
+    if operators > 200 || parens > 50 || ternaries > 16 {
+        return Err(ParseError::InvalidSyntax(
+            "too many operators in an arithmetic expression".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Arithmetic expression precedence-climbing parser.
 ///
 /// Extracted from `BashParser::parse_arithmetic_expr` to reduce function complexity.

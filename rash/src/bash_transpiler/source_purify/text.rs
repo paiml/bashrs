@@ -163,6 +163,16 @@ fn ansi_other(c: char) -> String {
     }
 }
 
+/// Whether a `printf` format without `%%` has a conversion that sh lacks:
+/// `%q`, `%(%Y)T` or `%'d`.
+pub(super) fn is_bash_format(format: &str) -> bool {
+    format.split('%').skip(1).any(|conversion| {
+        let letter = conversion.find(|c: char| c.is_ascii_alphabetic());
+        let (flags, rest) = conversion.split_at(letter.unwrap_or(conversion.len()));
+        flags.contains(['(', '\'']) || rest.starts_with(['q', 'Q'])
+    })
+}
+
 /// The letter of each conversion in a `printf` format without `%%`, and a `*`
 /// for each width taken from an argument.
 pub(super) fn conversions(format: &str) -> Vec<char> {
@@ -222,17 +232,15 @@ pub(super) fn portable_escapes(value: &str, style: EscapeStyle) -> String {
     out
 }
 
-/// Undo the escaping inside backticks, giving the command as `$( )` has it.
-pub(super) fn backtick_command(raw: &str, in_double_quotes: bool) -> String {
-    let inner = &raw[1..raw.len().max(2) - 1];
-    let mut out = String::new();
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        let unescapes = |n: &char| matches!(n, '`' | '\\' | '$') || (in_double_quotes && *n == '"');
-        match chars.next_if(|n| c == '\\' && unescapes(n)) {
-            Some(next) => out.push(next),
-            None => out.push(c),
-        }
-    }
-    out
+/// Whether bash's `echo` reads this as an option: `-n`, `-e`, `-E` or several of
+/// them in one word.
+pub(super) fn is_echo_option(word: &str) -> bool {
+    let letters = word.strip_prefix('-').unwrap_or_default();
+    !letters.is_empty() && letters.chars().all(|c| "neE".contains(c))
+}
+
+/// Whether there is a pattern such as `+(a)` in it, which sh does not have.
+pub(super) fn has_extended_pattern(text: &str) -> bool {
+    text.match_indices('(')
+        .any(|(at, _)| text[..at].ends_with(['?', '*', '+', '@', '!']))
 }
