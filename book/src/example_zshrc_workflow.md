@@ -192,15 +192,16 @@ Running tests in ~/.zshrc
 ## Step 7: Code Formatting (Best Effort)
 
 ```bash
-$ cargo run --bin bashrs -- format ~/.zshrc
+$ bashrs format --check ~/.zshrc
 ```
 
-**Results:**
+`--check` only reports whether the layout would change. Without it, `format` writes the file.
+
+`format` reads bash and `sh`. If your `.zshrc` uses syntax that only zsh has, such as `~/.zsh/*.zsh(N)`, it stops, leaves the file as it is and names the line:
+
 ```text
-error: Failed to format: Lexer error at line 63
+Failed to format /home/you/.zshrc: Parse error: line 4: unexpected `(`
 ```
-
-**Note**: The formatter encountered regex patterns (`^eu-`) that are not yet fully supported. This is expected for complex shell constructs.
 
 ---
 
@@ -214,7 +215,7 @@ error: Failed to format: Lexer error at line 63
 | **coverage** | `bashrs coverage FILE` | 0% (no tests) | ❌ No tests |
 | **config** | `bashrs config analyze FILE` | 7/10 complexity | ⚠️ Moderate |
 | **test** | `bashrs test FILE` | No tests found | ⚠️ Expected |
-| **format** | `bashrs format FILE` | Lexer error | ❌ Unsupported syntax |
+| **format** | `bashrs format --check FILE` | Layout, or the line it cannot read | ⚠️ bash and `sh` syntax only |
 
 ---
 
@@ -356,7 +357,7 @@ bashrs audit script.sh --format json > quality-report.json
    - Extract complex logic into functions
 
 4. **Tool Limitations**: Some constructs not yet supported
-   - Complex regex patterns may fail formatting
+   - `format` refuses syntax that only zsh has
    - Advanced shell features might trigger warnings
    - Use `bashrs:ignore` for intentional patterns
 

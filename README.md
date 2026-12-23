@@ -197,8 +197,8 @@ bashrs mutate script.sh --count 10
   Dockerfiles and Makefiles alongside shell scripts.
 - **Built-in Linter** -- 100+ lint rules with auto-fix, severity
   levels, `.bashrsignore` support, and watch mode.
-- **Built-in Formatter** -- Configurable shell script formatter with
-  TOML configuration.
+- **Built-in Formatter** -- Changes only the layout of a script, with
+  settings in a TOML file. A script it cannot read stays as it is.
 - **Deterministic Output** -- Same input always produces identical
   scripts. Verified across 18,814 corpus entries.
 - **MCP Server** -- Model Context Protocol server for AI-assisted shell
