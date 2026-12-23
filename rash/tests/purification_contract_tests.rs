@@ -280,6 +280,13 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[[ "a b c" == $@ ]]"#,
     r#"[[ a -lt 1 ]]"#,
     r#"[[ a -gt 1 ]]"#,
+    r#"[[ $? -eq 0 && -n "$W" ]]"#,
+    r#"[ "$?$(false)" = 0 ]"#,
+    r#"[ "$(echo $?)" -eq 0 ]"#,
+    r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
+    r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
+    // stays one command, so one `$?`
+    r#"[ -n a -a "$?" -ne 0 ]"#,
     r#"[ -e "$F" ]"#,
     r#"[ -f "$D" ]"#,
     r#"[ -f "$F" ]"#,
@@ -429,6 +436,13 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[[ b > a ]]"#,
     r#"[[ -v "1x" ]]"#,
     r#"[[ -d "$D" && ! abc =~ b ]]"#,
+    // sh would read the `$?` of the test before, or miss the one of the `$(...)`
+    r#"[[ -n a && $? -eq 0 ]]"#,
+    r#"[[ -z a || ${?} -ne 0 ]]"#,
+    r#"[[ ! ( -n a && ! $? -eq 1 ) ]]"#,
+    r#"[[ -n a && "$(echo $?)" -eq 1 ]]"#,
+    r#"[[ "$(false)$?" == 1 ]]"#,
+    r#"[ "$(false)" = "$?" ]"#,
 ];
 
 /// The test in each place the parser handles separately. The last two stop
@@ -535,6 +549,23 @@ fn falsify_PURIFY_012_unsupported_tests_are_refused() {
             let error = result.expect_err(&format!("purify accepted: {body}"));
             assert!(error.contains("No POSIX sh equivalent"), "{body}: {error}");
         }
+    }
+}
+
+/// A command before the test sets `$?` in both shells, so nothing changes.
+#[test]
+fn test_1356_a_test_of_the_status_of_a_command_is_kept() {
+    let fixture = ShellFixture::new();
+    for condition in [
+        "false || [ $? -eq 1 ]",
+        "[ -n a ] && false || [[ $? -eq 1 ]]",
+        "! false && [ $? -eq 0 ]",
+        "(exit 3) || [[ $? -eq 3 && -n a ]]",
+    ] {
+        let source = format!("#!/bin/bash\nif {condition}; then echo yes; else echo no; fi\n");
+        let purified = purify_like_the_cli(&source).unwrap();
+        assert_eq!(fixture.run("bash", &source).0, "yes\n", "{condition}");
+        assert_eq!(fixture.run("sh", &purified).0, "yes\n", "{purified}");
     }
 }
 
