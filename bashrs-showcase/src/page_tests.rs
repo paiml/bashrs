@@ -195,6 +195,10 @@ fn falsify_PSHOW_006_examples_show_recorded_results() {
                 "{id}: {html}"
             );
             for (name, text) in &recorded.files {
+                if let Some(name) = name.strip_prefix("//DIR/WORKDIR/") {
+                    assert!(html.contains(&format!("<h3>Empty directory {name}</h3>")));
+                    continue;
+                }
                 let file = format!(
                     "<h3>File {}</h3><pre>{}</pre>",
                     escape_html(name),

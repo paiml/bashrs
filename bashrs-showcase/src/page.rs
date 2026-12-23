@@ -160,6 +160,10 @@ fn recorded_html(script: &str) -> String {
         return String::new();
     };
     let file = |(name, text): (&String, &String)| {
+        // The corpus records an empty directory as an entry without text
+        if let Some(name) = name.strip_prefix("//DIR/WORKDIR/") {
+            return format!("<h3>Empty directory {}</h3>", escape_html(name));
+        }
         format!(
             "<h3>File {}</h3><pre>{}</pre>",
             escape_html(name),
