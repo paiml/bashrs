@@ -151,7 +151,10 @@ rules:
 - {id: builtin.sourced, status: refused, outside_functions: true, names: "outside a function", scripts: ["(return 0) 2>/dev/null && echo a"]}
 - {id: status.after_substitution, status: refused, names: "after a `$(...)` in the same command", scripts: ["x=$(false) y=$?", "echo \"$(false)$?\"", "false; echo $(true) $(echo $?)", "for i in $(false) $?; do echo $i; done", "case $(false) in *) echo $?;; esac", "{ echo $?; } > \"/dev/$(echo stdout)\""]}
 - {id: status.later_test, status: refused, names: "after the first test of a `[[ ]]`", scripts: ["[[ -n a && $? -eq 1 ]]", "[[ -z a || \"b$?\" == b* ]]", "[[ -n a && $(echo $?) -eq 1 ]]"]}
-- {id: status.loop_test, status: refused, names: "that a `for ((...))` loop reads first", scripts: ["for ((i=0; i<1-$?; i++)); do echo $i; done", "for ((i=0; i<1; i++)); do echo $?; done"]}
+- {id: status.loop_test, status: refused, names: "at the start of a `for ((...))` loop", scripts: ["for ((i=0; i<1-$?; i++)); do echo $i; done", "for ((i=0; i<1; i++)); do echo $?; done"]}
+- {id: status.function, status: refused, names: "`show`, which uses `$?`, after a `$(...)`", scripts: ["show() { echo \"$?\"; }; false; show \"$(true)\"", "show() { echo \"$?\"; }; x=$(false) show", "outer() { show; }; show() { echo \"$?\"; }; false; echo \"$(true)$(show)\""]}
+- {id: status.exit, status: refused, names: "`exit`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(exit)\"", "false; (exit) 2>\"$(echo /dev/null)\""]}
+- {id: status.eval, status: refused, names: "`eval`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(eval 'echo $?')\""]}
 - {id: status.kept, status: translated, scripts: ["false; echo $?", "false; [[ $? -eq 1 && -n a ]]; echo $?", "x=$(false); y=$?; echo $y", "x=$(false; echo $?) y=$(true; echo $?); echo $x $y", "false; echo $? \"$(true)\"", "false; for i in $?; do echo $i $?; done", "false; (( $? == 1 && 2 > 1 )); echo $?"]}
 - {id: builtin.getopts, status: translated, scripts: ["set -- -a -b x y; while getopts ab: o; do echo \"$o $OPTARG\"; done; echo \"$OPTIND\""]}
 - {id: builtin.printf_kind, status: refused, names: "the `printf` format", scripts: ["printf '%q' a", "printf \"%'d\" 1234"]}
