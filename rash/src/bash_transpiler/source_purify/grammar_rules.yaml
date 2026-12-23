@@ -154,6 +154,7 @@ rules:
 - {id: status.loop_test, status: refused, names: "at the start of a `for ((...))` loop", scripts: ["for ((i=0; i<1-$?; i++)); do echo $i; done", "for ((i=0; i<1; i++)); do echo $?; done"]}
 - {id: status.function, status: refused, names: "`show`, which uses `$?`, after a `$(...)`", scripts: ["show() { echo \"$?\"; }; false; show \"$(true)\"", "show() { echo \"$?\"; }; x=$(false) show", "outer() { show; }; show() { echo \"$?\"; }; false; echo \"$(true)$(show)\""]}
 - {id: status.exit, status: refused, names: "`exit`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(exit)\"", "false; (exit) 2>\"$(echo /dev/null)\""]}
+- {id: status.set_e, status: refused, names: "at the start of a `$(...)` under `set -e`", scripts: ["set -e; false || echo \"$(echo $?; true)\"", "set -e; false || echo \"`echo $?; true`\"", "seen() { echo \"$?\"; }; set -e; false || echo \"$(seen)\""]}
 - {id: status.eval, status: refused, names: "`eval`, which uses `$?`, after a `$(...)`", scripts: ["false; echo \"$(true)$(eval 'echo $?')\""]}
 - {id: status.kept, status: translated, scripts: ["false; echo $?", "false; [[ $? -eq 1 && -n a ]]; echo $?", "x=$(false); y=$?; echo $y", "x=$(false; echo $?) y=$(true; echo $?); echo $x $y", "false; echo $? \"$(true)\"", "false; for i in $?; do echo $i $?; done", "false; (( $? == 1 && 2 > 1 )); echo $?"]}
 - {id: builtin.getopts, status: translated, scripts: ["set -- -a -b x y; while getopts ab: o; do echo \"$o $OPTARG\"; done; echo \"$OPTIND\""]}

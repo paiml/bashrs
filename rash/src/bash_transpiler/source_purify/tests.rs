@@ -1168,7 +1168,23 @@ fn test_1357_a_command_that_uses_the_status_unseen_is_refused() {
         let expected = format!("`{name}`, which uses `$?`, {reason}");
         assert!(error.contains(&expected), "{script}: {error}");
     }
+    let set_e = "at the start of a `$(...)` under `set -e`";
+    for (script, name) in [
+        ("x=$(echo $?; date)", "`$?`"),
+        ("x=`echo $?; date`", "`$?`"),
+        ("x=$(show)", "`show`, which uses `$?`,"),
+        ("x=$(eval \"$y\"$(back))", "`back`, which uses `$?`,"),
+    ] {
+        let error = purify_fragment(&format!("{functions}set -e\n{script}"));
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("{name} {set_e}")),
+            "{script}: {error}"
+        );
+    }
     for script in [
+        "set -e\nx=\"$(set +e; echo $?; date)\"",
+        "set -e\nx=\"$(echo $?)\"",
         "show() { echo \"$?\"; }\nx=\"$(date)\"\nshow \"$x\"",
         "show() { echo \"$?\"; }\nx=\"$(show)$(date)\"",
         "late() { :; echo \"$?\"; }\nlate \"$(date)\"",
