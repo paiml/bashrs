@@ -71,83 +71,17 @@ fn test_CORPUS_031_tier5_loads_full_corpus() {
 
 #[test]
 fn test_CORPUS_032_tier5_bash_transpilation() {
-    let registry = shared_full();
-    let config = bashrs::Config::default();
-    let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Bash);
-
-    for result in &score.results {
-        if !result.transpiled {
-            eprintln!(
-                "TIER5 FALSIFIER: {} - {}",
-                result.id,
-                result.error.as_deref().unwrap_or("unknown")
-            );
-        }
-    }
-
-    eprintln!(
-        "Bash FULL: {}/{} passed ({:.1}%), score: {:.1}, grade: {}",
-        score.passed,
-        score.total,
-        score.rate * 100.0,
-        score.score,
-        score.grade
-    );
+    all_transpile(bashrs::corpus::CorpusFormat::Bash);
 }
 
 #[test]
 fn test_CORPUS_033_tier5_makefile_transpilation() {
-    let registry = shared_full();
-    let config = bashrs::Config::default();
-    let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Makefile);
-
-    for result in &score.results {
-        if !result.transpiled {
-            eprintln!(
-                "TIER5 FALSIFIER: {} - {}",
-                result.id,
-                result.error.as_deref().unwrap_or("unknown")
-            );
-        }
-    }
-
-    eprintln!(
-        "Makefile FULL: {}/{} passed ({:.1}%), score: {:.1}, grade: {}",
-        score.passed,
-        score.total,
-        score.rate * 100.0,
-        score.score,
-        score.grade
-    );
+    all_transpile(bashrs::corpus::CorpusFormat::Makefile);
 }
 
 #[test]
 fn test_CORPUS_034_tier5_dockerfile_transpilation() {
-    let registry = shared_full();
-    let config = bashrs::Config::default();
-    let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run_format(registry, bashrs::corpus::CorpusFormat::Dockerfile);
-
-    for result in &score.results {
-        if !result.transpiled {
-            eprintln!(
-                "TIER5 FALSIFIER: {} - {}",
-                result.id,
-                result.error.as_deref().unwrap_or("unknown")
-            );
-        }
-    }
-
-    eprintln!(
-        "Dockerfile FULL: {}/{} passed ({:.1}%), score: {:.1}, grade: {}",
-        score.passed,
-        score.total,
-        score.rate * 100.0,
-        score.score,
-        score.grade
-    );
+    all_transpile(bashrs::corpus::CorpusFormat::Dockerfile);
 }
 
 #[test]
@@ -189,10 +123,8 @@ fn test_CORPUS_035_tier5_full_aggregate_score() {
 
 #[test]
 fn test_CORPUS_036_v2_component_breakdown() {
-    let registry = shared_full();
-    let config = bashrs::Config::default();
-    let runner = bashrs::corpus::CorpusRunner::new(config);
-    let score = runner.run(registry);
+    let runner = bashrs::corpus::CorpusRunner::new(bashrs::Config::default());
+    let score = shared_run();
 
     let total = score.results.len();
     let transpiled = score.results.iter().filter(|r| r.transpiled).count();
@@ -300,7 +232,7 @@ fn test_CORPUS_036_v2_component_breakdown() {
         );
     }
 
-    log_v2_failures(&score);
+    log_v2_failures(score);
 
     // Persist convergence log
     let log_path = std::path::Path::new(".quality/convergence.log");
@@ -308,7 +240,7 @@ fn test_CORPUS_036_v2_component_breakdown() {
     let iteration = previous.len() as u32 + 1;
     let previous_rate = previous.last().map_or(0.0, |e| e.rate);
     let entry = runner.convergence_entry(
-        &score,
+        score,
         iteration,
         &chrono_date_today(),
         previous_rate,
