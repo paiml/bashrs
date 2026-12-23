@@ -642,7 +642,7 @@ fn test_1362_recursive_names_what_it_cannot_read() {
     fs::remove_file(latin).expect("removed");
 
     let lock = |path: &std::path::Path| {
-        fs::set_permissions(path, fs::Permissions::from_mode(0)).expect("locked");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("locked");
         fs::read(path).is_err() // root still reads it
     };
     if !lock(&write("key", b"x\n")) {

@@ -102,11 +102,20 @@ fn test_1362_corpus_purify_names_a_file_that_it_may_not_read() {
     std::fs::write(dir.path().join("a.sh"), "echo a\n").unwrap();
     let path = dir.path().join("install");
     std::fs::write(&path, "#!/bin/sh\necho b\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&path).is_ok() {
         return; // root reads every file
     }
-    corpus_purify(&["--real", dir.path().to_str().unwrap()])
-        .failure()
-        .stderr(predicate::str::contains("install"));
+    let real = || corpus_purify(&["--real", dir.path().to_str().unwrap()]).failure();
+    real().stderr(predicate::str::contains("install"));
+    std::fs::remove_file(&path).unwrap();
+
+    let closed = dir.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let allow = |mode| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    real().stderr(predicate::str::contains("closed"));
+    allow(0o700); // so that it can be removed
 }

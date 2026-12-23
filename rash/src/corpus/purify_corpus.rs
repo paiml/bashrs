@@ -218,17 +218,20 @@ fn recorded(run: Observed) -> Recorded {
 }
 
 /// Runs a script in a new empty directory, for 10 seconds at most where `timeout` exists. The
-/// script is a file outside that directory, so that it can read itself from `$0`.
+/// script is a file in the private home directory, so that it can read itself from `$0`, and
+/// what it writes next to itself is compared too.
 fn run(shell: &str, script: &str) -> std::io::Result<Observed> {
     let quoted = format!("'{}'", script.replace('\'', r"'\''"));
     let limited = format!(
-        "printf %s {quoted} >\"$TMPDIR/script\"\n\
+        "printf %s {quoted} >\"$HOME/script\"\n\
          limit=\n\
          command -v timeout >/dev/null 2>&1 && limit='timeout 10'\n\
-         exec $limit {shell} \"$TMPDIR/script\" </dev/null"
+         exec $limit {shell} \"$HOME/script\" </dev/null"
     );
     let dir = EmptyDir::new()?;
-    observe_script(&limited, &dir.0)
+    let mut seen = observe_script(&limited, &dir.0)?;
+    seen.files.retain(|(path, _)| path != "//HOME/script");
+    Ok(seen)
 }
 
 /// A new directory in the temporary directory, removed when dropped.
