@@ -4,6 +4,7 @@
 
 use super::{PurificationError, PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
+use crate::bash_parser::codegen_test_expr::condition;
 use crate::bash_parser::parser_expr::is_extended_glob;
 
 impl Purifier {
@@ -157,6 +158,9 @@ impl Purifier {
 
 /// Why POSIX sh cannot run this test, or `None` if it can.
 fn unsupported_in_posix(test: &TestExpr) -> Option<String> {
+    if reads_another_status(test) {
+        return Some("`$?` after another part of the same test".to_string());
+    }
     match test {
         TestExpr::RegexMatch(..) => Some("the regex match `=~`".to_string()),
         TestExpr::StringLt(..) => Some("the string comparison `<`".to_string()),
@@ -181,6 +185,80 @@ fn unsupported_in_posix(test: &TestExpr) -> Option<String> {
             .find_map(|side| non_integer_text(side))
             .map(|text| format!("`{text}` as an integer (`[ ]` rejects it, and `[[ ]]` evaluates it as arithmetic)")),
         _ => None,
+    }
+}
+
+/// Whether sh would read another `$?` here than bash. Each part of a compound test
+/// becomes a command of its own in sh and sets `$?`, which bash does only after the
+/// whole test. Bash also sets it after each `$(...)`, and sh does not.
+fn reads_another_status(test: &TestExpr) -> bool {
+    match test {
+        TestExpr::And(left, right) | TestExpr::Or(left, right) => {
+            !ends_with_a_command(left) && reads_status(&condition(right), true)
+        }
+        TestExpr::Not(_) | TestExpr::StringNonEmpty(BashExpr::CommandCondition(_)) => false,
+        _ => reads_status(&condition(test), false),
+    }
+}
+
+/// Whether this is a list whose last part is a command. `[ ]` cannot hold one, so
+/// the list was a list in the source too.
+fn ends_with_a_command(test: &TestExpr) -> bool {
+    match test {
+        TestExpr::And(_, last) | TestExpr::Or(_, last) | TestExpr::Not(last) => {
+            ends_with_a_command(last)
+        }
+        TestExpr::StringNonEmpty(BashExpr::CommandCondition(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether the shell text reads `$?` after something has changed it: from the start
+/// if `changed`, and after the first `$(...)`.
+fn reads_status(text: &str, changed: bool) -> bool {
+    let mut scan = StatusScan {
+        changed,
+        ..StatusScan::default()
+    };
+    text.char_indices().any(|(at, c)| {
+        let (before, here) = text.split_at(at);
+        let read = here.starts_with("$?") || here.starts_with("${?");
+        let found = read && scan.changed && !scan.own_status;
+        scan.step(c, before, here);
+        found
+    })
+}
+
+/// How far a reading of shell text is, as to what `$?` holds.
+#[derive(Default)]
+struct StatusScan {
+    /// It is no longer the status from before the test
+    changed: bool,
+    /// Open `(` since the `$(` of a substitution
+    depth: usize,
+    /// In a `$(...)`, one of its own commands has set it
+    own_status: bool,
+}
+
+impl StatusScan {
+    fn step(&mut self, c: char, before: &str, here: &str) {
+        match c {
+            '(' if self.depth > 0 || (before.ends_with('$') && !here.starts_with("((")) => {
+                self.depth += 1;
+            }
+            ')' if self.depth > 0 => self.close(),
+            ';' | '\n' if self.depth == 1 => self.own_status = true,
+            '&' | '|' if self.depth == 1 && before.ends_with(c) => self.own_status = true,
+            _ => {}
+        }
+    }
+
+    fn close(&mut self) {
+        self.depth -= 1;
+        if self.depth == 0 {
+            self.changed = true;
+            self.own_status = false;
+        }
     }
 }
 
