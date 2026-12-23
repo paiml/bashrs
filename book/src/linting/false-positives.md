@@ -635,4 +635,8 @@ A `break` or `continue` that another command gets as its argument is not reporte
 
 The line after `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm is no longer called unreachable, and an `exit 1` in a here-document or an awk program is text. An `exit N` or `return N` that always runs still makes the next line unreachable, whatever else is on its own line: `echo a; exit 1` or `{ echo a; exit 1; } >&2` (#1382).
 
-One case is no longer found: `if x; then exit 1; else exit 2; fi` on a single line. Written on several lines it never was.
+Three cases are no longer found:
+
+- `if x; then exit 1; else exit 2; fi` on a single line. Written on several lines it never was.
+- a `{` on one line with `exit 1; }` on a later one.
+- an `exit 1` below a line that ends in `\|`, which the rule takes for a pipe.
