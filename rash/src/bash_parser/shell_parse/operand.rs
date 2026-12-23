@@ -208,7 +208,7 @@ impl Parser {
         let (before, name) = before.split_at(from - name);
         let dollars = count_back(before, |c| c == '$');
         let escapes = count_back(&before[..before.len() - dollars], |c| c == '\\');
-        if dollars.saturating_sub(escapes % 2) % 2 == 0 {
+        if dollars.saturating_sub(escapes % 2).is_multiple_of(2) {
             return false;
         }
         let next = self.after_quotes(to);
