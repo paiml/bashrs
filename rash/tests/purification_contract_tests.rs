@@ -402,6 +402,13 @@ const TRANSLATED_TESTS: &[&str] = &[
 
 /// Tests with no POSIX form. Purify must return an error, not a different test.
 const REFUSED_TESTS: &[&str] = &[
+    // `$?` after a substitution that has quoted brackets or separators in it
+    r#"[ "`echo '('`$?" = "(0" ]"#,
+    r#"[ "`echo '(0'`" = "($?" ]"#,
+    r#"[[ -n a && "`echo ';' $?`" = "; 1" ]]"#,
+    r#"[[ -n a && "$(echo ';' $?)" = "; 1" ]]"#,
+    r#"[ "$(true; echo "$(exit 3)$?")" = 3 ]"#,
+    r#"[ "`true; echo \`exit 3\`$?`" = 3 ]"#,
     r#"[ -k "$F" ]"#,
     r#"[[ -O "$F" ]]"#,
     r#"[[ -G "$F" ]]"#,

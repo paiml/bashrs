@@ -2,6 +2,7 @@
 //
 // Handles: TestExpr (comparisons, file tests, logical ops) and ArithExpr
 
+use super::status_scan::reads_status;
 use super::{PurificationError, PurificationResult, Purifier};
 use crate::bash_parser::ast::*;
 use crate::bash_parser::codegen_test_expr::condition;
@@ -210,75 +211,6 @@ fn ends_with_a_command(test: &TestExpr) -> bool {
         }
         TestExpr::StringNonEmpty(BashExpr::CommandCondition(_)) => true,
         _ => false,
-    }
-}
-
-/// Whether the shell text reads `$?` after something has changed it: from the start
-/// if `changed`, and after the first `$(...)` or backquoted command.
-fn reads_status(text: &str, changed: bool) -> bool {
-    let mut scan = StatusScan {
-        changed,
-        ..StatusScan::default()
-    };
-    let mut escaped = false;
-    text.char_indices().any(|(at, c)| {
-        if std::mem::take(&mut escaped) {
-            scan.last = None;
-            return false;
-        }
-        escaped = c == '\\';
-        let here = &text[at..];
-        let read = here.starts_with("$?") || here.starts_with("${?");
-        let found = read && scan.changed && !scan.own_status;
-        scan.step(c, here);
-        scan.last = Some(c);
-        found
-    })
-}
-
-/// How far a reading of shell text is, as to what `$?` holds.
-#[derive(Default)]
-struct StatusScan {
-    /// It is no longer the status from before the test
-    changed: bool,
-    /// Open `(` since the `$(` of a substitution, or since its backquote
-    depth: usize,
-    /// The substitution began with a backquote
-    backquoted: bool,
-    /// In a substitution, one of its own commands has set it
-    own_status: bool,
-    /// The character before this one, unless a backslash escapes that one
-    last: Option<char>,
-}
-
-impl StatusScan {
-    fn step(&mut self, c: char, here: &str) {
-        match c {
-            '(' | ')' | '`' => self.bracket(c, here),
-            ';' | '\n' if self.depth == 1 => self.own_status = true,
-            '&' | '|' if self.depth == 1 && self.last == Some(c) => self.own_status = true,
-            _ => {}
-        }
-    }
-
-    fn bracket(&mut self, c: char, here: &str) {
-        let is_substitution = self.last == Some('$') && !here.starts_with("((");
-        match c {
-            '(' if self.depth > 0 || is_substitution => self.depth += 1,
-            ')' if self.depth > 0 => self.close(),
-            '`' if self.depth == 0 => (self.depth, self.backquoted) = (1, true),
-            '`' if self.depth == 1 && self.backquoted => self.close(),
-            _ => {}
-        }
-    }
-
-    fn close(&mut self) {
-        self.depth -= 1;
-        if self.depth == 0 {
-            self.changed = true;
-            self.own_status = false;
-            self.backquoted = false;
-        }
     }
 }
 

@@ -14,6 +14,7 @@ mod commands;
 mod conditional_exprs;
 mod control_flow;
 mod expressions;
+mod status_scan;
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
