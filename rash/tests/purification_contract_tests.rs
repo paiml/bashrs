@@ -278,6 +278,19 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ "$(echo $?)" -eq 0 ]"#,
     r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
     r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
+    r#"[[ -n a && "`(exit 3) || echo $?`" -eq 3 ]]"#,
+    r#"[[ -n a && a != '$?' ]]"#,
+    r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
+    // A backquoted command in double quotes runs, and one in single quotes is text
+    r#"[ "`printf x`" = x ]"#,
+    r#"[[ "`printf a`" == a ]]"#,
+    r#"[ "v`printf a`" = va ]"#,
+    r#"[ -z "`true`" ]"#,
+    r#"[ -d "`pwd`" ]"#,
+    r#"[ "`echo 3`" -ge 3 ]"#,
+    r#"[ -z '`true`' ]"#,
+    r#"[ '`printf x`' = x ]"#,
+    r#"[[ '`printf x`' == "\`printf x\`" ]]"#,
     r#"[ -e "$F" ]"#,
     r#"[ -f "$D" ]"#,
     r#"[ -f "$F" ]"#,
@@ -412,6 +425,8 @@ const REFUSED_TESTS: &[&str] = &[
     r#"[[ -n a && "$(echo $?)" -eq 1 ]]"#,
     r#"[[ "$(false)$?" == 1 ]]"#,
     r#"[ "$(false)" = "$?" ]"#,
+    r#"[ "`false`$?" = 1 ]"#,
+    r#"[ "`false`" = "$?" ]"#,
 ];
 
 /// The test in each place the parser handles separately. The last two stop
@@ -586,7 +601,7 @@ fn tests_of_every_operand() -> Vec<String> {
     let starts = "|-|--|-f|-5|-n|!|(|)|*|?|[a]|{a,b}|~|#|a b|=|<|&|;|a/|%|:|,|@|+";
     let mut tests = Vec::new();
     for start in starts.split('|') {
-        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y"] {
+        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y", "`echo b`"] {
             for quote in ['"', '\''] {
                 let text = format!("{quote}{start}{variable}{quote}");
                 tests.extend([

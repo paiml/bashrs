@@ -214,17 +214,24 @@ fn ends_with_a_command(test: &TestExpr) -> bool {
 }
 
 /// Whether the shell text reads `$?` after something has changed it: from the start
-/// if `changed`, and after the first `$(...)`.
+/// if `changed`, and after the first `$(...)` or backquoted command.
 fn reads_status(text: &str, changed: bool) -> bool {
     let mut scan = StatusScan {
         changed,
         ..StatusScan::default()
     };
+    let mut escaped = false;
     text.char_indices().any(|(at, c)| {
-        let (before, here) = text.split_at(at);
+        if std::mem::take(&mut escaped) {
+            scan.last = None;
+            return false;
+        }
+        escaped = c == '\\';
+        let here = &text[at..];
         let read = here.starts_with("$?") || here.starts_with("${?");
         let found = read && scan.changed && !scan.own_status;
-        scan.step(c, before, here);
+        scan.step(c, here);
+        scan.last = Some(c);
         found
     })
 }
@@ -234,21 +241,33 @@ fn reads_status(text: &str, changed: bool) -> bool {
 struct StatusScan {
     /// It is no longer the status from before the test
     changed: bool,
-    /// Open `(` since the `$(` of a substitution
+    /// Open `(` since the `$(` of a substitution, or since its backquote
     depth: usize,
-    /// In a `$(...)`, one of its own commands has set it
+    /// The substitution began with a backquote
+    backquoted: bool,
+    /// In a substitution, one of its own commands has set it
     own_status: bool,
+    /// The character before this one, unless a backslash escapes that one
+    last: Option<char>,
 }
 
 impl StatusScan {
-    fn step(&mut self, c: char, before: &str, here: &str) {
+    fn step(&mut self, c: char, here: &str) {
         match c {
-            '(' if self.depth > 0 || (before.ends_with('$') && !here.starts_with("((")) => {
-                self.depth += 1;
-            }
-            ')' if self.depth > 0 => self.close(),
+            '(' | ')' | '`' => self.bracket(c, here),
             ';' | '\n' if self.depth == 1 => self.own_status = true,
-            '&' | '|' if self.depth == 1 && before.ends_with(c) => self.own_status = true,
+            '&' | '|' if self.depth == 1 && self.last == Some(c) => self.own_status = true,
+            _ => {}
+        }
+    }
+
+    fn bracket(&mut self, c: char, here: &str) {
+        let is_substitution = self.last == Some('$') && !here.starts_with("((");
+        match c {
+            '(' if self.depth > 0 || is_substitution => self.depth += 1,
+            ')' if self.depth > 0 => self.close(),
+            '`' if self.depth == 0 => (self.depth, self.backquoted) = (1, true),
+            '`' if self.depth == 1 && self.backquoted => self.close(),
             _ => {}
         }
     }
@@ -258,6 +277,7 @@ impl StatusScan {
         if self.depth == 0 {
             self.changed = true;
             self.own_status = false;
+            self.backquoted = false;
         }
     }
 }
