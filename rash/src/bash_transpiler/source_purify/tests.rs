@@ -200,6 +200,21 @@ fn test_1357_an_error_in_a_builtin_does_not_end_the_script() {
         ("exec 3<in\n", "command exec 3<in\n"),
         ("exec >&3\n", "command exec >&3\n"),
         ("export X=1 >f\n", "command export X=1 >f\n"),
+        ("export \"$a=1\"\n", "command export \"$a=1\"\n"),
+        ("readonly \"$a\"\n", "command readonly \"$a\"\n"),
+        ("unset \"$a\"\n", "command unset \"$a\"\n"),
+        (
+            "while a; do readonly x=1; done\n",
+            "while a; do command readonly x=1; done\n",
+        ),
+        (
+            "f() { readonly x=1; }; f; f\n",
+            "f() { command readonly x=1; }; f; f\n",
+        ),
+        (
+            "f() { readonly x=1; }; g() { f; }; g\n",
+            "f() { command readonly x=1; }; g() { f; }; g\n",
+        ),
     ] {
         assert_eq!(purify_fragment(source).unwrap().code, code);
         assert_eq!(purify_fragment(code).unwrap().code, code);
@@ -215,8 +230,66 @@ fn test_1357_an_error_in_a_builtin_does_not_end_the_script() {
         "exec a\n",
         "eval a <<E\nb\nE\n",
         "exit 1 >f\n",
+        "export \"a=1\" 'b' c=\"$d\"\n",
+        "readonly x=1\n",
+        "f() { readonly x=1; }; f \"$@\"\n",
+        "unset -f \"$a\"\n",
     ] {
         assert_eq!(purify_fragment(source).unwrap().code, source);
+    }
+}
+
+/// Where nothing can make sh go on after the error, a warning says so
+#[test]
+fn test_1357_an_error_that_ends_only_sh_warns() {
+    let warnings = |source: &str| purify_fragment(source).unwrap().warnings;
+    for (source, line, text) in [
+        ("readonly x=1\nx=2\n", 2, "if `x` is readonly by now"),
+        ("readonly x\nx+=2\n", 2, "readonly by now"),
+        ("readonly x=1 y\ny=2 a\n", 2, "if `y` is readonly"),
+        ("readonly x=1\nexport x=2\n", 2, "readonly by now"),
+        ("readonly x=1\nunset x\n", 2, "readonly by now"),
+        ("readonly x=1\n(( x += 2 ))\n", 2, "readonly by now"),
+        ("readonly x=1\n: $((x = 2))\n", 2, "readonly by now"),
+        (
+            "readonly x=1\nfor x in a b; do c; done\n",
+            2,
+            "readonly by now",
+        ),
+        (
+            "readonly x=1\nfor ((x = 0; x < 2; x++)); do a; done\n",
+            2,
+            "readonly by now",
+        ),
+        (
+            "readonly x=1\nf() {\n  local x=2\n}\n",
+            3,
+            "readonly by now",
+        ),
+        ("readonly x=1\neval 'x=2'\n", 2, "readonly by now"),
+        ("f() { local \"$1=2\"; }\n", 1, "sh ends the script"),
+        ("f() { declare \"$1\"; }\n", 1, "sh ends the script"),
+        ("export \"$1=2\" y=1\n", 1, "leaves out the names after"),
+        ("unset \"$1\"\n", 1, "prints an error; bash does not"),
+    ] {
+        let found = warnings(source);
+        assert_eq!(found.len(), 1, "{source}{found:?}");
+        assert_eq!(found[0].line, line, "{source}");
+        assert!(found[0].message.contains(text), "{source}{found:?}");
+        let script = format!("#!/bin/sh\n{source}");
+        let of_sh = purify_source(&script).map_or_else(|_| Vec::new(), |p| p.warnings);
+        let says_so = |w: &super::Warning| w.message.contains(text);
+        assert!(!of_sh.iter().any(says_so), "{source}");
+    }
+    for source in [
+        "x=1\nreadonly x\n",
+        "f() { x=1; }\nf\nreadonly x\n",
+        "readonly x=1\n(x=2)\n",
+        "readonly x=1\ny=\"$(x=2)\"\n",
+        "readonly x=1\nexport x y=2\n",
+        "export y=1 \"$1=2\"\n",
+    ] {
+        assert!(warnings(source).is_empty(), "{source}");
     }
 }
 

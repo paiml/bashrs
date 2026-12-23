@@ -1,7 +1,7 @@
 //! Variables that only one of the two shells gives a value or a meaning.
 
 use super::params::{is_plain_or_default, posix_operator, script_path, Expansion};
-use super::{Editor, Res};
+use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::{Span, Word};
 
 /// Variables that bash gives a value and sh does not, and that have no translation.
@@ -192,8 +192,47 @@ impl Editor {
         Ok(())
     }
 
+    /// `export a-b=1` or `unset a-b`: no variable can have this name.
+    pub(super) fn check_written_name(&self, word: &Word) -> Res<()> {
+        let written = word.value().unwrap_or_else(|| "_".to_string());
+        let name = written.split('=').next().unwrap_or_default();
+        if self.facts.is_sh || text::is_name(name) {
+            return Ok(());
+        }
+        self.refuse_at(word.span, format!("`{name}` as the name of a variable"))
+    }
+
+    /// The value of `word` may be no name, which is an error.
+    pub(super) fn warn_of_name(&mut self, word: &Word, then: &str) {
+        if !self.facts.is_sh {
+            let message = format!("if the value of `{}` is not a name, sh {then}", word.text);
+            self.warn_at(word.span, message);
+        }
+    }
+
+    pub(super) fn make_readonly(&mut self, words: &[Word]) {
+        let names = words.iter().filter_map(|w| w.text.split('=').next());
+        self.readonly.extend(names.map(str::to_string));
+    }
+
+    /// Changing a variable that is readonly is an error, which ends the script in sh
+    /// but not in bash. Both leave a subshell.
+    pub(super) fn check_change(&mut self, name: &str, span: Span) {
+        if self.readonly.contains(name) && !self.is_subshell && !self.facts.is_sh {
+            let message = format!("if `{name}` is readonly by now, this ends the script in sh; bash prints an error and goes on");
+            self.warn_at(span, message);
+        }
+    }
+
+    /// The code here is in a loop, or in a function that is called more than once.
+    pub(super) fn can_run_again(&self) -> bool {
+        let calls = self.facts.commands.get(&self.function);
+        self.in_loop || (self.in_function && calls.is_some_and(|calls| *calls > 1))
+    }
+
     /// Bash has the last word on these variables, so counting with them fails in sh.
-    pub(super) fn check_counted(&self, name: &str, span: Span) -> Res<()> {
+    pub(super) fn check_counted(&mut self, name: &str, span: Span) -> Res<()> {
+        self.check_change(name, span);
         if is_set_by_bash(name) || BASH_SETTINGS.contains(&name) {
             return self.refuse_at(span, format!("setting `{name}` in arithmetic"));
         }

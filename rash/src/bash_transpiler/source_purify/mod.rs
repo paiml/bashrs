@@ -47,6 +47,14 @@ pub(crate) mod grammar_generator;
 mod option_tests;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod argument_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod error_tests;
+
+#[cfg(test)]
 #[allow(non_snake_case)]
 mod syntax_tests;
 
@@ -212,6 +220,10 @@ struct Editor {
     in_loop: bool,
     /// Variables the current function has declared so far
     locals: HashSet<String>,
+    /// The current function; empty outside one
+    function: String,
+    /// Variables that the script has made readonly so far
+    readonly: HashSet<String>,
     /// Lines of the pipelines around the current command
     inside_pipelines: Vec<usize>,
     joins: Joins,
@@ -279,6 +291,8 @@ impl Editor {
             in_function,
             in_loop: false,
             locals: HashSet::new(),
+            function: String::new(),
+            readonly: HashSet::new(),
             inside_pipelines: Vec::new(),
             joins: Joins::No,
             in_quoted_substitution: false,
@@ -297,6 +311,8 @@ impl Editor {
         inner.inside_pipelines.clone_from(&self.inside_pipelines);
         inner.in_quoted_substitution = self.in_quoted_substitution;
         inner.is_subshell = self.is_subshell;
+        inner.function.clone_from(&self.function);
+        inner.readonly.clone_from(&self.readonly);
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         self.warnings.append(&mut inner.warnings);
@@ -495,13 +511,9 @@ impl Editor {
     }
 
     fn node(&mut self, node: &Node, place: Place) -> Res<()> {
-        let is_loop = matches!(
-            node.kind,
-            Kind::Loop { .. } | Kind::For { .. } | Kind::ArithFor { .. }
-        );
         self.status_in_sh(node)?;
         let outer = self.in_loop;
-        self.in_loop = outer || is_loop;
+        self.in_loop = outer || node.is_loop();
         let done = self.command(node, place);
         self.in_loop = outer;
         done
@@ -520,7 +532,8 @@ impl Editor {
                 self.nodes(cond, Place::Condition)?;
                 self.nodes(body, Place::List)
             }
-            Kind::For { items, body, .. } => {
+            Kind::For { var, items, body } => {
+                self.check_change(var, node.span);
                 self.loop_items(items.as_deref().unwrap_or_default())?;
                 self.nodes(body, Place::List)
             }
@@ -535,6 +548,9 @@ impl Editor {
             Kind::Redirected { body, redirects } => {
                 self.node(body, place)?;
                 self.warn_of_trap_output(body, redirects);
+                if !matches!(body.kind, Kind::Subshell { .. }) {
+                    self.missing_values(redirects)?;
+                }
                 redirects.iter().try_for_each(|r| self.redirect(r))
             }
             Kind::Select { .. } => self.refuse_at(node.span, "a `select` loop"),
@@ -648,7 +664,9 @@ impl Editor {
         let outer = std::mem::replace(&mut self.in_function, true);
         let outer_loop = std::mem::replace(&mut self.in_loop, false);
         let outer_locals = std::mem::take(&mut self.locals);
+        let outer_name = std::mem::replace(&mut self.function, name.to_string());
         let done = self.node(body, Place::Single);
+        self.function = outer_name;
         self.in_function = outer;
         self.in_loop = outer_loop;
         self.locals = outer_locals;
