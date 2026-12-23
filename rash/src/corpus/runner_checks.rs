@@ -249,7 +249,8 @@ impl CorpusRunner {
     }
 
     /// Execute shell output in both `sh` and `dash`, verifying both terminate.
-    /// Returns true if both shells execute without timeout.
+    /// Returns true if both shells execute without timeout. Runs it once where
+    /// they are the same program.
     /// Gracefully skips dash if not installed.
     pub(crate) fn check_shell_execution(&self, output: &str) -> bool {
         // Execute in sh (must pass), sandboxed: private tempdir cwd/$HOME,
@@ -259,21 +260,15 @@ impl CorpusRunner {
             Err(_) => return false,
         };
 
-        if !sh_ok {
-            return false;
-        }
-
-        // Execute in dash (graceful: skip if not found)
-        match runner_sandbox::shared().run("2", "dash", output) {
-            Ok(result) => result.status.code().unwrap_or(128) != 124,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true, // dash not installed
-            Err(_) => true, // other error, graceful skip
-        }
+        sh_ok && self.check_dash_execution(output)
     }
 
     /// KAIZEN-074: Execute only in dash (sh already verified by check_behavioral).
-    /// Gracefully skips if dash is not installed.
+    /// Gracefully skips if dash is not installed, or if it is what `sh` runs.
     pub(crate) fn check_dash_execution(&self, output: &str) -> bool {
+        if runner_sandbox::shared().sh_is_dash() {
+            return true;
+        }
         match runner_sandbox::shared().run("2", "dash", output) {
             Ok(result) => result.status.code().unwrap_or(128) != 124,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
