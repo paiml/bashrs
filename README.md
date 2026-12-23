@@ -106,20 +106,19 @@ bashrs = "8.1"
 
 ```rust
 // install.rs
-#[rash::main]
 fn main() {
     let version = env_var_or("VERSION", "1.0.0");
     let prefix = env_var_or("PREFIX", "/usr/local");
+    let bin = format!("{}/bin", prefix);
 
-    echo("Installing MyApp {version} to {prefix}");
+    println!("Installing MyApp {} to {}", version, bin);
 
-    mkdir_p("{prefix}/bin");
-    mkdir_p("{prefix}/share/myapp");
-
-    if exec("cp myapp {prefix}/bin/") {
-        echo("Binary installed");
+    if fs_exists("myapp") {
+        mkdir(bin);
+        cp("myapp", bin);
+        println!("Installed");
     } else {
-        eprint("Failed to install binary");
+        eprintln!("There is no myapp in this folder");
         exit(1);
     }
 }

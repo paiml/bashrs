@@ -69,6 +69,10 @@ The `exec()` function still validates against:
 
 These protections remain active even when shell operators are allowed.
 
+#### Not as a condition
+
+Do not write `if exec("cmd") { ... }`. The script would test whether `cmd` prints something, not whether it works ([#1387](https://github.com/paiml/bashrs/issues/1387)). To test for a file, use `if fs_exists("file")`.
+
 ## Example: Complete Script
 
 ```rust,ignore
