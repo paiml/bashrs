@@ -203,7 +203,7 @@ fn purified_commands() -> Vec<(String, String, String)> {
 
 /// What a script prints, and whether it succeeds. The messages and the numbers
 /// of errors are not the same in both shells.
-fn run(shell: &str, script: &str, dir: &Path) -> (String, bool) {
+pub(super) fn run(shell: &str, script: &str, dir: &Path) -> (String, bool) {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir(dir).unwrap();
     std::fs::write(dir.join("in"), "one two\nthree\n").unwrap();

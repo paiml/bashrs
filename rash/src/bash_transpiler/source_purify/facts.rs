@@ -41,6 +41,8 @@ pub(super) struct Facts {
     runs_other_code: bool,
     /// `set -e` is in the script
     pub sets_errexit: bool,
+    /// `set -u` is in the script
+    pub sets_nounset: bool,
     /// The script calls `exit`
     calls_exit: bool,
     /// `trap '...' EXIT`, with an action that may print
@@ -49,8 +51,9 @@ pub(super) struct Facts {
     pub is_sh: bool,
     /// Variables for which unset and empty are not the same: `${x-a}`, `-v x`
     pub tested_for_unset: HashSet<String>,
-    /// Names of the commands the script runs
-    pub commands: HashSet<String>,
+    /// The commands the script runs, and how often. One in a function or a loop
+    /// counts as two, because it can run again.
+    pub commands: HashMap<String, usize>,
     /// Signals the script sets a trap for, as sh names them
     pub trapped: HashSet<String>,
     /// Where each variable first gets a value from the script
@@ -58,6 +61,7 @@ pub(super) struct Facts {
     /// The end of the list being read, or of the code that runs after it
     until: usize,
     in_function: bool,
+    in_loop: bool,
     first_line: usize,
 }
 
@@ -277,6 +281,13 @@ impl Facts {
     }
 
     fn compound(&mut self, node: &Node) {
+        let outer = self.in_loop;
+        self.in_loop |= node.is_loop();
+        self.parts_of_compound(node);
+        self.in_loop = outer;
+    }
+
+    fn parts_of_compound(&mut self, node: &Node) {
         match &node.kind {
             Kind::Subshell { body } => self.nodes(body),
             Kind::Group { body } => self.list(body, self.until),
@@ -344,7 +355,8 @@ impl Facts {
         if let Some((name, arguments)) = simple.argv.split_first() {
             let name = name.value().unwrap_or_default();
             self.command(&name, arguments);
-            self.commands.insert(name);
+            let calls = 1 + usize::from(self.in_function || self.in_loop);
+            *self.commands.entry(name).or_default() += calls;
         }
     }
 
@@ -352,7 +364,8 @@ impl Facts {
         match name {
             "set" => {
                 self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
-                self.sets_errexit |= arguments.iter().any(is_errexit);
+                self.sets_errexit |= arguments.iter().any(|w| sets_option(w, 'e', "errexit"));
+                self.sets_nounset |= arguments.iter().any(|w| sets_option(w, 'u', "nounset"));
             }
             "exit" => self.calls_exit = true,
             "trap" => {
@@ -458,9 +471,9 @@ fn prints_at_exit(arguments: &[Word]) -> bool {
 }
 
 /// `-e`, `-eu` or `errexit`
-fn is_errexit(word: &Word) -> bool {
+fn sets_option(word: &Word, letter: char, name: &str) -> bool {
     let letters = word.text.strip_prefix('-').unwrap_or_default();
-    word.text == "errexit" || (!letters.starts_with('-') && letters.contains('e'))
+    word.text == name || (!letters.starts_with('-') && letters.contains(letter))
 }
 
 /// Whether a default such as `${x:-[^a]}` in a value has `[^`.

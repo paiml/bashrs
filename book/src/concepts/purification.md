@@ -102,10 +102,11 @@ These keep their meaning in plain `sh`.
 | `function f { …; }` | `f() { …; }` |
 | `source ./file` | `command . ./file` |
 | `shift` | `command shift` |
+| `export "$name=1"`, `unset "$name"` | `command export "$name=1"`, `command unset "$name"` |
 | `: >file` | `true >file` |
 | `x=$(a; b)` in a `set -e` script | `x=$(set +e; a; b)` |
 
-The last four keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:` or `exec` ends the whole script, for example a `shift` with no arguments left. In bash the script goes on, and `command` makes `sh` go on too. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these four are left out.
+The last five keep bash's way of handling errors. In `sh`, an error in `shift`, `.`, `:`, `exec`, `export`, `readonly` or `unset` ends the whole script, for example a `shift` with no arguments left, or an `export "$name=1"` when `name` is empty. In bash the script goes on, and `command` makes `sh` go on too. A `readonly x=1` in a loop, or in a function that is called more than once, gets a `command` for the same reason. bash also turns `set -e` off inside `$(...)`; `sh` does not. A script that starts with `#!/bin/sh` already works the `sh` way, so these five are left out.
 
 `local` is kept. It is not in the POSIX standard, but dash, busybox and ksh all have it. The purified script carries a `# shellcheck disable=SC3043` line for it.
 
@@ -123,7 +124,11 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `=~`, `<` and `>` inside `[[ ]]`, and extended patterns such as `@(a|b)`
 - `[^a]*` as file names, or in a variable that is used as a pattern. dash reads `[^a]` as `^` or `a` from version 0.5.12 on. Write `[!a]*`, or put quotes around it if it is text, as in `sed 's/[^a]//'`.
 - `[[=a=]]`, `[[.-.]]` and `[é]` in a pattern
-- `${@-none}`, `${*+some}` and the like. Without arguments, `sh` takes `$@` for set and bash does not. Write `${@:-none}`.
+- `${@-none}`, `${*+some}` and the like. Without arguments, `sh` takes `$@` for set and bash does not. Write `"${@:-none}"`, with the quotes.
+- `"$v$@"`, `"$@$@"` and `"${@:+x}"`. Without arguments, bash leaves the word out and `sh` passes an empty one. `"a$@"` is fine.
+- `$@` without quotes in a `for` list when the script sets `IFS`, and `$*` in one here-document with `$@`.
+- `"$@"` as one text, as in `x="$@"`, when the script sets `IFS`. Without an own `IFS`, both shells join the arguments with spaces.
+- `read x <<<"${y:?}"`, and the same for a function or a block. If `y` is not set, bash ends the script and `sh` goes on. Test the variable first: `: "${y:?}"`.
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
 - job control (`set -m`, `fg` and `bg`), which `sh` has only at a terminal
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
@@ -133,6 +138,8 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `echo -n` and `echo -e` with a word that can become several words, such as `*.txt`, or with an option held in a variable
 - lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
 - `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`), `ulimit -u`, `cd -e`, `kill -n` (write `kill -s`), `getopts --` and `fc`
+- `exit abc`, `break 0`, `shift 1 2`, `export a-b=1` and the like. They are errors, and only one of the two shells goes on after them.
+- `if [[ a ]] then b; fi` without a `;`, which only bash 5.2 and later read
 - an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
 - `$?` where `sh` has another status: after a `$(...)` in the same command, as in `out=$(cmd) rc=$?`, after the first test of a `[[ ]]`, and at the start of a `for ((...))` loop. This includes a function that reads `$?` before it runs a command, as in `cmd || die "failed at $(date)"`, an `exit` or `return` without a number, and an `eval` of text with `$?`. Under `set -e` it also includes a `$(...)` that reads `$?` first and then runs more commands, because `sh` needs a `set +e` in front of them. Write `rc=$?` or `now=$(date)` on a line of its own.
 - numbers such as `16#ff`, and numbers above 9223372036854775807
@@ -188,7 +195,10 @@ The rest print no warning, unless noted:
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
+- A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.
+- `exit "$n"`, `return "$n"`, `break "$n"` or `shift "$n"` when `n` is not a number, or is below 0. bash prints an error and mostly goes on, `sh` ends the script. Written out, as in `exit abc` or `break 0`, it is refused.
 - The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin that fails, such as `shift 9`, can also give 2 where bash gives 1.
+- Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.
