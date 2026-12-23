@@ -805,12 +805,9 @@ impl Parser {
         self.adv(name.chars().count());
         self.skip_blanks();
         // `function f ( list )` has a subshell as its body, not a `()`.
-        let after = self.s[self.i..].iter().skip(1);
-        let is_empty = after.copied().find(|c| !matches!(c, ' ' | '\t')) == Some(')');
-        if self.peek() == Some('(') && is_empty {
-            self.bump();
-            self.skip_blanks();
-            self.expect_char(')')?;
+        let end = self.blanks_end(1);
+        if self.peek() == Some('(') && self.at(end) == Some(')') {
+            self.adv(end + 1);
         }
         self.function_body(name, start)
     }

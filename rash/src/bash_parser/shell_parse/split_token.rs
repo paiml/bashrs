@@ -48,6 +48,19 @@ impl Parser {
         word.text + &self.slice(word.rest)
     }
 
+    /// How far from here the blanks and line continuations end that begin `n`
+    /// characters from here.
+    pub(super) fn blanks_end(&self, n: usize) -> usize {
+        let mut end = n;
+        loop {
+            match self.at(end) {
+                Some(' ' | '\t') => end += 1,
+                Some('\\') if self.at(end + 1) == Some('\n') => end += 2,
+                _ => return end,
+            }
+        }
+    }
+
     /// The character after the line continuations that begin `n` characters from
     /// here. `None` if none begins there.
     pub(super) fn after_continuation(&self, n: usize) -> Option<char> {
