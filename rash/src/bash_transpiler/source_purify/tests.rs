@@ -937,24 +937,24 @@ fn test_1357_a_variable_of_bash_belongs_to_the_script_once_it_is_set() {
         // Bash still has the first word here
         (
             "HOSTNAME=${HOSTNAME:-web}\necho \"$HOSTNAME\"",
-            "HOSTNAME=\"$(hostname)\"\necho \"$HOSTNAME\"",
+            "HOSTNAME=${HOSTNAME=$(hostname)}\necho \"$HOSTNAME\"",
         ),
         (
             "echo \"$HOSTNAME\"\nHOSTNAME=a",
-            "echo \"$(hostname)\"\nHOSTNAME=a",
+            "echo \"${HOSTNAME=$(hostname)}\"\nHOSTNAME=a",
         ),
         // Only that command gets this value
         (
             "HOSTNAME=a env\necho \"$HOSTNAME\"",
-            "HOSTNAME=a env\necho \"$(hostname)\"",
+            "HOSTNAME=a env\necho \"${HOSTNAME=$(hostname)}\"",
         ),
         (
             "if [ -t 0 ]; then echo \"$HOSTNAME\"; HOSTNAME=web; fi",
-            "if [ -t 0 ]; then echo \"$(hostname)\"; HOSTNAME=web; fi",
+            "if [ -t 0 ]; then echo \"${HOSTNAME=$(hostname)}\"; HOSTNAME=web; fi",
         ),
         (
             "while read -r x; do echo \"$HOSTNAME\"; done\nHOSTNAME=web",
-            "while read -r x; do echo \"$(hostname)\"; done\nHOSTNAME=web",
+            "while read -r x; do echo \"${HOSTNAME=$(hostname)}\"; done\nHOSTNAME=web",
         ),
     ] {
         assert_eq!(fragment(script).trim_end(), expected);

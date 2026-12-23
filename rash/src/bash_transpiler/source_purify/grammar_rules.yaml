@@ -103,7 +103,7 @@ rules:
 - {id: parameter.only_in_bash, status: refused, names: "the bash variable", scripts: ["echo \"$_\"", "echo \"$SHLVL\"", "export HOSTNAME", "unset HOSTNAME"]}
 - {id: parameter.line_number, status: refused, names: "`$LINENO`", scripts: ["echo \"$LINENO\"", "echo $((LINENO))"]}
 - {id: parameter.prompt, status: refused, names: "which only sh sets", scripts: ["[ -z \"$PS1\" ] && echo a"]}
-- {id: parameter.set_by_bash_and_script, status: translated, scripts: ["HOSTNAME=a; echo \"$HOSTNAME\"", "[[ UID -eq $UID ]] && echo same"]}
+- {id: parameter.set_by_bash_and_script, status: translated, scripts: ["k=HOSTNAME; export \"$k=web\"; echo \"$HOSTNAME\"", "[[ $HOSTNAME == *\"$HOSTNAME\" ]] && echo yes", "HOSTNAME=a; echo \"$HOSTNAME\"", "[[ UID -eq $UID ]] && echo same"]}
 - {id: parameter.set_by_bash_or_script, status: refused, names: "may still have the value", scripts: ["[ -n \"$x\" ] && HOSTNAME=a; echo \"$HOSTNAME\""]}
 # ---- assignments and declarations -------------------------------------------
 - {id: assignment.plain, status: translated, scripts: ["x=a; y=$x$x; echo $y", "x=$(echo a b); echo \"$x\""]}
@@ -167,6 +167,10 @@ rules:
 - {id: builtin.not_a_name, status: refused, names: "as the name of a variable", scripts: ["export a-b=1", "readonly 1a=2", "unset a-b", "export ''", "f() { local 1a=2; }; f", "declare 1a=2"]}
 - {id: builtin.not_a_number, status: refused, names: "`", scripts: ["exit abc", "exit ''", "f() { return 1a; }; f", "for i in 1; do break 0; done", "for i in 1; do continue -1; done", "shift -1"]}
 - {id: builtin.two_numbers, status: refused, names: "with more than one argument", scripts: ["exit 1 2", "f() { return -- 3; }; f", "for i in 1; do break 1 2; done", "shift 1 2"]}
+- {id: builtin.list_of_names, status: translated, scripts: ["export $(printf 'A=1 B=2'); echo \"$A+$B\"", "f() { export \"$@\"; echo \"$A+$B\"; }; f A=1 B=2", "v='A B'; A=1; B=2; unset $v; echo \"${A-u}+${B-u}\"", "f() { local $1; echo \"$A+$B\"; }; f 'A=1 B=2'"]}
+- {id: builtin.brace_list_of_names, status: translated, scripts: ["export {A,B}=1; echo \"$A+$B\"", "A=1; B=2; unset {A,B}; echo \"${A-u}+${B-u}\""]}
+- {id: builtin.brace_list_in_a_value, status: refused, names: "in a declaration", scripts: ["export A={1,2}", "f() { local {a,b}; }; f", "f() { declare a={1,2}; }; f"]}
+- {id: builtin.behind_command, status: refused, names: "`command ", scripts: ["f() { command local x=1; }; f", "command declare -i n=1", "command export -n A", "command typeset x"]}
 - {id: builtin.job_control, status: refused, names: "job control", scripts: ["set -m", "set -eo monitor", "fg %1", "bg"]}
 - {id: builtin.list, status: refused, names: "a list that sh writes", scripts: ["kill -l", "set", "trap", "export -p", "readonly", "alias", "jobs", "hash", "times", "umask -p", "ulimit -a"]}
 - {id: builtin.jobs, status: refused, names: "where sh has no jobs", scripts: ["sleep 1 & kill $(jobs -p)", "sleep 1 & (jobs -p)"]}

@@ -53,6 +53,9 @@ mod argument_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod error_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod name_tests;
 
 #[cfg(test)]
 #[allow(non_snake_case)]
