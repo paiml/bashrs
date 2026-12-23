@@ -1872,3 +1872,84 @@ scripts:
       echo "$a$b"
     }
     f
+- id: found.value_set_in_a_here_document
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 4: `${name:=web}` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it'
+  from: 1357
+  script: |
+    #!/bin/bash
+    port=0
+    cat <<EOF
+    first ${name:=web} $((port += 8080))
+    EOF
+    echo "name ${name-unset}, port $port"
+- id: found.counter_in_a_file_name
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    n=0
+    for word in a b c; do
+      printf '%s\n' "$word" >"part.$((n += 1))"
+    done
+    echo "$n parts"
+    cat part.1 part.2 part.3
+- id: found.here_document_text_after_the_substitution
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: a here-document in `$( )` with its text after the `)`: bash reads that text from version 5.2 on, other shells run it as commands'
+  from: 1357
+  script: |
+    #!/bin/bash
+    x="$(cat <<EOF; echo end)"
+    echo "a line of text"
+    EOF
+    echo "[$x]"
+- id: found.counter_in_the_file_of_a_subshell
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `$((i += 1))` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it'
+  from: 1357
+  script: |
+    #!/bin/bash
+    i=0
+    ( echo in ) >"out.$((i += 1))"
+    echo "$i"
+    cat out.*
+- id: found.program_named_after_command
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 3: `${n:=1}` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it'
+  from: 1357
+  script: |
+    #!/bin/bash
+    unset n
+    command grep -v x <<<"${n:=1}"
+    echo "n is ${n-unset}"
+- id: found.option_letters_beside_a_value
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -eu${TRACE:+x}
+    v=$(false; echo "value")
+    echo "got $v"
+- id: found.arguments_that_look_like_options
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    set -- -type f -e
+    v=$(false; echo "value")
+    echo "$# arguments, $v"

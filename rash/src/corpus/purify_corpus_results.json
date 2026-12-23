@@ -1,7 +1,7 @@
 {
   "written": {
-    "same": 119,
-    "refused": 81,
+    "same": 122,
+    "refused": 85,
     "wrong": 0,
     "unexpected": 0,
     "scripts": [
@@ -1940,6 +1940,71 @@
         "verdict": "refused",
         "detail": "No POSIX sh equivalent: line 3: the list `{a,b}` in a declaration",
         "as_expected": true
+      },
+      {
+        "id": "found.value_set_in_a_here_document",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 4: `${name:=web}` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it",
+        "as_expected": true
+      },
+      {
+        "id": "found.counter_in_a_file_name",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "3 parts\na\nb\nc\n",
+          "exit_code": 0,
+          "files": {
+            "part.1": "a\n",
+            "part.2": "b\n",
+            "part.3": "c\n"
+          }
+        }
+      },
+      {
+        "id": "found.here_document_text_after_the_substitution",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: a here-document in `$( )` with its text after the `)`: bash reads that text from version 5.2 on, other shells run it as commands",
+        "as_expected": true
+      },
+      {
+        "id": "found.counter_in_the_file_of_a_subshell",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `$((i += 1))` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it",
+        "as_expected": true
+      },
+      {
+        "id": "found.program_named_after_command",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `${n:=1}` in a redirect of a program, where bash forgets the new value and sh keeps it. Set the variable on a line before it",
+        "as_expected": true
+      },
+      {
+        "id": "found.option_letters_beside_a_value",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "got value\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.arguments_that_look_like_options",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "3 arguments, value\n",
+          "exit_code": 0,
+          "files": {}
+        }
       }
     ]
   },
