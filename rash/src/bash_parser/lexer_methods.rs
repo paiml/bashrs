@@ -150,18 +150,31 @@ impl Lexer {
         self.position >= self.input.len()
     }
 
+    /// Skip each `\` with the line break after it. The shell drops both before it
+    /// looks for words, so a word can go on on the next line.
+    fn join_lines(&mut self) {
+        while !self.is_at_end() && self.current_char() == '\\' && self.peek_char(1) == Some('\n') {
+            self.advance();
+            self.advance();
+        }
+    }
+
+    /// The character after the current one, as if the lines were joined.
+    fn next_joined_char(&self) -> Option<char> {
+        let mut offset = 1;
+        while self.peek_char(offset) == Some('\\') && self.peek_char(offset + 1) == Some('\n') {
+            offset += 2;
+        }
+        self.peek_char(offset)
+    }
+
     fn skip_whitespace_except_newline(&mut self) {
         while !self.is_at_end() {
             let ch = self.current_char();
             if ch == ' ' || ch == '\t' || ch == '\r' {
                 self.advance();
             } else if ch == '\\' && self.peek_char(1) == Some('\n') {
-                // Backslash-newline is line continuation — skip both characters
-                // and continue reading the next line as part of the current command
-                self.advance(); // skip backslash
-                self.advance(); // skip newline
-                self.line += 1;
-                self.column = 1;
+                self.join_lines();
             } else {
                 break;
             }
@@ -301,6 +314,7 @@ impl Lexer {
             let ch = self.current_char();
             if ch.is_alphanumeric() || ch == '_' {
                 var_name.push(self.advance());
+                self.join_lines();
             } else {
                 break;
             }

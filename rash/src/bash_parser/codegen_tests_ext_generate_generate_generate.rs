@@ -223,7 +223,7 @@
             BashExpr::Literal("0".to_string()),
         );
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "\"$a\" -ne 0");
+        assert_eq!(output, "[ \"$a\" -ne 0 ]");
     }
 
     #[test]
@@ -233,7 +233,7 @@
             BashExpr::Literal("100".to_string()),
         );
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "\"$x\" -le 100");
+        assert_eq!(output, "[ \"$x\" -le 100 ]");
     }
 
     #[test]
@@ -243,49 +243,49 @@
             BashExpr::Literal("1".to_string()),
         );
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "\"$y\" -ge 1");
+        assert_eq!(output, "[ \"$y\" -ge 1 ]");
     }
 
     #[test]
     fn test_generate_test_condition_file_exists() {
         let expr = TestExpr::FileExists(BashExpr::Literal("/tmp".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-e /tmp");
+        assert_eq!(output, "[ -e /tmp ]");
     }
 
     #[test]
     fn test_generate_test_condition_file_readable() {
         let expr = TestExpr::FileReadable(BashExpr::Literal("file".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-r file");
+        assert_eq!(output, "[ -r file ]");
     }
 
     #[test]
     fn test_generate_test_condition_file_writable() {
         let expr = TestExpr::FileWritable(BashExpr::Literal("file".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-w file");
+        assert_eq!(output, "[ -w file ]");
     }
 
     #[test]
     fn test_generate_test_condition_file_executable() {
         let expr = TestExpr::FileExecutable(BashExpr::Literal("script".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-x script");
+        assert_eq!(output, "[ -x script ]");
     }
 
     #[test]
     fn test_generate_test_condition_string_empty() {
         let expr = TestExpr::StringEmpty(BashExpr::Variable("s".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-z \"$s\"");
+        assert_eq!(output, "[ -z \"$s\" ]");
     }
 
     #[test]
     fn test_generate_test_condition_string_non_empty() {
         let expr = TestExpr::StringNonEmpty(BashExpr::Variable("s".to_string()));
         let output = generate_test_condition(&expr);
-        assert_eq!(output, "-n \"$s\"");
+        assert_eq!(output, "[ -n \"$s\" ]");
     }
 
     #[test]

@@ -198,3 +198,84 @@ fn test_token_display_other() {
 // LexerError Tests
 // ============================================================================
 include!("lexer_tests_extracted_lexer.rs");
+
+/// The text of the only word in `input`, and whether it was in quotes.
+fn only_word(input: &str) -> (String, bool) {
+    let tokens = Lexer::new(input).tokenize().unwrap();
+    match &tokens[..] {
+        [Token::Identifier(text), Token::Eof] => (text.clone(), false),
+        [Token::String(text), Token::Eof] => (text.clone(), true),
+        other => panic!("{input:?} is not one word: {other:?}"),
+    }
+}
+
+#[test]
+fn test_PARSER_1356_line_continuation_joins_a_word() {
+    let bare = |text: &str| (text.to_string(), false);
+    let quoted = |text: &str| (text.to_string(), true);
+    assert_eq!(only_word("/etc/\\\npasswd"), bare("/etc/passwd"));
+    assert_eq!(only_word("/a\\\n\\\nb"), bare("/ab"));
+    assert_eq!(only_word("\"hello \\\nworld\""), quoted("hello world"));
+    assert_eq!(only_word("\"\\\n\""), quoted(""));
+    // An escaped backslash does not join the lines
+    assert_eq!(only_word("\"a\\\\\nb\""), quoted("a\\\nb"));
+    // In single quotes both characters are text, also inside `$(...)`
+    assert_eq!(only_word("'a\\\nb'"), quoted("a\\\nb"));
+    // A string with a command in it stays in double quotes, so the shell joins it
+    for inside in [
+        "$(echo 'a\\\nb')",
+        "$(echo ')' 'a\\\nb') \\\nc",
+        "$(case a in a) echo 'a\\\nb';; esac)",
+        "$(echo # )\necho 'a\\\nb')",
+        "`echo ')'` \\\nc",
+    ] {
+        assert_eq!(only_word(&format!("\"{inside}\"")), quoted(inside));
+    }
+}
+
+#[test]
+fn test_PARSER_1356_line_continuation_joins_names_and_numbers() {
+    let one = |input: &str| match &Lexer::new(input).tokenize().unwrap()[..] {
+        [token, Token::Eof] => token.clone(),
+        other => panic!("{input:?} is not one token: {other:?}"),
+    };
+    let name = |text: &str| Token::Identifier(text.to_string());
+    assert_eq!(one("ec\\\nho"), name("echo"));
+    assert_eq!(one("src/\\\nmain.rs"), name("src/main.rs"));
+    assert_eq!(one("a.\\\n\\\nb-\\\nc\\\n.d"), name("a.b-c.d"));
+    assert_eq!(one("el\\\nse"), Token::Else);
+    assert_eq!(one("then\\\necho"), name("thenecho"));
+    assert_eq!(one("1\\\n\\\n2"), Token::Number(12));
+    assert_eq!(one("$HO\\\nME"), Token::Variable("HOME".to_string()));
+    // A blank on the next line still ends the word
+    let words = Lexer::new("a\\\n b").tokenize().unwrap();
+    assert_eq!(words, vec![name("a"), name("b"), Token::Eof]);
+}
+
+#[test]
+fn test_PARSER_1356_line_continuation_counts_one_line() {
+    let error = Lexer::new("echo a \\\n b\\\nc\n \"x").tokenize().unwrap_err();
+    assert!(matches!(error, LexerError::UnterminatedString(4, 2)), "{error}");
+}
+
+proptest::proptest! {
+    /// Wherever a double-quoted text is split, it stays the same text.
+    #[test]
+    fn prop_PARSER_1356_line_continuation_in_double_quotes(
+        text in "[a-z *?.'/-]{1,20}",
+        at in 0usize..20,
+    ) {
+        let (start, end) = text.split_at(at.min(text.len()));
+        let split = only_word(&format!("\"{start}\\\n{end}\""));
+        proptest::prop_assert_eq!(split, (text, true));
+    }
+
+    /// The text of a command in double quotes is not touched, whatever it holds.
+    #[test]
+    fn prop_PARSER_1356_line_continuation_in_a_quoted_command(
+        text in r"([a-m )'#;]|\\\n){0,24}",
+    ) {
+        let command = format!("$({text})");
+        proptest::prop_assert_eq!(only_word(&format!("\"{command}\"")), (command, true));
+    }
+}

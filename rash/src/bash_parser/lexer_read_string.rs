@@ -229,6 +229,19 @@ impl Lexer {
         }
     }
 
+    /// Read the character after a `\` in a double-quoted string.
+    ///
+    /// The shell drops a `\` and the line break after it. Only a string without a
+    /// `$` or a backquote needs that here, because it may be written in single
+    /// quotes. Any other stays in double quotes, where the shell does it, and the
+    /// pair may be text there: `"$(echo 'a\` with `b')"` on the next line.
+    fn read_string_escape(&mut self, string: &mut String) {
+        match self.advance() {
+            '\n' if !string.contains(['$', '`']) => {}
+            escaped => Self::push_string_escape(string, escaped),
+        }
+    }
+
     /// Follow `$(...)` nesting inside a quoted string: `ch` was just pushed.
     fn track_command_substitution(&mut self, ch: char, depth: &mut i32, string: &mut String) {
         if ch == '$' && !self.is_at_end() && self.current_char() == '(' {
@@ -245,7 +258,35 @@ impl Lexer {
         }
     }
 
+    /// Read `'text'`, in which the shell gives no character a special meaning.
+    ///
+    /// A string token holds text as it would stand in double quotes once it has
+    /// a `$` or a backquote in it, so a literal one is escaped. Without that,
+    /// `'$(cmd)'` would be written back as `"$(cmd)"` and run the command.
+    fn read_single_quoted(&mut self) -> Result<Token, LexerError> {
+        let (start_line, start_col) = (self.line, self.column);
+        self.advance(); // skip opening quote
+        let mut text = String::new();
+        while !self.is_at_end() && self.current_char() != '\'' {
+            text.push(self.advance());
+        }
+        if self.is_at_end() {
+            return Err(LexerError::UnterminatedString(start_line, start_col));
+        }
+        self.advance(); // skip closing quote
+        if text.contains(['$', '`']) {
+            text = text
+                .replace('\\', "\\\\")
+                .replace('$', "\\$")
+                .replace('`', "\\`");
+        }
+        Ok(Token::String(text))
+    }
+
     fn read_string(&mut self, quote: char) -> Result<Token, LexerError> {
+        if quote == '\'' {
+            return self.read_single_quoted();
+        }
         let start_line = self.line;
         let start_col = self.column;
 
@@ -269,9 +310,7 @@ impl Lexer {
             let ch = self.advance();
 
             if ch == '\\' && !self.is_at_end() {
-                // Handle escape sequences
-                let escaped = self.advance();
-                Self::push_string_escape(&mut string, escaped);
+                self.read_string_escape(&mut string);
                 continue;
             }
 
@@ -292,6 +331,7 @@ impl Lexer {
 
         while !self.is_at_end() && self.current_char().is_ascii_digit() {
             num_str.push(self.advance());
+            self.join_lines();
         }
 
         // If followed by ':' + digit, treat as word (port mapping 8080:8080, version 1:2:3)
@@ -328,6 +368,7 @@ impl Lexer {
             } else {
                 break;
             }
+            self.join_lines();
         }
 
         // Keywords can only match if the identifier has no special characters
@@ -351,7 +392,7 @@ impl Lexer {
         if !matches!(ch, '-' | '.' | ':' | '@') {
             return false;
         }
-        match self.peek_char(1) {
+        match self.next_joined_char() {
             Some(next) => next.is_alphanumeric() || (ch == ':' && next == '/'),
             None => false,
         }
@@ -387,7 +428,11 @@ impl Lexer {
     fn read_bare_word(&mut self) -> Token {
         let mut word = String::new();
 
-        while !self.is_at_end() {
+        loop {
+            self.join_lines();
+            if self.is_at_end() {
+                break;
+            }
             let ch = self.current_char();
 
             // Handle escape sequences (e.g., \; in find -exec ... \;)

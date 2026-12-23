@@ -121,7 +121,7 @@ fn write_or_print_output(
 
 fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
     use crate::bash_parser::codegen::{generate_purified_bash, generate_purified_bash_with_guards};
-    use crate::bash_transpiler::purification::{PurificationOptions, Purifier};
+    use crate::bash_transpiler::purification::{PurificationError, PurificationOptions, Purifier};
     use std::time::Instant;
 
     let start = Instant::now();
@@ -143,9 +143,10 @@ fn purify_single_file(opts: &PurifyCommandOptions<'_>) -> Result<()> {
         ..PurificationOptions::default()
     };
     let mut purifier = Purifier::new(purify_opts);
-    let purified_ast = purifier
-        .purify(&ast)
-        .map_err(|e| Error::Internal(format!("Failed to purify bash: {e}")))?;
+    let purified_ast = purifier.purify(&ast).map_err(|e| match e {
+        PurificationError::UnsupportedInPosix(_) => Error::Unsupported(e.to_string()),
+        _ => Error::Internal(format!("Failed to purify bash: {e}")),
+    })?;
     let purify_time = purify_start.elapsed();
 
     let codegen_start = Instant::now();

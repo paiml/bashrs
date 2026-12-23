@@ -265,3 +265,463 @@ fn falsify_PURIFY_011_purified_output_passes_shellcheck_sh() {
         .expect("shellcheck must be installed to check the contract");
     assert!(!raw.status.success(), "control: [[ must fail under -s sh");
 }
+
+// ============================================================================
+// F-PURIFY-012 / F-PURIFY-013: test expressions keep their meaning (#1356)
+// ============================================================================
+
+/// Tests that purify must translate. `$F` is a file, `$E` an empty older file,
+/// `$D` a directory, `$K` a symlink to `$F`, and `$W` is `x.txt`.
+const TRANSLATED_TESTS: &[&str] = &[
+    r#"[[ $? -eq 0 && -n "$W" ]]"#,
+    r#"[ "$?$(false)" = 0 ]"#,
+    r#"[ "$(echo $?)" -eq 0 ]"#,
+    r#"[ "$(false || echo $?)" = 1 ]"#,
+    r#"[ "`false || echo $?`" -eq 1 ]"#,
+    r#"[[ -n a && a != '$?' ]]"#,
+    // A `\` at the end of a line joins the lines, but not in single quotes
+    "[ \"$W\" = \"x.\\\ntxt\" ]",
+    "[[ $W == \"x.\\\ntxt\" ]]",
+    "[ -d /\\\nusr/\\\nbin ]",
+    "[ \"$W\" = x.\\\nt\\\nxt ]",
+    "[[ $W == x\\\n.txt && 1\\\n0 -eq 10 ]]",
+    "[[ $W != 'x.\\\ntxt' ]]",
+    "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
+    "[ \"$(echo ')' 'a\\\nb' | wc -l)\" -eq 2 ]",
+    "[ \"$(case a in a) echo 'a\\\nb';; esac)\" != ab ]",
+    r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
+    // A backquoted command in double quotes runs, and one in single quotes is text
+    r#"[ "`printf x`" = x ]"#,
+    r#"[[ "`printf a`" == a ]]"#,
+    r#"[ "v`printf a`" = va ]"#,
+    r#"[ -z "`true`" ]"#,
+    r#"[ -d "`pwd`" ]"#,
+    r#"[ "`echo 3`" -ge 3 ]"#,
+    r#"[ -z '`true`' ]"#,
+    r#"[ '`printf x`' = x ]"#,
+    r#"[[ '`printf x`' == "\`printf x\`" ]]"#,
+    r#"[ -e "$F" ]"#,
+    r#"[ -f "$D" ]"#,
+    r#"[ -f "$F" ]"#,
+    r#"[ -s "$E" ]"#,
+    r#"[ -L "$F" ]"#,
+    r#"[ -h "$K" ]"#,
+    r#"[ -p "$F" ]"#,
+    r#"[ -b "$F" ]"#,
+    r#"[ -c "$F" ]"#,
+    r#"[ -g "$F" ]"#,
+    r#"[ -u "$F" ]"#,
+    r#"[ -S "$F" ]"#,
+    r#"[ -t 0 ]"#,
+    r#"[ -r "$F" ]"#,
+    r#"[ -w "$F" ]"#,
+    r#"[ -x "$F" ]"#,
+    r#"[ -d "$D" ]"#,
+    r#"[ ! -f "$D" ]"#,
+    r#"[ ! -d "$D" ]"#,
+    r#"[ "$W" ]"#,
+    r#"[ ! "$W" ]"#,
+    r#"[ -f "$F" -a -d "$D" ]"#,
+    r#"[ -f "$D" -o -d "$D" ]"#,
+    r#"[ -d "$D" -o -d "$D" -a -f "$D" ]"#,
+    r#"[ -d "$D" ] && grep -q hi "$F""#,
+    r#"grep -q nope "$F" || [ -d "$D" ]"#,
+    r#"[ -f "$D" ] && [ -d "$D" ] || [ -d "$D" ]"#,
+    r#"[ -d "$D" ] || [ -d "$D" ] && [ -f "$D" ]"#,
+    r#"[[ -v HOME ]]"#,
+    r#"[[ -v NOT_SET_1356 ]]"#,
+    r#"[[ -f "$D" ]]"#,
+    r#"[[ -L "$K" ]]"#,
+    r#"[[ ! -s "$E" ]]"#,
+    r#"[[ abc == a* ]]"#,
+    r#"[[ abc != a* ]]"#,
+    r#"[[ ! abc == a* ]]"#,
+    r#"[[ "$W" == *.txt ]]"#,
+    r#"[[ abc == "a*" ]]"#,
+    r#"[[ abc == "@(abc|b)" ]]"#,
+    r#"[[ "@(a)" == "@(a)" ]]"#,
+    r#"[[ abc == "a?" ]]"#,
+    r#"[[ abc == a?c ]]"#,
+    r#"[[ abc == [a-c]* ]]"#,
+    r#"[[ "$W" = x.txt ]]"#,
+    r#"[[ "" = "" ]]"#,
+    r#"[[ $W ]]"#,
+    r#"[[ -z "$W" ]]"#,
+    r#"[[ $((1+1)) -eq 2 ]]"#,
+    r#"[[ 3 -gt 2 && 10 -gt 9 ]]"#,
+    r#"[[ -f "$F" && -d "$D" ]]"#,
+    r#"[[ -f "$D" || -d "$D" ]]"#,
+    r#"[[ -d "$D" || -d "$D" && -f "$D" ]]"#,
+    r#"[[ ( -d "$D" || -d "$D" ) && -f "$D" ]]"#,
+    r#"[[ ! ( -f "$D" ) ]]"#,
+    r#"[[ -z x && ! ! ( -n a || -n b ) ]]"#,
+    r#"[[ -n x || ! ! ( -z a && -z b ) ]]"#,
+    r#"[[ -n x || ! ( ! ( -z a && -z b ) ) ]]"#,
+    r#"[[ ! ( -n x || ! ! ( -z a && -z b ) ) ]]"#,
+    r#"[[ ! ( -f "$D" && -d "$D" ) ]]"#,
+    r#"[[ -n "$W" && ( -f "$D" || -d "$D" ) ]]"#,
+    r#"[[ "-f" == x ]]"#,
+    r#"[[ "-z" == "-z" ]]"#,
+    r#"[[ -n "-f" && ! "-a b" == "" ]]"#,
+    r#"[ "-n" = "-n" ]"#,
+    r#"[[ "--$W" == "--x.txt" ]]"#,
+    r#"[ "-I$W" = "-Ix.txt" ]"#,
+    r#"[ ! "-f" = x ]"#,
+    r#"[ -n "$W" -a "-z" != "" ]"#,
+    r#"[ "{a,b}" = x ]"#,
+    r#"[[ -5 -eq -5 ]]"#,
+    r#"[ -f *.txt ]"#,
+    r#"[ ! -f *.txt ]"#,
+    r#"[ -e *.txt ]"#,
+    r#"[ -r x.tx? ]"#,
+    r#"[ -w *.txt ]"#,
+    r#"[ -x *.txt ]"#,
+    r#"[ -s [x].txt ]"#,
+    r#"[ -d *.txt ]"#,
+    r#"[ -f *.txt -a ! -f "*.txt" ]"#,
+    r#"[ ! "" -a "" ]"#,
+    r#"[ ! "$W" -o "$W" ]"#,
+    r#"[ ! "$W" -a "" ]"#,
+    r#"[ ! -n "$W" -o "$W" ]"#,
+    r#"[ ! "" -a "" -a "" ]"#,
+    r#"[[ ! "" && "" ]]"#,
+    r#"[ '$(echo x)' = x ]"#,
+    r#"[ '$HOME' = "$HOME" ]"#,
+    r#"[ '$`echo x`' = '$x' ]"#,
+    r#"[ '\$W' = '$W' ]"#,
+    r#"[ '$"' = '$"' ]"#,
+    r#"[[ '$(echo x)' == x ]]"#,
+    r#"[[ '$W' != "$W" ]]"#,
+    r#"[ 'c\' = c ]"#,
+    r#"[ 'a b\' = 'a b\' ]"#,
+    r#"[[ 'c\' == 'c\' ]]"#,
+    r#"[[ -n $(echo "a b") ]]"#,
+    r#"[[ $(echo) == "" ]]"#,
+    r#"[[ -z $(echo) ]]"#,
+    r#"[[ $(echo '*') == '*' ]]"#,
+    r#"[[ -n $(cat "$F" "$F") ]]"#,
+    r#"[[ -d $(echo "$D") ]]"#,
+    r#"[[ $(echo "a b") == "$(echo "a b")" ]]"#,
+    r#"[ "$(printf %s "a b")" = "a b" ]"#,
+    r#"[ "${W##*.}" = txt ]"#,
+    r#"[[ ${W##*.} == txt ]]"#,
+    r#"[[ ${W%.*} == x ]]"#,
+    r#"[[ ${W#"x."} == txt ]]"#,
+];
+
+/// Tests with no POSIX form. Purify must return an error, not a different test.
+const REFUSED_TESTS: &[&str] = &[
+    // `$?` after a substitution, with something between that may pass for a command
+    "[ \"$(false)$(\necho $?)\" = 1 ]",
+    "[[ \"$(false)$(\necho $?)\" == 1 ]]",
+    "[ \"$(false)$(# c\necho $?)\" = 1 ]",
+    "[ \"`false``\necho $?`\" = 1 ]",
+    r#"[ "$(false)$(echo $((0 || $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo $((1 && $?)))" = 1 ]"#,
+    r#"[ "$(false)$(echo ${u:-a&&b} $?)" = "a&&b 1" ]"#,
+    r#"[ "$(false)$(echo ${u:-;} $?)" = "; 1" ]"#,
+    r#"[ "$(false)$(eval "echo \$?")" = 1 ]"#,
+    r#"[ "$(false)${#?}" = 1 ]"#,
+    "[[ -n a && \"$(\necho $?)\" = 0 ]]",
+    // the same with a line continuation in the `$?` or the `$(`
+    "[ \"$(false)$\\\n?\" = 1 ]",
+    "[ \"$(false)${\\\n?}\" = 1 ]",
+    "[ \"$\\\n(false)$?\" = 1 ]",
+    "[ \"`false`$\\\n?\" = 1 ]",
+    "[[ -z a || \"$\\\n?\" -eq 1 ]]",
+    // both shells agree on these, but telling them apart takes a parser
+    r#"[[ -n a && "$(true; echo $?)" -eq 0 ]]"#,
+    r#"[[ -n a && "$( (false) || echo $?)" -eq 1 ]]"#,
+    r#"[[ -n a && "`(exit 3) || echo $?`" -eq 3 ]]"#,
+    r#"[ "$( (false) || echo $?)" -eq 1 ]"#,
+    // `$?` after a substitution that has quoted brackets or separators in it
+    r#"[ "`echo '('`$?" = "(0" ]"#,
+    r#"[ "`echo '(0'`" = "($?" ]"#,
+    r#"[[ -n a && "`echo ';' $?`" = "; 1" ]]"#,
+    r#"[[ -n a && "$(echo ';' $?)" = "; 1" ]]"#,
+    r#"[ "$(true; echo "$(exit 3)$?")" = 3 ]"#,
+    r#"[ "`true; echo \`exit 3\`$?`" = 3 ]"#,
+    r#"[ -k "$F" ]"#,
+    r#"[[ -O "$F" ]]"#,
+    r#"[[ -G "$F" ]]"#,
+    r#"[[ -N "$F" ]]"#,
+    r#"[[ abc =~ ^a.c$ ]]"#,
+    r#"[[ abc =~ b ]]"#,
+    r#"[[ abc == @(abc|b) ]]"#,
+    r#"[[ abc != @(abc|b) ]]"#,
+    r#"[[ aaa == +(a) ]]"#,
+    r#"[[ abc == !(b) ]]"#,
+    r#"[[ abc < abd ]]"#,
+    r#"[[ b > a ]]"#,
+    r#"[[ a -lt 1 ]]"#,
+    r#"[[ -v "1x" ]]"#,
+    r#"[[ -d "$D" && ! abc =~ b ]]"#,
+    // sh would read the `$?` of the test before, or miss the one of the `$(...)`
+    r#"[[ -n a && $? -eq 0 ]]"#,
+    r#"[[ -z a || ${?} -ne 0 ]]"#,
+    r#"[ -n a -a "$?" -ne 0 ]"#,
+    r#"[[ ! ( -n a && ! $? -eq 1 ) ]]"#,
+    r#"[[ -n a && "$(echo $?)" -eq 1 ]]"#,
+    r#"[[ "$(false)$?" == 1 ]]"#,
+    r#"[ "$(false)" = "$?" ]"#,
+    r#"[ "`false`$?" = 1 ]"#,
+    r#"[ "`false`" = "$?" ]"#,
+];
+
+/// The test in each place the parser handles separately. The last two stop
+/// under `set -e` only if the test fails as a command of its own.
+fn in_every_position(test: &str) -> [String; 8] {
+    [
+        format!("if {test}; then echo T; else echo N; fi"),
+        format!("{test} && echo T\necho end"),
+        format!("{test} || echo N\necho end"),
+        format!("{test}\necho $?"),
+        format!("while {test}; do echo T; break; done\necho end"),
+        format!("until {test}; do echo N; break; done\necho end"),
+        format!("set -e\n{test}\necho reached"),
+        format!("set -e\ntrue && {test}\necho reached"),
+    ]
+}
+
+/// The same places in three scripts instead of eight, to start fewer shells:
+/// those that run to the end share one, and each `set -e` one is its own.
+fn scripts_covering_every_position(test: &str) -> [String; 3] {
+    let [positions @ .., alone, in_a_list] = in_every_position(test);
+    let together: [String; 6] = positions;
+    [together.join("\n"), alone, in_a_list]
+}
+
+fn purify_like_the_cli(source: &str) -> Result<String, String> {
+    use bashrs::bash_parser::{codegen::generate_purified_bash, parser::BashParser};
+    use bashrs::bash_transpiler::purification::{PurificationOptions, Purifier};
+
+    let ast = BashParser::new(source)
+        .and_then(|mut parser| parser.parse())
+        .map_err(|e| e.to_string())?;
+    Purifier::new(PurificationOptions::default())
+        .purify(&ast)
+        .map(|purified| generate_purified_bash(&purified))
+        .map_err(|e| e.to_string())
+}
+
+/// Files the tests look at, and a way to run a script against them.
+struct ShellFixture(tempfile::TempDir);
+
+impl ShellFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), "hi\n").unwrap();
+        std::fs::write(dir.path().join("empty"), "").unwrap();
+        std::fs::write(dir.path().join("x.txt"), "hi\n").unwrap();
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("file"), dir.path().join("link")).unwrap();
+        Self(dir)
+    }
+
+    /// What the script prints, and whether it succeeded
+    fn run(&self, shell: &str, script: &str) -> (String, bool) {
+        let at = |name: &str| self.0.path().join(name);
+        let output = std::process::Command::new(shell)
+            .args(["-c", script])
+            .current_dir(self.0.path())
+            .env("F", at("file"))
+            .env("E", at("empty"))
+            .env("D", at("dir"))
+            .env("K", at("link"))
+            .env("W", "x.txt")
+            .env("HOME", "/")
+            .env_remove("NOT_SET_1356")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (
+            String::from_utf8_lossy(&text).into_owned(),
+            output.status.success(),
+        )
+    }
+}
+
+/// F-PURIFY-012: purify keeps the result of every test, in every position.
+#[test]
+fn falsify_PURIFY_012_test_expressions_keep_their_meaning() {
+    let fixture = ShellFixture::new();
+    let mut wrong = Vec::new();
+    for test in TRANSLATED_TESTS {
+        for body in scripts_covering_every_position(test) {
+            let source = format!("#!/bin/bash\n{body}\n");
+            match purify_like_the_cli(&source) {
+                Err(e) => wrong.push(format!("refused: {body}\n  {e}")),
+                Ok(purified) => {
+                    let before = fixture.run("bash", &source);
+                    let after = fixture.run("sh", &purified);
+                    if before != after {
+                        wrong.push(format!("{body}\n  {before:?} became {after:?}\n{purified}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// F-PURIFY-012: what POSIX sh cannot test is an error in every position.
+#[test]
+fn falsify_PURIFY_012_unsupported_tests_are_refused() {
+    for test in REFUSED_TESTS {
+        for body in in_every_position(test) {
+            let result = purify_like_the_cli(&format!("#!/bin/bash\n{body}\n"));
+            let error = result.expect_err(&format!("purify accepted: {body}"));
+            assert!(error.contains("No POSIX sh equivalent"), "{body}: {error}");
+        }
+    }
+}
+
+/// A command before the test sets `$?` in both shells, so nothing changes.
+#[test]
+fn test_1356_a_test_of_the_status_of_a_command_is_kept() {
+    let fixture = ShellFixture::new();
+    for condition in [
+        "false || [ $? -eq 1 ]",
+        "[ -n a ] && false || [[ $? -eq 1 ]]",
+        "! false && [ $? -eq 0 ]",
+        "(exit 3) || [[ $? -eq 3 && -n a ]]",
+    ] {
+        let source = format!("#!/bin/bash\nif {condition}; then echo yes; else echo no; fi\n");
+        let purified = purify_like_the_cli(&source).unwrap();
+        assert_eq!(fixture.run("bash", &source).0, "yes\n", "{condition}");
+        assert_eq!(fixture.run("sh", &purified).0, "yes\n", "{purified}");
+    }
+}
+
+/// F-PURIFY-013: format keeps the result of every test, in every position.
+#[test]
+fn falsify_PURIFY_013_format_keeps_test_expressions() {
+    use bashrs::bash_quality::Formatter;
+
+    let fixture = ShellFixture::new();
+    let mut wrong = Vec::new();
+    for test in TRANSLATED_TESTS.iter().chain(REFUSED_TESTS) {
+        for body in scripts_covering_every_position(test) {
+            let source = format!("#!/bin/bash\n{body}\n");
+            let formatted = Formatter::new().format_source(&source).unwrap();
+            let (before, after) = (
+                fixture.run("bash", &source),
+                fixture.run("bash", &formatted),
+            );
+            if before != after {
+                wrong.push(format!(
+                    "{body}\n  {before:?} became {after:?}\n{formatted}"
+                ));
+            }
+            let posix = Formatter::new()
+                .format_source(&format!("#!/bin/sh\n{body}\n"))
+                .unwrap();
+            if posix.contains("[[") && !body.contains("[[") {
+                wrong.push(format!("[[ added to a sh script: {body}\n{posix}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Both sides of `=` in many shapes: what the text starts with, the variable in it, the quotes
+fn tests_of_every_operand() -> Vec<String> {
+    let starts = "|-|--|-f|-5|-n|!|(|)|*|?|[a]|{a,b}|~|#|a b|=|<|&|;|a/|%|:|,|@|+";
+    let mut tests = Vec::new();
+    for start in starts.split('|') {
+        for variable in ["", "$W", "${W}", "$N", "${W%.*}", "$W y", "`echo b`"] {
+            for quote in ['"', '\''] {
+                let text = format!("{quote}{start}{variable}{quote}");
+                tests.extend([
+                    format!("[ {text} = {text} ]"),
+                    format!("[ {text} = \"{start}\" ]"),
+                    format!("[ {text} != x.txt ]"),
+                    format!("[ -n {text} ]"),
+                    format!("[[ {text} == \"{start}x.txt\" ]]"),
+                    format!("[[ {text} == -f ]]"),
+                    format!("[[ ! {text} == \"-1\" ]]"),
+                ]);
+            }
+        }
+    }
+    tests
+}
+
+/// F-PURIFY-012 and 013: the text of an operand stays as it is
+#[test]
+fn falsify_PURIFY_013_every_operand_keeps_its_text() {
+    use bashrs::bash_quality::Formatter;
+
+    let tests = tests_of_every_operand();
+    let mut source = "#!/bin/bash\nW=x.txt\nN=1\n".to_string();
+    for (number, test) in tests.iter().enumerate() {
+        source.push_str(&format!("{test} && echo {number}\n"));
+    }
+    let fixture = ShellFixture::new();
+    let before = fixture.run("bash", &source);
+    let formatted = Formatter::new().format_source(&source).unwrap();
+    assert_eq!(before, fixture.run("bash", &formatted), "format");
+    let purified = purify_like_the_cli(&source).unwrap();
+    assert_eq!(before, fixture.run("sh", &purified), "purify");
+}
+
+/// A `[[ ]]` body built from tests with both outcomes, joined every way
+fn compound_test() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+
+    let single = proptest::sample::select(vec![
+        r#"-f "$F""#,
+        r#"-f "$D""#,
+        r#"-d "$D""#,
+        r#"-s "$E""#,
+        r#"-L "$K""#,
+        r#""$W" == *.txt"#,
+        r#""$W" == *.md"#,
+        r#""$W" != x?txt"#,
+        r#""$W" = "*.txt""#,
+        "2 -lt 10",
+        "10 -lt 9",
+        r#"-z "$W""#,
+    ])
+    .prop_map(str::to_string);
+    single.prop_recursive(4, 12, 2, |inner| {
+        prop_oneof![
+            inner.clone().prop_map(|a| format!("! {a}")),
+            inner.clone().prop_map(|a| format!("( {a} )")),
+            inner.clone().prop_map(|a| format!("! ( {a} )")),
+            inner.clone().prop_map(|a| format!("! ! ( {a} )")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("{a} && {b}")),
+            (inner.clone(), inner).prop_map(|(a, b)| format!("{a} || {b}")),
+        ]
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    /// F-PURIFY-012 and 013 for tests joined with `!`, `&&`, `||` and `( )`
+    #[test]
+    fn falsify_PURIFY_012_compound_tests_keep_their_meaning(test in compound_test()) {
+        use bashrs::bash_quality::Formatter;
+
+        let fixture = ShellFixture::new();
+        // The `set -e` positions stop the script, so they are left to the fixed list
+        let [source, ..] = scripts_covering_every_position(&format!("[[ {test} ]]"));
+        let before = fixture.run("bash", &source);
+        let purified = purify_like_the_cli(&source).unwrap();
+        proptest::prop_assert_eq!(&before, &fixture.run("sh", &purified), "{}", purified);
+        let formatted = Formatter::new().format_source(&source).unwrap();
+        proptest::prop_assert_eq!(&before, &fixture.run("bash", &formatted), "{}", formatted);
+    }
+}
