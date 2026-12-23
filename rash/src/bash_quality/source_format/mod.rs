@@ -14,7 +14,7 @@ mod tests;
 
 use super::formatter_config::FormatterConfig;
 use crate::bash_parser::shell_ast::{Node, Span};
-use crate::bash_parser::shell_parse::parse_script;
+use crate::bash_parser::shell_parse::parse_for_format;
 use std::fmt;
 
 /// Why a script was left as it is.
@@ -73,10 +73,19 @@ fn lay_out(source: &str, nodes: &[Node], config: &FormatterConfig) -> Result<Str
 }
 
 fn parse(source: &str) -> Result<Vec<Node>, FormatError> {
-    parse_script(source).map_err(|e| FormatError::Unparsed {
+    parse_for_format(source).map_err(|e| FormatError::Unparsed {
         line: e.line,
-        reason: e.reason,
+        reason: e.reason + line_ends(source),
     })
+}
+
+/// What to add to an error about a script from Windows.
+fn line_ends(source: &str) -> &'static str {
+    if source.contains("\r\n") {
+        " (its lines end with a carriage return, which bash reads as part of the last word)"
+    } else {
+        ""
+    }
 }
 
 /// Replace each span with its text. The spans do not overlap.
