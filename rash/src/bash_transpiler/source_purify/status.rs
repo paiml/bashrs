@@ -7,6 +7,7 @@
 
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
+use crate::bash_parser::shell_parse::parse_script;
 use std::collections::HashSet;
 use std::slice::from_ref;
 
@@ -117,7 +118,7 @@ impl Status<'_> {
         let name = command.value().unwrap_or_default();
         let uses_status = match name.as_str() {
             "exit" | "return" => arguments.is_empty(),
-            "eval" => arguments.iter().any(|word| names_status(&word.text)),
+            "eval" => self.eval_uses_status(arguments),
             _ => self.readers.is_some_and(|readers| readers.contains(&name)),
         };
         if uses_status {
@@ -125,6 +126,22 @@ impl Status<'_> {
         } else if self.set_by.is_none() {
             self.early.push(name);
         }
+    }
+
+    /// The text of an `eval` starts with the `$?` of this moment.
+    fn eval_uses_status(&mut self, arguments: &[Word]) -> bool {
+        let text: Option<Vec<String>> = arguments.iter().map(Word::value).collect();
+        if let Some(Ok(commands)) = text.map(|text| parse_script(&text.join(" "))) {
+            return self.start(&commands).is_some();
+        }
+        // Text with a variable in it: any mention counts
+        let is_reader = |word: &str| self.readers.is_some_and(|names| names.contains(word));
+        arguments.iter().any(|argument| {
+            let mut words = argument
+                .text
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            names_status(&argument.text) || words.any(is_reader)
+        })
     }
 
     /// Each command of a pipeline starts with the `$?` from before it.
@@ -189,18 +206,23 @@ impl Status<'_> {
 
     /// The commands in `$(...)` start with the `$?` of this moment.
     fn substitution(&mut self, body: &[Node], span: Span) {
+        if let Some(what) = self.start(body) {
+            self.read(span, &what);
+        }
+        self.set_by = self.set_by.or(Some(SUBSTITUTION));
+    }
+
+    /// Commands that start with the `$?` of this moment. Says what of them uses it.
+    fn start(&mut self, commands: &[Node]) -> Option<String> {
         let mut inside = Status {
             readers: self.readers,
             ..Status::default()
         };
-        inside.first(body);
-        if let Some(what) = &inside.from_before {
-            self.read(span, what);
-        }
+        inside.first(commands);
         if self.set_by.is_none() {
             self.early.append(&mut inside.early);
         }
-        self.set_by = self.set_by.or(Some(SUBSTITUTION));
+        inside.from_before
     }
 
     fn read(&mut self, span: Span, what: &str) {

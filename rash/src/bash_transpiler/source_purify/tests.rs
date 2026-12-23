@@ -617,7 +617,9 @@ fn test_1357_the_older_parser_refuses_deep_scripts() {
         ("a && ", ""),
         ("f() { ", "; }"),
     ] {
-        let script = format!("{}a{}\n", open.repeat(20_000), close.repeat(20_000));
+        // This lexer looks for the end of each `{`, which takes long in 20,000 of them
+        let levels = if open.contains('{') { 1_000 } else { 20_000 };
+        let script = format!("{}a{}\n", open.repeat(levels), close.repeat(levels));
         let error = BashParser::new(&script).and_then(|mut p| p.parse()).err();
         let error = error.expect(open).to_string();
         assert!(error.contains("nested more than 200 levels"), "{error}");
@@ -1139,7 +1141,8 @@ fn test_1357_a_status_that_sh_does_not_have_is_refused() {
 #[test]
 fn test_1357_a_command_that_uses_the_status_unseen_is_refused() {
     let functions = "show() { echo $?; }\ndie() { local rc=$?; echo $1; exit $rc; }\n\
-                     outer() { inner; }\ninner() { { show; } >&2; }\nback() { return; }\n";
+                     outer() { inner; }\ninner() { { show; } >&2; }\nback() { return; }\n\
+                     evaluates() { eval 'inner; :'; }\n";
     for (script, name, reason) in [
         ("cmd || die \"at $(date)\"", "die", "after a `$(...)`"),
         ("show \"a\" `date`", "show", "after a `$(...)`"),
@@ -1150,6 +1153,9 @@ fn test_1357_a_command_that_uses_the_status_unseen_is_refused() {
         ("x=$(date)$(outer)", "outer", "after a `$(...)`"),
         ("x=$(date)$(exit)", "exit", "after a `$(...)`"),
         ("x=$(date)$(eval 'echo $?')", "eval", "after a `$(...)`"),
+        ("x=$(date)$(eval show)", "eval", "after a `$(...)`"),
+        ("x=$(date)$(eval \"show $y\")", "eval", "after a `$(...)`"),
+        ("evaluates \"$(date)\"", "evaluates", "after a `$(...)`"),
         ("[[ -n a && $(show) ]]", "show", "after the first test"),
         (
             "for ((i=0; i<3; i++)); do outer; done",
