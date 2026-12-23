@@ -77,86 +77,86 @@ falsification_tests:
   obligation: PO-002
   rule: $RANDOM is replaced with deterministic value
   prediction: purified output does NOT contain '$RANDOM'
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_001_random_removed
+  test: cargo test -p bashrs --lib falsify_PURIFY_001_random_removed
   procedure: 'Given input, verify: purified output does NOT contain ''$RANDOM'''
   if_fails: 'Contract violation: $RANDOM is replaced with deterministic value'
 - id: F-PURIFY-002
   obligation: PO-002
   rule: Purification is itself deterministic (same input → same o...
   prediction: purify(input) == purify(input)
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_002_determinism_complex
+  test: cargo test -p bashrs --lib falsify_PURIFY_002_determinism_complex
   procedure: 'Given input, verify: purify(input) == purify(input)'
   if_fails: 'Contract violation: Purification is itself deterministic (same input → same o...'
 - id: F-PURIFY-003
   obligation: PO-003
   rule: mkdir becomes mkdir -p (safe to re-run)
   prediction: purified output contains 'mkdir -p'
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_003_mkdir_p_preserves_path
+  test: cargo test -p bashrs --lib falsify_PURIFY_003_mkdir_p_preserves_path
   procedure: 'Given input, verify: purified output contains ''mkdir -p'''
   if_fails: 'Contract violation: mkdir becomes mkdir -p (safe to re-run)'
 - id: F-PURIFY-004
   obligation: PO-003
   rule: rm becomes rm -f (safe to re-run)
   prediction: purified output contains 'rm -f'
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_004_rm_f
+  test: cargo test -p bashrs --lib falsify_PURIFY_004_rm_f
   procedure: 'Given input, verify: purified output contains ''rm -f'''
   if_fails: 'Contract violation: rm becomes rm -f (safe to re-run)'
 - id: F-PURIFY-005
   rule: 'CLI purify replaces #!/bin/bash with #!/bin/sh (POSIX)'
   prediction: 'CLI ''bashrs purify'' output starts with #!/bin/sh and does not contain #!/bin/bash'
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_005_posix_shebang_generated
+  test: cargo test -p bashrs --lib falsify_PURIFY_005_posix_shebang_generated
   procedure: 'Given input, verify: CLI ''bashrs purify'' output starts with #!/bin/sh and does not contain #!/bin/bash'
   scope: 'The bound test drives the same purify and generate path in process; the CLI invocation is falsify_PURIFY_005_posix_shebang_cli in rash/tests/purification_cli_contract_tests.rs, an integration target that needs the built binary'
   if_fails: 'Contract violation: CLI purify replaces #!/bin/bash with #!/bin/sh (POSIX)'
 - id: F-PURIFY-006
   rule: Unquoted variables get double-quoted
   prediction: purified output contains '"$unquoted_var"'
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_006_variable_quoting
+  test: cargo test -p bashrs --lib falsify_PURIFY_006_variable_quoting
   procedure: 'Given input, verify: purified output contains ''"$unquoted_var"'''
   if_fails: 'Contract violation: Unquoted variables get double-quoted'
 - id: F-PURIFY-007
   obligation: PO-002
   rule: Purified output of non-deterministic input has zero DET v...
   prediction: lint(purify(input)) has zero DET-rule diagnostics
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_007_no_det_violations_after_purify
+  test: cargo test -p bashrs --lib falsify_PURIFY_007_no_det_violations_after_purify
   procedure: 'Given input, verify: lint(purify(input)) has zero DET-rule diagnostics'
   if_fails: 'Contract violation: Purified output of non-deterministic input has zero DET v...'
 - id: F-PURIFY-008
   obligation: PO-003
   rule: Purified output of non-idempotent input has zero IDEM vio...
   prediction: lint(purify(input)) has zero IDEM-rule diagnostics
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_008_no_idem_violations_after_purify
+  test: cargo test -p bashrs --lib falsify_PURIFY_008_no_idem_violations_after_purify
   procedure: 'Given input, verify: lint(purify(input)) has zero IDEM-rule diagnostics'
   if_fails: 'Contract violation: Purified output of non-idempotent input has zero IDEM vio...'
 - id: F-PURIFY-009
   rule: Purification of already-pure code is idempotent
   prediction: purify(purify(input)) == purify(input)
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_009_purification_idempotent_complex
+  test: cargo test -p bashrs --lib falsify_PURIFY_009_purification_idempotent_complex
   procedure: 'Given input, verify: purify(purify(input)) == purify(input)'
   if_fails: 'Contract violation: Purification of already-pure code is idempotent'
 - id: F-PURIFY-010
   rule: echo with literal args is preserved unchanged
   prediction: purified output preserves 'echo hello world' semantics
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_010_echo_literal_preserved
+  test: cargo test -p bashrs --lib falsify_PURIFY_010_echo_literal_preserved
   procedure: 'Given input, verify: purified output preserves ''echo hello world'' semantics'
   if_fails: 'Contract violation: echo with literal args is preserved unchanged'
 - id: F-PURIFY-011
   obligation: PO-001
   rule: Purified output passes shellcheck -s sh
   prediction: for four non-trivial bash inputs, the output of parse, purify and generate_purified_bash is accepted by shellcheck -s sh; shellcheck is shown to reject a [[ bashism as a control
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_011_purified_output_passes_shellcheck_sh
+  test: cargo test -p bashrs --lib falsify_PURIFY_011_purified_output_passes_shellcheck_sh
   scope: 'Runs the path bashrs purify uses (parse, Purifier, generate_purified_bash); the repl purify_bash helper keeps #!/bin/bash and [[ and is not that path. Needs shellcheck installed; the test fails if it is missing'
   if_fails: 'Contract violation: purified output is not POSIX-clean under shellcheck'
 - id: F-PURIFY-012
   rule: A test expression means the same after purify, or purify refuses it
   prediction: for every test operator in eight positions (if, and-list, or-list, plain statement, while, until, and a plain statement and an and-list under set -e), the purified script run by sh prints what the original prints under bash, or purify returns UnsupportedInPosix
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_012_test_expressions_keep_their_meaning
+  test: cargo test -p bashrs --lib falsify_PURIFY_012_test_expressions_keep_their_meaning
   scope: 'Needs bash and a POSIX sh. An unquoted variable on the right of == is compared as a string, because purify quotes every variable'
   if_fails: 'Contract violation: purify changed the result of a test expression without an error'
 - id: F-PURIFY-013
   rule: format keeps every test operator and pattern
   prediction: for every accepted test expression, the formatted script prints what the original prints, and a #!/bin/sh script gains no [[
-  test: cargo test -p bashrs --test purification_contract_tests falsify_PURIFY_013_format_keeps_test_expressions
+  test: cargo test -p bashrs --lib falsify_PURIFY_013_format_keeps_test_expressions
   if_fails: 'Contract violation: bashrs format changed the result of a test expression'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
