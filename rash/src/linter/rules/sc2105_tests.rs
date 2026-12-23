@@ -196,7 +196,7 @@ fn test_PMAT255_pmat244_v5_toplevel_break_still_fires() {
 // BOTH the origin/main binary and this tree's binary; a row differs from
 // main only where marked `// main: N`: `break`/`continue` is then certainly
 // not a command (part of a larger word, a whole-command assignment value, or
-// a plain argument of `echo`/`printf`). Every other shape fires, as on main.
+// an argument of another command). Every other shape fires, as on main.
 const TABLE: &[(&str, usize)] = &[
     ("break\n", 1),
     ("  continue\n", 1),
@@ -229,9 +229,9 @@ const TABLE: &[(&str, usize)] = &[
     ("echo $(break)\n", 1),
     ("echo `break`\n", 1),
     ("FOO=1 break\n", 1),
-    ("FOO=1 x=break foo\n", 1),
-    ("x=break foo\n", 1),
-    ("x=break # c\n", 1),
+    ("FOO=1 x=break foo\n", 0), // main: 1
+    ("x=break foo\n", 0),       // main: 1
+    ("x=break # c\n", 0),       // main: 1
     ("break>/dev/null\n", 1),
     ("break>&2\n", 1),
     ("break 2>&1\n", 1),
@@ -245,8 +245,8 @@ const TABLE: &[(&str, usize)] = &[
     ("while true; do :; done; break\n", 1),
     ("echo \"a; break\"\n", 0),
     ("echo 'a; break'\n", 0),
-    ("echo \"$x\" break\n", 1),
-    ("printf '%s\\n' break\n", 1),
+    ("echo \"$x\" break\n", 0),    // main: 1
+    ("printf '%s\\n' break\n", 0), // main: 1
     ("echo a || break\n", 1),
     ("echo then break\n", 0),                                      // main: 1
     ("echo break\n", 0),                                           // main: 1
@@ -287,6 +287,113 @@ fn test_PMAT535_differential_table() {
         })
         .collect();
     assert!(bad.is_empty(), "wrong counts: {bad:#?}");
+}
+
+/// The SC2105 findings of the whole lint pipeline.
+fn findings(code: &str) -> usize {
+    crate::linter::rules::lint_shell(code)
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SC2105")
+        .count()
+}
+
+/// GH-1382: a word that another command gets as its argument is no `break` or
+/// `continue`. shellcheck reports none of these either.
+#[test]
+fn test_SC2105_1382_arguments_are_no_commands() {
+    for code in [
+        "[ \"$o\" = continue ] && echo a",
+        "[ \"$o\" == break ]",
+        "[ \"$o\" != continue -a -n \"$o\" ]",
+        "[[ $o == break ]]",
+        "[[ $o != continue && -n $o ]]",
+        "test \"$o\" = continue",
+        "if [ \"$o\" = break ]; then echo a; fi",
+        "log continue",
+        "log \"$x\" break",
+        "x=$(log continue)",
+        "echo \"$(log break)\"",
+        "git commit -m break",
+        "trap continue INT",
+        "echo a > break",
+        "cat < continue",
+        "words=(a break)",
+        "x+=(a break)",
+        "echo builtin break",
+        "printf %s builtin break",
+        "echo { break",
+        "echo { continue }",
+        "echo function f { break",
+        "coproc log a if break",
+        "echo {fd}>/dev/null break",
+        "local action=continue",
+        "export x=break",
+        "x+=break",
+        "a[0]=break",
+        "a[i + 1]=break",
+        "break+=1",
+        "dd if=break",
+        "case $x in continue) echo a;; esac",
+    ] {
+        assert_eq!(findings(code), 0, "{code}");
+    }
+}
+
+/// GH-1382, the other direction: each of these runs `break` or `continue`
+/// outside a loop. shellcheck reports them too, all but `command builtin`,
+/// `builtin --`, `"eval"`, `function f if` and `{fd}>`.
+#[test]
+fn test_SC2105_1382_commands_are_still_reported() {
+    for code in [
+        "[ \"$o\" = continue ] && continue",
+        "[[ $o == break ]] || break",
+        "test \"$o\" = a; continue",
+        "if [ \"$o\" = break ]; then break; fi",
+        "command break",
+        "builtin break",
+        "command builtin continue",
+        "builtin -- break",
+        "\"builtin\" break",
+        "\\builtin break",
+        "\"command\" break",
+        "\"eval\" break",
+        "'eval' continue",
+        "function f { break; }",
+        "function f { echo a; break; }",
+        "coproc f { break; }",
+        "coproc c if break; then :; fi",
+        "function f if break; then :; fi",
+        "cat <(break)",
+        "f() { continue; }",
+        "case $x in\n  a) break ;;\nesac",
+        "case $x in\n  a | b) log x; continue ;;\nesac",
+        "case $x in\n  \"a b\") break ;;\nesac",
+        "case $x in\n  (a) break ;;\nesac",
+        "log a && break",
+        "log a | continue",
+        "log a & break",
+        ">/dev/null break",
+        ">&2 break",
+        "2>&1 break",
+        "2>/dev/null break",
+        ">|f break",
+        "<<- E break\nE",
+        "x=1 break",
+        "x+=1 break",
+        "x=1 y+=a continue",
+        "a[0]=1 break",
+        "a[$i]+=1 continue",
+        "a[i + 1]=1 break",
+        "a[\"x y\"]=1 break",
+        "{fd}>/dev/null continue",
+        "log $(break)",
+        "log \"$(continue)\"",
+        "log `break`",
+        "echo \"a\nb\"; break",
+    ] {
+        assert_eq!(findings(code), 1, "{code}");
+    }
 }
 
 #[test]
