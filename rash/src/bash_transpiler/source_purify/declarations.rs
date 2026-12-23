@@ -38,6 +38,7 @@ impl Editor {
         }
         let value = assign.value.as_ref().map_or("", |v| v.text.as_str());
         self.check_setting(&assign.name, value, assign.span)?;
+        self.check_change(&assign.name, assign.span);
         if let Some(value) = &assign.value {
             self.unsplit_word(value)?;
         }
@@ -71,13 +72,11 @@ impl Editor {
         }
         let line = simple.argv[0].span;
         if matches!(keyword, "export" | "readonly") {
-            return match flags.as_str() {
-                "" | "-p" => {
-                    self.survive_errors(keyword, simple);
-                    Ok(())
-                }
-                _ => self.refuse_at(line, format!("`{keyword} {flags}`")),
-            };
+            if !matches!(flags.as_str(), "" | "-p") {
+                return self.refuse_at(line, format!("`{keyword} {flags}`"));
+            }
+            self.hand_on(keyword, names, simple);
+            return Ok(());
         }
         if keyword == "local" && !self.in_function {
             return self.refuse_at(line, "`local` outside a function");
@@ -87,6 +86,25 @@ impl Editor {
         }
         let new_keyword = self.posix_keyword(keyword, &flags, line)?;
         self.declare_as(new_keyword, &declared, simple)
+    }
+
+    /// `export` and `readonly`. An error in them ends the script in sh, but not in
+    /// bash: `export "$name=1"` with a value that is no name, or a `readonly x=1` that
+    /// runs again.
+    fn hand_on(&mut self, keyword: &str, names: &[Word], simple: &Simple) {
+        let again = keyword == "readonly" && self.can_run_again();
+        if !self.facts.is_sh && (again || names.iter().any(is_named_by_value)) {
+            self.go_on_after_an_error(simple);
+        } else {
+            self.survive_errors(keyword, simple);
+        }
+        let before_the_last = &names[..names.len().saturating_sub(1)];
+        for word in before_the_last.iter().filter(|w| is_named_by_value(w)) {
+            self.warn_of_name(word, "leaves out the names after it");
+        }
+        if keyword == "readonly" {
+            self.make_readonly(names);
+        }
     }
 
     fn declared(&mut self, word: &Word) -> Res<Declared> {
@@ -105,6 +123,7 @@ impl Editor {
         }
         if !text::is_name(name) {
             // `export "$name=1"`, `local "$@"`
+            self.check_written_name(word)?;
             self.unsplit_word(word)?;
             return Ok(Declared {
                 name: self.render(word.span),
@@ -114,6 +133,9 @@ impl Editor {
         }
         let value = source.split_once('=').map_or("", |(_, value)| value);
         self.check_setting(name, value, word.span)?;
+        if has_value {
+            self.check_change(name, word.span);
+        }
         self.unsplit_word(word)?;
         let rendered = self.render(word.span);
         Ok(Declared {
@@ -132,6 +154,14 @@ impl Editor {
             ("x", false) => Ok("export"),
             ("r", false) => Ok("readonly"),
             _ => self.refuse_at(span, format!("`{keyword} {flags}`")),
+        }
+    }
+
+    /// A `readonly x=1` that runs again is an error, which would end the script in sh.
+    fn in_sh<'k>(&self, keyword: &'k str) -> &'k str {
+        match keyword {
+            "readonly" if self.can_run_again() => "command readonly",
+            _ => keyword,
         }
     }
 
@@ -161,7 +191,7 @@ impl Editor {
         // Not trimmed: the last value can end in an escaped space
         let mut text = words.join(" ");
         if !keyword.is_empty() {
-            text = format!("{keyword} {text}");
+            text = format!("{} {text}", self.in_sh(keyword));
         } else if declared.iter().any(|d| d.runs_command) {
             text = format!("{{ {text} || :; }}");
         }
@@ -172,6 +202,9 @@ impl Editor {
     /// In dash `local x` keeps the value of the outer `x`; in bash it is unset.
     /// Both keep the value of an `x` that is local already.
     fn declare_local(&mut self, declared: &[Declared], simple: &Simple) -> Res<()> {
+        for word in simple.argv[1..].iter().filter(|w| is_named_by_value(w)) {
+            self.warn_of_name(word, "ends the script; bash goes on");
+        }
         let fresh = self.fresh_locals(declared, simple.argv[0].span);
         let mut unset = fresh.clone();
         unset.retain(|name| self.facts.tested_for_unset.contains(*name));
@@ -214,6 +247,12 @@ impl Editor {
         }
         fresh
     }
+}
+
+/// `"$name=1"`: only the value says which variable this is.
+pub(super) fn is_named_by_value(word: &Word) -> bool {
+    let written = word.text.split('=').next().unwrap_or_default();
+    word.value().is_none() && !text::is_name(written)
 }
 
 /// From the command name to its last argument.

@@ -203,6 +203,16 @@ falsification_tests:
   prediction: each script of grammar_rules.yaml without one of its tokens, for each token, is an error for purify, or bash -n accepts it
   test: cargo test -p bashrs --lib falsify_PURIFY_022_what_bash_cannot_read_is_an_error
   if_fails: 'Contract violation: purify writes a script from an original that bash cannot run'
+- id: F-PURIFY-023
+  rule: All arguments of a script are the same in every place, or refused
+  prediction: 75 words with "$@" or "$*" in 39 places, with and without an own IFS, give the same output and exit status with bash (original) and sh (purified) for ten lists of arguments, or purify refuses the script or warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_023_all_arguments_are_the_same_in_every_place_or_refused
+  if_fails: 'Contract violation: "$@" or "$*" becomes other words in sh than in bash, and purify says nothing'
+- id: F-PURIFY-024
+  rule: An error that ends only an sh script is avoided, refused or named
+  prediction: scripts that go on after an error in a special builtin, or after a change to a readonly variable, give the same output with bash (original) and sh (purified), or purify refuses the script or warns
+  test: cargo test -p bashrs --lib falsify_PURIFY_024_an_error_that_ends_only_sh_is_avoided_or_named
+  if_fails: 'Contract violation: the purified script stops at an error that the original goes on after, and purify says nothing'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

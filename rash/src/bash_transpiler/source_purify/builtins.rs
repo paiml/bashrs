@@ -1,6 +1,7 @@
 //! Builtins that sh has too, but that do something else there.
 
 use super::commands::option_letters;
+use super::declarations::is_named_by_value;
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -51,7 +52,7 @@ impl Editor {
         for word in arguments {
             let text = word.value().unwrap_or_else(|| word.text.clone());
             let name = text.split('=').next().unwrap_or_default();
-            if self.facts.commands.contains(name) {
+            if self.facts.commands.contains_key(name) {
                 let what = format!("the alias `{name}`, which a script uses in sh and not in bash");
                 return self.refuse_at(word.span, what);
             }
@@ -60,12 +61,17 @@ impl Editor {
     }
 
     /// Without `-f`, only bash takes the name of a function.
-    fn unset(&self, arguments: &[Word]) -> Res<()> {
+    fn unset(&mut self, arguments: &[Word]) -> Res<()> {
         for word in arguments {
             let name = word.value().unwrap_or_default();
             if self.facts.functions.contains(&name) {
                 let what = format!("`unset {name}` for a function (write `unset -f {name}`)");
                 return self.refuse_at(word.span, what);
+            }
+            self.check_written_name(word)?;
+            self.check_change(&name, word.span);
+            if is_named_by_value(word) {
+                self.warn_of_name(word, "prints an error; bash does not");
             }
         }
         Ok(())
@@ -180,7 +186,8 @@ impl Editor {
 /// Whether a command writes a list, which each shell does in its own way.
 fn is_list(name: &str, first: &str, arguments: &[Word]) -> bool {
     match name {
-        "set" | "trap" | "hash" | "times" => arguments.is_empty(),
+        "times" => true,
+        "set" | "trap" | "hash" => arguments.is_empty(),
         "export" | "readonly" => matches!(first, "" | "-p"),
         "alias" => arguments.is_empty() || arguments.iter().any(|w| !w.text.contains('=')),
         "jobs" => first != "-p",

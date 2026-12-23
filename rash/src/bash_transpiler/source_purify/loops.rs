@@ -41,6 +41,7 @@ impl Editor {
         if variable != step.variable {
             return self.refuse_at(header, format!("the loop `{source}`"));
         }
+        self.check_change(&variable, header);
         let value = self.posix_arith(&value, header)?;
         let test = self.posix_arith(test, header)?;
         self.status_in_loop_test(&test, header)?;

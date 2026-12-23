@@ -1,7 +1,8 @@
 //! Simple commands, and the builtins that differ between bash and sh.
 
+use super::declarations::is_named_by_value;
 use super::facts::signal_name;
-use super::params::cuts;
+use super::params::{cuts, has_all_arguments};
 use super::text::EscapeStyle;
 use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::*;
@@ -70,7 +71,11 @@ impl Editor {
             return Ok(());
         };
         let name = command.value().unwrap_or_default();
-        if self.facts.functions.contains(&name) {
+        let is_function = self.facts.functions.contains(&name);
+        if is_function || matches!(name.as_str(), "read" | "." | "source" | "eval" | "command") {
+            self.missing_values(&simple.redirects)?;
+        }
+        if is_function {
             return simple.argv.iter().try_for_each(|w| self.argument(w));
         }
         if !simple.assignments.is_empty() && keeps_assignments(&name) {
@@ -96,16 +101,21 @@ impl Editor {
         let may_fail = match name {
             "shift" | "." | "source" => true,
             "exit" | "return" => false,
+            "unset" if simple.argv.iter().any(is_named_by_value) => simple.argv[1].text != "-f",
             _ => SPECIAL_BUILTINS.contains(&name) && simple.redirects.iter().any(can_fail),
         };
         if !may_fail || self.facts.is_sh {
             return;
         }
+        match name {
+            ":" => self.replace(simple.argv[0].span, "true"),
+            _ => self.go_on_after_an_error(simple),
+        }
+    }
+
+    pub(super) fn go_on_after_an_error(&mut self, simple: &Simple) {
         let command = simple.argv[0].span;
-        let safe = match name {
-            ":" => "true".to_string(),
-            _ => format!("command {}", self.render(command)),
-        };
+        let safe = format!("command {}", self.render(command));
         self.replace(command, safe);
     }
 
@@ -121,7 +131,9 @@ impl Editor {
             "read" => self.read(argv, span),
             "trap" => self.trap(arguments, span),
             "kill" => self.kill(arguments),
-            "exit" | "return" => self.status(arguments),
+            "exit" | "return" | "break" | "continue" | "shift" => {
+                self.one_number(name, arguments, span)
+            }
             "set" => self.set(argv, span),
             "let" => self.let_command(argv, span),
             "eval" => self.eval(arguments, span),
@@ -284,6 +296,8 @@ impl Editor {
             Part::Lit { glob, value, .. } => *glob && value.contains(['*', '?', '[', '{']),
             Part::Double { parts, .. } => self.is_several(parts, true),
             Part::Param { raw, .. } if raw == "$@" || raw == "${@}" => self.facts.sets_ifs,
+            // One word for each argument, like `"$@"`
+            Part::Param { raw, .. } if raw.starts_with("${@:-") || raw.starts_with("${@:?") => true,
             Part::Param { raw, .. } if cuts(raw) => false,
             Part::Param { raw, inner, span } => {
                 let operand_has_all = has_all_arguments(inner);
@@ -512,15 +526,28 @@ impl Editor {
         Ok(())
     }
 
-    /// bash takes `exit -1` as 255 and `return 256` as 0.
-    fn status(&mut self, arguments: &[Word]) -> Res<()> {
-        if let [word] = arguments {
-            let number = word.value().and_then(|v| v.parse::<i64>().ok());
-            if let Some(n) = number.filter(|n| !(0..=255).contains(n)) {
-                self.replace(word.span, (n & 255).to_string());
-            }
+    /// The argument of `exit`, `return`, `break`, `continue` or `shift`. bash takes
+    /// `exit -1` as 255 and `return 256` as 0. Anything but one number is an error,
+    /// and sh ends the script where bash goes on, or the other way round.
+    fn one_number(&mut self, name: &str, arguments: &[Word], span: Span) -> Res<()> {
+        let Some(word) = arguments.first().filter(|_| !self.facts.is_sh) else {
+            return Ok(());
+        };
+        if arguments.len() > 1 {
+            return self.refuse_at(span, format!("`{name}` with more than one argument"));
         }
-        Ok(())
+        let Some(value) = word.value() else {
+            return Ok(());
+        };
+        let is_status = matches!(name, "exit" | "return");
+        match value.trim().parse::<i64>() {
+            Ok(n) if is_status && !(0..=255).contains(&n) => {
+                self.replace(word.span, (n & 255).to_string());
+                Ok(())
+            }
+            Ok(n) if is_status || n > 0 || (n == 0 && name == "shift") => Ok(()),
+            _ => self.refuse_at(word.span, format!("`{name} {}`", word.text)),
+        }
     }
 
     fn let_command(&mut self, argv: &[Word], span: Span) -> Res<()> {
@@ -718,17 +745,6 @@ pub(super) fn static_text(parts: &[Part]) -> String {
         }
     }
     out
-}
-
-/// Whether the operand of a `${x+...}` has `$@` or `$*` in it
-fn has_all_arguments(inner: &[Part]) -> bool {
-    inner.iter().any(|part| match part {
-        Part::Double { parts, .. } => has_all_arguments(parts),
-        Part::Param { raw, inner, .. } => {
-            is_all(part, &["$@", "${@}", "$*", "${*}"]) || !cuts(raw) && has_all_arguments(inner)
-        }
-        _ => false,
-    })
 }
 
 /// The blank between two words of an `echo`, where a word brings it along

@@ -1,6 +1,7 @@
 //! Words: quoting, brace lists, `$'...'`, backticks.
 
-use super::params::{operation_of, posix_operator, Quoting};
+use super::params::{has_all_arguments, is_all_arguments, operation_of, posix_operator};
+use super::params::{Quoting, NO_WORD};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -81,6 +82,7 @@ impl Editor {
 
     pub(super) fn loop_items(&mut self, items: &[Word]) -> Res<()> {
         for item in items {
+            self.refuse_bare_arguments(item)?;
             self.refuse_sets_in_names(item)?;
             self.refuse_caret_in_values(&item.parts)?;
             self.word(item, Use::AsWritten)?;
@@ -90,17 +92,51 @@ impl Editor {
         Ok(())
     }
 
+    /// What bash and dash do not split alike, where the text has no quotes: empty
+    /// arguments with an own `IFS`, and `"$@"$x` with nothing in `$x`.
+    fn refuse_bare_arguments(&self, item: &Word) -> Res<()> {
+        if self.facts.is_sh {
+            return Ok(());
+        }
+        let is_list = |part: &Part| {
+            let Part::Param { inner, .. } = part else {
+                return false;
+            };
+            has_all_arguments(std::slice::from_ref(part)) || has_all_arguments(inner)
+        };
+        if self.facts.sets_ifs && item.parts.iter().any(is_list) {
+            let what = "without quotes, in a script that sets `IFS`";
+            return self.refuse_at(item.span, format!("`{}` {what}", item.text));
+        }
+        let is_quoted_list = |part: &Part| matches!(part, Part::Double { parts, .. } if parts.iter().any(is_all_arguments));
+        let is_bare = |part: &Part| matches!(part, Part::Param { .. } | Part::CmdSubst { .. });
+        if item.parts.iter().any(is_quoted_list) && item.parts.iter().any(is_bare) {
+            return self.refuse_at(item.span, format!("{NO_WORD}, `{}`", item.text));
+        }
+        Ok(())
+    }
+
     pub(super) fn pattern_word(&mut self, word: &Word) -> Res<()> {
         self.word_joining(word, Use::AsWritten, Joins::Word)?;
-        for part in &word.parts {
-            if let Part::Param { raw, span, .. } = part {
-                if posix_operator(operation_of(raw)).is_some_and(|op| op.contains('=')) {
-                    return self.refuse_at(*span, format!("`{raw}` in a pattern"));
-                }
-            }
-        }
+        self.refuse_values_in_patterns(&word.parts)?;
         self.refuse_caret_in_values(&word.parts)?;
         self.pattern_sets(&self.bare_word(word), word.span.start)
+    }
+
+    /// sh does not read `${x:=a}` in a pattern, and bash takes one argument for all
+    /// in `"${x:-$@}"`.
+    fn refuse_values_in_patterns(&self, parts: &[Part]) -> Res<()> {
+        parts.iter().try_for_each(|part| match part {
+            Part::Double { parts, .. } => self.refuse_values_in_patterns(parts),
+            Part::Param { raw, inner, span } => {
+                let operator = posix_operator(operation_of(raw)).unwrap_or_default();
+                if operator.contains('=') || has_all_arguments(inner) {
+                    return self.refuse_at(*span, format!("`{raw}` in a pattern"));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        })
     }
 
     fn word(&mut self, word: &Word, purpose: Use) -> Res<()> {
@@ -122,6 +158,7 @@ impl Editor {
         match part {
             Part::Lit { .. } | Part::Single { .. } => Ok(()),
             Part::Double { parts, span } => {
+                self.refuse_a_vanishing_word(parts, *span)?;
                 parts.iter().try_for_each(|p| self.part_in_quotes(p))?;
                 self.without_locale_mark(*span);
                 Ok(())
@@ -141,6 +178,18 @@ impl Editor {
                 self.refuse_at(*span, format!("process substitution, `{raw}`"))
             }
         }
+    }
+
+    /// Without arguments, and if `$x` is empty, bash leaves out the word `"$x$@"`. sh
+    /// has an empty word there. `"$@"` alone is no word in both.
+    fn refuse_a_vanishing_word(&self, parts: &[Part], span: Span) -> Res<()> {
+        let is_text = |part: &Part| matches!(part, Part::Lit { value, .. } if !value.is_empty());
+        let only_values = parts.len() > 1 && !parts.iter().any(is_text);
+        let is_own_word = self.joins == Joins::No && !self.facts.is_sh;
+        if is_own_word && only_values && parts.iter().any(is_all_arguments) {
+            return self.refuse_at(span, format!("{NO_WORD}, `{}`", self.source(span)));
+        }
+        Ok(())
     }
 
     /// A part inside double quotes or a here-document.
