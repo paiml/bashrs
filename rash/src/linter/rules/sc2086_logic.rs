@@ -317,62 +317,108 @@ fn is_exempt_context(line: &str, dollar_pos: usize, var_end: usize, is_arithmeti
 /// True if the `$` at `dollar_pos` is a whole word in command-name position: the first word of a
 /// simple command (line start, or after `;` `&` `|` `(`, or after a reserved word or `exec` that
 /// starts a command), e.g. `$cmd --flag` (bashrs#671), `if x; then $cmd` (bashrs#1291).
-fn is_command_name_word(line: &str, dollar_pos: usize, var_end: usize, is_braced: bool) -> bool {
+/// `prior` is the text of the logical line before this physical line (empty if the line stands
+/// alone), or `None` if it is not known.
+fn is_command_name_word(
+    line: &str,
+    dollar_pos: usize,
+    var_end: usize,
+    is_braced: bool,
+    prior: Option<&str>,
+) -> bool {
     let before = line[..dollar_pos].trim_end();
     // A `(` opens a subshell only when it is not part of `$(` or `((` (substitution/arithmetic).
     let subshell_open = before
         .strip_suffix('(')
         .is_some_and(|p| !p.ends_with(['$', '(']));
-    // `>&`, `<&` and `>|` are redirections: the word after one is its target.
-    let redirect = [">&", "<&", ">|"].iter().any(|op| before.ends_with(op));
-    let at_command_start = !redirect
-        && (before.is_empty()
-            || subshell_open
-            || before.ends_with([';', '&', '|'])
-            || leads_command(&mask_quoted(before)));
+    // In `find . -exec rm {} \; $arg` the `;` is a plain character.
+    let escaped = before
+        .strip_suffix([';', '&', '|', '('])
+        .is_some_and(|p| is_backslash_escaped(p, p.len()));
+    let text = format!("{}{}", prior.unwrap_or_default(), &line[..dollar_pos]);
+    let pattern = in_pattern(&text);
+    let text = mask_quoted(&text);
+    // After `IFS=\;` or `x=$(a b)\;`, or on a line whose start is not known, the word may still be
+    // a command name.
+    let last = split_last_blank_word(trim_blank_end(&text)).1;
+    let unsure = escaped && (prior.is_none() || last.contains(['=', ')', '}', ']', '`']));
+    let after_operator =
+        (!escaped || unsure) && (subshell_open || before.ends_with([';', '&', '|']));
+    let starts = !in_redirection_target(&text) && leads_command(&text, prior.is_some());
+    let at_command_start =
+        before.is_empty() || (!ends_in_redirection(before) && (after_operator || starts));
     let rest = &line[var_end..];
     let after = if is_braced {
         rest.strip_prefix('}')
     } else {
         Some(rest)
     };
-    // The word ends at a blank, or at a `;` `&` `|` that ends its command (`$cmd; echo hi`).
+    // The word ends at a blank, or at a `;` `&` `|` that ends its command (`$cmd; echo hi`). The
+    // first word of a line that may go on with a command is not silenced by the latter.
+    let ends_command = !unsure && !pattern && (!before.is_empty() || starts);
     at_command_start
         && after.is_some_and(|a| {
             a.is_empty()
-                || a.starts_with(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+                || a.starts_with(char::is_whitespace)
+                || (ends_command && a.starts_with([';', '&', '|']))
         })
 }
 
-/// `text` with each quoted string and each escaped byte replaced by `_`, so `"$cmd" $arg` still
-/// has a word before `$arg` and a quoted `;` or `then` is not taken for syntax.
+/// True if `text` ends inside the target of a redirection: `>/tmp/` before `$x` in `>/tmp/$x`.
+fn in_redirection_target(text: &str) -> bool {
+    let (before, word) = split_last_blank_word(text);
+    !word.is_empty()
+        && (word.contains(['<', '>'])
+            || before.ends_with(['<', '>'])
+            || ends_in_redirection(before))
+}
+
+/// True if `text` opens an extended glob such as `@(a|b)`, or a `${x:-a;b}` that is not closed
+/// before the next one. There `;` `&` `|` may end no command, so they are not taken for an end.
+fn in_pattern(text: &str) -> bool {
+    ["@(", "!(", "+(", "*(", "?("]
+        .iter()
+        .any(|p| text.contains(p))
+        || text.split("${").skip(1).any(|s| !s.contains('}'))
+}
+
+/// `text` with each quoted string and each escaped character replaced by `%`, so `"$cmd" $arg`
+/// still has a word before `$arg` and a quoted `;` or `then` is not taken for syntax. `%` is not a
+/// name character: `"a"=1` is a command word, not an assignment.
 fn mask_quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut quote = None;
+    let mut quote = Quote::None;
+    let mut prev = ' ';
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
-            (Some(q), _) if c == q => quote = None,
-            (Some('\''), _) => {}
+            (Quote::Single | Quote::AnsiC, '\'') | (Quote::Double, '"') => quote = Quote::None,
+            (Quote::Single, _) => {}
             (_, '\\') => {
                 chars.next();
-                out.push('_');
+                out.push('%');
             }
-            (Some(_), _) => {}
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                out.push('_');
+            (Quote::None, '\'' | '"') => {
+                quote = match c {
+                    '"' => Quote::Double,
+                    _ if prev == '$' => Quote::AnsiC,
+                    _ => Quote::Single,
+                };
+                out.push('%');
             }
-            (None, _) => out.push(c),
+            (Quote::None, _) => out.push(c),
+            _ => {}
         }
+        prev = c;
     }
     out
 }
 
 /// Reserved words, and `exec`, after which the next word is a command name on one line
 /// (bashrs#1291).
-const LINE_COMMAND_STARTERS: [&str; 8] =
-    ["then", "do", "else", "elif", "if", "while", "until", "exec"];
+const LINE_COMMAND_STARTERS: [&str; 10] = [
+    "then", "do", "else", "elif", "if", "while", "until", "exec", "{", "!",
+];
 
 /// True if `word` is one of `LINE_COMMAND_STARTERS` other than `exec`; `word` is a starter or empty.
 fn is_reserved(word: &str) -> bool {
@@ -391,11 +437,37 @@ fn runs_next_word(word: &str, plain_word: bool) -> bool {
     LINE_COMMAND_STARTERS.contains(&word) && !(word == "exec" && plain_word)
 }
 
-/// True if the word after `text` (the bytes before it on this line, quotes masked) is a command
+/// True if `text` ends in `>&`, `<&` or `>|`: the word after one is its target.
+fn ends_in_redirection(text: &str) -> bool {
+    let before = [">&", "<&", ">|"]
+        .iter()
+        .find_map(|op| text.strip_suffix(op));
+    before.is_some_and(|p| !is_backslash_escaped(p, p.len()))
+}
+
+/// Whether a command starts right after `text`, if `text` is empty or ends in `;` `&` `|` `(`; `next`
+/// is the starter that follows it, or empty. `None` if `text` ends in a word.
+fn starts_command(text: &str, next: &str, new_command: bool) -> Option<bool> {
+    if text.is_empty() {
+        return Some(new_command);
+    }
+    if ends_in_redirection(text) {
+        return Some(false);
+    }
+    // A subshell or `$(`, but not an array `a=(` or arithmetic `((`.
+    if let Some(p) = text.strip_suffix('(') {
+        return Some(!p.ends_with(['=', '(']));
+    }
+    let after_pipe = text.ends_with('|') || text.ends_with("|&");
+    (after_pipe || text.ends_with([';', '&'])).then(|| !(after_pipe && continues_clause(next)))
+}
+
+/// True if the word after `text` (the bytes before it, quotes masked) is a command
 /// name: nothing precedes it, or a `;` `&` `|` ends the command before it, or the last word is one
 /// of `LINE_COMMAND_STARTERS` that is itself in command position (`if x; then $cmd`, `exec $cmd`,
 /// `x=1 exec $cmd`). In `echo then $cmd` the `then` is an argument, so `$cmd` is one too.
-fn leads_command(text: &str) -> bool {
+/// `new_command`: a command is known to start at the beginning of `text`.
+fn leads_command(text: &str, new_command: bool) -> bool {
     let mut text = trim_blank_end(text);
     // The starter to the right of `text`; empty while that is the variable itself.
     let mut next = "";
@@ -408,10 +480,13 @@ fn leads_command(text: &str) -> bool {
         if assigned && is_reserved(next) {
             return false;
         }
-        if rest.is_empty() || rest.ends_with([';', '&', '|']) {
-            return !(rest.ends_with('|') && continues_clause(next));
+        if let Some(starts) = starts_command(rest, next, new_command) {
+            return starts;
         }
-        let word = last_word(rest);
+        let word = match split_last_blank_word(rest).1 {
+            w @ ("{" | "!") => w,
+            _ => last_word(rest),
+        };
         if !runs_next_word(word, assigned || !next.is_empty()) {
             return false;
         }
@@ -509,11 +584,22 @@ fn scan_line(line: &str, mut state: Quote, mut prev: u8) -> (Quote, bool) {
     (state, false)
 }
 
-/// Find unquoted variables in a line
+/// Find unquoted variables in a line that starts a command
 pub fn find_unquoted_vars(
     line: &str,
     pattern: &Regex,
     cstyle_vars: &HashSet<String>,
+) -> Vec<UnquotedVar> {
+    find_unquoted_vars_in(line, pattern, cstyle_vars, Some(""))
+}
+
+/// Find unquoted variables in a line that may go on with the one before it; `prior`: see
+/// `is_command_name_word`.
+fn find_unquoted_vars_in(
+    line: &str,
+    pattern: &Regex,
+    cstyle_vars: &HashSet<String>,
+    prior: Option<&str>,
 ) -> Vec<UnquotedVar> {
     let mut result = Vec::new();
     if should_skip_line(line) {
@@ -542,7 +628,7 @@ pub fn find_unquoted_vars(
             continue;
         }
         if is_exempt_context(line, dollar_pos, var_end, is_arithmetic)
-            || is_command_name_word(line, dollar_pos, var_end, is_braced)
+            || is_command_name_word(line, dollar_pos, var_end, is_braced, prior)
             || cstyle_vars.contains(var_name)
         {
             continue;
@@ -861,7 +947,12 @@ impl LogicalLines {
         pattern: &Regex,
         cstyle_vars: &HashSet<String>,
     ) -> Vec<UnquotedVar> {
-        let mut found = find_unquoted_vars(line, pattern, cstyle_vars);
+        let prior = match (self.continued, self.unjudged) {
+            (false, _) => Some(""),
+            (true, false) => Some(self.joined.as_str()),
+            (true, true) => None,
+        };
+        let mut found = find_unquoted_vars_in(line, pattern, cstyle_vars, prior);
         if heredoc_body {
             return found;
         }
