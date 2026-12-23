@@ -4,12 +4,15 @@ use super::option_tests::run;
 use super::purify_source;
 
 /// What makes the redirect; `R` is the place of it
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 18] = [
     "cat R",
     "env true R",
     "no-such-program R 2>/dev/null",
     "\"$program\" R",
     "command cat R",
+    "command cat -v R",
+    "command command cat R",
+    "command -v cat R",
     "command read x R",
     "R",
     "read x R",
@@ -128,7 +131,7 @@ fn falsify_PURIFY_027_a_value_set_in_a_redirect_is_the_same_or_named() {
 }
 
 /// What stands before the command, and after it
-const AROUND: [(&str, &str); 27] = [
+const AROUND: [(&str, &str); 32] = [
     ("set -u\n", ""),
     ("set -eu\n", ""),
     ("set -eu\nset +e\n", ""),
@@ -148,6 +151,11 @@ const AROUND: [(&str, &str); 27] = [
     ),
     ("set -u\nset -- -type f -e\n", ""),
     ("set -u\nset x -e\n", ""),
+    ("set + -eu\n", ""),
+    ("set -eu${none:+x}\n", ""),
+    ("set -u\nnone=\nset -e\"$none\"\n", ""),
+    ("strict=-eu\nset $strict\n", ""),
+    ("strict=-eu\neval \"set $strict\"\n", ""),
     ("set -u\nset -e -- a\n", ""),
     ("set -eu\neval 'set +e'\n", ""),
     ("set -eu\nset=set\n$set +e\n", ""),
@@ -212,6 +220,8 @@ fn test_1357_a_value_that_only_sh_keeps_is_refused() {
         ("( date ) >out.$((i++))", 2, "$((i++))"),
         ("{ date; } >out.$((i++)) &", 2, "$((i++))"),
         ("command cat <<<${v=1}", 2, "${v=1}"),
+        ("command grep -v x <<<${v=1}", 2, "${v=1}"),
+        ("command -p command cat <<<${v=1}", 2, "${v=1}"),
         ("\"$x\" >${v=1}", 2, "${v=1}"),
         ("x=$(date >out.$((i++)); echo $i)", 2, "$((i++))"),
     ] {
@@ -236,6 +246,8 @@ fn test_1357_a_value_that_both_shells_treat_alike_is_no_reason_to_refuse() {
         ">out.$((i++))",
         "command read x <<<$((i++))",
         "command -v cat >out.$((i++))",
+        "command command -v cat >out.$((i++))",
+        "command >out.$((i++))",
         "date \"$((i++))\" >out",
         "date >out.$((i + 1))",
         "cat <<E\n$((i == 1)) ${v:-1} $(echo $((i++)))\nE",

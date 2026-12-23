@@ -207,7 +207,7 @@ The rest print no warning, unless noted:
 - `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
 - `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
-- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. `sh` ends the script. bash goes on, at the latest after the line, the block or the function with the error. If the error is in the text of a here-document or after `<<<`, `sh` goes on right after the command.
+- An arithmetic error that comes from a value, as in `$(($total / $n))` when `total` or `n` is empty. `sh` ends the script. bash goes on, at the latest after the line, the block or the function with the error. If the error is in the text of a here-document or after `<<<`, `sh` goes on right after the command, except after a special builtin such as `:` or `export`, which ends the script.
 - `cd "$dir"` when `dir` is empty. bash 5.3 reports an error. Older versions and `sh` stay where they are.
 - `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
 - A change to a variable that is `readonly`. It ends the script in `sh`; bash prints an error and goes on. `purify` warns when the change stands after the `readonly` in the script.

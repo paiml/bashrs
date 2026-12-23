@@ -835,6 +835,38 @@ fn test_1357_a_script_for_sh_is_read_as_sh_reads_it() {
     }
 }
 
+#[test]
+fn test_1357_every_way_to_write_set_e_counts() {
+    let purified = |options: &str| {
+        let rest = "v=$(false; echo a)\nread -r a <<<\"$none\"\n{ cat; } <missing\necho \"$v$a\"\n";
+        let source = format!("#!/bin/bash\n{options}\n{rest}");
+        let purified = purify_source(&source).map_err(|e| e.to_string());
+        purified.map(|purified| {
+            let lines = purified.code.lines().skip(options.lines().count() + 1);
+            let mut warnings = purified.warnings.iter();
+            let is_named = warnings.any(|w| w.message.contains("`set -e` ends the script in bash"));
+            (lines.map(String::from).collect::<Vec<_>>(), is_named)
+        })
+    };
+    let plain = purified("set -eu");
+    assert_ne!(plain, purified("set -- -eu"));
+    for options in [
+        "set -e -u",
+        "set + -eu",
+        "set -xeu -- a",
+        "set -eu${TRACE:+x}",
+        "set -eu\"$flags\"",
+        "set -o errexit -o nounset",
+        "flags=-eu\nset $flags",
+        "set=set\n$set -eu",
+        "eval 'set -eu'",
+        "eval set -eu",
+        "flags=-eu\neval \"set $flags\"",
+    ] {
+        assert_eq!(purified(options), plain, "{options}");
+    }
+}
+
 /// `echo` in sh would read a `\t` that the code puts into `x`.
 #[test]
 fn test_1357_echo_after_code_from_elsewhere_prints_any_value() {

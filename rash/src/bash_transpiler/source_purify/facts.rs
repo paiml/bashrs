@@ -2,6 +2,7 @@
 
 use super::commands::static_text;
 use super::declarations::is_named_by_value;
+use super::handed_on::plain_word;
 use super::params::cuts;
 use super::set_options::SetOptions;
 use super::status::beginning;
@@ -73,6 +74,10 @@ pub(super) struct Facts {
     pub first_set: HashMap<String, FirstSet>,
     /// Commands that a value names, with arguments that turn `set -e` on if it is `set`
     may_set_errexit: Vec<Word>,
+    /// Words of a `set` with a value that can be an option
+    unread_options: Vec<Word>,
+    /// The words of each `eval`, with spaces between them
+    evaluated: Vec<Vec<Part>>,
     /// The end of the list being read, or of the code that runs after it
     until: usize,
     in_function: bool,
@@ -103,10 +108,7 @@ impl Facts {
         facts.follow_early_calls();
         facts.wrappers.settle();
         facts.values.settle();
-        let named = facts.may_set_errexit.iter();
-        let mut values = named.flat_map(|command| facts.values.of(&command.parts));
-        let sets = values.any(|value| value.split_whitespace().next_back() == Some("set"));
-        facts.sets_errexit |= sets;
+        facts.options_in_values();
         facts
     }
 
@@ -400,15 +402,29 @@ impl Facts {
         }
     }
 
-    /// `eval 'set -e'`
-    fn options_in(&mut self, code: &[Word]) {
-        let code: Option<Vec<String>> = code.iter().map(Word::value).collect();
-        if let Some(Ok(program)) = code.map(|code| parse_script(&code.join(" "))) {
-            let inner = Self::of(&program, 1);
-            self.sets_errexit |= inner.sets_errexit;
-            self.sets_nounset |= inner.sets_nounset;
-            self.unsets_errexit |= inner.unsets_errexit;
-            self.removed.extend(inner.removed);
+    /// `x=-e; set $x`, `S=set; $S -e` and `eval "set $x"`
+    fn options_in_values(&mut self) {
+        let named = self.may_set_errexit.iter();
+        let mut values = named.flat_map(|command| self.values.of(&command.parts));
+        let sets = values.any(|value| value.split_whitespace().next_back() == Some("set"));
+        self.sets_errexit |= sets;
+        for word in std::mem::take(&mut self.unread_options) {
+            for value in self.values.of(&word.parts) {
+                let words = value.split_whitespace().map(|text| plain_word(text, &word));
+                let options = SetOptions::of(&words.collect::<Vec<Word>>());
+                self.sets_errexit |= options.turns_on("e", "errexit");
+                self.sets_nounset |= options.turns_on("u", "nounset");
+            }
+        }
+        for words in std::mem::take(&mut self.evaluated) {
+            let programs = self.values.of(&words);
+            for program in programs.iter().filter_map(|code| parse_script(code).ok()) {
+                let inner = Self::of(&program, 1);
+                self.sets_errexit |= inner.sets_errexit;
+                self.sets_nounset |= inner.sets_nounset;
+                self.unsets_errexit |= inner.unsets_errexit;
+                self.removed.extend(inner.removed);
+            }
         }
     }
 
@@ -418,10 +434,11 @@ impl Facts {
             "set" => {
                 self.wrappers.set(arguments, self.until);
                 let options = SetOptions::of(arguments);
-                self.sets_pipefail |= options.turns_on("", "pipefail");
+                self.sets_pipefail |= arguments.iter().any(|w| w.text == "pipefail");
                 self.sets_errexit |= options.turns_on("e", "errexit");
                 self.sets_nounset |= options.turns_on("u", "nounset");
                 self.unsets_errexit |= options.may_turn_off("e", "errexit");
+                self.unread_options.extend(options.unknown);
             }
             "unset" => {
                 let names = arguments.iter().map(|w| w.value().unwrap_or_default());
@@ -436,7 +453,9 @@ impl Facts {
             "." | "source" => self.sets_any_variable = true,
             "eval" => {
                 self.sets_any_variable = true;
-                self.options_in(arguments);
+                let space = |word| plain_word(" ", word).parts;
+                let words = arguments.iter().flat_map(|w| [w.parts.clone(), space(w)]);
+                self.evaluated.push(words.flatten().collect());
             }
             _ => {}
         }

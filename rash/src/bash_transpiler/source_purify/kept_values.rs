@@ -122,7 +122,6 @@ impl Editor {
 
     /// Where bash makes the redirects of a command.
     fn runs_in(&self, simple: &Simple) -> RunsIn {
-        let is_builtin = |name: &str| BUILTINS.contains(&name);
         let Some(command) = simple.argv.first() else {
             // Without a command, bash starts a process only to read
             let reads = simple.redirects.iter().any(|r| r.op.starts_with('<'));
@@ -133,18 +132,7 @@ impl Editor {
             };
         };
         match command.value().as_deref() {
-            Some("command") => {
-                let mut operands = simple.argv[1..].iter();
-                let operand = operands.find(|word| !word.text.starts_with('-'));
-                let describes = |word: &Word| matches!(word.text.as_str(), "-v" | "-V");
-                let described = simple.argv[1..].iter().any(describes);
-                match operand.map(Word::value) {
-                    _ if described => RunsIn::Script,
-                    Some(Some(name)) if is_builtin(&name) => RunsIn::Script,
-                    Some(None) => RunsIn::Either,
-                    _ => RunsIn::Process,
-                }
-            }
+            Some("command") => runs_after_command(&simple.argv[1..]),
             Some(name) if is_builtin(name) || self.is_surely_function(name) => RunsIn::Script,
             Some(name) if !self.facts.functions.contains(name) => RunsIn::Process,
             _ => RunsIn::Either,
@@ -234,4 +222,26 @@ impl Editor {
 
 fn is_subshell(node: &Node) -> bool {
     matches!(node.kind, Kind::Subshell { .. })
+}
+
+fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name)
+}
+
+/// Where the words after `command` run. Only a `-v` before the name belongs to `command`:
+/// `command grep -v` runs a program.
+fn runs_after_command(words: &[Word]) -> RunsIn {
+    let is_option = |word: &&Word| word.text.starts_with('-');
+    let options = words.iter().take_while(is_option).count();
+    let (options, named) = words.split_at(options);
+    if options.iter().any(|word| word.text.contains(['v', 'V'])) {
+        return RunsIn::Script;
+    }
+    match named.first().map(Word::value) {
+        None => RunsIn::Script,
+        Some(None) => RunsIn::Either,
+        Some(Some(name)) if name == "command" => runs_after_command(&named[1..]),
+        Some(Some(name)) if is_builtin(&name) => RunsIn::Script,
+        Some(Some(_)) => RunsIn::Process,
+    }
 }
