@@ -1,5 +1,7 @@
 //! Simple commands, and the builtins that differ between bash and sh.
 
+use super::facts::signal_name;
+use super::params::cuts;
 use super::text::EscapeStyle;
 use super::{text, Editor, Res};
 use crate::bash_parser::shell_ast::*;
@@ -33,6 +35,12 @@ const SPECIAL_BUILTINS: [&str; 14] = [
     "trap", "unset", "times",
 ];
 
+/// Whether an assignment before this command is still there after it in sh.
+/// `declare` becomes an assignment, and then both are.
+fn keeps_assignments(name: &str) -> bool {
+    SPECIAL_BUILTINS.contains(&name) || matches!(name, "declare" | "typeset")
+}
+
 /// `set` options sh has, as letters and as names.
 const SET_LETTERS: &str = "abCefmnuvx";
 const SET_NAMES: [&str; 11] = [
@@ -65,21 +73,20 @@ impl Editor {
             return Ok(());
         };
         let name = command.value().unwrap_or_default();
-        let own_function = self.facts.functions.contains(&name);
-        if ["declare", "typeset", "local", "export", "readonly"].contains(&name.as_str())
-            && !own_function
-        {
+        if self.facts.functions.contains(&name) {
+            return simple.argv.iter().try_for_each(|w| self.argument(w));
+        }
+        if !simple.assignments.is_empty() && keeps_assignments(&name) {
+            return self.refuse_at(span, format!("an assignment before `{name}`"));
+        }
+        if ["declare", "typeset", "local", "export", "readonly"].contains(&name.as_str()) {
+            self.other_in_sh(&name, &simple.argv[1..], span)?;
             return self.declaration(&name, simple);
         }
         for word in &simple.argv {
             self.argument(word)?;
         }
-        if own_function {
-            return Ok(());
-        }
-        if !simple.assignments.is_empty() && SPECIAL_BUILTINS.contains(&name.as_str()) {
-            return self.refuse_at(span, format!("an assignment before `{name}`"));
-        }
+        self.description(&name, simple, span)?;
         self.idempotent(simple);
         self.builtin(&name, &simple.argv, span)?;
         self.survive_errors(&name, simple);
@@ -111,6 +118,7 @@ impl Editor {
 
     fn builtin(&mut self, name: &str, argv: &[Word], span: Span) -> Res<()> {
         let arguments = &argv[1..];
+        self.other_in_sh(name, arguments, span)?;
         match name {
             "echo" => self.echo(argv),
             "printf" => self.printf(arguments, span),
@@ -134,6 +142,9 @@ impl Editor {
     }
 
     fn refuse_bash_flags(&self, name: &str, arguments: &[Word], span: Span) -> Res<()> {
+        if name == "unset" {
+            arguments.iter().try_for_each(|w| self.check_name(w))?;
+        }
         let flag = arguments.first().map_or("", |w| w.text.as_str());
         let has_flag = flag.starts_with('-') && flag.len() > 1;
         let refused = match name {
@@ -187,19 +198,21 @@ impl Editor {
         let count = argv[1..].iter().take_while(is_echo_option).count();
         let (options, words) = argv[1..].split_at(count);
         let flags: String = options.iter().filter_map(Word::value).collect();
-        let escapes = flags.rfind('e') > flags.rfind('E');
-        let backslash = words.iter().any(|w| static_text(&w.parts).contains('\\'));
-        if options.is_empty() && !backslash && self.stays_echo(words) {
+        let field = if self.facts.is_sh {
+            self.sh_echo_field(options, &flags, words)
+        } else {
+            self.echo_field(&flags, words)?
+        };
+        let Some(field) = field else {
             return Ok(());
-        }
+        };
         let blanks = blanks_between(words);
         for (index, word) in words.iter().enumerate() {
             self.one_field(word, blanks[index])?;
-            if escapes {
+            if field == "%b" && flags.contains('e') {
                 self.echo_escapes(word)?;
             }
         }
-        let field = if escapes { "%b" } else { "%s" };
         let newline = if flags.contains('n') { "" } else { "\\n" };
         let format = field_format(&blanks, field);
         let replaced = Span {
@@ -214,15 +227,55 @@ impl Editor {
         Ok(())
     }
 
+    /// How `printf` prints each word, or `None` for an `echo` that stays.
+    fn echo_field(&mut self, flags: &str, words: &[Word]) -> Res<Option<&'static str>> {
+        if let Some(word) = words.first().filter(|w| self.gives_echo_option(&w.parts)) {
+            let what = format!("`{}`, which can be an option of `echo`", word.text);
+            return self.refuse_at(word.span, what);
+        }
+        let has_backslash =
+            |w: &Word| static_text(&w.parts).contains('\\') || escapes_in_operand(&w.parts);
+        let backslash = words.iter().any(has_backslash);
+        if flags.is_empty() && !backslash && self.stays_echo(words) {
+            return Ok(None);
+        }
+        Ok(Some(format_of(flags)))
+    }
+
+    /// The same in a script for sh. The author sees what the `echo` of sh does:
+    /// it reads escapes, and `-n` is its only option.
+    fn sh_echo_field(
+        &mut self,
+        options: &[Word],
+        flags: &str,
+        words: &[Word],
+    ) -> Option<&'static str> {
+        let option = options.first()?;
+        if flags.contains(['e', 'E']) {
+            let what = format!(
+                "`echo {}` in a script for sh: some shells print the option, the `printf` \
+                 here does what bash does",
+                option.text
+            );
+            self.warn_at(option.span, what);
+            return Some(format_of(flags));
+        }
+        let may_hold = |w: &Word| self.facts.may_hold_backslash(&w.parts);
+        Some(if words.iter().any(may_hold) {
+            "%b"
+        } else {
+            "%s"
+        })
+    }
+
     /// Whether an `echo` without options or escapes is left as it is. Warns if a
     /// value could then print differently.
     fn stays_echo(&mut self, words: &[Word]) -> bool {
         let may_hold = |w: &Word| self.facts.may_hold_backslash(&w.parts);
-        // In a script for sh, its `echo` is what the author sees
-        if self.facts.is_sh || !words.iter().any(may_hold) {
+        if !words.iter().any(may_hold) {
             return true;
         }
-        let Some(word) = words.iter().find(|w| self.is_several(&w.parts)) else {
+        let Some(word) = words.iter().find(|w| self.is_several(&w.parts, false)) else {
             return false;
         };
         let what = format!(
@@ -236,19 +289,24 @@ impl Editor {
 
     /// Whether how many words these are, or what is between them, is only known
     /// when the script runs
-    fn is_several(&self, parts: &[Part]) -> bool {
+    fn is_several(&self, parts: &[Part], in_quotes: bool) -> bool {
         parts.iter().any(|part| match part {
             // A `~` is one word
             Part::Lit { glob, value, .. } => *glob && value.contains(['*', '?', '[', '{']),
-            Part::Double { parts, .. } => self.is_several(parts),
-            Part::Param { raw, .. } => self.facts.sets_ifs && (raw == "$@" || raw == "${@}"),
+            Part::Double { parts, .. } => self.is_several(parts, true),
+            Part::Param { raw, .. } if raw == "$@" || raw == "${@}" => self.facts.sets_ifs,
+            Part::Param { raw, .. } if cuts(raw) => false,
+            Part::Param { raw, inner, span } => {
+                let operand_has_all = has_all_arguments(inner);
+                operand_has_all || !in_quotes && self.param_keeps_words(raw, inner, *span)
+            }
             _ => false,
         })
     }
 
     /// `printf` needs to know how many words it prints.
     fn one_field(&mut self, word: &Word, blank: Blank) -> Res<()> {
-        if self.is_several(&word.parts) {
+        if self.is_several(&word.parts, false) {
             return self.refuse_at(
                 word.span,
                 format!("`{}` in an `echo` with options or escapes", word.text),
@@ -276,13 +334,17 @@ impl Editor {
     }
 
     fn echo_escapes(&mut self, word: &Word) -> Res<()> {
-        if self.facts.bash_escapes && self.value_may_add_escape(&word.parts) {
-            return self.refuse_at(
-                word.span,
-                "`echo -e` or `%b` with a variable, in a script that uses `\\e`, `\\x` or `\\u` (write `\\033`)",
-            );
-        }
+        self.check_added_escape(word, "`echo -e` or `%b` with a variable")?;
         self.portable_parts(&word.parts, false, EscapeStyle::PercentB);
+        Ok(())
+    }
+
+    /// Only bash reads `\e`, `\x41` and `\u00e9` in a value.
+    fn check_added_escape(&self, word: &Word, what: &str) -> Res<()> {
+        if self.facts.bash_escapes && self.value_may_add_escape(&word.parts) {
+            let script = "in a script that uses `\\e`, `\\x` or `\\u` (write `\\033`)";
+            return self.refuse_at(word.span, format!("{what}, {script}"));
+        }
         Ok(())
     }
 
@@ -336,9 +398,14 @@ impl Editor {
             return Ok(());
         };
         let text = static_text(&format.parts).replace("%%", "");
-        if text.contains("%q") || text.contains("%(") {
+        if text::is_bash_format(&text) {
             return self.refuse_at(format.span, format!("the `printf` format {}", format.text));
         }
+        // In a script for sh, its `printf` is what the author sees
+        if self.facts.is_sh {
+            return Ok(());
+        }
+        self.check_added_escape(format, "a `printf` format with a variable")?;
         self.portable_parts(&format.parts, false, EscapeStyle::Format);
         let after = arguments.iter().skip_while(|w| w.span != format.span);
         let values: Vec<&Word> = after.skip(1).collect();
@@ -414,10 +481,14 @@ impl Editor {
         }
         for signal in signals {
             let name = signal.value().unwrap_or_default();
-            let upper = name.to_uppercase();
-            let posix = upper.strip_prefix("SIG").unwrap_or(&upper);
-            if ["ERR", "DEBUG", "RETURN"].contains(&posix) {
+            let posix = signal_name(&name);
+            if ["ERR", "DEBUG", "RETURN"].contains(&posix.as_str()) {
                 return self.refuse_at(signal.span, format!("`trap` on {posix}"));
+            }
+            if ["EXIT", "0"].contains(&posix.as_str())
+                && !["-", "''", "\"\""].contains(&action.text.as_str())
+            {
+                self.warn_of_exit_trap(signal);
             }
             if posix != name {
                 self.replace(signal.span, posix, SIGNAL_NAMES);
@@ -581,11 +652,37 @@ impl Editor {
     }
 }
 
+/// How `printf` prints what `echo` does with these options.
+fn format_of(flags: &str) -> &'static str {
+    if flags.rfind('e') > flags.rfind('E') {
+        "%b"
+    } else {
+        "%s"
+    }
+}
+
+/// Whether the text of a `${x:-text}` that `echo` gets has a `\`.
+fn escapes_in_operand(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Double { parts, .. } => escapes_in_operand(parts),
+        Part::Param { raw, inner, .. } => !cuts(raw) && with_values(raw, inner).contains('\\'),
+        _ => false,
+    })
+}
+
+/// `raw` with the value of each `$'...'` in its place.
+fn with_values(raw: &str, inner: &[Part]) -> String {
+    inner.iter().fold(raw.to_string(), |text, part| match part {
+        Part::AnsiC { raw, .. } => text.replace(raw, &static_text(std::slice::from_ref(part))),
+        Part::Param { raw, inner, .. } => text.replace(raw, &with_values(raw, inner)),
+        _ => text,
+    })
+}
+
 /// `-n`, `-e`, `-E` or several of them in one word
 fn is_echo_option(word: &&Word) -> bool {
-    let value = word.value().unwrap_or_default();
-    let letters = value.strip_prefix('-').unwrap_or_default();
-    !letters.is_empty() && letters.chars().all(|c| "neE".contains(c))
+    word.value()
+        .is_some_and(|value| text::is_echo_option(&value))
 }
 
 /// A `printf` format with one `field` per word, and a blank between two unless one
@@ -616,7 +713,7 @@ fn can_fail(redirect: &Redirect) -> bool {
 }
 
 /// The text of a word that does not come from an expansion.
-fn static_text(parts: &[Part]) -> String {
+pub(super) fn static_text(parts: &[Part]) -> String {
     let mut out = String::new();
     for part in parts {
         match part {
@@ -630,6 +727,17 @@ fn static_text(parts: &[Part]) -> String {
         }
     }
     out
+}
+
+/// Whether the operand of a `${x+...}` has `$@` or `$*` in it
+fn has_all_arguments(inner: &[Part]) -> bool {
+    inner.iter().any(|part| match part {
+        Part::Double { parts, .. } => has_all_arguments(parts),
+        Part::Param { raw, inner, .. } => {
+            is_all(part, &["$@", "${@}", "$*", "${*}"]) || !cuts(raw) && has_all_arguments(inner)
+        }
+        _ => false,
+    })
 }
 
 /// The blank between two words of an `echo`, where a word brings it along

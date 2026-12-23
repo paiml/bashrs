@@ -20,7 +20,7 @@
 
 pub mod ast;
 pub mod codegen; // Bash code generation (needed for purify command)
-mod codegen_test_expr; // POSIX code for `[ ]` and `[[ ]]` tests
+pub(crate) mod codegen_test_expr; // POSIX code for `[ ]` and `[[ ]]` tests
 pub mod lexer;
 pub mod parser;
 pub mod parser_arith;

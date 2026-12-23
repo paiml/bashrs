@@ -841,3 +841,98 @@ scripts:
       if [ ! "<" = "$op" ]; then echo "not less: $op"; fi
       if [[ "$op" == "-nt" ]]; then echo "newer"; fi
     done
+- id: found.status_after_substitution
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: |
+    #!/bin/bash
+    out=$(grep -c word /dev/null) rc=$?
+    echo "$out $rc"
+- id: found.status_on_its_own_line
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    out=$(grep -c word /dev/null)
+    rc=$?
+    echo "$out $rc"
+- id: found.status_in_a_later_test
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    out=$(cat none 2> /dev/null)
+    if [[ -z $out && $? -ne 0 ]]; then echo failed; else echo fine; fi
+- id: found.status_in_the_first_test
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    out=$(cat none 2> /dev/null)
+    if [[ $? -ne 0 && -z $out ]]; then echo failed; else echo fine; fi
+- id: found.status_after_a_command_in_a_list
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    grep -q word /dev/null || [ $? -eq 1 ] && echo 'not found'
+- id: found.status_first_in_a_counting_loop
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    false
+    for ((i = 0; i < 2; i++)); do echo "$i $?"; done
+- id: found.line_number
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: |
+    #!/bin/bash
+    echo "line $LINENO"
+- id: found.user_id
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    [[ $EUID -eq $(id -u) ]] && echo same
+    echo "${UID:-none}" | grep -c .
+- id: found.several_names_to_command
+  set: heldout
+  expect: refused
+  since: 8.1.0
+  names: "line 2"
+  from: 1357
+  script: |
+    #!/bin/bash
+    command -v cd echo
+- id: found.unset_function
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 3"
+  from: 1357
+  script: |
+    #!/bin/bash
+    greet() { echo hello; }
+    unset greet
+    greet 2> /dev/null || echo gone

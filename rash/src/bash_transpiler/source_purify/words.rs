@@ -1,6 +1,6 @@
 //! Words: quoting, brace lists, `$'...'`, backticks.
 
-use super::params::Param;
+use super::params::{operation_of, posix_operator, Param, Quoting};
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -15,11 +15,35 @@ pub(super) enum Use {
     AsWritten,
 }
 
+/// Whether the wildcard `pattern`, which has to start with a dot to match a
+/// hidden name, matches a name made of `dots` dots.
+fn matches_dots(pattern: &str, dots: usize) -> bool {
+    pattern.starts_with('.') && matches_rest(&pattern[1..], dots - 1)
+}
+
+fn matches_rest(pattern: &str, dots: usize) -> bool {
+    let Some(first) = pattern.chars().next() else {
+        return dots == 0;
+    };
+    let rest = &pattern[first.len_utf8()..];
+    match first {
+        '*' => (0..=dots).any(|left| matches_rest(rest, left)),
+        '.' | '?' => dots > 0 && matches_rest(rest, dots - 1),
+        '[' => rest.split_once(']').is_some_and(|(list, rest)| {
+            let has_dot = list.contains('.') != list.starts_with(['!', '^']);
+            dots > 0 && has_dot && matches_rest(rest, dots - 1)
+        }),
+        _ => false,
+    }
+}
+
 const MOST_BRACE_WORDS: usize = 1000;
 
 const UNSPLIT: &str = "without quotes, the shell splits the value at spaces and expands `*`";
-const NO_ANSI_C: &str = "sh has no `$'...'`";
+pub(super) const NO_ANSI_C: &str = "sh has no `$'...'`";
 const ERREXIT_STAYS_ON: &str = "sh keeps `set -e` on inside `$( )`; bash turns it off";
+/// More `{` than this in one word count as a long list, whatever they stand for.
+const MOST_BRACES: usize = 50;
 
 impl Editor {
     pub(super) fn unsplit_word(&mut self, word: &Word) -> Res<()> {
@@ -29,12 +53,38 @@ impl Editor {
     pub(super) fn argument(&mut self, word: &Word) -> Res<()> {
         self.home_in_argument(word);
         self.word(word, Use::Argument)?;
+        self.dot_names(word);
         self.brace_list(word)
+    }
+
+    /// `.*` matches `.` and `..` in sh, as in bash before 5.2.
+    fn dot_names(&mut self, word: &Word) {
+        if self.facts.is_sh {
+            return;
+        }
+        let pattern: String = word
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Lit {
+                    value, glob: true, ..
+                } => value.as_str(),
+                // A name with quoted text or a variable is not `.` or `..`
+                _ => "\"",
+            })
+            .collect();
+        let is_wildcard = |name: &&str| name.contains(['*', '?', '[']);
+        let mut names = pattern.split('/').filter(is_wildcard);
+        if names.any(|name| matches_dots(name, 1) || matches_dots(name, 2)) {
+            let message = format!("`{}` also matches `.` and `..` in sh", word.text);
+            self.warn_at(word.span, message);
+        }
     }
 
     pub(super) fn loop_items(&mut self, items: &[Word]) -> Res<()> {
         for item in items {
             self.word(item, Use::AsWritten)?;
+            self.dot_names(item);
             self.brace_list(item)?;
         }
         Ok(())
@@ -43,6 +93,11 @@ impl Editor {
     pub(super) fn pattern_word(&mut self, word: &Word) -> Res<()> {
         self.word_joining(word, Use::AsWritten, Joins::Word)?;
         for part in &word.parts {
+            if let Part::Param { raw, span, .. } = part {
+                if posix_operator(operation_of(raw)).is_some_and(|op| op.contains('=')) {
+                    return self.refuse_at(*span, format!("`{raw}` in a pattern"));
+                }
+            }
             if let Part::Lit {
                 glob: true, span, ..
             } = part
@@ -104,17 +159,11 @@ impl Editor {
     pub(super) fn part_in_quotes(&mut self, part: &Part) -> Res<()> {
         match part {
             Part::Param { raw, inner, span } => {
-                let param = self.param(raw, inner, *span, true)?;
+                let param = self.param(raw, inner, *span, Quoting::InQuotes)?;
                 self.replace_if_changed(*span, param);
                 Ok(())
             }
-            Part::CmdSubst { .. } => self.substitution(part, true),
-            Part::AnsiC { raw, span } => {
-                let value = self.ansi_c(raw, *span)?;
-                let text = text::in_double_quotes(&value).replace('}', r"\}");
-                self.replace(*span, text, NO_ANSI_C);
-                Ok(())
-            }
+            Part::CmdSubst { .. } => self.substitution(part, self.joins != Joins::HereDocument),
             _ => self.part(part, Use::Whole),
         }
     }
@@ -123,41 +172,46 @@ impl Editor {
         if !raw.starts_with('$') {
             return self.refuse_at(span, format!("the array `{raw}`"));
         }
-        let as_written = purpose == Use::AsWritten;
-        if as_written || self.param_keeps_words(raw, inner, span) {
-            let blanks = purpose == Use::Argument && raw.contains([' ', '\t']);
-            let param = self.param(raw, inner, span, as_written)?;
-            self.replace_if_changed(span, param);
-            if blanks {
-                self.warn_at(
-                    span,
-                    format!("`{raw}` is left unquoted: it can give several words"),
-                );
-            }
-            return Ok(());
+        let argument = purpose == Use::Argument;
+        let several = argument && self.param_keeps_words(raw, inner, span);
+        if several || purpose == Use::AsWritten {
+            return self.unquoted_param(raw, inner, span, argument);
         }
-        let param = self.param(raw, inner, span, false)?;
+        let param = self.param(raw, inner, span, Quoting::GetsQuotes)?;
         let needs_quotes = param.needs_quotes;
         self.replace_if_changed(span, param);
         match raw {
             "$@" | "$*" | "${@}" | "${*}" => {
-                let all = if purpose == Use::Argument {
-                    "\"$@\""
-                } else {
-                    "\"$*\""
-                };
-                if purpose == Use::Argument {
-                    self.warn_at(
-                        span,
-                        format!("`{raw}` is now {all}: each argument stays one word"),
-                    );
-                }
-                self.replace(span, all, UNSPLIT);
+                self.all_arguments(raw, span, argument);
                 Ok(())
             }
             _ if needs_quotes => self.quote(span, purpose),
             _ => Ok(()),
         }
+    }
+
+    fn unquoted_param(&mut self, raw: &str, inner: &[Part], span: Span, argument: bool) -> Res<()> {
+        let param = self.param(raw, inner, span, Quoting::Unquoted)?;
+        self.replace_if_changed(span, param);
+        if argument && raw.contains([' ', '\t']) {
+            self.warn_at(
+                span,
+                format!("`{raw}` is left unquoted: it can give several words"),
+            );
+        }
+        Ok(())
+    }
+
+    /// A bare `$@` or `$*`.
+    fn all_arguments(&mut self, raw: &str, span: Span, argument: bool) {
+        let all = if argument { "\"$@\"" } else { "\"$*\"" };
+        if argument {
+            self.warn_at(
+                span,
+                format!("`{raw}` is now {all}: each argument stays one word"),
+            );
+        }
+        self.replace(span, all, UNSPLIT);
     }
 
     fn quote(&mut self, span: Span, purpose: Use) -> Res<()> {
@@ -177,7 +231,7 @@ impl Editor {
         Ok(())
     }
 
-    fn replace_if_changed(&mut self, span: Span, param: Param) {
+    pub(super) fn replace_if_changed(&mut self, span: Span, param: Param) {
         if self.render(span) != param.text {
             self.replace(span, param.text, param.why);
         }
@@ -186,12 +240,14 @@ impl Editor {
     /// `$"..."` asks for a translation; sh prints the text as it is.
     fn without_locale_mark(&mut self, span: Span) {
         if self.src.get(span.start) == Some(&'$') {
+            self.warn_of_bash_syntax(span, "`$\"...\"`");
             let text = self.render(span);
             self.replace(span, text[1..].to_string(), "sh has no `$\"...\"`");
         }
     }
 
-    pub(super) fn ansi_c(&self, raw: &str, span: Span) -> Res<String> {
+    pub(super) fn ansi_c(&mut self, raw: &str, span: Span) -> Res<String> {
+        self.warn_of_bash_syntax(span, "`$'...'`");
         let inner = raw.strip_prefix("$'").and_then(|r| r.strip_suffix('\''));
         match inner.and_then(text::decode_ansi_c) {
             Some(value) => Ok(value),
@@ -201,10 +257,12 @@ impl Editor {
 
     // ---- command substitution --------------------------------------------
 
-    fn substitution(&mut self, part: &Part, in_quotes: bool) -> Res<()> {
+    /// `quoted`: whether double quotes are around it.
+    pub(super) fn substitution(&mut self, part: &Part, quoted: bool) -> Res<()> {
         let Part::CmdSubst {
             raw,
             backtick,
+            command,
             body,
             span,
         } = part
@@ -212,8 +270,10 @@ impl Editor {
             return Ok(());
         };
         if *backtick {
-            let command = text::backtick_command(raw, in_quotes);
-            let code = self.nested(&command, span.start)?;
+            let mut code = self.in_subshell(|e| e.nested(command, span.start))?;
+            if is_file_contents(body) {
+                code = format!("cat {}", code.trim_start());
+            }
             let last = code.lines().last().unwrap_or_default();
             let before = if self.facts.errexit_cuts(body) {
                 "set +e; "
@@ -237,7 +297,7 @@ impl Editor {
             );
             return Ok(());
         }
-        self.nodes(body, super::Place::List)?;
+        self.in_subshell(|e| e.quoting(quoted, |e| e.nodes(body, super::Place::List)))?;
         self.file_contents(body);
         if self.facts.errexit_cuts(body) && !raw.starts_with("$(set +e") {
             let code = self.render(*span);
@@ -260,18 +320,9 @@ impl Editor {
 
     /// `$(<file)` is `$(cat <file)`.
     fn file_contents(&mut self, body: &[Node]) {
-        let [Node {
-            kind: Kind::Simple(simple),
-            span,
-            ..
-        }] = body
-        else {
-            return;
-        };
-        let only_reads = matches!(&simple.redirects[..], [r] if r.op == "<");
-        if only_reads && simple.argv.is_empty() && simple.assignments.is_empty() {
-            let text = format!("cat {}", self.render(*span));
-            self.replace(*span, text, "sh has no `$(<file)`");
+        if is_file_contents(body) {
+            let text = format!("cat {}", self.render(body[0].span));
+            self.replace(body[0].span, text, "sh has no `$(<file)`");
         }
     }
 
@@ -283,7 +334,7 @@ impl Editor {
             return;
         };
         let source = self.source(*span);
-        for (tilde, variable) in [("~+", "\"$PWD\""), ("~-", "\"$OLDPWD\"")] {
+        for (tilde, variable) in [("~+", "\"$PWD\""), ("~-", "\"${OLDPWD-~-}\"")] {
             if let Some(rest) = source.strip_prefix(tilde) {
                 if rest.starts_with('/') || word.text == tilde {
                     self.replace(*span, format!("{variable}{rest}"), "sh has no `~+` or `~-`");
@@ -331,12 +382,15 @@ impl Editor {
                 _ => atoms.push(Atom::Fixed(text)),
             }
         }
-        let Some(words) = expand(&atoms, MOST_BRACE_WORDS) else {
+        let few = atoms.iter().filter(|atom| atom.is('{')).count() <= MOST_BRACES;
+        let words = few.then(|| expand(&atoms, MOST_BRACE_WORDS)).flatten();
+        let Some(words) = words else {
             return self.refuse_at(word.span, format!("the long list `{}`", word.text));
         };
         if words.len() == 1 {
             return Ok(());
         }
+        self.warn_of_bash_syntax(word.span, &format!("`{}`", word.text));
         // bash writes the list out before it looks for variables
         if words.iter().any(|w| w.windows(2).any(joins_a_name)) {
             let what = format!("`{}`, where the list becomes part of the name", word.text);
@@ -500,4 +554,17 @@ fn sequence(text: &str, most: usize) -> Option<Vec<String>> {
     let count = usize::try_from((to - from).abs() / step).ok()?.min(most);
     let step = if to < from { -step } else { step };
     Some((0..=count).map(|i| show(from + step * i as i64)).collect())
+}
+
+/// `<file` alone: in a substitution, bash gives the text of the file.
+fn is_file_contents(body: &[Node]) -> bool {
+    let [Node {
+        kind: Kind::Simple(simple),
+        ..
+    }] = body
+    else {
+        return false;
+    };
+    let only_reads = matches!(&simple.redirects[..], [r] if r.op == "<");
+    only_reads && simple.argv.is_empty() && simple.assignments.is_empty()
 }

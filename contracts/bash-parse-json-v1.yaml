@@ -56,6 +56,7 @@ equations:
     invariants:
     - 'invalid UTF-8 and NUL bytes are Unparsed'
     - 'an unterminated quote, substitution, here-document, compound command or case is Unparsed'
+    - 'commands or expansions nested more than 50 levels deep, and a chain of more than 300 `&&` or `||`, are Unparsed'
     - 'an unknown option of a modelled wrapper, `env -S`, `{fd}>`, a function with a simple-command body, `sh -c` without a string, and a dynamic option before `-c` are Unparsed'
 
 proof_obligations:

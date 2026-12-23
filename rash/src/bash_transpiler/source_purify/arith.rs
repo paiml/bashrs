@@ -1,7 +1,8 @@
 //! Arithmetic: `$(( ))`, `(( ))`, and the operators only bash has.
 
-use super::params::CHANGING_VARIABLES;
+use super::params::Quoting;
 use super::redirects::joins_name;
+use super::variables::{is_set_by_bash, is_terminal_size};
 use super::{Editor, Res};
 use crate::bash_parser::shell_ast::*;
 
@@ -16,6 +17,12 @@ pub(super) enum Token {
 }
 
 impl Token {
+    /// `=`, `+=` and the like, not a comparison
+    fn assigns(&self) -> bool {
+        let compares = ["==", "!=", "<=", ">="];
+        matches!(self, Token::Operator(op) if op.ends_with('=') && !compares.contains(&op.as_str()))
+    }
+
     fn text(&self) -> &str {
         match self {
             Token::Name(t)
@@ -50,7 +57,13 @@ impl Editor {
             end: span.end - 2,
         };
         let text = self.expression(content, inner)?;
-        if text != self.source(content) {
+        if text.trim().is_empty() && !self.facts.is_sh {
+            self.replace(
+                span,
+                "$((0))",
+                "an empty `$(( ))` is an error in some shells",
+            );
+        } else if text != self.source(content) {
             self.replace(
                 span,
                 format!("$(({text}))"),
@@ -67,6 +80,7 @@ impl Editor {
             end: span.end - 2,
         };
         let text = self.expression(content, inner)?;
+        self.warn_of_bash_syntax(span, "`(( ))`");
         self.replace(span, is_not_zero(text.trim()), "sh has no `(( ))`");
         Ok(())
     }
@@ -81,7 +95,9 @@ impl Editor {
         let mut at = content.start;
         while at < content.end {
             let c = self.src[at];
-            if let Some(part) = inner.iter().find(|p| p.span().start == at) {
+            // Names and numbers in plain text are read below, one by one
+            let expands = |p: &&Part| p.span().start == at && !matches!(p, Part::Lit { .. });
+            if let Some(part) = inner.iter().find(expands) {
                 self.part_in_quotes(part)?;
                 tokens.push(Token::Expansion(self.render(part.span())));
                 at = part.span().end;
@@ -147,6 +163,7 @@ impl Editor {
         let following = next.and_then(|n| tokens.get(n));
         match (&tokens[0], following) {
             (Token::Name(name), Some(Token::Operator(op))) if op == "++" || op == "--" => {
+                self.check_counted(name, span)?;
                 // The new value, less the change, is the old value
                 let (change, undo) = if op == "++" { ('+', '-') } else { ('-', '+') };
                 Ok((
@@ -155,33 +172,36 @@ impl Editor {
                 ))
             }
             (Token::Operator(op), Some(Token::Name(name))) if op == "++" || op == "--" => {
+                self.check_counted(name, span)?;
                 Ok((format!("({name}{}=1)", &op[..1]), next.unwrap_or(0) + 1))
             }
-            (Token::Name(name), following) => {
-                if following.is_some_and(|t| t.is("[")) {
-                    return self.refuse_at(span, format!("the array `{name}[...]`"));
-                }
-                Ok((self.arith_name(name, span)?, 1))
-            }
+            (Token::Name(name), following) => Ok((self.name_step(name, following, span)?, 1)),
             (Token::Operator(op), _) if [",", "**", "'", "++", "--"].contains(&op.as_str()) => {
                 self.refuse_at(span, format!("`{op}` in arithmetic"))
             }
-            (Token::Number(number), _) if number.contains('#') => {
+            (Token::Number(number), _) if is_bash_number(number) => {
                 self.refuse_at(span, format!("the number `{number}`"))
             }
             (token, _) => Ok((token.text().to_string(), 1)),
         }
     }
 
+    /// A name that is read or set; `following` is the token after it.
+    fn name_step(&mut self, name: &str, following: Option<&Token>, span: Span) -> Res<String> {
+        if following.is_some_and(|t| t.is("[")) {
+            return self.refuse_at(span, format!("the array `{name}[...]`"));
+        }
+        if following.is_some_and(Token::assigns) {
+            self.check_counted(name, span)?;
+        }
+        self.arith_name(name, span)
+    }
+
     fn arith_name(&mut self, name: &str, span: Span) -> Res<String> {
-        let known = CHANGING_VARIABLES.contains(&name)
-            || ["UID", "EUID"].contains(&name)
-            || name.starts_with("BASH_")
-            || name.starts_with("EPOCH");
-        if !known {
+        if !is_set_by_bash(name) && !is_terminal_size(name) {
             return Ok(name.to_string());
         }
-        let param = self.param(&format!("${name}"), &[], span, true)?;
+        let param = self.param(&format!("${name}"), &[], span, Quoting::InQuotes)?;
         if param.text.starts_with("$(") || param.text == "0" {
             self.reasons.push((span.start, param.why));
             return Ok(param.text);
@@ -196,4 +216,13 @@ pub(super) fn is_not_zero(expression: &str) -> String {
         return "false".to_string();
     }
     format!("[ \"$(({expression}))\" -ne 0 ]")
+}
+
+/// `16#ff`, or a number too large for sh: it takes the largest one it has, and
+/// bash goes on from the smallest.
+fn is_bash_number(number: &str) -> bool {
+    let digits = number.trim_start_matches("0x").trim_start_matches("0X");
+    let radix = if digits.len() < number.len() { 16 } else { 10 };
+    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix));
+    number.contains('#') || is_number && i64::from_str_radix(digits, radix).is_err()
 }

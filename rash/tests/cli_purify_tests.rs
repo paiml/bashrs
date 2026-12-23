@@ -408,3 +408,29 @@ fn test_1361_report_gives_the_reason_for_each_change() {
         .stdout(predicates::str::contains("why: sh has no `<<<`"))
         .stdout(predicates::str::contains("why: sh has no `&>`"));
 }
+
+/// The older parser is not asked where the error is: it has another limit
+#[test]
+fn test_1357_purify_names_the_nesting_limit() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let script = dir.path().join("deep.sh");
+    for (levels, passes) in [(49, true), (51, false), (20_000, false)] {
+        let text = format!(
+            "#!/bin/bash\n{}a{}\n",
+            "$(".repeat(levels),
+            ")".repeat(levels)
+        );
+        std::fs::write(&script, text).expect("the script is written");
+        let result = assert_cmd::cargo_bin_cmd!("bashrs")
+            .arg("purify")
+            .arg(&script)
+            .assert();
+        if passes {
+            result.success();
+        } else {
+            result.code(1).stderr(predicates::str::contains(
+                "line 2: cannot parse: nested more than 50",
+            ));
+        }
+    }
+}

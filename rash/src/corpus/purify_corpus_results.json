@@ -1,6 +1,6 @@
 {
-  "same": 72,
-  "refused": 15,
+  "same": 87,
+  "refused": 19,
   "wrong": 0,
   "unexpected": 0,
   "scripts": [
@@ -937,6 +937,204 @@
       "as_expected": true,
       "bash": {
         "stdout": "a.log matches\na.log is not literally *.log\nb.txt is not literally *.log\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.echo_without_arguments",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a\\tb\na\\tb\n1 2 a\\tb\na\\tb 1 2\n a\\tb\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.here_string_name",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "d 1a\n1b1_\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.quoted_part_of_a_number",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "joined\n22\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.grouping_under_two_negations",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "none\nany\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.wildcards_in_a_test",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "no file has that name\ntaken as written\nbraces too\n",
+        "exit_code": 0,
+        "files": {
+          "a.log": "1\n",
+          "b.log": "2\n"
+        }
+      }
+    },
+    {
+      "id": "found.word_like_an_operator_in_a_test",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "number\nword\nnot empty\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.last_argument_in_here_string",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "a b7\na7\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.quotes_and_commands_in_single_quotes",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "printf \"%s\\n\" \"$(echo later)\" a\"b\nlater\nbye now\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.subshell_first_in_substitution",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "A\nB\n/\ndone\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.here_document_in_here_document",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "outer me\ninner me\nafter\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.exit_trap_in_redirected_block",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "work\ncleanup\n",
+        "exit_code": 0,
+        "files": {
+          "out.txt": "work\n"
+        }
+      }
+    },
+    {
+      "id": "found.regex_test",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 3: matching a regular expression with `=~`",
+      "as_expected": true
+    },
+    {
+      "id": "found.shell_with_unknown_option",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "line 3: cannot parse: `bash` with a dynamic option before `-c` is not modelled",
+      "as_expected": true
+    },
+    {
+      "id": "found.command_in_a_test",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "has output\nempty\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.suffix_in_a_test",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "archive\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.all_arguments_as_one_text",
+      "set": "train",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "first one second\nsome\njoined\nargs: first one second\n",
+        "exit_code": 0,
+        "files": {}
+      }
+    },
+    {
+      "id": "found.all_arguments_with_ifs_set",
+      "set": "heldout",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 4: `$@` as one text, in a script that sets `IFS`",
+      "as_expected": true
+    },
+    {
+      "id": "found.all_arguments_as_a_pattern",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 4: the pattern `\"$@\"`",
+      "as_expected": true
+    },
+    {
+      "id": "found.operator_as_text",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "not less: =\nequal\nnot less: ==\nnot less: -nt\nnewer\n",
         "exit_code": 0,
         "files": {}
       }

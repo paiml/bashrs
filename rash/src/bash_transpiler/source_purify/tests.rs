@@ -10,7 +10,7 @@ fn fragment(source: &str) -> String {
 fn test_1357_parser_word_spans_cover_their_text() {
     let source = "é=1\nfoo a\"b $x\"'c' $(bar \"$y\" >out) <<EOF && baz $z\nv $w\nEOF\nfor i in q r; do s \"t\"; done\n";
     let chars: Vec<char> = source.chars().collect();
-    let (program, _) = parse_for_purify(source).unwrap();
+    let (program, _) = parse_for_purify(source, false).unwrap();
     let mut seen = 0;
     let mut check = |w: &Word| {
         let text: String = chars[w.span.start..w.span.end].iter().collect();
@@ -514,4 +514,660 @@ fn test_1357_output_of_an_exit_trap_in_a_redirected_block_warns() {
             .collect();
         assert_eq!(found, Vec::from_iter(line), "{source}");
     }
+}
+
+/// Purify a script with `levels` of `open`...`close` around one command.
+fn purify_nested(open: &str, close: &str, levels: usize) -> Result<String, String> {
+    let (open, close) = (open.repeat(levels), close.repeat(levels));
+    let script = format!("#!/bin/bash\n{open}echo a{close}\n");
+    // The stack of a test thread, and more than the browser gives the module
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || purify_source(&script).map_err(|e| e.to_string()))
+        .expect("a thread can start")
+        .join()
+        .expect("purify returns")
+        .map(|purified| purified.code)
+}
+
+#[test]
+fn test_1357_deep_nesting_is_an_error_and_not_a_crash() {
+    for (open, close) in [
+        ("$(", ")"),
+        ("\"$(", ")\""),
+        ("( ", " )"),
+        ("{ ", "; }"),
+        ("if a; then ", "; fi"),
+        ("${x:-", "}"),
+        ("echo $((", "))"),
+        ("echo $((", ") )"),
+        ("f() { ", "; }"),
+        ("cat <(", ")"),
+        ("case a in a) ", ";; esac"),
+    ] {
+        for levels in [51, 20_000] {
+            let error = purify_nested(open, close, levels).expect_err(open);
+            assert!(
+                error.contains("nested more than 50 levels deep"),
+                "{open}: {error}"
+            );
+        }
+        // Whatever the answer is, there is one
+        let _ = purify_nested(open, close, 49);
+    }
+    let code = purify_nested("if a; then ", "; fi", 49).expect("49 levels are fine");
+    assert_eq!(code.matches("if a; then ").count(), 49);
+}
+
+/// Each level used to double the time: 60 levels would take longer than a life.
+#[test]
+fn test_1357_nested_commands_that_look_like_arithmetic_take_linear_time() {
+    let code = purify_nested("echo $((", ") )", 15).expect("15 levels are fine");
+    assert_eq!(code.matches("$( (").count(), 15, "{code}");
+    let error = purify_nested("echo $((", "", 20).expect_err("nothing closes them");
+    assert!(error.contains("expected `)`"), "{error}");
+}
+
+#[test]
+fn test_1357_a_long_chain_is_an_error_and_not_a_crash() {
+    let refusals = [
+        ("a && ", "", "a chain of more than 300 commands"),
+        ("( a || ", ")", "nested more than 50 levels deep"),
+    ];
+    for (open, close, message) in refusals {
+        let error = purify_nested(open, close, 20_000).expect_err(open);
+        assert!(error.contains(message), "{open}: {error}");
+    }
+    let list = format!("echo {}b{}\n", "{a,".repeat(20_000), "}".repeat(20_000));
+    let error = purify_source(&list).expect_err("a long list").to_string();
+    assert!(error.contains("the long list"), "{error}");
+    let chain = purify_nested("a && ", "", 299).expect("300 commands are fine");
+    assert_eq!(chain.matches("a && ").count(), 299);
+    // The chain and the nesting share one limit
+    let links = format!("{} )", " && a".repeat(100));
+    let error = purify_nested("( ", &links, 5).expect_err("500 links on one path");
+    assert!(error.contains("a chain of more than 300"), "{error}");
+    // Commands beside each other do not
+    let line = format!("{}a\n", "a && ".repeat(200));
+    assert!(purify_source(&line.repeat(5)).is_ok());
+}
+
+#[test]
+fn test_1357_a_long_test_is_refused() {
+    for (open, close) in [("! ", ""), ("( ", " )"), ("a && ", ""), ("a || ", "")] {
+        let test = |levels: usize| {
+            let (open, close) = (open.repeat(levels), close.repeat(levels));
+            purify_source(&format!("#!/bin/bash\n[[ {open}a{close} ]]\n"))
+        };
+        assert!(test(50).is_ok(), "{open}");
+        let error = test(20_000).expect_err(open).to_string();
+        assert!(error.contains("a test with more than 50"), "{error}");
+    }
+}
+
+/// The CLI asks the older parser where the error is
+#[test]
+fn test_1357_the_older_parser_refuses_deep_scripts() {
+    use crate::bash_parser::BashParser;
+    for (open, close) in [
+        ("( ", " )"),
+        ("{ ", "; }"),
+        ("if a; then ", "; fi"),
+        ("a && ", ""),
+        ("f() { ", "; }"),
+    ] {
+        let script = format!("{}a{}\n", open.repeat(20_000), close.repeat(20_000));
+        let error = BashParser::new(&script).and_then(|mut p| p.parse()).err();
+        let error = error.expect(open).to_string();
+        assert!(error.contains("nested more than 200 levels"), "{error}");
+    }
+    for (open, close) in [("(", ")"), ("- ", ""), ("1 ? 2 : ", ""), ("1 + ", "")] {
+        let sum = format!("{}1{}", open.repeat(20_000), close.repeat(20_000));
+        let error = BashParser::new("a").and_then(|mut p| p.parse_arithmetic_expr(&sum));
+        let error = error.expect_err(open).to_string();
+        assert!(error.contains("too many operators"), "{error}");
+    }
+}
+
+/// bash 5.1 reads these in one way, and 5.2 in another.
+#[test]
+fn test_1357_text_that_bash_versions_read_differently_is_refused() {
+    for script in [
+        "cat <<X\n${t%$'a'}\nX\n",
+        r#"echo "$(echo ${u:-$'a\tb'})""#,
+        r#"echo "$(echo ${x:+a $'b*'})""#,
+        r#"IFS=_; echo "$(echo ${u:-$'a_b'})""#,
+    ] {
+        let error = fragment(script);
+        assert!(
+            error.contains("which bash versions read differently"),
+            "{error}"
+        );
+    }
+    let plain =
+        r#"v=$(echo ${u:-$'a\tb'}); echo "$(echo ${u:-$'a_b'})" ; v=$(cat <<<${u:-$'c d'})"#;
+    assert!(!fragment(plain).contains("ERR"), "{}", fragment(plain));
+}
+
+#[test]
+fn test_1357_backslashes_in_quoted_backquotes() {
+    let error = fragment(r#"p "${u:-"`echo 'a\nb'`"}""#);
+    assert!(error.contains("a backslash in backquotes"), "{error}");
+    for (source, expected) in [
+        (
+            r#"p "${u:-"`echo 'a\\b'`"}""#,
+            r#"p "${u:-"$(printf '%s\n' 'a\b')"}""#,
+        ),
+        (
+            r#"p "$(( "`echo \"2\"`" + $x ))""#,
+            r#"p "$(( $(echo "2") + $x ))""#,
+        ),
+    ] {
+        assert_eq!(fragment(source).trim_end(), expected);
+    }
+}
+
+/// Dash prints `$'a'` as `$a`, and no error.
+#[test]
+fn test_1357_bash_syntax_in_a_script_for_sh_warns() {
+    for source in [
+        "v=$'a'",
+        "v=$\"a\"",
+        "echo {1,2}",
+        "ls &>f",
+        "echo ${u:-$'a'}",
+        "((1))",
+        "echo \"$UID\" \"$EUID\"",
+        "echo \"$HOSTNAME\"",
+        "echo \"$BASH_SOURCE\"",
+    ] {
+        let warns = |shell: &str| {
+            let purified = purify_source(&format!("#!/bin/{shell}\n{source}\n")).expect(source);
+            let mut warnings = purified.warnings.iter();
+            warnings.any(|w| w.line == 2 && w.message.contains("shells read it in different ways"))
+        };
+        assert!(warns("sh") && !warns("bash"), "{source}");
+    }
+}
+
+/// A script for sh does what its shell does, where bash would not do the same.
+#[test]
+fn test_1357_a_script_for_sh_is_read_as_sh_reads_it() {
+    for (source, expected) in [
+        (
+            r#"echo "${t%`echo \"a b\"`}""#,
+            r#"echo "${t%$(echo \"a b\")}""#,
+        ),
+        ("v=${u:-~}", r#"v="${u:-$HOME}""#),
+        ("echo ${u:-~+}", r#"echo "${u:-~+}""#),
+        (r#"echo "${x:?can't find}""#, r#"echo "${x:?can't find}""#),
+        (r"echo 'a\tb' $x", r#"echo 'a\tb' "$x""#),
+        (r"echo -n 'a\tb'", r"printf '%b' 'a\tb'"),
+        (r"echo -n '\e'", r"printf '%b' '\e'"),
+        ("echo -n ab", "printf '%s' ab"),
+        ("echo -E a", r"printf '%s\n' a"),
+        (r"printf 'a\x41%b' '\x41'", r"printf 'a\x41%b' '\x41'"),
+    ] {
+        let purified = purify_source(&format!("#!/bin/sh\n{source}\n")).expect(source);
+        assert_eq!(purified.code, format!("#!/bin/sh\n{expected}\n"));
+        let warns = purified
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("some shells print the option"));
+        assert_eq!(warns, source.contains("-E"), "{source}");
+    }
+}
+
+#[test]
+fn test_1357_odd_quotes_in_a_here_document_are_refused() {
+    let refused = |text: &str| {
+        let script = format!("#!/bin/bash\ncat <<EOF\n{text}\nEOF\n");
+        purify_source(&script).expect_err(text).to_string()
+    };
+    let error = refused(r#"${x:-"a\tb"}"#);
+    assert!(error.contains("line 3: a backslash in quotes"), "{error}");
+    let error = refused(r#"${x:-$"a"}"#);
+    assert!(
+        error.starts_with("line 3") && error.contains("in a here-document"),
+        "{error}"
+    );
+}
+
+/// What `purify` says when it refuses this bash script.
+fn refusal(script: &str) -> String {
+    match purify_source(&format!("#!/bin/bash\n{script}\n")) {
+        Err(error) => error.to_string(),
+        Ok(purified) => format!("not refused: {}", purified.code),
+    }
+}
+
+#[test]
+fn test_1357_variables_only_bash_sets_are_refused() {
+    for (reason, scripts) in [
+        (
+            "the bash variable `",
+            &[
+                "echo \"$_\"",
+                "read -r _ x; echo \"$_\"",
+                "echo $((_ + 1))",
+                "echo \"$SHLVL\"",
+                "echo \"$SHELLOPTS\"",
+                "echo \"$HISTCMD\"",
+                "echo \"${COMP_TYPE}\"",
+                "export HOSTNAME",
+                "readonly UID",
+                "declare HOSTNAME",
+                "f() { export HOSTNAME; }",
+                "unset HOSTNAME",
+            ][..],
+        ),
+        (
+            "empty in some shells",
+            &["echo \"$LINENO\"", "echo $((LINENO + 1))"],
+        ),
+        ("only sh sets", &["[ -z \"$PS1\" ]", "echo \"${PS2}\""]),
+        (
+            "the bash setting `",
+            &[
+                "GLOBIGNORE='*.o'",
+                "export TMOUT=5",
+                "OPTERR=0",
+                "BASH_ARGV0=x",
+                "TMOUT=1 read -r x",
+            ],
+        ),
+        (
+            "another value than 0",
+            &["SECONDS=5", "f() { local SECONDS=5; }"],
+        ),
+        (
+            "in arithmetic",
+            &[
+                "((SECONDS=0))",
+                "((SECONDS++))",
+                "echo $((--RANDOM))",
+                "((TMOUT += 1))",
+            ],
+        ),
+        ("a list that sh writes", &["kill -l"]),
+        ("the old arithmetic", &["echo $[1+2]", "echo \"a$[1+2]\""]),
+        ("as a number", &[r"[[ \1+1 -eq 2 ]]"]),
+    ] {
+        for script in scripts {
+            let refusal = refusal(script);
+            assert!(refusal.contains(reason), "{script}: {refusal}");
+        }
+    }
+}
+
+#[test]
+fn test_1357_a_variable_of_bash_belongs_to_the_script_once_it_is_set() {
+    for script in [
+        "HOSTNAME=web\necho \"$HOSTNAME\"",
+        "HOSTNAME=web\nf() {\n    echo \"$HOSTNAME\"\n}\nf",
+        "export HOSTNAME=web\necho \"$HOSTNAME\"",
+        "HOSTNAME=web\nexport HOSTNAME\nunset HOSTNAME",
+        "for HOSTNAME in a b; do echo \"$HOSTNAME\"; done",
+        "read -r HOSTNAME\nprintf '%s\\n' \"${HOSTNAME%%.*}\"",
+        "PS1='> '\nprintf '%s\\n' \"$PS1\"",
+        "if [ -t 0 ]; then\n    HOSTNAME=web\n    echo \"$HOSTNAME\"\nfi",
+        "f() {\n    HOSTNAME=web\n    if [ -t 0 ]; then echo \"$HOSTNAME\"; fi\n}",
+        "[ -t 0 ] && { HOSTNAME=web; echo \"$HOSTNAME\"; }",
+        "HOSTNAME=web && echo \"$HOSTNAME\"",
+        "{ HOSTNAME=web; }\necho \"$HOSTNAME\"",
+        "if [ -t 0 ]; then :; elif read -r HOSTNAME; then printf '%s\\n' \"$HOSTNAME\"; fi",
+        "while read -r HOSTNAME; do printf '%s\\n' \"$HOSTNAME\"; done",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
+    }
+    for (script, expected) in [
+        // Bash still has the first word here
+        (
+            "HOSTNAME=${HOSTNAME:-web}\necho \"$HOSTNAME\"",
+            "HOSTNAME=\"$(hostname)\"\necho \"$HOSTNAME\"",
+        ),
+        (
+            "echo \"$HOSTNAME\"\nHOSTNAME=a",
+            "echo \"$(hostname)\"\nHOSTNAME=a",
+        ),
+        // Only that command gets this value
+        (
+            "HOSTNAME=a env\necho \"$HOSTNAME\"",
+            "HOSTNAME=a env\necho \"$(hostname)\"",
+        ),
+        (
+            "if [ -t 0 ]; then echo \"$HOSTNAME\"; HOSTNAME=web; fi",
+            "if [ -t 0 ]; then echo \"$(hostname)\"; HOSTNAME=web; fi",
+        ),
+        (
+            "while read -r x; do echo \"$HOSTNAME\"; done\nHOSTNAME=web",
+            "while read -r x; do echo \"$(hostname)\"; done\nHOSTNAME=web",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected);
+    }
+    for script in [
+        "[ -t 0 ] && HOSTNAME=web\necho \"$HOSTNAME\"",
+        "f() { echo \"$HOSTNAME\"; }\nHOSTNAME=web\nf",
+        "f() { HOSTNAME=web; }\necho \"$HOSTNAME\"",
+        "(HOSTNAME=web)\necho \"$HOSTNAME\"",
+        "HOSTNAME=web\ntrap 'echo \"$HOSTNAME\"' EXIT",
+        "HOSTNAME=web | cat\necho \"$HOSTNAME\"",
+        "HOSTNAME=web &\necho \"$HOSTNAME\"",
+        "for HOSTNAME in $1; do :; done\necho \"$HOSTNAME\"",
+        "if [ -t 0 ]; then HOSTNAME=web; else echo \"$HOSTNAME\"; fi",
+        "while [ -t 0 ]; do echo \"$HOSTNAME\"; HOSTNAME=web; done",
+    ] {
+        let refusal = refusal(script);
+        assert!(
+            refusal.contains("may still have the value"),
+            "{script}: {refusal}"
+        );
+    }
+    let refusal = refusal("HOSTNAME=${HOSTNAME%%.*}");
+    assert!(refusal.contains("`${HOSTNAME%%.*}`"), "{refusal}");
+}
+
+#[test]
+fn test_1357_a_builtin_that_does_something_else_in_sh_is_refused() {
+    for (script, reason) in [
+        ("kill -l", "`kill -l`, a list that sh writes"),
+        ("set | sort", "`set`, a list that sh writes"),
+        ("saved=$(trap)", "`trap`, a list that sh writes"),
+        ("export -p >f", "`export -p`, a list that sh writes"),
+        ("readonly", "`readonly`, a list that sh writes"),
+        ("alias ll", "`alias ll`, a list that sh writes"),
+        ("jobs -l", "`jobs -l`, a list that sh writes"),
+        ("ulimit -a", "`ulimit -a`, a list that sh writes"),
+        ("trap 'kill $(jobs -p)' EXIT", "`jobs` in a subshell"),
+        ("jobs -p | wc -l", "`jobs` in a subshell"),
+        ("echo \"`jobs -p`\"", "`jobs` in a subshell"),
+        ("kill \"%1\"", "`kill` with the job \"%1\""),
+        ("alias 'ls=ls -a'\nls", "the alias `ls`"),
+        ("f() { :; }\nunset f", "write `unset -f f`"),
+        ("command -v a b", "`command -v` with more than one name"),
+        ("x=$(command -V a)", "the words of `command`"),
+        ("ulimit -Su 5", "`ulimit -Su`"),
+        ("(return 0) && echo a", "`return` in a subshell"),
+        ("x=2 export y=3", "an assignment before `export`"),
+        ("x=2 declare y=3", "an assignment before `declare`"),
+        ("printf '%5q' a", "the `printf` format"),
+        (
+            "x='\\x41'; printf \"$x\"",
+            "a `printf` format with a variable",
+        ),
+        (
+            "echo $((9223372036854775808))",
+            "the number `9223372036854775808`",
+        ),
+        (
+            "echo $((0xffffffffffffffff))",
+            "the number `0xffffffffffffffff`",
+        ),
+    ] {
+        let refusal = refusal(script);
+        assert!(refusal.contains(reason), "{script}: {refusal}");
+    }
+}
+
+#[test]
+fn test_1357_a_script_for_sh_keeps_what_sh_does_with_builtins() {
+    for line in [
+        "set | sort",
+        "trap",
+        "export -p",
+        "jobs -l",
+        "jobs -p | wc -l",
+        "alias ls='ls -a'\nls",
+        "f() { :; }\nunset f",
+        "ulimit -u 5",
+        "kill %1",
+        "return 0",
+        "(return 0) && echo a",
+        "type ls | cat",
+        "trap 'rm -f a' EXIT",
+        "f() { while getopts ab o; do :; done; }",
+    ] {
+        let script = format!("#!/bin/sh\n{line}\n");
+        let purified = purify_source(&script).expect(line);
+        assert_eq!(purified.code, script);
+        let warnings = purified.warnings;
+        assert!(warnings.is_empty(), "{line}: {warnings:?}");
+    }
+}
+
+#[test]
+fn test_1357_a_builtin_that_does_the_same_in_sh_is_kept() {
+    for script in [
+        "sleep 1 &\njobs -p",
+        "kill -l 15",
+        "kill -9 \"$1\"",
+        "alias ll='ls -l'\necho a",
+        "f() { :; }\nunset -f f",
+        "unset x y",
+        "command -v ls >/dev/null",
+        "type ls >/dev/null 2>&1",
+        "ulimit -Sn 1024",
+        "umask 077",
+        "f() { return 1; }\nf",
+        "f() { (return 1) || echo a; }\nf",
+        "echo $((9223372036854775807 + 0x7fffffffffffffff))",
+        "printf '%d%%(a) %5.1f\\n' 1 2",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
+    }
+    for (script, expected) in [
+        ("x=`<f`", "x=\"$(cat <f)\""),
+        ("x=$(<f)", "x=\"$(cat <f)\""),
+        ("echo $((  ))", "echo $((0))"),
+        (
+            "trap 'exit 1' SIGINT TERM\ntrap 'rm -f a' EXIT",
+            "trap 'exit 1' INT TERM\ntrap 'rm -f a' EXIT",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected);
+    }
+}
+
+#[test]
+fn test_1357_a_bare_name_compared_as_a_number_is_translated() {
+    let code = fragment("if [[ EUID -ne 0 || 5 -eq UID ]]; then exit 1; fi");
+    let expected =
+        "if [ \"$(($(id -u)))\" -ne 0 ] || [ 5 -eq \"$(($(id -ru)))\" ]; then exit 1; fi";
+    assert_eq!(code.trim_end(), expected);
+}
+
+#[test]
+fn test_1357_a_value_that_is_not_the_same_in_sh_warns() {
+    let warnings = |shell: &str, script: &str| -> Vec<String> {
+        let purified = purify_source(&format!("#!/bin/{shell}\n{script}\n")).expect(script);
+        purified.warnings.into_iter().map(|w| w.message).collect()
+    };
+    for (script, what) in [
+        ("echo \"$-\"", "fewer letters in sh"),
+        ("echo \"${COLUMNS:-80}\"", "from the terminal"),
+        ("echo $((LINES / 2))", "from the terminal"),
+        ("PS4='+ $LINENO: '", "`PS4`"),
+        ("ls .*", "also matches `.` and `..`"),
+        ("for f in a/.?; do ls \"$f\"; done", "also matches"),
+        ("ls ..* b", "also matches"),
+        ("ls \"$d\"/.[!a]*", "also matches"),
+        ("ls .[.]", "also matches"),
+        ("return 0", "ends the script in sh"),
+        ("trap 'rm -f a' EXIT", "a signal such as Ctrl-C"),
+        (
+            "trap 'exit 1' INT\ntrap 'rm -f a' 0",
+            "a signal such as Ctrl-C",
+        ),
+        (
+            "f() { while getopts ab o; do :; done; }",
+            "starts again at each call",
+        ),
+        ("type ls 2>/dev/null", "`type` answers in other words"),
+        ("command -V ls >f", "`command` answers in other words"),
+    ] {
+        let found = warnings("bash", script);
+        assert!(
+            found.iter().any(|w| w.contains(what)),
+            "{script}: {found:?}"
+        );
+        assert_eq!(warnings("sh", script), Vec::<String>::new(), "{script}");
+    }
+    for script in [
+        "case $- in *i*) echo i ;; esac",
+        "[[ $- == *i* ]]",
+        "COLUMNS=80; echo \"$COLUMNS\"",
+        "PS4='+ '",
+        "ls .[!.]* ..?* .[a-z]* .*.txt *.c \"$d\".* a/.b* .",
+        "case .a in .*) echo a ;; esac",
+        "kill -l 9",
+        "SECONDS=0",
+        "trap 'exit 1' SIGINT TERM\ntrap 'rm -f a' EXIT",
+        "trap - EXIT",
+        "trap '' EXIT",
+        "f() { OPTIND=1; while getopts ab o; do :; done; }",
+        "f() { local OPTIND; while getopts ab o; do :; done; }",
+        "while getopts ab o; do :; done",
+        "type ls &>/dev/null",
+        "x=$(command -v ls)",
+    ] {
+        assert_eq!(warnings("bash", script), Vec::<String>::new(), "{script}");
+    }
+}
+
+#[test]
+fn test_1357_a_script_for_sh_keeps_what_sh_does_with_variables() {
+    for line in [
+        "echo \"$LINENO\"",
+        "echo \"$PS1\"",
+        "TMOUT=5",
+        "SECONDS=10; echo \"$SECONDS\"",
+        "[ -n \"$HOSTNAME\" ] || HOSTNAME=\"$(hostname)\"; echo \"$HOSTNAME\"",
+        "export HOSTNAME",
+        "unset HOSTNAME",
+    ] {
+        let script = format!("#!/bin/sh\n{line}\n");
+        let purified = purify_source(&script).expect(line);
+        assert_eq!(purified.code, script);
+        assert!(
+            purified.warnings.is_empty(),
+            "{line}: {:?}",
+            purified.warnings
+        );
+    }
+}
+
+#[test]
+fn test_1357_a_status_that_sh_does_not_have_is_refused() {
+    let substitution = "`$?` after a `$(...)` in the same command";
+    let first_test = "`$?` after the first test of a `[[ ]]`";
+    let loop_test = "`$?` that a `for ((...))` loop reads first";
+    for (script, reason) in [
+        ("out=$(false) rc=$?", substitution),
+        ("out=`false` rc=${?}", substitution),
+        ("export a=$(false) b=$?", substitution),
+        ("f() { local a=$(false) b=$?; }", substitution),
+        ("a=(b $(false) $?)", substitution),
+        ("echo \"$(false)\" \"rc=$?\"", substitution),
+        ("echo \"$(false) ${#?}\"", substitution),
+        ("echo ${x:-$(false)$?}", substitution),
+        ("echo $(($(echo 1) + $?))", substitution),
+        ("(( $(echo 1) + $? ))", substitution),
+        ("echo $(false) $(echo $?)", substitution),
+        ("echo $(false) $(echo a | echo $?)", substitution),
+        ("echo $(false) $(echo $? &)", substitution),
+        ("echo $(false) $( (echo $?) )", substitution),
+        (
+            "echo $(false) $(if [ $? = 1 ]; then echo a; fi)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(while [ $? = 1 ]; do echo a; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(for i in $?; do echo $i; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(for i in a; do echo $?; done)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(case $? in 1) echo a ;; esac)",
+            substitution,
+        ),
+        (
+            "echo $(false) $(case a in a) echo $? ;; esac)",
+            substitution,
+        ),
+        ("echo $(false) $(echo a >$?)", substitution),
+        ("[[ \"$(false)$?\" == 1 ]]", substitution),
+        ("[ \"$(false)$?\" = 1 ]", substitution),
+        ("for i in $(false) $?; do echo $i; done", substitution),
+        ("for i in $(false); do echo $?; done", substitution),
+        ("case $(false) in a) ;; *) echo $? ;; esac", substitution),
+        ("case a in $(false)) ;; $?) ;; esac", substitution),
+        ("cat <<E\n$(false)$?\nE", "line 2: `$?` after a `$(...)`"),
+        ("echo \"$(\nx=$(false) y=$?\n)\"", "line 2: `$?` after a"),
+        ("echo $(false) `echo $?`", substitution),
+        ("cat <<<\"$(false)$?\"", substitution),
+        ("echo a >\"$(echo f)\" 2>\"$?\"", substitution),
+        ("{ echo $?; } >\"$(echo f)\"", substitution),
+        ("echo a && x=$(false) y=$?", substitution),
+        ("if x=$(false) y=$?; then echo $y; fi", substitution),
+        ("[[ -z $out || $? -ne 0 ]]", first_test),
+        (
+            "echo a\n[[ -n a &&\n\"$(false)\" == \"$?\" ]]",
+            "line 3: `$?` after the first",
+        ),
+        ("[[ -n a && ! $? -eq 1 ]]", first_test),
+        ("[[ ! ( -n a && a$? == a1 ) ]]", first_test),
+        ("[[ -n a && $(( $? + 1 )) -eq 2 ]]", first_test),
+        ("[[ -n a && $(echo $?) -eq 1 ]]", first_test),
+        ("if [[ -n a && $? -eq 1 ]]; then echo a; fi", first_test),
+        ("for ((i=0; i<$?; i++)); do echo $i; done", loop_test),
+        ("for ((i=0; i<${?}; i++)); do echo $i; done", loop_test),
+        ("for ((i=0; i<3; i++)); do echo $?; done", loop_test),
+    ] {
+        let error = purify_fragment(script).unwrap_err().to_string();
+        assert!(error.contains(reason), "{script}: {error}");
+    }
+}
+
+#[test]
+fn test_1357_a_status_that_is_the_same_in_sh_is_kept() {
+    for script in [
+        "out=\"$(false)\"\nrc=$?",
+        "printf '%s %s\\n' \"$?\" \"$(false)\"",
+        "x=\"$(false)\" echo \"$?\"",
+        "x=$? y=\"$(false)\"",
+        "x=\"$(false; echo \"$?\")\" y=\"$(true; echo \"$?\")\"",
+        "x=\"$(false)\" y=\"$(f() { echo \"$?\"; })\"",
+        "x=\"$(false)\" y=\"$(true && echo \"$?\")\"",
+        "printf '%s\\n' \"$(echo a)\" | echo \"$?\"",
+        "x=\"$(false)\" && echo \"$?\"",
+        "if x=\"$(false)\"; then :; else echo \"$?\"; fi",
+        "case $? in 1) echo \"$?\" ;; esac",
+        "for i in a b; do echo \"$?\"; done",
+        "while [ \"$?\" -eq 1 ]; do x=\"$(false)\"; done",
+        "printf '%s\\n' \"$(false)$x\" >f",
+        "[ \"$?\" -eq 1 ] && [ -n \"$x\" ]",
+    ] {
+        assert_eq!(fragment(script).trim_end(), script);
+    }
+    for (script, expected) in [
+        (
+            "[[ $? -eq 1 && -n $x ]]",
+            "if [ \"$?\" -eq 1 ] && [ -n \"$x\" ]; then true; else false; fi",
+        ),
+        (
+            "(( $? == 1 && 2 > 1 ))",
+            "[ \"$(($? == 1 && 2 > 1))\" -ne 0 ]",
+        ),
+    ] {
+        assert_eq!(fragment(script).trim_end(), expected, "{script}");
+    }
+    let for_sh = "#!/bin/sh\nout=\"$(false)\" rc=$?\necho \"$rc\"\n";
+    assert_eq!(purify_source(for_sh).unwrap().code, for_sh);
 }

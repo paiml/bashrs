@@ -1081,7 +1081,7 @@ help:
 	@echo "  make verify       - Run formal verification"
 	@echo "  make profile-memory - Profile memory usage"
 	@echo ""
-	@echo "Golden Trace (Regression Detection with renacer):"
+	@echo "Golden Trace (Regression Detection with aprender-profile):"
 	@echo "  make golden-help  - Show golden trace usage guide"
 	@echo "  make golden-capture TRACE=name CMD='cmd' - Capture golden trace"
 	@echo "  make golden-compare TRACE=name CMD='cmd' - Compare against golden"
@@ -1361,11 +1361,11 @@ dogfood-quick: ## Quick dogfood check (Makefile + key scripts only)
 	@./target/release/bashrs lint scripts/validate-book.sh --format human 2>&1 | grep "^Summary:" || true
 	@echo "✅ Quick dogfood check complete"
 
-# Golden Trace Integration (renacer-based regression detection)
+# Golden Trace Integration (aprender-profile-based regression detection)
 # Following Toyota Way: determinism, regression prevention, EXTREME TDD
 
 golden-help: ## Show golden trace usage guide
-	@echo "=== GOLDEN TRACE INTEGRATION (Renacer) ==="
+	@echo "=== GOLDEN TRACE INTEGRATION (aprender-profile) ==="
 	@echo ""
 	@echo "Golden traces capture syscall patterns from known-good executions."
 	@echo "They enable regression detection by comparing future runs against baselines."
@@ -1383,7 +1383,7 @@ golden-help: ## Show golden trace usage guide
 	@echo "  make golden-capture TRACE=parse CMD='cargo run --bin bashrs -- parse examples/hello.rs'"
 	@echo ""
 	@echo "Requirements:"
-	@echo "  - renacer installed (cargo install renacer)"
+	@echo "  - aprender-profile installed (cargo install aprender-profile --locked)"
 	@echo "  - TRACE: name for the golden trace (required)"
 	@echo "  - CMD: command to trace (required)"
 
@@ -1397,13 +1397,13 @@ golden-capture: ## Capture a golden trace (requires TRACE=name CMD='command')
 	@echo "🔬 Capturing golden trace: $(TRACE)"
 	@echo "   Command: $(CMD)"
 	@mkdir -p rash/tests/golden_traces
-	@if ! command -v renacer >/dev/null 2>&1; then \
-		echo "❌ renacer not found. Installing..."; \
-		cargo install renacer; \
+	@if ! command -v aprender-profile >/dev/null 2>&1; then \
+		echo "❌ aprender-profile not found. Installing..."; \
+		cargo install aprender-profile --locked; \
 	fi
-	@echo "   Running under renacer..."
-	@renacer --format json --summary -- $(CMD) > rash/tests/golden_traces/$(TRACE).json 2>&1 || \
-		(echo "❌ Command failed or renacer error" && exit 1)
+	@echo "   Running under aprender-profile..."
+	@aprender-profile --format json --summary -- $(CMD) > rash/tests/golden_traces/$(TRACE).json 2>&1 || \
+		(echo "❌ Command failed or aprender-profile error" && exit 1)
 	@echo "✅ Golden trace captured: rash/tests/golden_traces/$(TRACE).json"
 	@echo "   Syscalls: $$(cat rash/tests/golden_traces/$(TRACE).json | wc -l) events"
 
@@ -1423,8 +1423,8 @@ golden-compare: ## Compare execution against golden trace (requires TRACE=name C
 	@# One shell for the whole compare: the mktemp directory is shared by every
 	@# step. It is removed only on a match; a mismatch keeps the diff for reading.
 	@D=$$(mktemp -d) || exit 1; \
-	renacer --format json --summary -- $(CMD) > "$$D/$(TRACE).json" 2>&1 \
-		|| { echo "❌ renacer failed for $(TRACE); trace not compared"; exit 1; }; \
+	aprender-profile --format json --summary -- $(CMD) > "$$D/$(TRACE).json" 2>&1 \
+		|| { echo "❌ aprender-profile failed for $(TRACE); trace not compared"; exit 1; }; \
 	echo "   Comparing traces..."; \
 	if diff -u rash/tests/golden_traces/$(TRACE).json "$$D/$(TRACE).json" > "$$D/$(TRACE).diff"; then \
 		echo "✅ Trace matches golden: $(TRACE)"; \

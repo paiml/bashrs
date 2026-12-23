@@ -45,6 +45,7 @@ impl Editor {
         }
         let value = self.posix_arith(&value, header)?;
         let test = self.posix_arith(test, header)?;
+        self.status_in_loop_test(&test, header)?;
         let test = if test.trim().is_empty() {
             "true".to_string()
         } else {

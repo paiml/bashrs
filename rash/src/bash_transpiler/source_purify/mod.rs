@@ -14,15 +14,19 @@ use std::rc::Rc;
 use thiserror::Error;
 
 mod arith;
+mod builtins;
 mod commands;
 mod conditions;
 mod declarations;
 mod facts;
 mod loops;
+mod operands;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod status;
 mod text;
+mod variables;
 mod words;
 
 #[cfg(test)]
@@ -101,9 +105,8 @@ pub fn purify_source(source: &str) -> Res<Purified> {
 /// Purify a whole script. After each top-level assignment to a name in `guards`, add its guard.
 pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Res<Purified> {
     let (body, first_line) = text::split_shebang(source)?;
-    let (mut editor, program) = Editor::parse(body, first_line)?;
+    let (mut editor, program) = Editor::parse(body, first_line, text::is_sh(source))?;
     let facts = Rc::make_mut(&mut editor.facts);
-    facts.is_sh = text::is_sh(source);
     facts.sets_errexit |= text::starts_with_errexit(source);
     editor.nodes(&program, Place::List)?;
     for node in &program {
@@ -143,7 +146,7 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
 /// Whether the script parses, before any of it is purified.
 pub fn check_syntax(source: &str) -> Res<()> {
     let (body, first_line) = text::split_shebang(source)?;
-    parse_at(body, first_line).map(|_| ())
+    parse_at(body, first_line, text::is_sh(source)).map(|_| ())
 }
 
 /// Purified code must parse, be plain sh, and stay as it is when purified
@@ -151,8 +154,7 @@ pub fn check_syntax(source: &str) -> Res<()> {
 fn check_settled(code: &str) -> Res<()> {
     let unstable = |line| SourceError::Unstable { line };
     let (body, first_line) = text::split_shebang(code)?;
-    let again = Editor::parse(body, first_line).and_then(|(mut editor, program)| {
-        Rc::make_mut(&mut editor.facts).is_sh = true;
+    let again = Editor::parse(body, first_line, true).and_then(|(mut editor, program)| {
         editor.nodes(&program, Place::List)?;
         Ok(editor.render_all())
     });
@@ -174,7 +176,7 @@ pub fn purify_fragment(source: &str) -> Res<Purified> {
     if source.starts_with("#!") {
         return purify_source(source);
     }
-    let (mut editor, program) = Editor::parse(source, 1)?;
+    let (mut editor, program) = Editor::parse(source, 1, false)?;
     editor.nodes(&program, Place::List)?;
     let code = editor.render_all();
     Ok(editor.finish(code))
@@ -217,6 +219,10 @@ struct Editor {
     /// Lines of the pipelines around the current command
     inside_pipelines: Vec<usize>,
     joins: Joins,
+    /// Inside a `"$( )"`, where bash versions read `${x:-$'a b'}` differently
+    in_quoted_substitution: bool,
+    /// Inside `( )`, `$( )` or backquotes
+    is_subshell: bool,
 }
 
 /// What `"$@"` means where the current text is.
@@ -238,10 +244,26 @@ impl Editor {
         result
     }
 
-    fn parse(source: &str, first_line: usize) -> Res<(Self, Vec<Node>)> {
-        let (program, bash_only) = parse_at(source, first_line)?;
-        let facts = Rc::new(Facts::of(&program, first_line));
-        let editor = Self::over(source, first_line, facts, false);
+    fn in_subshell<T>(&mut self, run: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let around = std::mem::replace(&mut self.is_subshell, true);
+        let result = run(self);
+        self.is_subshell = around;
+        result
+    }
+
+    fn quoting<T>(&mut self, quoted: bool, run: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let around = self.in_quoted_substitution;
+        self.in_quoted_substitution |= quoted;
+        let result = run(self);
+        self.in_quoted_substitution = around;
+        result
+    }
+
+    fn parse(source: &str, first_line: usize, is_sh: bool) -> Res<(Self, Vec<Node>)> {
+        let (program, bash_only) = parse_at(source, first_line, is_sh)?;
+        let mut facts = Facts::of(&program, first_line);
+        facts.is_sh = is_sh;
+        let editor = Self::over(source, first_line, Rc::new(facts), false);
         editor.refuse_noted(&bash_only)?;
         Ok((editor, program))
     }
@@ -260,6 +282,8 @@ impl Editor {
             locals: HashSet::new(),
             inside_pipelines: Vec::new(),
             joins: Joins::No,
+            in_quoted_substitution: false,
+            is_subshell: false,
         }
     }
 
@@ -267,13 +291,15 @@ impl Editor {
     /// The string starts at `at`.
     fn nested(&mut self, code: &str, at: usize) -> Res<String> {
         let line = self.line_at(at);
-        let (program, bash_only) = parse_at(code, line)?;
+        let (program, bash_only) = parse_at(code, line, self.facts.is_sh)?;
         if let Some(line) = self.facts.pipefail_reaches(&program, line) {
             return self.refuse_pipefail(line, line);
         }
         let facts = Rc::new(self.facts.and(&program, line));
         let mut inner = Self::over(code, line, facts, self.in_function);
         inner.inside_pipelines.clone_from(&self.inside_pipelines);
+        inner.in_quoted_substitution = self.in_quoted_substitution;
+        inner.is_subshell = self.is_subshell;
         inner.refuse_noted(&bash_only)?;
         inner.nodes(&program, Place::List)?;
         self.warnings.append(&mut inner.warnings);
@@ -472,6 +498,18 @@ impl Editor {
         });
     }
 
+    /// In a script for sh: `what` is something that not every sh knows, and no
+    /// error where it is not known.
+    fn warn_of_bash_syntax(&mut self, span: Span, what: &str) {
+        if self.facts.is_sh {
+            let message = format!(
+                "{what} in a script for sh: shells read it in different ways, this is what \
+                 bash does"
+            );
+            self.warn_at(span, message);
+        }
+    }
+
     // ---- commands --------------------------------------------------------
 
     fn nodes(&mut self, nodes: &[Node], place: Place) -> Res<()> {
@@ -483,6 +521,7 @@ impl Editor {
             node.kind,
             Kind::Loop { .. } | Kind::For { .. } | Kind::ArithFor { .. }
         );
+        self.status_in_sh(node)?;
         let outer = self.in_loop;
         self.in_loop = outer || is_loop;
         let done = self.command(node, place);
@@ -496,7 +535,8 @@ impl Editor {
             Kind::Pipeline { .. } | Kind::AndOr { .. } | Kind::Background { .. } => {
                 self.joined(node, place)
             }
-            Kind::Subshell { body } | Kind::Group { body } => self.nodes(body, Place::List),
+            Kind::Subshell { body } => self.in_subshell(|e| e.nodes(body, Place::List)),
+            Kind::Group { body } => self.nodes(body, Place::List),
             Kind::If { .. } | Kind::Case { .. } => self.branch(node),
             Kind::Loop { cond, body, .. } => {
                 self.nodes(cond, Place::Condition)?;
@@ -582,7 +622,10 @@ impl Editor {
                 self.nodes(else_body.as_deref().unwrap_or_default(), Place::List)
             }
             Kind::Case { word, arms } => {
-                self.unsplit_word(word)?;
+                // `case $- in *i*)` gives the same answer in both shells
+                if word.text.trim_matches('"') != "$-" {
+                    self.unsplit_word(word)?;
+                }
                 arms.iter().try_for_each(|arm| self.arm(arm))
             }
             _ => Ok(()),
@@ -643,8 +686,8 @@ fn is_within(at: usize, span: Span) -> bool {
     span.start < at && at < span.end
 }
 
-fn parse_at(source: &str, first_line: usize) -> Res<(Vec<Node>, Vec<BashOnly>)> {
-    parse_for_purify(source).map_err(|e| SourceError::Unparsed {
+fn parse_at(source: &str, first_line: usize, sh: bool) -> Res<(Vec<Node>, Vec<BashOnly>)> {
+    parse_for_purify(source, sh).map_err(|e| SourceError::Unparsed {
         line: e.line + first_line - 1,
         reason: e.reason,
     })
