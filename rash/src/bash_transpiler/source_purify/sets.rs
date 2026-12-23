@@ -35,16 +35,16 @@ impl Set {
 }
 
 /// The sets of a pattern, which has a `"` for every character that is quoted or
-/// belongs to an expansion.
+/// belongs to an expansion. A `[` that nothing closes is text.
 fn sets(pattern: &str) -> Vec<Set> {
     let read = pattern.chars().enumerate().filter(|(_, c)| *c != JOINED);
     let (places, chars): (Vec<usize>, Vec<char>) = read.unzip();
-    let last = chars.iter().rposition(|c| *c == ']').unwrap_or(0);
+    let ends = set_ends(&chars);
     let mut found = Vec::new();
     let mut at = 0;
-    while at < last {
+    while at < chars.len() {
         let end = match chars[at] {
-            '[' => end_of_set(&chars, at),
+            '[' => ends[inside_of_set(&chars, at)],
             _ => None,
         };
         if let Some(end) = end {
@@ -58,23 +58,28 @@ fn sets(pattern: &str) -> Vec<Set> {
     found
 }
 
-/// The end of the set that opens at `open`. A `[` that nothing closes is text.
-fn end_of_set(chars: &[char], open: usize) -> Option<usize> {
-    let mut at = open + 1;
-    if matches!(chars.get(at), Some('!' | '^')) {
-        at += 1;
+/// Where the characters of the set that opens at `open` start. In the first place,
+/// a `]` is one of them.
+fn inside_of_set(chars: &[char], open: usize) -> usize {
+    let first = match chars.get(open + 1) {
+        Some('!' | '^') => open + 2,
+        _ => open + 1,
+    };
+    first + usize::from(chars.get(first) == Some(&']'))
+}
+
+/// For each place that is inside a set, where the set ends: after its `]`. One pass
+/// from the end, because there can be many a `[` without a `]`.
+fn set_ends(chars: &[char]) -> Vec<Option<usize>> {
+    let mut ends = vec![None; chars.len() + 1];
+    for at in (0..chars.len()).rev() {
+        ends[at] = match (chars[at], chars.get(at + 1)) {
+            (']', _) => Some(at + 1),
+            ('[', Some(kind @ (':' | '.' | '='))) => ends[end_of_class(chars, at, *kind)],
+            _ => ends[at + 1],
+        };
     }
-    // In the first place, `]` belongs to the set
-    if chars.get(at) == Some(&']') {
-        at += 1;
-    }
-    loop {
-        match (chars.get(at)?, chars.get(at + 1)) {
-            (']', _) => return Some(at + 1),
-            ('[', Some(kind @ (':' | '.' | '='))) => at = end_of_class(chars, at, *kind),
-            _ => at += 1,
-        }
-    }
+    ends
 }
 
 /// The end of the `[:alpha:]` that opens at `open`, or the next character if it is none.

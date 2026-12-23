@@ -154,7 +154,7 @@ bg
 time ls
 coproc ls
 select x in a; do break; done
-ls &
+ls & wait
 ls |& cat
 ls >& out
 ls &> out

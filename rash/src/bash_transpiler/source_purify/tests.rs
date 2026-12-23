@@ -1406,15 +1406,29 @@ fn test_1357_a_set_can_go_on_through_quotes_and_variables() {
     }
 }
 
-/// A long word is not read again for each quote and each bracket in it.
+/// A long word is not read again for each quote and each bracket in it. That would
+/// take minutes here.
 #[test]
 fn test_1357_a_long_word_with_many_sets_is_read_in_time() {
     let started = std::time::Instant::now();
-    for piece in ["[\"a\"'b'$x[:", "[[:x:]", "[\\a"] {
-        let word = piece.repeat(5_000);
+    for piece in ["[:", "[\"a\"'b'$x[:", "[[:x:]", "[\\a"] {
+        let word = piece.repeat(20_000);
         let script = format!("case a in {word}]) : ;; esac");
         assert!(fragment(&script).trim_end() == script, "{piece}");
     }
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// The time grows with the length of the script. It would be minutes here if each
+/// change and each warning read the script from its first line.
+#[test]
+fn test_1357_a_long_script_is_purified_in_time() {
+    let started = std::time::Instant::now();
+    let script = "if [[ a == \"$b\" ]]; then echo $x; fi\ncat <<< \"$x\"\n".repeat(10_000);
+    let purified = purify_source(&format!("#!/bin/bash\n{script}")).expect("purified");
+    assert_eq!(purified.changes.len(), 20_001);
+    assert_eq!(purified.changes[20_000].line, 20_001);
+    assert_eq!(purified.warnings.last().map(|w| w.line), Some(20_000));
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 
