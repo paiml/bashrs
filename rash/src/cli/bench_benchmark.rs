@@ -407,10 +407,8 @@ mod memory_exit_status_tests {
     /// so the exit code of the script is what the helper sees. The CI image has no /usr/bin/time.
     #[cfg(unix)]
     fn stand_in_tool(dir: &Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let tool = dir.join("time");
-        std::fs::write(&tool, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write tool");
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::testing::exec_stub::write_exec_stub(&tool, "#!/bin/sh\nshift 2\nexec \"$@\"\n");
         tool
     }
 
