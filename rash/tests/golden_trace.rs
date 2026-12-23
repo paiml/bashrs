@@ -4,13 +4,13 @@
 #![allow(clippy::unwrap_used)]
 //! Golden Trace Integration Tests for bashrs
 //!
-//! This module provides golden trace functionality using the renacer syscall tracer.
+//! This module provides golden trace functionality using the aprender-profile syscall tracer.
 //! Golden traces capture reference syscall patterns from known-good executions and
 //! enable regression detection by comparing future runs against these baselines.
 //!
 //! # Architecture
 //!
-//! 1. **Capture Phase**: Run bashrs commands under renacer, save JSON traces
+//! 1. **Capture Phase**: Run bashrs commands under aprender-profile, save JSON traces
 //! 2. **Comparison Phase**: Re-run commands, compare syscall patterns
 //! 3. **Regression Detection**: Alert on unexpected changes (new syscalls, file access patterns)
 //!
@@ -52,7 +52,7 @@ pub struct GoldenTrace {
     pub file_operations: Vec<FileOperation>,
     /// Total syscalls
     pub total_syscalls: u64,
-    /// Renacer version used for capture
+    /// aprender-profile version used for capture
     pub renacer_version: String,
     /// Timestamp of capture
     pub captured_at: String,
@@ -65,7 +65,7 @@ pub struct FileOperation {
     pub flags: Option<String>,
 }
 
-/// Capture a golden trace by running a command under renacer
+/// Capture a golden trace by running a command under aprender-profile
 pub fn capture_golden_trace(
     name: &str,
     command: &[&str],
@@ -77,28 +77,28 @@ pub fn capture_golden_trace(
     std::fs::create_dir_all(GOLDEN_TRACES_DIR)
         .context("Failed to create golden traces directory")?;
 
-    // Run command under renacer with JSON output
-    let output = Command::new("renacer")
+    // Run command under aprender-profile with JSON output
+    let output = Command::new("aprender-profile")
         .args(["--format", "json", "--summary", "--"])
         .args(command)
         .current_dir(workdir)
         .output()
-        .context("Failed to execute renacer")?;
+        .context("Failed to execute aprender-profile")?;
 
     if !output.status.success() {
         anyhow::bail!(
-            "Renacer command failed:\nstdout: {}\nstderr: {}",
+            "aprender-profile command failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     }
 
-    // Parse renacer JSON output
+    // Parse aprender-profile JSON output
     let trace_json =
-        String::from_utf8(output.stdout).context("Renacer output is not valid UTF-8")?;
+        String::from_utf8(output.stdout).context("aprender-profile output is not valid UTF-8")?;
 
     // For now, create a simplified golden trace from the summary
-    // TODO: Enhance with full JSON parsing when renacer stabilizes JSON schema
+    // TODO: Enhance with full JSON parsing when aprender-profile stabilizes JSON schema
     let golden = GoldenTrace {
         command: command.iter().map(|s| s.to_string()).collect(),
         workdir: workdir.to_path_buf(),
@@ -132,17 +132,17 @@ pub fn load_golden_trace(name: &str) -> Result<GoldenTrace> {
 pub fn compare_against_golden(name: &str, command: &[&str], workdir: Option<&Path>) -> Result<()> {
     let golden = load_golden_trace(name)?;
 
-    // Run command under renacer
+    // Run command under aprender-profile
     let workdir = workdir.unwrap_or_else(|| Path::new("."));
-    let output = Command::new("renacer")
+    let output = Command::new("aprender-profile")
         .args(["--format", "json", "--summary", "--"])
         .args(command)
         .current_dir(workdir)
         .output()
-        .context("Failed to execute renacer")?;
+        .context("Failed to execute aprender-profile")?;
 
     if !output.status.success() {
-        anyhow::bail!("Renacer command failed");
+        anyhow::bail!("aprender-profile command failed");
     }
 
     let trace_json = String::from_utf8(output.stdout)?;
@@ -187,9 +187,9 @@ pub fn compare_against_golden(name: &str, command: &[&str], workdir: Option<&Pat
     }
 }
 
-/// Parse syscall summary from renacer JSON output
+/// Parse syscall summary from aprender-profile JSON output
 fn parse_syscall_summary(_json: &str) -> Result<HashMap<String, u64>> {
-    // TODO: Implement proper JSON parsing when renacer stabilizes its schema
+    // TODO: Implement proper JSON parsing when aprender-profile stabilizes its schema
     // For now, return empty map as a placeholder
     Ok(HashMap::new())
 }

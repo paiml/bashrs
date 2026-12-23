@@ -1,8 +1,8 @@
-# Golden Trace Integration with Renacer
+# Golden Trace Integration with aprender-profile
 
 ## Overview
 
-Golden traces capture reference syscall patterns from known-good executions, enabling regression detection by comparing future runs against these baselines. This integration uses [renacer](https://github.com/paiml/renacer), a pure Rust system call tracer with source correlation.
+Golden traces capture reference syscall patterns from known-good executions, enabling regression detection by comparing future runs against these baselines. This integration uses [aprender-profile](https://github.com/paiml/aprender/tree/main/crates/aprender-profile), a pure Rust system call tracer with source correlation.
 
 ## Philosophy
 
@@ -15,8 +15,8 @@ Following Toyota Way principles:
 ## Installation
 
 ```bash
-# Install renacer
-cargo install renacer
+# Install aprender-profile
+cargo install aprender-profile --locked
 
 # Or use the integration (auto-installs if missing)
 make golden-help
@@ -103,8 +103,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install renacer
-        run: cargo install renacer
+      - name: Install aprender-profile
+        run: cargo install aprender-profile --locked
       - name: Build bashrs
         run: cargo build --release
       - name: Compare against golden traces
@@ -142,22 +142,22 @@ cat rash/tests/golden_traces/version.json | jq '.syscalls[] | .name' | sort | un
 cat rash/tests/golden_traces/version.json | jq '.syscalls[] | select(.name | contains("open"))'
 ```
 
-### Renacer Features
+### aprender-profile Features
 
-Renacer provides many advanced features beyond basic tracing:
+aprender-profile provides many advanced features beyond basic tracing:
 
 ```bash
 # Source correlation (requires debug symbols)
-renacer --source -- ./target/debug/bashrs --version
+aprender-profile --source -- ./target/debug/bashrs --version
 
 # Filter specific syscalls
-renacer -e trace=file -- ./target/release/bashrs parse examples/hello.rs
+aprender-profile -e trace=file -- ./target/release/bashrs parse examples/hello.rs
 
 # Timing analysis
-renacer -T -- ./target/release/bashrs purify large.sh
+aprender-profile -T -- ./target/release/bashrs purify large.sh
 
 # Follow forks
-renacer -f -- ./target/release/bashrs build complex.rs
+aprender-profile -f -- ./target/release/bashrs build complex.rs
 ```
 
 ## Integration with EXTREME TDD
@@ -218,13 +218,13 @@ make golden-capture TRACE=name CMD='...'
 
 Review the diff first to ensure the change is intentional!
 
-### Renacer Not Found
+### aprender-profile Not Found
 
-**Problem**: `make golden-capture` fails with "renacer not found".
+**Problem**: `make golden-capture` fails with "aprender-profile not found".
 
-**Solution**: The Makefile auto-installs renacer, but you can manually install:
+**Solution**: The Makefile auto-installs aprender-profile, but you can manually install:
 ```bash
-cargo install renacer
+cargo install aprender-profile --locked
 ```
 
 ## Best Practices
@@ -281,8 +281,8 @@ bashrs/
 
 ## FAQ
 
-**Q: How much overhead does renacer add?**
-A: Minimal (~5-10% on average). Renacer is written in pure Rust and uses efficient syscall tracing.
+**Q: How much overhead does aprender-profile add?**
+A: Minimal (~5-10% on average). aprender-profile is written in pure Rust and uses efficient syscall tracing.
 
 **Q: Can I use golden traces in tests?**
 A: Yes! See `rash/tests/golden_trace.rs` for Rust test helpers.
@@ -298,8 +298,8 @@ A: The current integration compares full JSON output. For production use, consid
 
 ## Resources
 
-- [Renacer GitHub](https://github.com/paiml/renacer)
-- [Renacer Documentation](https://docs.rs/renacer)
+- [aprender-profile GitHub](https://github.com/paiml/aprender/tree/main/crates/aprender-profile)
+- [aprender-profile Documentation](https://docs.rs/aprender-profile)
 - [EXTREME TDD Guidelines](../CLAUDE.md)
 - [Toyota Way Principles](https://en.wikipedia.org/wiki/The_Toyota_Way)
 

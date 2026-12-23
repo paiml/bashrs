@@ -1,3 +1,37 @@
+/// Read a JSONL file, pass each entry through `prepare`, and tag the ones that have no `source`.
+///
+/// Blank lines and lines that are not JSON are skipped.
+fn load_jsonl(
+    path: &std::path::Path,
+    source: &str,
+    prepare: fn(serde_json::Value) -> serde_json::Value,
+) -> Result<Vec<serde_json::Value>> {
+    let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut entries = Vec::new();
+    for line in std::io::BufRead::lines(reader) {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(&line?) else {
+            continue;
+        };
+        let mut entry = prepare(entry);
+        if let Some(fields) = entry.as_object_mut() {
+            fields
+                .entry("source".to_string())
+                .or_insert_with(|| serde_json::json!(source));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// A verificar mutation entry in the conversation format; any other entry unchanged.
+fn conversation_entry(entry: serde_json::Value) -> serde_json::Value {
+    if entry.get("unsafe_script").is_some() && entry.get("instruction").is_none() {
+        normalize_verificar_entry(entry)
+    } else {
+        entry
+    }
+}
+
 /// Merge corpus conversations + verificar mutations into unified training JSONL.
 ///
 /// Reads the corpus conversations (auto-generated), additional input files
@@ -16,24 +50,9 @@ pub(crate) fn corpus_merge_data(
     // 1. Load corpus conversations (labeled)
     let corpus_path = std::path::Path::new("training/shellsafetybench/conversations.jsonl");
     if corpus_path.exists() {
-        let file = std::fs::File::open(corpus_path)?;
-        let reader = std::io::BufReader::new(file);
-        let mut count = 0usize;
-        for line in std::io::BufRead::lines(reader) {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&line) {
-                // Ensure source tag
-                if let Some(obj) = val.as_object_mut() {
-                    obj.entry("source".to_string())
-                        .or_insert_with(|| serde_json::json!("bashrs-corpus"));
-                }
-                entries.push(val);
-                count += 1;
-            }
-        }
+        let loaded = load_jsonl(corpus_path, "bashrs-corpus", |entry| entry)?;
+        let count = loaded.len();
+        entries.extend(loaded);
         eprintln!("  Loaded {count} entries from corpus conversations");
     } else {
         eprintln!("{YELLOW}  Warning: corpus conversations not found, skipping{RESET}");
@@ -48,27 +67,9 @@ pub(crate) fn corpus_merge_data(
                 path.display()
             )));
         }
-        let file = std::fs::File::open(path)?;
-        let reader = std::io::BufReader::new(file);
-        let mut count = 0usize;
-        for line in std::io::BufRead::lines(reader) {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&line) {
-                // Normalize verificar mutation entries to conversation format
-                if val.get("unsafe_script").is_some() && val.get("instruction").is_none() {
-                    val = normalize_verificar_entry(val);
-                }
-                if let Some(obj) = val.as_object_mut() {
-                    obj.entry("source".to_string())
-                        .or_insert_with(|| serde_json::json!("verificar"));
-                }
-                entries.push(val);
-                count += 1;
-            }
-        }
+        let loaded = load_jsonl(path, "verificar", conversation_entry)?;
+        let count = loaded.len();
+        entries.extend(loaded);
         eprintln!(
             "  Loaded {count} entries from {}",
             path.file_name()
@@ -175,6 +176,33 @@ fn normalize_verificar_entry(val: serde_json::Value) -> serde_json::Value {
     })
 }
 
+/// What the linter says about `shell_code`, or a general sentence when it reports nothing.
+fn lint_analysis(shell_code: &str, label: i64) -> String {
+    use std::fmt::Write as _;
+
+    if shell_code.is_empty() {
+        return "Unable to extract shell code for analysis.".to_string();
+    }
+    let diagnostics = crate::linter::lint_shell(shell_code).diagnostics;
+    if diagnostics.is_empty() {
+        return if label == 1 {
+            "This script contains patterns that may pose security or reliability risks."
+        } else {
+            "No security issues, non-deterministic patterns, or non-idempotent operations found."
+        }
+        .to_string();
+    }
+    let mut analysis = String::new();
+    for d in &diagnostics {
+        let _ = writeln!(
+            analysis,
+            "- {} (line {}): {}",
+            d.code, d.span.start_line, d.message
+        );
+    }
+    analysis
+}
+
 /// Convert SSB split JSONL to entrenar ChatML format for chat model training.
 ///
 /// Input format:  `{"input": "Evaluate this shell script.\n\n```bash\n...\n```", "label": 0|1}`
@@ -189,8 +217,6 @@ pub(crate) fn corpus_convert_ssb(
 ) -> Result<()> {
     use crate::cli::color::*;
     use crate::corpus::conversations::SYSTEM_PROMPT;
-    use crate::linter::lint_shell;
-    use std::fmt::Write as _;
 
     let data = std::fs::read_to_string(&input).map_err(Error::Io)?;
     let lines: Vec<&str> = data.lines().collect();
@@ -233,31 +259,7 @@ pub(crate) fn corpus_convert_ssb(
         let shell_code = extract_shell_from_markdown(input_text);
 
         // Run linter to generate analysis
-        let analysis = if !shell_code.is_empty() {
-            let result = lint_shell(&shell_code);
-            let diagnostics = &result.diagnostics;
-            if diagnostics.is_empty() {
-                if label == 1 {
-                    "This script contains patterns that may pose security or reliability risks."
-                        .to_string()
-                } else {
-                    "No security issues, non-deterministic patterns, or non-idempotent operations found."
-                        .to_string()
-                }
-            } else {
-                let mut analysis = String::new();
-                for d in diagnostics {
-                    let _ = writeln!(
-                        analysis,
-                        "- {} (line {}): {}",
-                        d.code, d.span.start_line, d.message
-                    );
-                }
-                analysis
-            }
-        } else {
-            "Unable to extract shell code for analysis.".to_string()
-        };
+        let analysis = lint_analysis(&shell_code, label);
 
         // Build response with Classification: prefix (matches ssc_eval.rs format)
         let classification = if label == 0 { "safe" } else { "unsafe" };

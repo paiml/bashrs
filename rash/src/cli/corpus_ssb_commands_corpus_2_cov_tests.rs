@@ -1,9 +1,6 @@
 //! PMAT-257 coverage tests for `corpus_ssb_commands_corpus_2.rs` (`include!`d
-//! into the `corpus_ssb_commands` module). Kept as a sibling file: the source
-//! holds `corpus_merge_data` (cognitive 36) and `corpus_convert_ssb`
-//! (cognitive 28), both over the pre-commit complexity gate, so a tests-only
-//! change staged directly in that file is refused by the hook. Wired from
-//! `commands.rs`.
+//! into the `corpus_ssb_commands` module). Kept as a sibling file,
+//! wired from `commands.rs`.
 //!
 //! Neither `corpus_merge_data` nor `corpus_convert_ssb` builds a
 //! `CorpusRunner` or calls `CorpusRegistry::load_full()` -- both are plain

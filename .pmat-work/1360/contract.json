@@ -11,6 +11,8 @@
     "rash/src/linter/rules/sc2086.rs",
     "rash/src/linter/rules/sc2154.rs",
     "rash/src/linter/rules/sc2154_logic.rs",
+    "rash/src/testing/stress.rs",
+    "rash/tests/corpus_registry_contract_tests.rs",
     "rash/tests/e2e_pipeline_test.rs"
   ],
   "obligations": [
@@ -18,10 +20,13 @@
     "FALS-002: test_speed_006_without_reflog_shared_refs_are_still_watched fails if a checkout without a reflog stops watching its refs",
     "FALS-003: test_speed_007_build_rs_reads_its_worktree_at_run_time fails if build.rs takes its directory from env! again",
     "FALS-004: test_1360_publish_dataset_card_and_config_match_the_standalone_generators fails if the shared walk changes the model card or the training configuration",
+    "FALS-006: test_speed_009_development_build_prints_no_commit_and_watches_no_git_file, test_speed_010_other_builds_print_the_commit_and_watch_git and test_speed_011_build_script_prints_those_lines_and_no_other_commit fail if the lines rash/build.rs prints record a commit in a development build that was not asked, or leave it out of any other build",
+    "FALS-007: test_1360_sustained_load_is_ten_seconds_unless_set fails if the sustained-load phase uses a time of its own (a zero setting must run nothing) or the default changes",
+    "FALS-008: F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output fails if a sampled entry is not run",
     "FALS-005: the list of tests in the workspace only gains names"
   ],
   "limits": [
     "Reading the directory at run time helps only when cargo runs the script; worktrees must not share or copy a target directory.",
-    "An own commit still rebuilds the bashrs crate, because the binary embeds its commit."
+    "A release build, or one with GIT_COMMIT or BASHRS_REQUIRE_COMMIT=1 set, still rebuilds the bashrs crate after an own commit, because the binary embeds it."
   ]
 }

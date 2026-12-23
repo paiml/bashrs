@@ -97,6 +97,7 @@ These keep their meaning in plain `sh`.
 | `a \|& b` | `a 2>&1 \| b` |
 | `echo -e "a\tb"` | `printf '%b\n' "a\tb"` |
 | `echo "$x"` | `printf '%s\n' "$x"`, when the value may hold a backslash |
+| `$HOSTNAME`, `$UID`, `$EUID` | `$(hostname)`, `$(id -ru)`, `$(id -u)`, until the script sets the variable itself |
 | `function f { …; }` | `f() { …; }` |
 | `source ./file` | `command . ./file` |
 | `shift` | `command shift` |
@@ -122,7 +123,27 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
 
+- variables that only bash sets, such as `$_`, `$LINENO` and `$SHLVL`, and `$PS1`, which `sh` sets and bash does not
+- bash settings such as `TMOUT`, `GLOBIGNORE` and `OPTERR`
+- `$HOSTNAME` and the like, when the script may or may not have set them by then
+- `echo -n` and `echo -e` with a word that can become several words, such as `*.txt`, or with an option held in a variable
+- lists that `sh` writes in another way, such as those of `export -p`, `trap`, `set` and `kill -l`
+- `jobs` in a subshell, `kill %1`, `unset f` for a function (write `unset -f f`), `type` in `$(...)` (use `command -v`) and `ulimit -u`
+- an alias that the script uses. bash leaves aliases alone in a script, and `sh` runs them.
+- numbers such as `16#ff`, and numbers above 9223372036854775807
+- quotes inside `${...}` that bash and `sh`, or two versions of bash, read differently, such as `"${x:-'}'}"`
+- commands nested more than 50 levels deep, more than 300 commands joined with `&&` and `||`, and a test with more than 50 operators
+
 Rewrite the line by hand, or keep that script in bash.
+
+## Scripts for `sh`
+
+When the first line names `sh` or `dash`, `purify` reads the script as dash reads it:
+
+- `echo` without options and `printf` stay as they are.
+- `$LINENO` and `$PS1` stay as they are too.
+- `$HOSTNAME` and `$UID` are translated with a warning, unless the script sets them.
+- bash syntax that dash does not report, such as `$'...'`, `{a,b}`, `&>` and `(( ))`, is written out as bash reads it, with a warning.
 
 ## What Is Not Changed
 
@@ -142,11 +163,29 @@ bashrs purify deploy.sh --verify    # also run shellcheck on the result
 
 ## Known Limits
 
-The purified script can behave differently from the original in these cases. Unless noted, there is no warning:
+The purified script can behave differently from the original in these cases. The first group prints a warning:
+
+- An unquoted `$x`, `$*` or `$(cmd)` argument is put in quotes. When it is empty, bash passes no argument and the purified script passes an empty one.
+- An unquoted `${x:+a b}` stays unquoted, so that it stays two words.
+- `$-` holds other letters in `sh`. `case $- in *i*)` works in both shells and gives no warning.
+- `.*` also matches `.` and `..` in `sh`, as it did in bash before 5.2.
+- `$COLUMNS` and `$LINES` come from the terminal in bash. `sh` does not set them.
+- A `PS4` that holds a bash variable prints other text under `set -x`.
+- `trap '...' EXIT` when a signal ends the script. bash runs the trap after Ctrl-C, `sh` does not. Add `trap 'exit 130' INT` and `trap 'exit 143' TERM`, and the trap runs in both.
+- `return` outside a function. bash reports an error and goes on, `sh` ends the script.
+- `getopts` in a function that does not set `OPTIND=1`. `sh` starts again at each call, bash goes on from the last one.
+- `type cmd` prints other words in `sh`.
+
+The rest print no warning, unless noted:
 
 - `[[ $x -gt 1 ]]` when `x` is not a plain decimal number. Bash evaluates it as an expression, so `010` is 8; `[` takes `010` as 10 and reports an error for `a+1`.
 - `trap '...' EXIT` when the script stops inside a redirected block, as in `{ cmd; } >log`. Bash prints from the trap into `log`, `dash` to the output of the script. If the trap may print, `purify` warns and names the line.
-- `$((x))` when the value of `x` is itself an expression, such as `1+2`.
+- `$((x))` when the value of `x` is itself an expression, such as `1+2`, and `$(($x))` when `x` is empty: 0 in bash, an error in `dash`.
+- `echo "$@"` when the first argument is `-n` or `-e`. bash takes it as an option, and the purified script prints it.
+- The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`.
+- `${#x}` when `x` holds characters outside ASCII. bash counts characters, `dash` counts bytes.
+- The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.
+- `$SHELL` and `$TERM` when the environment does not set them. bash gives them a value, `dash` does not.
 
 ## How It Is Checked
 
