@@ -148,7 +148,7 @@ When the first line names `sh` or `dash`, `purify` reads the script as dash read
 
 ## What Is Not Changed
 
-`purify` leaves these alone. Use [`bashrs lint`](../linting/determinism.md) to find them.
+`purify` leaves these alone. [`bashrs lint`](../linting/determinism.md) reports the common cases, such as a date in a file name and `ln -s`.
 
 - `$(date)` and `$$` still differ between runs.
 - `ln -s`, `cp`, `mv` and `>>` are kept as written, and may not be safe to run twice.

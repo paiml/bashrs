@@ -22,6 +22,7 @@ pub(super) enum Text {
 
 /// The text after `${name`, up to the `}`.
 struct Operand {
+    first_line: usize,
     /// Whether quotes work in it. They do in an unquoted `${...}`, and always
     /// in a `#` or `%` pattern.
     quotes_count: bool,
@@ -65,6 +66,7 @@ impl Parser {
 
     fn param_body(&mut self, in_dq: bool) -> R<Vec<Part>> {
         let mut operand = Operand {
+            first_line: self.line,
             quotes_count: !in_dq || self.at_pattern_operator(),
             pair_end: None,
             inner: Vec::new(),
@@ -76,7 +78,7 @@ impl Parser {
     /// `false` after the closing `}`.
     fn param_step(&mut self, operand: &mut Operand) -> R<bool> {
         match self.peek() {
-            None => return self.err("unterminated `${`"),
+            None => return self.unterminated(operand.first_line, "`${`"),
             Some('}') => {
                 self.break_pair(operand);
                 self.bump();
@@ -125,10 +127,11 @@ impl Parser {
     }
 
     fn skip_single_in_param(&mut self) -> R<()> {
+        let first_line = self.line;
         self.bump();
         loop {
             match self.bump() {
-                None => return self.err("unterminated single quote in `${`"),
+                None => return self.unterminated(first_line, "single quote in `${`"),
                 Some('\'') => return Ok(()),
                 Some(_) => {}
             }

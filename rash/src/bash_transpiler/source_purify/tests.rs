@@ -1,4 +1,4 @@
-use super::{purify_fragment, purify_source};
+use super::{purify_fragment, purify_source, SourceError};
 use crate::bash_parser::shell_ast::*;
 use crate::bash_parser::shell_parse::parse_for_purify;
 
@@ -31,6 +31,30 @@ fn test_1357_parser_word_spans_cover_their_text() {
         }
     }
     assert_eq!(seen, 7);
+}
+
+/// Not the last line of the script, which can be far away
+#[test]
+fn test_1357_unterminated_names_the_line_where_it_starts() {
+    for (script, line, what) in [
+        ("a\ncase x in\nb) c ;;\n", 2, "`case`"),
+        ("a\n[[ b\nc\n", 2, "`[[`"),
+        ("a\nx=(b\nc\n", 2, "array assignment"),
+        ("a\ncat <<E\nb\nc\n", 2, "here-document `E`"),
+        ("a\ncat <<A <<E\nb\nA\nc\n", 2, "here-document `E`"),
+        ("a\necho 'b\nc\n", 2, "single quote"),
+        ("a\necho \"b\nc\n", 2, "double quote"),
+        ("a\necho $'b\nc\n", 2, "$'...' string"),
+        ("a\necho `b\nc\n", 2, "backtick command substitution"),
+        ("a\necho ${b:-c\nd\n", 2, "`${`"),
+        ("a\necho ${b:-c\n'd\ne\n", 3, "single quote in `${`"),
+    ] {
+        let expected = SourceError::Unparsed {
+            line,
+            reason: format!("unterminated {what}"),
+        };
+        assert_eq!(purify_source(script).unwrap_err(), expected, "{script}");
+    }
 }
 
 #[test]
