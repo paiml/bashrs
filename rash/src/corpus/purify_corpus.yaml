@@ -1953,3 +1953,4 @@ scripts:
     set -- -type f -e
     v=$(false; echo "value")
     echo "$# arguments, $v"
+    grep 'set [+]e' "$0" || echo "no option was turned on"

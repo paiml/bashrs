@@ -2001,7 +2001,7 @@
         "verdict": "same",
         "as_expected": true,
         "bash": {
-          "stdout": "3 arguments, value\n",
+          "stdout": "3 arguments, value\nno option was turned on\n",
           "exit_code": 0,
           "files": {}
         }
