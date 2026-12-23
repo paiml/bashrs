@@ -861,6 +861,34 @@ scripts:
     out=$(grep -c word /dev/null)
     rc=$?
     echo "$out $rc"
+- id: found.status_in_a_function_with_a_substitution
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: "line 7"
+  from: 1357
+  script: |
+    #!/bin/bash
+    die() {
+        local rc=$?
+        echo "$1"
+        exit "$rc"
+    }
+    cat none 2> /dev/null || die "failed in $(basename /tmp/job)"
+- id: found.status_in_a_function
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1357
+  script: |
+    #!/bin/bash
+    die() {
+        local rc=$?
+        echo "$1"
+        exit "$rc"
+    }
+    job=$(basename /tmp/job)
+    cat none 2> /dev/null || die "failed in $job"
 - id: found.status_in_a_later_test
   set: train
   expect: refused

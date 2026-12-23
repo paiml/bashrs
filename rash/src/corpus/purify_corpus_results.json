@@ -1,6 +1,6 @@
 {
-  "same": 91,
-  "refused": 25,
+  "same": 92,
+  "refused": 26,
   "wrong": 0,
   "unexpected": 0,
   "scripts": [
@@ -1158,6 +1158,24 @@
       }
     },
     {
+      "id": "found.status_in_a_function_with_a_substitution",
+      "set": "train",
+      "verdict": "refused",
+      "detail": "No POSIX sh equivalent: line 7: `die`, which uses `$?`, after a `$(...)` in the same command, where sh still has the older status",
+      "as_expected": true
+    },
+    {
+      "id": "found.status_in_a_function",
+      "set": "heldout",
+      "verdict": "same",
+      "as_expected": true,
+      "bash": {
+        "stdout": "failed in job\n",
+        "exit_code": 1,
+        "files": {}
+      }
+    },
+    {
       "id": "found.status_in_a_later_test",
       "set": "train",
       "verdict": "refused",
@@ -1190,7 +1208,7 @@
       "id": "found.status_first_in_a_counting_loop",
       "set": "train",
       "verdict": "refused",
-      "detail": "No POSIX sh equivalent: line 3: `$?` that a `for ((...))` loop reads first, where sh has the status of its own test",
+      "detail": "No POSIX sh equivalent: line 3: `$?` at the start of a `for ((...))` loop, where sh has the status of the loop's own test",
       "as_expected": true
     },
     {
