@@ -269,7 +269,7 @@ fn falsify_PURIFY_020_a_line_continuation_changes_no_rule() {
 
 /// F-PURIFY-011: no translated rule leaves a feature that POSIX sh does not have,
 /// which shellcheck reports as SC3xxx. What else it reports is about style, and
-/// the original has it too.
+/// the original has it too. It also reports a `[^` that is plain text.
 #[test]
 fn falsify_PURIFY_011_no_rule_leaves_a_bash_feature() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -294,6 +294,8 @@ fn falsify_PURIFY_011_no_rule_leaves_a_bash_feature() {
         .expect("shellcheck must be installed to check the contract");
     let found = String::from_utf8_lossy(&found.stdout);
     assert!(found.contains("[SC"), "shellcheck finds nothing at all");
-    let bash_only: Vec<&str> = found.lines().filter(|l| l.contains("[SC3")).collect();
+    let is_text = |l: &&str| l.contains("/word.caret_as_text.") && l.contains("[SC3026]");
+    let bash_only = found.lines().filter(|l| l.contains("[SC3") && !is_text(l));
+    let bash_only: Vec<&str> = bash_only.collect();
     assert!(bash_only.is_empty(), "{bash_only:#?}");
 }

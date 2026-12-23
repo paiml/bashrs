@@ -102,13 +102,15 @@ impl Editor {
         }
         if words.take("(") {
             let inside = self.or_test(words, span)?;
-            words.take(")");
-            return Ok(inside);
+            return match words.take(")") {
+                true => Ok(inside),
+                false => self.refuse_at(span, format!("`{}`", self.source(span))),
+            };
         }
         let (operator, second) = (words.peek(0), words.peek(1));
         let ends = ["", "&&", "||", ")"].contains(&second);
-        let is_unary = is_unary_operator(operator) && !ends;
-        let Some(first) = words.next() else {
+        let is_unary = is_unary_operator(operator);
+        let Some(first) = words.next().filter(|_| !(is_unary && ends)) else {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         };
         if is_unary {
@@ -201,7 +203,7 @@ impl Editor {
         match op {
             "=" | "==" | "!=" => {
                 let word = self.whole(left)?;
-                if is_pattern(right) {
+                if self.is_pattern(right) {
                     self.refuse_extended_pattern(right)?;
                     self.pattern_word(right)?;
                     return Ok(Test::Matches {
@@ -221,6 +223,12 @@ impl Editor {
             "<" | ">" => self.refuse_at(operator.span, format!("comparing text with `{op}`")),
             _ => self.refuse_at(operator.span, format!("the test `{op}`")),
         }
+    }
+
+    /// After `==`, only what is unquoted is a pattern.
+    fn is_pattern(&self, word: &Word) -> bool {
+        let expands = |part: &Part| matches!(part, Part::Param { .. } | Part::CmdSubst { .. });
+        word.parts.iter().any(expands) || self.has_wildcard(word)
     }
 
     /// `[[` also reads `+(a)` as a pattern when it comes from a variable.
@@ -344,15 +352,6 @@ fn flat(part: &Part) -> Vec<Part> {
 /// Whether some of the text in a `${x:-text}` is quoted or escaped.
 fn has_quoted_operand(part: &Part) -> bool {
     matches!(part, Part::Param { raw, .. } if raw.contains(['\'', '"', '\\']))
-}
-
-/// After `==`, only what is unquoted is a pattern.
-fn is_pattern(word: &Word) -> bool {
-    word.parts.iter().any(|part| match part {
-        Part::Lit { value, glob, .. } => *glob && value.contains(['*', '?', '[']),
-        Part::Param { .. } | Part::CmdSubst { .. } => true,
-        _ => false,
-    })
 }
 
 fn negated(test: Test) -> Test {

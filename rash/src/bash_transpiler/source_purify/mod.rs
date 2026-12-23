@@ -24,6 +24,7 @@ mod operands;
 mod params;
 mod quote_bytes;
 mod redirects;
+mod sets;
 mod status;
 mod text;
 mod variables;
@@ -40,6 +41,14 @@ mod grammar_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 pub(crate) mod grammar_generator;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, non_snake_case)]
+mod option_tests;
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod syntax_tests;
 
 use declarations::assigned_names;
 use facts::Facts;
