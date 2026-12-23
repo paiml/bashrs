@@ -138,15 +138,16 @@ bashrs corpus purify --format json   # each script with its output, exit code an
 Each script runs under `bash` as written and under `sh` after `purify`, both in an empty
 directory. It then counts as one of three:
 
-- **same behaviour**: output, exit code and files are equal.
+- **same behaviour**: output, exit code, files and directories are equal. File modes and error text
+  are not compared.
 - **refused**: `purify` stopped, because POSIX `sh` has no equivalent.
 - **wrong**: the purified script does something else.
 
 The command fails if a script gets another result than its entry asks for. So refusing
 everything does not give a good score, and one wrong script fails the test job.
 
-The report counts two groups apart: scripts written for the corpus, among them one for every
-bug found in `purify`, and random scripts that a generator made from the shell grammar.
+The report counts two groups apart: scripts written for the corpus, many of them for a bug
+found in `purify`, and random scripts that a generator made from the shell grammar.
 
 ### Real scripts
 

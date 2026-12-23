@@ -1,7 +1,7 @@
 {
   "written": {
-    "same": 114,
-    "refused": 55,
+    "same": 119,
+    "refused": 81,
     "wrong": 0,
     "unexpected": 0,
     "scripts": [
@@ -100,6 +100,8 @@
           "stdout": "releases/v2\n",
           "exit_code": 0,
           "files": {
+            "//DIR/WORKDIR/releases/v1": "",
+            "//DIR/WORKDIR/releases/v2": "",
             "//SYMLINK/WORKDIR/current": "releases/v2"
           }
         }
@@ -313,7 +315,10 @@
         "bash": {
           "stdout": "1 2 3 a b \none\ntwo\n",
           "exit_code": 0,
-          "files": {}
+          "files": {
+            "//DIR/WORKDIR/dir/one": "",
+            "//DIR/WORKDIR/dir/two": ""
+          }
         }
       },
       {
@@ -1641,7 +1646,9 @@
         "bash": {
           "stdout": "== setup\n== check\n== list\nout\n",
           "exit_code": 0,
-          "files": {}
+          "files": {
+            "//DIR/WORKDIR/out": ""
+          }
         }
       },
       {
@@ -1696,6 +1703,243 @@
             "with-lock.sh": "echo \"lock taken\"\n\"$@\"\necho \"lock released\"\n"
           }
         }
+      },
+      {
+        "id": "found.read_with_a_time_limit",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the bash setting `TMOUT`",
+        "as_expected": true
+      },
+      {
+        "id": "found.ignored_file_names",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: the bash setting `GLOBIGNORE`",
+        "as_expected": true
+      },
+      {
+        "id": "found.last_word_of_the_command_before",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: the bash variable `$_`",
+        "as_expected": true
+      },
+      {
+        "id": "found.shell_level",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the bash variable `$SHLVL`",
+        "as_expected": true
+      },
+      {
+        "id": "found.old_arithmetic",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: the old arithmetic `$[...]`",
+        "as_expected": true
+      },
+      {
+        "id": "found.signal_names",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `kill -l`, a list that sh writes in another way",
+        "as_expected": true
+      },
+      {
+        "id": "found.list_of_exports",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `export -p`, a list that sh writes in another way",
+        "as_expected": true
+      },
+      {
+        "id": "found.list_of_traps",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `trap`, a list that sh writes in another way",
+        "as_expected": true
+      },
+      {
+        "id": "found.kill_by_job",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `kill` with the job %1",
+        "as_expected": true
+      },
+      {
+        "id": "found.jobs_in_a_substitution",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `jobs`, a list that sh writes in another way",
+        "as_expected": true
+      },
+      {
+        "id": "found.words_of_type",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the words of `type`, which are not the same in sh (use `command -v`)",
+        "as_expected": true
+      },
+      {
+        "id": "found.process_limit",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `ulimit -u`",
+        "as_expected": true
+      },
+      {
+        "id": "found.alias",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the alias `greet`, which a script uses in sh and not in bash",
+        "as_expected": true
+      },
+      {
+        "id": "found.assignment_before_export",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: an assignment before `export`",
+        "as_expected": true
+      },
+      {
+        "id": "found.number_too_large",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the number `9223372036854775808`",
+        "as_expected": true
+      },
+      {
+        "id": "found.list_in_an_export",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: the list `dir={src,test}` in a declaration",
+        "as_expected": true
+      },
+      {
+        "id": "found.local_through_command",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `command local`",
+        "as_expected": true
+      },
+      {
+        "id": "found.foreground_job",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `set -m`, job control, which sh has only at a terminal",
+        "as_expected": true
+      },
+      {
+        "id": "found.text_before_all_arguments",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 4: a word that bash leaves out without arguments, `\"$base$@\"`",
+        "as_expected": true
+      },
+      {
+        "id": "found.here_string_beside_a_substitution",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `<<<one` on one line with a `$( )` that gets a line break",
+        "as_expected": true
+      },
+      {
+        "id": "found.quote_in_a_default",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: a `'` in a quoted `${...}`, which sh reads differently",
+        "as_expected": true
+      },
+      {
+        "id": "found.echo_option_with_a_wildcard",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: `*.txt` in an `echo` with options or escapes",
+        "as_expected": true
+      },
+      {
+        "id": "found.test_for_the_owner",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: the test `-O`",
+        "as_expected": true
+      },
+      {
+        "id": "found.export_of_lines",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "local:80\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.prints_its_own_header",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "",
+          "exit_code": 2,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.exec_after_an_empty_value",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "started\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.translated_string_in_sh",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "hello\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.shell_flags",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "batch\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.case_arm_that_goes_on",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: a `case` arm that ends in `;&`",
+        "as_expected": true
+      },
+      {
+        "id": "found.history_list",
+        "set": "heldout",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `fc`",
+        "as_expected": true
+      },
+      {
+        "id": "found.list_in_a_local",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 3: the list `{a,b}` in a declaration",
+        "as_expected": true
       }
     ]
   },

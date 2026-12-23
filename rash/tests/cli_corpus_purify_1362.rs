@@ -80,6 +80,33 @@ fn test_1362_corpus_purify_needs_a_real_script_that_it_can_read() {
     let dir = tempfile::tempdir().unwrap();
     let real = || corpus_purify(&["--real", dir.path().to_str().unwrap()]).failure();
     real().stderr(predicate::str::contains("no shell script below"));
-    std::fs::write(dir.path().join("latin.sh"), [b'#', 0xe9, b'\n']).unwrap();
-    real().stderr(predicate::str::contains("latin.sh"));
+    // One readable script does not hide one that is left out, whatever its name
+    std::fs::write(dir.path().join("a.sh"), "echo a\n").unwrap();
+    for (name, text) in [
+        ("latin.sh", &b"# \xe9\n"[..]),
+        ("install", &b"#!/bin/bash\n# \xe9\n"[..]),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        real().stderr(predicate::str::contains(name).and(predicate::str::contains("UTF-8")));
+        std::fs::remove_file(&path).unwrap();
+    }
+    corpus_purify(&["--real", dir.path().to_str().unwrap()]).success();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_1362_corpus_purify_names_a_file_that_it_may_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.sh"), "echo a\n").unwrap();
+    let path = dir.path().join("install");
+    std::fs::write(&path, "#!/bin/sh\necho b\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return; // root reads every file
+    }
+    corpus_purify(&["--real", dir.path().to_str().unwrap()])
+        .failure()
+        .stderr(predicate::str::contains("install"));
 }

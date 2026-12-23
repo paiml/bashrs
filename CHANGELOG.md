@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`purify` warns when an edit can change the result** (#1357). Quoting an argument and replacing `$RANDOM` with 0 each print a warning with the line number. So does an `EXIT` trap that prints when the script can end inside a redirected block: bash sends that output to the block's file, `sh` does not. A variable in the list of a `for` loop stays unquoted.
 - **`purify --report` lists the lines it changed** (#1357). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
 - **`purify --recursive` fails when a file is refused** (#1357). It exits with 1 and says how many files had errors. It used to exit with 0, although those files are missing from the output.
+- **`purify --recursive` names a script that it cannot read** (#1362). A script that is not UTF-8 counts as an error, and so does a `.sh` file without read permission. Both were skipped without a word. For another file that it may not read, it prints a warning.
 - **`purify --learned` compares its output with the original** (#1357). When no learned rewrite passes, it runs the normal output against the original script and stops with an error if they behave differently.
 
 ### Fixed
