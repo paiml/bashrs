@@ -1262,12 +1262,25 @@ bashrs format *.sh
 
 ### Formatting Rules
 
-- Consistent indentation (2 spaces)
-- Proper quoting
-- Aligned assignments
-- Standard shebang
-- Function formatting
-- Comment style
+`format` changes the layout of a script and nothing else:
+
+- Each line is indented by its nesting (2 spaces); a comment is indented like the code below it
+- `then` and `do` go on the line of the `if`, `while` or `for`
+- Function headers are written `name() {`, except in ksh scripts and in scripts that hold the word `alias`
+- Blanks at line ends are removed, and at most 2 blank lines are kept in a row
+- The file ends with one newline
+
+Strings, here-documents, quoting, redirects and comments stay as written. The result is parsed
+again before it is written. If it is not the same script, or if the script cannot be parsed,
+`format` stops with an error and leaves the file as it is.
+
+Extended patterns such as `@(a|b)` stay as written too, if each stands on one line.
+
+Put `# bashrs-fmt-ignore` on the line above a command to keep the layout of that command. It has no
+effect between the parts of a pipeline.
+
+Settings are read from `.bashrs-fmt.toml`. `quote_variables` and `use_double_brackets` no longer
+have an effect, because they change what a script does. Use `bashrs purify` to quote variables.
 
 ---
 

@@ -383,7 +383,7 @@ fn in_quoted_substitution(body: &str) -> String {
         .replace("$'t\\tu' v}", "$'t.u' v}")
 }
 
-fn script() -> impl Strategy<Value = String> {
+pub(crate) fn script() -> impl Strategy<Value = String> {
     let options = select(&["", "", "", "set -u\n", "set -eu\n", "set -f\n"][..]);
     (options, list(command())).prop_map(|(options, mut body)| {
         if options.contains('u') {
@@ -397,7 +397,7 @@ fn script() -> impl Strategy<Value = String> {
 /// What a script does: its output, its exit status and the files it leaves.
 /// Error text is left out, as each shell words it differently.
 #[derive(Debug, PartialEq, Eq)]
-struct Outcome {
+pub(crate) struct Outcome {
     stdout: String,
     status: Option<i32>,
     files: BTreeMap<String, String>,
@@ -428,7 +428,7 @@ fn shell(shell: &str, script: &str, dir: &std::path::Path) -> std::process::Outp
         .unwrap()
 }
 
-fn run(name: &str, script: &str) -> Outcome {
+pub(crate) fn run(name: &str, script: &str) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     let output = shell(name, script, dir.path());
     let read = |entry: std::io::Result<std::fs::DirEntry>| {
