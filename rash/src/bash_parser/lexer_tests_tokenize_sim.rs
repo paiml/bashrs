@@ -198,3 +198,42 @@ fn test_token_display_other() {
 // LexerError Tests
 // ============================================================================
 include!("lexer_tests_extracted_lexer.rs");
+
+/// The text of the only word in `input`, and whether it was in quotes.
+fn only_word(input: &str) -> (String, bool) {
+    let tokens = Lexer::new(input).tokenize().unwrap();
+    match &tokens[..] {
+        [Token::Identifier(text), Token::Eof] => (text.clone(), false),
+        [Token::String(text), Token::Eof] => (text.clone(), true),
+        other => panic!("{input:?} is not one word: {other:?}"),
+    }
+}
+
+#[test]
+fn test_PARSER_1356_line_continuation_joins_a_word() {
+    let bare = |text: &str| (text.to_string(), false);
+    let quoted = |text: &str| (text.to_string(), true);
+    assert_eq!(only_word("/etc/\\\npasswd"), bare("/etc/passwd"));
+    assert_eq!(only_word("/a\\\n\\\nb"), bare("/ab"));
+    assert_eq!(only_word("\"hello \\\nworld\""), quoted("hello world"));
+    assert_eq!(only_word("\"\\\n\""), quoted(""));
+    // An escaped backslash does not join the lines
+    assert_eq!(only_word("\"a\\\\\nb\""), quoted("a\\\nb"));
+    // In single quotes both characters are text, also inside `$(...)`
+    assert_eq!(only_word("'a\\\nb'"), quoted("a\\\nb"));
+    let inside = "$(echo 'a\\\nb')";
+    assert_eq!(only_word(&format!("\"{inside}\"")), quoted(inside));
+}
+
+proptest::proptest! {
+    /// Wherever a double-quoted text is split, it stays the same text.
+    #[test]
+    fn prop_PARSER_1356_line_continuation_in_double_quotes(
+        text in "[a-z *?.'/-]{1,20}",
+        at in 0usize..20,
+    ) {
+        let (start, end) = text.split_at(at.min(text.len()));
+        let split = only_word(&format!("\"{start}\\\n{end}\""));
+        proptest::prop_assert_eq!(split, (text, true));
+    }
+}

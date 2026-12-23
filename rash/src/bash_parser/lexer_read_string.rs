@@ -229,6 +229,15 @@ impl Lexer {
         }
     }
 
+    /// Read the character after a `\` in a double-quoted string.
+    fn read_string_escape(&mut self, string: &mut String, in_command: bool) {
+        match self.advance() {
+            // The shell joins the lines. In `$(...)` this may be text in `'...'`.
+            '\n' if !in_command => {}
+            escaped => Self::push_string_escape(string, escaped),
+        }
+    }
+
     /// Follow `$(...)` nesting inside a quoted string: `ch` was just pushed.
     fn track_command_substitution(&mut self, ch: char, depth: &mut i32, string: &mut String) {
         if ch == '$' && !self.is_at_end() && self.current_char() == '(' {
@@ -297,9 +306,7 @@ impl Lexer {
             let ch = self.advance();
 
             if ch == '\\' && !self.is_at_end() {
-                // Handle escape sequences
-                let escaped = self.advance();
-                Self::push_string_escape(&mut string, escaped);
+                self.read_string_escape(&mut string, cmd_subst_depth > 0);
                 continue;
             }
 
@@ -417,6 +424,13 @@ impl Lexer {
 
         while !self.is_at_end() {
             let ch = self.current_char();
+
+            // The word goes on on the next line, or ends there
+            if ch == '\\' && self.peek_char(1) == Some('\n') {
+                self.advance();
+                self.advance();
+                continue;
+            }
 
             // Handle escape sequences (e.g., \; in find -exec ... \;)
             if ch == '\\' {

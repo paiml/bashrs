@@ -279,6 +279,12 @@ const TRANSLATED_TESTS: &[&str] = &[
     r#"[ "$(false || echo $?)" = 1 ]"#,
     r#"[ "`false || echo $?`" -eq 1 ]"#,
     r#"[[ -n a && a != '$?' ]]"#,
+    // A `\` at the end of a line joins the lines, but not in single quotes
+    "[ \"$W\" = \"x.\\\ntxt\" ]",
+    "[[ $W == \"x.\\\ntxt\" ]]",
+    "[ -d /\\\nusr/\\\nbin ]",
+    "[[ $W != 'x.\\\ntxt' ]]",
+    "[ \"$(printf 'a\\\nb' | wc -l)\" -eq 1 ]",
     r#"[[ -n '$(false)' && '$(false)$?' != "$W" ]]"#,
     // A backquoted command in double quotes runs, and one in single quotes is text
     r#"[ "`printf x`" = x ]"#,
