@@ -372,6 +372,9 @@ pub const QUOTE_SENSITIVE_RULES: &[&str] = &[
     // quoted string or a heredoc body from ever being a token. The bare
     // `echo a >x >y` in `tests/quoting_literal_payload_guard.rs` still fires.
     "SC2096", // Multiple redirections of one stream (BRS0009)
+    // bashrs#1382. All 37 findings of this rule on 673 real scripts were an `exit 0`
+    // in the text of a here-document or in an awk program.
+    "SC2317", // Unreachable code after exit/return
 ];
 
 /// Should a diagnostic from `code` be dropped when it lands inside a literal?
@@ -1431,6 +1434,7 @@ mod tests {
             // GH-272
             ("SC2105", sc2105::check),
             ("SC2242", sc2242::check),
+            ("SC2317", sc2317::check),
             ("SC2111", sc2111::check),
             ("SC2122", sc2122::check),
             ("SC2188", sc2188::check),
