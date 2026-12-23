@@ -16,6 +16,7 @@
 //       fi
 //   done
 
+use crate::linter::shell_words::{self, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -38,7 +39,7 @@ static BREAK_CONTINUE: std::sync::LazyLock<Regex> =
 ///   (`no-break`, `--break`, `break.txt`, `$break`, `${break}`), or `=` right
 ///   before it when the text up to there is a plain assignment that is the
 ///   whole command (`x=break`, `FOO=1 x=break`, never `FOO=1 break`);
-/// - a plain argument of `echo` or `printf` (see `is_output_argument`).
+/// - an argument of another command (see `is_argument`).
 fn is_not_a_command(line: &str, start: usize, end: usize) -> bool {
     let next = line[end..].chars().next();
     if matches!(next, Some('-' | '.' | '/' | '=')) {
@@ -54,7 +55,7 @@ fn is_not_a_command(line: &str, start: usize, end: usize) -> bool {
         }
         _ => {}
     }
-    is_output_argument(line, start)
+    is_argument(line, start, end)
 }
 
 /// Nothing but whitespace, or a `;`, follows: the assignment is the whole command.
@@ -82,18 +83,27 @@ fn is_assignment_value(head: &str) -> bool {
         && seg.split_whitespace().all(|w| w.contains('='))
 }
 
-/// Is the keyword a plain argument of `echo` or `printf`? The simple command
-/// The simple command is the text since the last `;` `&` `|` `(` `)`; its first
-/// word must be `echo`/`printf`, with no quote, backtick, redirect or `$` before.
-fn is_output_argument(line: &str, start: usize) -> bool {
-    let head = &line[..start];
-    let seg_start = head.rfind([';', '&', '|', '(', ')']).map_or(0, |i| i + 1);
-    let seg = &head[seg_start..];
-    if seg.contains(['`', '"', '\'', '\\', '<', '>', '$']) {
-        return false;
-    }
-    let first = seg.split_whitespace().next();
-    matches!(first, Some("echo" | "printf")) && seg.ends_with(char::is_whitespace)
+/// Is the keyword an argument of another command, or the file of a
+/// redirection: `[ "$o" = continue ]`, `log break`, `echo x > break` (GH-1382)?
+///
+/// [`shell_words`] gives the role of each word; it knows quotes, operators,
+/// `$(...)` and wrappers such as `command`. Two of its arguments are commands
+/// all the same: the word after `builtin`, and what follows the `{` of
+/// `function f { break; }`. The keyword must be a word of its own at exactly
+/// this place, so a line that starts inside a quoted text exempts nothing.
+fn is_argument(line: &str, start: usize, end: usize) -> bool {
+    shell_words::simple_commands(line).iter().any(|cmd| {
+        let at = |w: &shell_words::ShellWord| w.col == start + 1 && w.raw == line[start..end];
+        let Some(i) = cmd.words.iter().position(at) else {
+            return false;
+        };
+        matches!(
+            cmd.words[i].role,
+            WordRole::Argument | WordRole::RedirectTarget
+        ) && !cmd.words[..i]
+            .iter()
+            .any(|w| matches!(w.raw.as_str(), "builtin" | "{"))
+    })
 }
 
 /// One occurrence of a loop-structure keyword on a physical line, tagged

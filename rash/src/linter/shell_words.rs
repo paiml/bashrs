@@ -381,9 +381,29 @@ impl<'a> WordLexer<'a> {
         match b {
             b' ' | b'\t' | b'\r' => self.emit_sep(None),
             b';' | b'&' | b'|' | b'\n' | b'(' | b')' => self.emit_sep(Some(Tok::Sep)),
-            b'<' | b'>' => self.emit_sep(Some(Tok::Redir)),
+            b'<' | b'>' => self.redirection(b),
             _ => false,
         }
+    }
+
+    /// A redirection operator. Digits right before it (`2>`) and the second
+    /// character of `>&`, `<&` and `>|` belong to it: they are no word of the
+    /// command and do not end it (GH-1382).
+    fn redirection(&mut self, b: u8) -> bool {
+        let word = self
+            .cur
+            .as_ref()
+            .and_then(|w| self.bytes.get(w.start..self.i));
+        if word.is_some_and(|w| w.iter().all(u8::is_ascii_digit)) {
+            self.cur = None;
+        }
+        self.emit_sep(Some(Tok::Redir));
+        match self.bytes.get(self.i) {
+            Some(b'&') => self.i += 1,
+            Some(b'|') if b == b'>' => self.i += 1,
+            _ => {}
+        }
+        true
     }
 
     fn emit_sep(&mut self, tok: Option<Tok>) -> bool {
@@ -1125,6 +1145,36 @@ mod tests {
                 WordRole::RedirectTarget
             ]
         );
+    }
+
+    /// GH-1382: the parts of a redirection operator are no words, and a command
+    /// goes on after them.
+    #[test]
+    fn test_SW_1382_redirection_operators_end_no_command() {
+        for (line, words) in [
+            (">&2 echo a", "echo a"),
+            ("2>&1 cat f", "cat f"),
+            ("2>/dev/null rm f", "rm f"),
+            ("cat f 2>&1 g", "cat f g"),
+            ("cat <&3 g", "cat g"),
+            ("cat 3<&- g", "cat g"),
+            ("echo a >|f b", "echo a b"),
+            ("echo a>f b", "echo a b"),
+            ("echo 2 >f b", "echo 2 b"),
+            ("echo a2>f b", "echo a2 b"),
+        ] {
+            let cmds = simple_commands(line);
+            assert_eq!(cmds.len(), 1, "{line}");
+            let found: Vec<&str> = cmds[0]
+                .words
+                .iter()
+                .filter(|w| w.role != WordRole::RedirectTarget)
+                .map(|w| w.raw.as_str())
+                .collect();
+            assert_eq!(found.join(" "), words, "{line}");
+        }
+        assert_eq!(cmd_names("a & b"), cmd_names("a | b"));
+        assert_eq!(simple_commands("cat <(break) >(sort) x").len(), 4);
     }
 
     #[test]
