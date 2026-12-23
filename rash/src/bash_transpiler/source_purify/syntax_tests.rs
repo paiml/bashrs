@@ -77,14 +77,17 @@ fn is_purified(script: &str) -> bool {
     purify_source(&format!("#!/bin/bash\n{script}\n")).is_ok()
 }
 
-/// `bash -n` reads a script and runs nothing.
+/// `bash -n` reads a script and runs nothing. For `[[ ( a ]]`, bash 5.2.15 (Debian 12) prints
+/// the syntax error and still exits with 0.
 fn bash_reads(script: &str) -> bool {
-    let status = Command::new("bash")
+    let read = Command::new("bash")
         .args(["-n", "-c", script])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    status.expect("bash is installed").success()
+        .output()
+        .expect("bash is installed");
+    let said = String::from_utf8_lossy(&read.stderr);
+    read.status.success() && !said.contains("unexpected token")
 }
 
 #[test]

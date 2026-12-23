@@ -380,7 +380,11 @@ fn test_1357_let_is_arithmetic_whatever_its_quotes() {
     for (source, code) in [
         ("let 'n > 1'\n", "[ \"$((n > 1))\" -ne 0 ]\n"),
         ("let \"n > 1\"\n", "[ \"$((n > 1))\" -ne 0 ]\n"),
-        ("let x++\n", "[ \"$((((x+=1)-1)))\" -ne 0 ]\n"),
+        ("let x++\n", "[ \"$(((x+=1)-1))\" -ne 0 ]\n"),
+        ("(( x-- ))\n", "[ \"$(((x-=1)+1))\" -ne 0 ]\n"),
+        ("y=$((++x))\n", "y=$((x+=1))\n"),
+        ("y=$((2 * x++))\n", "y=$((2 * ((x+=1)-1)))\n"),
+        ("y=$((x++ + --z))\n", "y=$((((x+=1)-1) + (z-=1)))\n"),
         ("let x=$y+1\n", "[ \"$((x=$y+1))\" -ne 0 ]\n"),
     ] {
         assert_eq!(purify_fragment(source).unwrap().code, code);
