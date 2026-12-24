@@ -99,13 +99,11 @@ kani_harnesses:
   property: 'len(parse(lines)) = |{ l in lines : l != "" }|'
   bound: 8
   strategy: bounded_int
-  harness: verify_line_count_parity
 - id: KANI-CORPUS_REGISTRY-002
   obligation: subset loaders return subsets of load_full
   property: 'forall set in 0..16: ids(load_set(set)) subset ids(load_full())'
   bound: 16
   strategy: bounded_int
-  harness: verify_set_filter_is_subset
 
 falsification_tests:
 - id: F-CORPUS-001

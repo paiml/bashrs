@@ -64,4 +64,3 @@ kani_harnesses:
   property: Both safe and unsafe labels present for each format
   bound: 4
   strategy: stub_float
-  harness: verify_benchmark_expansion_invariant

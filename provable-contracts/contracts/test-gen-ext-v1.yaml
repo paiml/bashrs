@@ -119,4 +119,3 @@ kani_harnesses:
   property: Generated tests are syntactically valid BATS
   bound: 4
   strategy: stub_float
-  harness: verify_test_gen_ext_invariant

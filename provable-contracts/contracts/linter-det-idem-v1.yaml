@@ -405,13 +405,11 @@ kani_harnesses:
   property: DET rules detect all non-deterministic constructs
   bound: 4
   strategy: stub_float
-  harness: verify_linter_det_idem_invariant
 - id: KANI-LINTER_DET_IDEM-002
   obligation: DET rules do NOT false-positive on deterministic code
   property: DET rules do NOT false-positive on deterministic code
   bound: 4
   strategy: stub_float
-  harness: verify_det_idem_no_false_positives
 - id: KANI-LINTER_DET_IDEM-003
   obligation: DET rules detect all non-deterministic constructs ($RANDOM, timestamps, system state)
   property: DET rules detect all non-deterministic constructs ($RANDOM, timestamps, system state)

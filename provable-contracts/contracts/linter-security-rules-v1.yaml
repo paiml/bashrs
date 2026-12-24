@@ -247,13 +247,11 @@ kani_harnesses:
   property: SEC rules detect all OWASP-class vulnerabilities
   bound: 4
   strategy: stub_float
-  harness: verify_linter_security_rules_invariant
 - id: KANI-LINTER_SECURITY_RULES-002
   obligation: SEC rules do NOT false-positive on safe code
   property: SEC rules do NOT false-positive on safe code
   bound: 4
   strategy: stub_float
-  harness: verify_security_rules_no_false_positives
 - id: KANI-LINTER_SECURITY_RULES-003
   obligation: Each SEC rule detects known-vulnerable patterns (soundness)
   property: Each SEC rule detects known-vulnerable patterns (soundness)

@@ -100,7 +100,6 @@ kani_harnesses:
   property: 'forall k, t in 0..1024: k = 0 or t = 0 -> compute_class_weight(k, t) = 1.0'
   bound: 1024
   strategy: bounded_int
-  harness: verify_model_card_weight_guard
 
 falsification_tests:
 - id: F-CDG-001

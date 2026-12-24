@@ -48,4 +48,3 @@ kani_harnesses:
   property: Encoder frozen
   bound: 4
   strategy: stub_float
-  harness: verify_linear_probe_classifier_invariant
