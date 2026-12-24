@@ -146,46 +146,38 @@ thread_local! {
 
 /// The scripts of [`corpus_baseline_entries_from`] with what the linter reports. Linting the
 /// whole corpus takes most of the time of every command that needs this, so a caller with
-/// several uses for it does it once.
+/// several uses for it does it once. It runs on all cores.
 pub(crate) fn labelled_from(registry: &crate::corpus::registry::CorpusRegistry) -> Vec<Labelled> {
     #[cfg(test)]
     CORPUS_WALKS.set(CORPUS_WALKS.get() + 1);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    crate::corpus::runner::in_parallel(&registry.entries, threads, labelled)
+}
+
+fn labelled(e: &crate::corpus::registry::CorpusEntry) -> Labelled {
     use crate::corpus::dataset::{classify_single, strip_shell_preamble};
     use crate::corpus::registry::CorpusFormat;
 
-    let config = crate::Config::default();
-    registry
-        .entries
-        .iter()
-        .map(|e| {
-            let transpile_fn = match e.format {
-                CorpusFormat::Bash => crate::transpile,
-                CorpusFormat::Makefile => crate::transpile_makefile,
-                CorpusFormat::Dockerfile => crate::transpile_dockerfile,
-            };
-            match transpile_fn(&e.input, &config) {
-                Ok(shell) => {
-                    let stripped = strip_shell_preamble(&shell);
-                    let (has_security, has_det) = findings(&stripped);
-                    let row = classify_single(&stripped, true, !has_security, !has_det);
-                    Labelled {
-                        script: stripped,
-                        label: row.label,
-                        is_reported: has_security || has_det,
-                    }
-                }
-                Err(_) => {
-                    let row = classify_single(&e.input, false, true, true);
-                    let (has_security, has_det) = findings(&e.input);
-                    Labelled {
-                        script: e.input.clone(),
-                        label: row.label,
-                        is_reported: has_security || has_det,
-                    }
-                }
-            }
-        })
-        .collect()
+    let transpile_fn = match e.format {
+        CorpusFormat::Bash => crate::transpile,
+        CorpusFormat::Makefile => crate::transpile_makefile,
+        CorpusFormat::Dockerfile => crate::transpile_dockerfile,
+    };
+    let shell = transpile_fn(&e.input, &crate::Config::default());
+    let is_transpiled = shell.is_ok();
+    let script = shell.map_or_else(|_| e.input.clone(), |s| strip_shell_preamble(&s));
+    let (has_security, has_det) = findings(&script);
+    // A script that cannot be transpiled is unsafe for that reason alone
+    let row = if is_transpiled {
+        classify_single(&script, true, !has_security, !has_det)
+    } else {
+        classify_single(&script, false, true, true)
+    };
+    Labelled {
+        script,
+        label: row.label,
+        is_reported: has_security || has_det,
+    }
 }
 
 #[cfg(test)]
