@@ -428,9 +428,9 @@ mod programs_next_to_bashrs {
     fn test_1412_nothing_to_read_is_an_error() {
         let folder = tempfile::tempdir().unwrap();
         for (name, message) in [
-            ("quality-dashboard", "this folder has no `rash/src`"),
+            ("quality-dashboard", "there is no Rust file in `rash/src`"),
             ("quality-gate", "nothing was checked"),
-            ("rash-metrics", "this folder has no `rash/src`"),
+            ("rash-metrics", "there is no line of Rust in `rash/src`"),
         ] {
             let failure = command(name, folder.path()).assert().code(2);
             failure
@@ -440,16 +440,27 @@ mod programs_next_to_bashrs {
         }
     }
 
-    /// Two files with three lines of code, one comment, one blank line and one test
+    #[test]
+    fn test_1412_sources_without_rust_are_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("rash/src")).unwrap();
+        for name in ["quality-dashboard", "rash-metrics"] {
+            let failure = command(name, folder.path()).assert().code(2);
+            failure.stdout(predicate::str::is_empty()).stderr(
+                predicate::str::contains("of Rust in `rash/src`")
+                    .or(predicate::str::contains("no Rust file")),
+            );
+            assert!(!folder.path().join("docs").exists(), "{name}");
+        }
+    }
+
+    /// Two files with four lines of code, one comment, one blank line and one test
     fn sources() -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();
+        let text = "// a comment\n\n#[test]\nfn a() { let s = \"#[test]\";\n*s += 1; }\n";
         let modules = folder.path().join("rash/src/ast");
         std::fs::create_dir_all(&modules).unwrap();
-        std::fs::write(
-            modules.join("mod.rs"),
-            "// a comment\n\n#[test]\nfn a() {}\n",
-        )
-        .unwrap();
+        std::fs::write(modules.join("mod.rs"), text).unwrap();
         std::fs::write(folder.path().join("rash/src/lib.rs"), "mod ast;\n").unwrap();
         std::fs::write(folder.path().join("rash/src/notes.txt"), "no code\n").unwrap();
         folder
@@ -466,7 +477,7 @@ mod programs_next_to_bashrs {
         let text = text.unwrap();
         let (head, counts) = text.split_once("\n\n- ").unwrap();
         assert!(head.starts_with("# RASH Quality Dashboard\n\nGenerated: 2"));
-        assert_eq!(counts, "Files: 2\n- Lines: 5\n- Tests: 1\n");
+        assert_eq!(counts, "Files: 2\n- Lines: 6\n- Tests: 1\n");
     }
 
     #[test]
@@ -482,12 +493,12 @@ mod programs_next_to_bashrs {
         let folder = sources();
         let success = command("rash-metrics", folder.path()).assert().success();
         for line in [
-            "- Total Lines: 5\n",
-            "- Code Lines: 3 (60.0%)\n",
-            "- Comment Lines: 1 (20.0%)\n",
-            "- Blank Lines: 1 (20.0%)\n",
-            "- Average File Size: 2 lines\n",
-            "- ast: 4 lines (2 code)\n",
+            "- Total Lines: 6\n",
+            "- Code Lines: 4 (66.7%)\n",
+            "- Comment Lines: 1 (16.7%)\n",
+            "- Blank Lines: 1 (16.7%)\n",
+            "- Average File Size: 3 lines\n",
+            "- ast: 5 lines (3 code)\n",
         ] {
             let output = success.get_output().stdout.clone();
             let output = String::from_utf8(output).unwrap();
@@ -521,15 +532,18 @@ mod programs_next_to_bashrs {
             r#"{"files":[{"file_path":"a.rs","max_cyclomatic":10,"max_cognitive":15}]}"#;
         let dead_code = r#"{"files":[{"file_path":"b.rs","dead_code_count":5}]}"#;
         let (code, stdout, stderr) = gate(&[(COMPLEXITY, complexity), (DEAD_CODE, dead_code)], &[]);
-        let all = "Passed: cyclomatic complexity up to 10\nPassed: cognitive complexity up to 15\n\
-                   Passed: dead code up to 5\n";
+        let all = "Passed: cyclomatic complexity up to 10, files in the report: 1\nPassed: cognitive complexity up to 15, files in the report: 1\n\
+                   Passed: dead code up to 5, files in the report: 1\n";
         assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), all, ""));
 
         // One report is enough, and the other one is named
         let (code, stdout, stderr) = gate(&[(DEAD_CODE, dead_code)], &[]);
         assert_eq!(
             (code, stdout.as_str()),
-            (Some(0), "Passed: dead code up to 5\n")
+            (
+                Some(0),
+                "Passed: dead code up to 5, files in the report: 1\n"
+            )
         );
         assert!(
             stderr.starts_with("Not checked: complexity-current.json: "),
@@ -541,9 +555,9 @@ mod programs_next_to_bashrs {
         let (code, stdout, stderr) =
             gate(&[(COMPLEXITY, complexity), (DEAD_CODE, dead_code)], &limits);
         assert_eq!((code, stdout.as_str()), (Some(1), ""));
-        let failed = "Failed: cyclomatic complexity up to 9\n  a.rs: 10\n\
-                      Failed: cognitive complexity up to 14\n  a.rs: 15\n\
-                      Failed: dead code up to 4\n  b.rs: 5\n";
+        let failed = "Failed: cyclomatic complexity up to 9, files in the report: 1\n  a.rs: 10\n\
+                      Failed: cognitive complexity up to 14, files in the report: 1\n  a.rs: 15\n\
+                      Failed: dead code up to 4, files in the report: 1\n  b.rs: 5\n";
         assert_eq!(stderr, failed);
     }
 

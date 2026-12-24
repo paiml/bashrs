@@ -65,12 +65,13 @@ fn files_of<File: DeserializeOwned>(report: &str) -> Result<Option<Vec<File>>, S
 
 /// Says whether each value is within the limit, and names the files where it is not
 fn is_within<'a>(what: &str, limit: u32, values: impl Iterator<Item = (&'a str, u32)>) -> bool {
-    let above: Vec<(&str, u32)> = values.filter(|(_, value)| *value > limit).collect();
+    let (above, within): (Vec<_>, Vec<_>) = values.partition(|(_, value)| *value > limit);
+    let files = above.len() + within.len();
     if above.is_empty() {
-        println!("Passed: {what} up to {limit}");
+        println!("Passed: {what} up to {limit}, files in the report: {files}");
         return true;
     }
-    eprintln!("Failed: {what} up to {limit}");
+    eprintln!("Failed: {what} up to {limit}, files in the report: {files}");
     for (file, value) in above {
         eprintln!("  {file}: {value}");
     }

@@ -1,7 +1,7 @@
 //! Counts the code of the bashrs repository for `docs/quality-dashboard.md`.
 
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -25,14 +25,21 @@ fn add_rust_files(folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 
 fn write_dashboard(sources: &Path) -> io::Result<()> {
     let mut files = Vec::new();
-    add_rust_files(sources, &mut files)?;
+    if sources.is_dir() {
+        add_rust_files(sources, &mut files)?;
+    }
+    if files.is_empty() {
+        let message = "it counts the code of bashrs, and there is no Rust file in `rash/src` here";
+        return Err(io::Error::new(ErrorKind::NotFound, message));
+    }
     let texts = files.iter().map(fs::read_to_string);
     let texts = texts.collect::<io::Result<Vec<String>>>()?;
     let lines: usize = texts.iter().map(|text| text.lines().count()).sum();
-    let tests: usize = texts
+    let tests = texts
         .iter()
-        .map(|text| text.matches("#[test]").count())
-        .sum();
+        .flat_map(|text| text.lines())
+        .filter(|line| line.trim() == "#[test]")
+        .count();
     let dashboard = format!(
         "# RASH Quality Dashboard\n\nGenerated: {}\n\n- Files: {}\n- Lines: {lines}\n- Tests: {tests}\n",
         bashrs::clock::utc_rfc3339(),
@@ -47,12 +54,7 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let sources = Path::new("rash/src");
-    if !sources.is_dir() {
-        eprintln!("quality-dashboard counts the code of bashrs, and this folder has no `rash/src`");
-        return ExitCode::from(2);
-    }
-    if let Err(error) = write_dashboard(sources) {
+    if let Err(error) = write_dashboard(Path::new("rash/src")) {
         eprintln!("quality-dashboard: {error}");
         return ExitCode::from(2);
     }

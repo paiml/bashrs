@@ -6,7 +6,7 @@
 cargo install bashrs
 ```
 
-This installs `bashrs`, and three small programs that the developers of bashrs use:
+This installs `bashrs`, and three small programs for the development of bashrs itself:
 `quality-dashboard`, `quality-gate` and `rash-metrics`.
 
 ### Verify Installation
@@ -19,7 +19,7 @@ The output starts with `bashrs` and the version number.
 
 ## Prebuilt Binary for Linux
 
-Each [release](https://github.com/paiml/bashrs/releases/latest) has a program that is
+The [latest release](https://github.com/paiml/bashrs/releases/latest) has a program that is
 statically linked, so it runs on any distribution. For `x86_64`:
 
 ```bash
@@ -38,7 +38,7 @@ If you want the latest development version:
 ```bash
 git clone https://github.com/paiml/bashrs.git
 cd bashrs
-cargo build --release
+cargo build --release -p bashrs
 sudo cp target/release/bashrs /usr/local/bin/
 ```
 

@@ -133,10 +133,10 @@ bashrs/
 
 ```bash
 # Build all workspace members
-cargo build
+cargo build --workspace
 
 # Or build in release mode (optimized)
-cargo build --release
+cargo build --workspace --release
 ```
 
 ### Run Tests
