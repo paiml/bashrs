@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Measured on the release build:
 
-- `bashrs corpus purify`: of @@WRITTEN@@ scripts written for it, @@SAME@@ do the same under `sh` as under `bash`, @@REFUSED@@ are refused and none do something else. All @@RANDOM@@ random scripts do the same.
-- `bashrs corpus run`: @@ENTRIES@@ entries, @@PASSED@@ passed, V2 score @@SCORE@@ in a checkout. Outside a checkout the same result prints as @@OUTSIDE@@, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
+- `bashrs corpus purify`: of 207 scripts written for it, 122 do the same under `sh` as under `bash`, 85 are refused and none do something else. All 40 random scripts do the same.
+- `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
 - @@LIB@@ library tests pass. Line coverage is @@COVERAGE@@.
 - Mutation testing was not run.
 

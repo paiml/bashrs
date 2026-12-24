@@ -85,6 +85,10 @@ after each entry. In a checkout of this repository it finds none and gives 0
 points, so it prints 84.5. Outside a checkout it cannot look and gives all 15,
 so it prints 99.4 (A+). Both numbers describe the same result.
 
+B3 and G count the scripts that end within 2 seconds. On a busy machine fewer do:
+the same scripts gave between 18,469 and 18,562 for B3 in five runs, and a score
+of 84.4 or 84.5.
+
 ## What the score does not show
 
 - **Whether a script works.** We ran the 16,970 Bash scripts of v8.0.0 under
