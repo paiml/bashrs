@@ -65,21 +65,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: llvm-tools-preview
 
       - name: Install shellcheck
         # rash/src/testing/shellcheck_validation_tests.rs `.expect()`s it; the
         # required check installs it for the same reason (ci.yml, extra_pkgs).
         run: sudo apt-get update -q && sudo apt-get install -y -q shellcheck
 
-      - name: Install cargo-deny
-        # PMAT-266: the security gate runs `cargo deny check`. Without
-        # cargo-deny it reports itself absent and skips, which is honest but
-        # measures nothing — and the sovereign CI container has it, so a
-        # nightly without it would not be running the same gate.
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-deny
+          tool: cargo-llvm-cov
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -88,33 +84,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-nightly-full-gate-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-nightly-full-gate-
+          key: ${{ runner.os }}-coverage-810-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-coverage-810-
 
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Clippy, every target, every feature
-        # The same command `make release-gate` runs; the required check runs
-        # it without --all-features and with -A unused-variables.
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-      - name: Test, every target
-        # Integration targets, doctests and examples — the part `--lib` skips.
-        run: cargo test --workspace
-
-      - name: Latency budgets, on the build they describe (#425)
-        # C-WASM-002 is a claim about the optimized linter. The five
-        # `mod performance` tests in bashrs-wasm are ignored under
-        # debug_assertions, so the step above lists them as ignored. This
-        # step runs them with --release and fails unless all five passed.
-        # `make release-gate` runs the same target.
-        run: make latency-gate
-
-      - name: Integration test targets compiled
-        # #233 measured 37 of 145 integration targets not compiling while CI
-        # stayed green. A target that fails to compile fails `cargo test`
-        # above; this step records the count so the log states what was run.
-        run: |
-          n=$(find rash/tests -maxdepth 1 -name '*.rs' | wc -l)
-          echo "rash/tests/*.rs targets: $n (all compiled and ran in the step above)"
+      - name: Coverage gate of release 8.1.0 (measurement only, this branch is not merged)
+        run: make coverage-gate
