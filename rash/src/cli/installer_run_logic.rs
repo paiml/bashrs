@@ -36,21 +36,18 @@ pub(crate) fn installer_run_command(
     }
     crate::cli::no_effect::warn(&[("--parallel", parallel)]);
 
+    let trace = trace || trace_file.is_some();
+
     // #756: accept a path to installer.toml as well as the project directory
-    let path = if path.is_file() {
-        // A bare file name ("installer.toml") has parent Some(""), not a usable directory.
-        match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => Path::new(".").to_path_buf(),
-        }
+    let (path, installer_toml) = if path.is_file() {
+        let folder = path.parent().filter(|folder| *folder != Path::new(""));
+        (folder.unwrap_or_else(|| Path::new(".")), path.to_path_buf())
     } else {
-        path.to_path_buf()
+        (path, path.join("installer.toml"))
     };
-    let path = path.as_path();
 
     // Phase 1: Validate and parse installer spec
-    let result = installer::validate_installer(path)?;
-    let installer_toml = path.join("installer.toml");
+    let result = installer::validate_installer(&installer_toml)?;
     let spec_content = std::fs::read_to_string(&installer_toml).map_err(|e| {
         Error::Io(std::io::Error::new(
             e.kind(),
@@ -149,6 +146,7 @@ fn installer_print_diff_preview(result: &crate::installer::ValidationResult) {
 fn installer_print_dry_run(result: &crate::installer::ValidationResult) {
     println!("Dry-run mode: validating only");
     println!("  Steps: {}", result.steps);
+    println!("  Artifacts: {}", result.artifacts);
     println!("\u{2713} Installer validated successfully");
 }
 

@@ -26,8 +26,9 @@ current folder. The installer writes its checkpoint to `my-installer/.checkpoint
 
 ## Saved traces
 
-`golden-capture` saves the steps of `installer.toml` as a trace, and `golden-compare` says
-whether the file still has the same steps. Both do not run a step either.
+`golden-capture` saves an outline of the steps: their names, interpreters and the files that they
+write. `golden-compare` says whether the outline is still the same. It does not notice a changed
+script, and neither command runs a step.
 
 ```bash
 bashrs installer golden-capture my-installer --trace v1

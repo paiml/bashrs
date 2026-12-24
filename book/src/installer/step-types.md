@@ -27,6 +27,8 @@ mkdir -p ~/.local/bin
 | `interpreter` | Shell interpreter | `sh` |
 | `content` | Script content | required |
 
+The step fails if the last command of the script fails. Start the script with `set -e` to stop at the first command that fails.
+
 ## Package Installation (apt)
 
 Install packages via apt package manager:
@@ -55,7 +57,7 @@ log_level = "info"
 '''
 ```
 
-The path has to be absolute or relative to the current folder. `~` is refused, because it is not expanded.
+A relative path starts in the folder of `installer.toml`, where the scripts run too. bashrs refuses `~` and `$` in a path, because it does not expand them.
 
 ## User/Group Management
 
@@ -126,11 +128,11 @@ chmod +x /usr/local/bin/my-app
 '''
 ```
 
-Preconditions are `file_exists` and `command_succeeds`. Postconditions are these two, `service_active` and `packages_absent`. bashrs does not expand `~` in `file_exists`.
+Preconditions are `file_exists` and `command_succeeds`. Postconditions are these two, `service_active` and `packages_absent`. A relative path starts in the folder of `installer.toml`, and `~` is not expanded. bashrs refuses other conditions, such as `file_mode`: use `command_succeeds` for them. `packages_absent` needs `dpkg`.
 
 ## Parts without effect
 
-bashrs reads some parts of `installer.toml` and does not use them yet, such as `[[artifact]]`, `[installer.requirements]`, `[step.timing]`, `[step.checkpoint]`, `[step.on_failure]`, `[step.verification]` and `privileges`. `run`, `validate` and `test` print a warning that names those in your file. To retry a command or to limit its time, do that in the script of the step.
+bashrs reads some parts of `installer.toml` and does not use them yet, such as `[[artifact]]`, `[installer.requirements]`, `[step.timing]`, `[step.checkpoint]`, `[step.on_failure]` and `privileges`. `run`, `validate` and `test` print a warning that names those in your file. `[step.verification]` is refused: put its command into `command_succeeds` of `[step.postconditions]`. To retry a command or to limit its time, do that in the script of the step.
 
 ## Next Steps
 

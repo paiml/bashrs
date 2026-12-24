@@ -211,7 +211,8 @@ impl StepExecutor {
         }
 
         // Create parent directories if needed
-        if let Some(parent) = Path::new(path).parent() {
+        let file = self.resolve(path);
+        if let Some(parent) = file.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     Error::Io(std::io::Error::new(
@@ -223,7 +224,7 @@ impl StepExecutor {
         }
 
         // Write the file
-        std::fs::write(path, content).map_err(|e| {
+        std::fs::write(&file, content).map_err(|e| {
             Error::Io(std::io::Error::new(
                 e.kind(),
                 format!("Failed to write file {}: {}", path, e),
@@ -291,9 +292,15 @@ impl StepExecutor {
         })
     }
 
+    /// The commands run in the working directory, and a relative path starts there too (#1417)
+    fn resolve(&self, path: &str) -> std::path::PathBuf {
+        let folder = self.config.working_dir.as_deref().unwrap_or_default();
+        Path::new(folder).join(path)
+    }
+
     /// Check a postcondition: file_exists
     pub fn check_file_exists(&self, path: &str) -> PostconditionResult {
-        let exists = Path::new(path).exists();
+        let exists = self.resolve(path).exists();
         PostconditionResult {
             check_type: "file_exists".to_string(),
             passed: exists,
@@ -477,19 +484,21 @@ impl StepExecutor {
 
         // Check packages_absent (packages should NOT be installed)
         for pkg in &postconditions.packages_absent {
-            let result = self.run_command("dpkg", &["-s", pkg]);
-            let is_absent = match result {
-                Ok(output) => !output.status.success(),
-                Err(_) => true, // Command failed, package likely not installed
+            let (passed, details) = match self.run_command("dpkg", &["-s", pkg]) {
+                Ok(output) if output.status.success() => (
+                    false,
+                    format!("Package is installed (should be absent): {pkg}"),
+                ),
+                Ok(_) => (true, format!("Package is absent: {pkg}")),
+                Err(e) => (
+                    false,
+                    format!("Cannot tell whether {pkg} is installed: {e}"),
+                ),
             };
             results.push(PostconditionResult {
                 check_type: "package_absent".to_string(),
-                passed: is_absent,
-                details: if is_absent {
-                    format!("Package is absent: {}", pkg)
-                } else {
-                    format!("Package is installed (should be absent): {}", pkg)
-                },
+                passed,
+                details,
             });
         }
 

@@ -477,6 +477,14 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
         "\"script\"",
         "\"file-write\"\npath = \"~/a\"\ncontent = \"\"",
     );
+    let variable = home.replace('~', "$HOME");
+    let idle = |action: &str| ok.replace("\"script\"", &format!("\"{action}\""));
+    let mode = step("a", "touch ran", "postconditions = { file_mode = \"755\" }");
+    let verified = step(
+        "a",
+        "touch ran",
+        "verification = { commands = [{ cmd = \"false\" }] }",
+    );
     for (toml, reason) in [
         (signed, "does not check signatures yet"),
         (
@@ -488,7 +496,21 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
             ok.replace("\"script\"", "\"verify\""),
             "step `a` has the action `verify`",
         ),
-        (home, "which is not expanded"),
+        (home, "does not expand `~`"),
+        (variable, "does not expand `~` or `$`"),
+        (String::new(), "there is no `[[step]]`"),
+        (
+            step("a", " ", ""),
+            "step `a` has nothing to do: the action `script` needs `script`",
+        ),
+        (idle("apt-install"), "needs `packages`"),
+        (idle("file-write"), "needs `path` and `content`"),
+        (idle("user-add-to-group"), "needs `user` and `group`"),
+        (
+            mode,
+            "step `a` has `postconditions.file_mode`, which bashrs does not check yet",
+        ),
+        (verified, "step `a` has `verification.commands`"),
     ] {
         for command in [
             &["run", "."][..],
@@ -527,15 +549,125 @@ fn test_1417_a_run_names_the_parts_without_effect() {
     let folder = TempDir::new().unwrap();
     let artifact = "[installer.requirements]\nos = [\"plan9\"]\n[installer.environment]\n\
                     [[artifact]]\nid = \"x\"\nurl = \"https://example.com/x\"\n";
-    let more = "timing = { timeout = \"1s\" }\npostconditions = { file_exists = \"/\", file_mode = \"755\" }";
+    let more = "timing = { timeout = \"1s\" }\npackages = [\"a\"]\npostconditions = { file_exists = \"/\" }";
     let toml = format!("{artifact}{}{}", step("a", ":", more), step("b", ":", more));
+    let toml = toml.replace("[step.script]\n", "[step.script]\nenv = { A = \"1\" }\n");
     for command in ["run", "validate", "test"] {
         let (code, stdout, stderr) = installer_in(&folder, &[command, "."], &toml);
         assert_eq!(code, Some(0), "{command}: {stdout}{stderr}");
-        let parts = "`artifact`, `installer.requirements`, `step.postconditions.file_mode`, `step.timing`\n";
+        let parts = "`artifact`, `installer.requirements`, `step.packages`, `step.script.env`, `step.timing`\n";
         let warning = format!("warning: these parts of installer.toml have no effect: {parts}");
         assert!(stderr.contains(&warning), "{command}: {stderr}");
     }
+}
+
+/// #1417: a condition looked in the folder of the caller, and the scripts ran in that of the installer
+#[test]
+fn test_1417_relative_paths_are_in_the_folder_of_the_installer() {
+    let folder = TempDir::new().unwrap();
+    let project = folder.path().join("sub");
+    std::fs::create_dir(&project).unwrap();
+    let run = |toml: String| {
+        std::fs::write(project.join("installer.toml"), toml).unwrap();
+        let mut bashrs = bashrs_cmd();
+        bashrs
+            .current_dir(folder.path())
+            .args(["installer", "run", "sub"])
+            .assert()
+    };
+    let head = "[installer]\nname = \"demo\"\nversion = \"1\"\n";
+    let after = "postconditions = { file_exists = \"out.txt\" }";
+    std::fs::write(folder.path().join("out.txt"), "of an earlier run").unwrap();
+    run(format!("{head}{}", step("a", ":", after))).code(1);
+    run(format!(
+        "{head}{}",
+        step("a", ":", &after.replace("post", "pre"))
+    ))
+    .code(1);
+    run(format!("{head}{}", step("a", "echo a > out.txt", after))).success();
+
+    let write = "[[step]]\nid = \"w\"\nname = \"w\"\naction = \"file-write\"\npath = \"new/w.txt\"\ncontent = \"w\"\n";
+    let read = step(
+        "r",
+        "test w = \"$(cat new/w.txt)\"",
+        "preconditions = { file_exists = \"new/w.txt\" }",
+    );
+    run(format!("{head}{write}{read}")).success();
+    assert!(project.join("new/w.txt").exists() && !folder.path().join("new").exists());
+}
+
+/// #1417: `run other/staging.toml` ran `other/installer.toml`
+#[test]
+fn test_1417_run_uses_the_file_that_it_is_given() {
+    let folder = TempDir::new().unwrap();
+    let head = "[installer]\nname = \"demo\"\nversion = \"1\"\n";
+    let staging = format!("{head}{}", step("a", "touch staging", ""));
+    std::fs::write(folder.path().join("staging.toml"), staging).unwrap();
+    let run = ["run", "staging.toml", "--trace-file", "trace.json"];
+    let (code, stdout, stderr) = installer_in(&folder, &run, &step("a", "touch main", ""));
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(folder.path().join("staging").exists() && !folder.path().join("main").exists());
+    let trace = std::fs::read_to_string(folder.path().join("trace.json")).unwrap();
+    assert!(trace.contains("installer_run"), "{trace}");
+}
+
+/// #1417: without `dpkg`, each package counted as absent
+#[cfg(unix)]
+#[test]
+fn test_1417_a_package_is_not_absent_because_nothing_can_tell() {
+    let folder = TempDir::new().unwrap();
+    std::os::unix::fs::symlink("/bin/sh", folder.path().join("sh")).unwrap();
+    let head = "[installer]\nname = \"demo\"\nversion = \"1\"\n";
+    let step = step(
+        "a",
+        ":",
+        "postconditions = { packages_absent = [\"no-such-package\"] }",
+    );
+    std::fs::write(
+        folder.path().join("installer.toml"),
+        format!("{head}{step}"),
+    )
+    .unwrap();
+    let mut bashrs = bashrs_cmd();
+    let run = bashrs
+        .current_dir(folder.path())
+        .env("PATH", folder.path())
+        .args(["installer", "run", "."]);
+    let failure = run.assert().code(1);
+    failure.stdout(predicate::str::contains(
+        "Cannot tell whether no-such-package is installed",
+    ));
+}
+
+/// #1417: quotes in a script or a description made an `installer.toml` that cannot be read
+#[test]
+fn test_1417_quotes_stay_quotes_in_a_new_installer_toml() {
+    let folder = TempDir::new().unwrap();
+    let script = "#!/bin/bash\nmkdir -p \"$PWD/a b\"\necho \"c:\\d\" 'e'\nsudo chmod 700 \"a b\"\n";
+    std::fs::write(folder.path().join("in \"put\".sh"), script).unwrap();
+    let installer = |args: &[&str]| {
+        let mut bashrs = bashrs_cmd();
+        bashrs
+            .current_dir(folder.path())
+            .arg("installer")
+            .args(args)
+            .assert()
+    };
+    installer(&["from-bash", "in \"put\".sh", "-o", "out"]).success();
+    installer(&["validate", "out"]).success();
+    let toml = std::fs::read_to_string(folder.path().join("out/installer.toml")).unwrap();
+    let toml: toml::Table = toml.parse().unwrap();
+    let steps = toml["step"].as_array().unwrap().iter();
+    let content: Vec<_> = steps
+        .map(|step| step["script"]["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        content[..2],
+        ["mkdir -p \"$PWD/a b\"", "echo \"c:\\d\" 'e'"]
+    );
+
+    installer(&["init", "new", "--description", "The \"best\" \\ app"]).success();
+    installer(&["validate", "new"]).success();
 }
 
 /// #1417: options that the program takes and does not use
@@ -707,7 +839,10 @@ mkdir -p /opt/myapp
         .arg(&output_path)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Conversion complete"))
+        .stdout(predicate::str::contains("Draft written"))
+        .stderr(predicate::str::contains(
+            "check each step before you run it",
+        ))
         .stdout(predicate::str::contains("Steps generated"));
 
     // Verify output structure

@@ -397,7 +397,12 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
     let result = installer::convert_file_to_project(input, &output_dir)?;
 
     println!();
-    println!("Conversion complete!");
+    println!("Draft written");
+    eprintln!(
+        "warning: check each step before you run it. Each line became a step with a shell of its \
+         own: variables, `cd` and blocks such as `if` do not reach the next step, and a \
+         here-document is printed, not written to its file"
+    );
     println!("  Steps generated: {}", result.stats.steps_generated);
     println!("  Apt installs: {}", result.stats.apt_installs);
     println!("  Heredocs converted: {}", result.stats.heredocs_converted);

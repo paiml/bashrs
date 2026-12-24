@@ -93,7 +93,7 @@ pub enum InstallerCommands {
         description: Option<String>,
     },
 
-    /// Convert bash script to installer.toml format
+    /// Draft an installer.toml from a bash script: one step per line, to be checked by hand
     FromBash {
         /// Input bash script
         #[arg(value_name = "FILE")]
@@ -138,7 +138,7 @@ pub enum InstallerCommands {
         #[arg(long)]
         trace: bool,
 
-        /// Export traces to file (JSON format)
+        /// Export traces to file (JSON format), turns on --trace
         #[arg(long)]
         trace_file: Option<PathBuf>,
     },
