@@ -75,7 +75,7 @@ cargo install bashrs
 
 ## Requirements
 
-- Rust 1.82+ (if building from source)
+- Rust 1.91+ (if building from source)
 - Linux, macOS, or WSL on Windows
 
 ## Optional Dependencies

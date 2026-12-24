@@ -101,6 +101,7 @@ Measured on the release build:
 - **SC2317 no longer calls the line after a one-line block unreachable** (#1382). It took the `exit 1` of `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm for the end of the script, and so it did with `exit 1 | cat`, `sudo exit 1` and an `exit 1` in a here-document or an awk program. On 673 real scripts all of its 362 findings were wrong.
 - **Lint rules read `2>&1`, `>&2` and `>|` as redirections** (#1382). In `2>/dev/null rm $x` the shared command reader took `2` for the command, and `>&2` ended it.
 - **Lint rules find the command after `x+=1`, `a[0]=1`, `function f {` and `coproc c if`** (#1382). They took the assignment or `f` for the command, and what it runs for an argument.
+- **The READMEs no longer claim what the program does not do** (#1412). A build needs Rust 1.91, not 1.82, and both crates now declare it. There is no watch mode and no LSP server. The README of `bashrs-oracle` had an example that did not compile, categories that do not exist, a second license and a claim of GPU use. `ErrorCategory::COUNT` is now 23, the number of categories; it was 24.
 
 ## [8.0.0] - 2026-12-21
 

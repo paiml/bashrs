@@ -17,10 +17,12 @@
 //!
 //! ## Features
 //!
-//! - **POSIX Compliance**: Generated scripts work on sh, dash, bash, and ash
+//! - **POSIX Compliance**: Generated scripts target POSIX `sh`. The tests run them with `dash`
+//!   and `bash`
 //! - **Safety**: Injection attack prevention, proper quoting, verified output
 //! - **Determinism**: Same input always produces identical output
-//! - **ShellCheck Integration**: All output passes shellcheck validation
+//! - **ShellCheck**: `bashrs corpus run` checks each generated script, and the README says how
+//!   many have no error
 //!
 //! ## Quick Start
 //!

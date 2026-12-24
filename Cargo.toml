@@ -109,7 +109,7 @@ itertools = "0.15"
 [workspace.package]
 version = "8.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.91"
 authors = ["Pragmatic AI Labs"]
 license = "MIT"
 repository = "https://github.com/paiml/bashrs"
