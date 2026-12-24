@@ -1,7 +1,7 @@
 //! Words: quoting, brace lists, `$'...'`, backticks.
 
 use super::declarations::is_named_by_value;
-use super::params::{has_all_arguments, is_all_arguments, operation_of, posix_operator};
+use super::params::{has_all_arguments, is_all_arguments, operation_of, posix_operator, Param};
 use super::params::{Quoting, NO_WORD};
 use super::variables::HOST_NAME;
 use super::{text, Editor, Joins, Res};
@@ -53,6 +53,9 @@ fn matches_rest(pattern: &str, dots: usize) -> bool {
 
 const MOST_BRACE_WORDS: usize = 1000;
 
+const UNSPLIT: &str = "without quotes, the shell splits the value at spaces and expands `*`";
+pub(super) const NO_ANSI_C: &str = "sh has no `$'...'`";
+const ERREXIT_STAYS_ON: &str = "sh keeps `set -e` on inside `$( )`; bash turns it off";
 /// More `{` than this in one word count as a long list, whatever they stand for.
 const MOST_BRACES: usize = 50;
 
@@ -221,7 +224,7 @@ impl Editor {
             }
             Part::AnsiC { raw, span } => {
                 let value = self.ansi_c(raw, *span)?;
-                self.replace(*span, text::single_quoted(&value));
+                self.replace(*span, text::single_quoted(&value), NO_ANSI_C);
                 Ok(())
             }
             Part::Param { raw, inner, span } => self.bare_param(raw, inner, *span, purpose),
@@ -253,7 +256,7 @@ impl Editor {
         match part {
             Part::Param { raw, inner, span } => {
                 let param = self.param(raw, inner, *span, Quoting::InQuotes)?;
-                self.replace_if_changed(*span, param.text);
+                self.replace_if_changed(*span, param);
                 Ok(())
             }
             Part::CmdSubst { .. } => self.substitution(part, self.joins != Joins::HereDocument),
@@ -271,20 +274,21 @@ impl Editor {
             return self.unquoted_param(raw, inner, span, argument);
         }
         let param = self.param(raw, inner, span, Quoting::GetsQuotes)?;
-        self.replace_if_changed(span, param.text);
+        let needs_quotes = param.needs_quotes;
+        self.replace_if_changed(span, param);
         match raw {
             "$@" | "$*" | "${@}" | "${*}" => {
                 self.all_arguments(raw, span, argument);
                 Ok(())
             }
-            _ if param.needs_quotes => self.quote(span, purpose),
+            _ if needs_quotes => self.quote(span, purpose),
             _ => Ok(()),
         }
     }
 
     fn unquoted_param(&mut self, raw: &str, inner: &[Part], span: Span, argument: bool) -> Res<()> {
         let param = self.param(raw, inner, span, Quoting::Unquoted)?;
-        self.replace_if_changed(span, param.text);
+        self.replace_if_changed(span, param);
         if argument && raw.contains([' ', '\t']) {
             self.warn_at(
                 span,
@@ -303,7 +307,7 @@ impl Editor {
                 format!("`{raw}` is now {all}: each argument stays one word"),
             );
         }
-        self.replace(span, all);
+        self.replace(span, all, UNSPLIT);
     }
 
     fn quote(&mut self, span: Span, purpose: Use) -> Res<()> {
@@ -319,13 +323,13 @@ impl Editor {
             );
         }
         let quoted = format!("\"{}\"", self.render(span));
-        self.replace(span, quoted);
+        self.replace(span, quoted, UNSPLIT);
         Ok(())
     }
 
-    pub(super) fn replace_if_changed(&mut self, span: Span, text: String) {
-        if self.render(span) != text {
-            self.replace(span, text);
+    pub(super) fn replace_if_changed(&mut self, span: Span, param: Param) {
+        if self.render(span) != param.text {
+            self.replace(span, param.text, param.why);
         }
     }
 
@@ -334,7 +338,7 @@ impl Editor {
         if self.src.get(span.start) == Some(&'$') {
             self.warn_of_bash_syntax(span, "`$\"...\"`");
             let text = self.render(span);
-            self.replace(span, text[1..].to_string());
+            self.replace(span, text[1..].to_string(), "sh has no `$\"...\"`");
         }
     }
 
@@ -376,19 +380,23 @@ impl Editor {
             self.replace(
                 *span,
                 format!("$(set +e; {}", code[2..].trim_start_matches(' ')),
+                ERREXIT_STAYS_ON,
             );
         } else if raw.starts_with("$((") {
             // sh reads `$((` as arithmetic, even in `$((a); b)`
             let code = self.render(*span);
-            self.replace(*span, format!("$( {}", &code[2..]));
+            self.replace(
+                *span,
+                format!("$( {}", &code[2..]),
+                "sh reads `$((` as the start of arithmetic",
+            );
         }
         Ok(())
     }
 
     /// Backquotes become `$(...)`.
     fn backquoted(&mut self, command: &str, body: &[Node], is_cut: bool, span: Span) -> Res<()> {
-        let line = self.line_at(span.start);
-        let mut code = self.in_subshell(|e| e.nested(command, line))?;
+        let mut code = self.in_subshell(|e| e.nested(command, span.start))?;
         if is_file_contents(body) {
             code = format!("cat {}", code.trim_start());
         }
@@ -408,7 +416,14 @@ impl Editor {
         } else {
             ""
         };
-        self.replace(span, format!("$({before}{code}{after})"));
+        if is_cut {
+            self.reasons.push((span.start, ERREXIT_STAYS_ON));
+        }
+        self.replace(
+            span,
+            format!("$({before}{code}{after})"),
+            "`$( )` does the same as backticks and is easier to read",
+        );
         Ok(())
     }
 
@@ -416,7 +431,7 @@ impl Editor {
     fn file_contents(&mut self, body: &[Node]) {
         if is_file_contents(body) {
             let text = format!("cat {}", self.render(body[0].span));
-            self.replace(body[0].span, text);
+            self.replace(body[0].span, text, "sh has no `$(<file)`");
         }
     }
 
@@ -431,7 +446,7 @@ impl Editor {
         for (tilde, variable) in [("~+", "\"$PWD\""), ("~-", "\"${OLDPWD-~-}\"")] {
             if let Some(rest) = source.strip_prefix(tilde) {
                 if rest.starts_with('/') || word.text == tilde {
-                    self.replace(*span, format!("{variable}{rest}"));
+                    self.replace(*span, format!("{variable}{rest}"), "sh has no `~+` or `~-`");
                 }
             }
         }
@@ -448,7 +463,11 @@ impl Editor {
         };
         if let Some(rest) = value.strip_prefix('~').filter(|_| text::is_name(name)) {
             if rest.starts_with('/') || (rest.is_empty() && word.parts.len() == 1) {
-                self.replace(*span, format!("{name}=\"$HOME\"{rest}"));
+                self.replace(
+                    *span,
+                    format!("{name}=\"$HOME\"{rest}"),
+                    "sh leaves the `~` in `name=~` as it is",
+                );
             }
         }
     }
@@ -504,7 +523,7 @@ impl Editor {
             .map(|w| join(w))
             .filter(|w| !w.is_empty())
             .collect();
-        self.replace(word.span, words.join(" "));
+        self.replace(word.span, words.join(" "), "sh has no `{a,b}` lists");
         Ok(())
     }
 }

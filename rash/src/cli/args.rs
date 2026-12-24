@@ -368,6 +368,22 @@ pub enum Commands {
         command: CorpusCommands,
     },
 
+    /// Write or serve a browser page that purifies scripts as you type
+    #[cfg(feature = "showcase")]
+    Showcase {
+        /// Folder to write the page to
+        #[arg(default_value = "bashrs-showcase-page", conflicts_with = "serve")]
+        dir: PathBuf,
+
+        /// Serve the page to this computer only, without writing files
+        #[arg(long)]
+        serve: bool,
+
+        /// Port for `--serve` (0 takes a free one)
+        #[arg(long, default_value_t = 8080, requires = "serve")]
+        port: u16,
+    },
+
     /// Check for a newer bashrs release (`update --check`; install not yet implemented)
     Update {
         /// Report current vs latest release without installing

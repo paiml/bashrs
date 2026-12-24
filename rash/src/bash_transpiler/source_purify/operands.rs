@@ -3,6 +3,7 @@
 use super::params::{cuts, name_of, operation_of, posix_operator, Quoting};
 use super::redirects::joins_name;
 use super::sets::JOINED;
+use super::words::NO_ANSI_C;
 use super::{text, Editor, Joins, Res};
 use crate::bash_parser::shell_ast::*;
 use std::collections::HashMap;
@@ -81,7 +82,7 @@ impl Editor {
             Part::AnsiC { raw, span } => self.ansi_c_operand(raw, *span, quoting, pattern),
             Part::Param { raw, inner, span } => {
                 let param = self.param(raw, inner, *span, quoting)?;
-                self.replace_if_changed(*span, param.text);
+                self.replace_if_changed(*span, param);
                 if gets_quotes {
                     self.close_name(*span);
                 }
@@ -127,7 +128,7 @@ impl Editor {
         } else {
             text::single_quoted(&value)
         };
-        self.replace(span, text);
+        self.replace(span, text, NO_ANSI_C);
         Ok(())
     }
 
@@ -169,7 +170,7 @@ impl Editor {
                 None => source.trim_matches('\'').to_string(),
             };
             let text = self.operand_text(&value, piece)?;
-            self.replace(piece, text);
+            self.replace(piece, text, "between double quotes, `'` is ordinary text");
         }
         Ok(())
     }
@@ -197,7 +198,7 @@ impl Editor {
             self.close_name(part.span());
             text.push_str(&self.render(part.span()));
         }
-        self.replace(span, text);
+        self.replace(span, text, "some shells end the text at an inner `\"`");
         Ok(())
     }
 
@@ -215,7 +216,11 @@ impl Editor {
         let string = matches!(&after[marks..], ['$', '"' | '\'', ..]);
         let joined = after.get(marks).is_some_and(|c| runs_on(*c));
         if string || marks > 0 && joined {
-            self.replace(span, format!("${{{}}}", &text[1..]));
+            self.replace(
+                span,
+                format!("${{{}}}", &text[1..]),
+                "the text after a variable can be read as part of its name",
+            );
         }
     }
 
@@ -249,10 +254,11 @@ impl Editor {
             start: operand.start,
             end: operand.start + prefix.len(),
         };
+        let why = "sh does not know `~+` and `~-`, or `~` between quotes";
         if gets_quotes {
-            self.replace(tilde, variable);
+            self.replace(tilde, variable, why);
         } else if prefix != "~" {
-            self.replace(tilde, format!("\"{variable}\""));
+            self.replace(tilde, format!("\"{variable}\""), why);
         }
         Ok(())
     }

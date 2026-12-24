@@ -1,0 +1,19 @@
+# The browser test of `bashrs showcase` (`make showcase-e2e`). It is not in the
+# workspace: it needs Chrome and Firefox, and its dependencies are large.
+[package]
+name = "bashrs-showcase-e2e"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+jugar-probar = { version = "=1.0.4", default-features = false, features = ["browser"] }
+chromiumoxide = { version = "0.8", default-features = false, features = ["tokio-runtime"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+serde_json = "1"

@@ -31,7 +31,7 @@ const BASH_VARIABLES: [&str; 18] = [
 pub(super) const HOST_NAME: &str = "${HOSTNAME=$(hostname)}";
 
 /// Variables with another value on every run. Purify makes them 0.
-const CHANGING_VARIABLES: [&str; 4] = ["RANDOM", "SECONDS", "BASHPID", "PPID"];
+pub(super) const CHANGING_VARIABLES: [&str; 4] = ["RANDOM", "SECONDS", "BASHPID", "PPID"];
 
 /// Variables that change how bash works when a script sets them.
 const BASH_SETTINGS: [&str; 9] = [

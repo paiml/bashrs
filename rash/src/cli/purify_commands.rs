@@ -393,7 +393,7 @@ fn purify_verify_shellcheck(purified_bash: &str, input: &Path) -> Result<()> {
 
 /// Recursively purify all shell scripts in a directory
 fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
-    use crate::cli::logic::is_shell_script_file;
+    use crate::cli::logic::{is_shell_script_at, is_shell_script_file};
 
     if !dir.is_dir() {
         return Err(Error::Validation(format!(
@@ -406,14 +406,15 @@ fn purify_recursive(dir: &Path, opts: &PurifyCommandOptions<'_>) -> Result<()> {
     let mut count = 0u32;
 
     walk_dir(dir, &mut |path| {
-        // Quick extension check before reading file content
-        let content = match fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(_) => return, // skip unreadable files
-        };
-
-        if !is_shell_script_file(path, &content) {
-            return;
+        match is_shell_script_at(path) {
+            Ok(true) => {}
+            Ok(false) => return,
+            // A script by its name: purify says below why it cannot be read
+            Err(_) if is_shell_script_file(path, "") => {}
+            Err(e) => {
+                eprintln!("warning: {}: {e}, so it was skipped", path.display());
+                return;
+            }
         }
 
         count += 1;

@@ -1471,3 +1471,27 @@ runner-labels-test:
 gate-truth-test:
 	bash scripts/gate-truth-test.sh
 	bash scripts/gate-verdict-test.sh
+
+# The browser page of `bashrs showcase` (#1361). Build it again for each release.
+.PHONY: showcase-bundle showcase-e2e
+showcase-bundle:
+	@sh bashrs-showcase/bundle.sh
+
+# The public site, https://paiml.github.io/bashrs/: the book, and the purify page under showcase/ (#1386).
+.PHONY: site
+site:
+	mdbook build book -d "$(CURDIR)/target/site"
+	cargo run -q -p bashrs --bin bashrs -- showcase target/site/showcase
+
+# Needs Chrome, Firefox, geckodriver and WebKitWebDriver. Where the last is not installed:
+# make showcase-e2e WEBKIT_DRIVER=$PWD/bashrs-showcase/e2e/webkit/driver.sh
+showcase-e2e:
+	cargo build -p bashrs --bin bashrs
+	BASHRS="$${CARGO_TARGET_DIR:-$(CURDIR)/target}/debug/bashrs" cargo test --manifest-path bashrs-showcase/e2e/Cargo.toml -- --test-threads 1 --nocapture $(BROWSER)
+
+# The names that CLAUDE.md uses. The tests print the load time, the time for 1 KB and the memory,
+# and fail above 5 s, 100 ms and 10 MB.
+.PHONY: wasm-canary wasm-canary-all wasm-bench
+wasm-canary:
+	@$(MAKE) showcase-e2e BROWSER=chrome
+wasm-canary-all wasm-bench: showcase-e2e

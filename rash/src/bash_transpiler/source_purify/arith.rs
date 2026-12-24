@@ -58,9 +58,17 @@ impl Editor {
         };
         let text = self.expression(content, inner)?;
         if text.trim().is_empty() && !self.facts.is_sh {
-            self.replace(span, "$((0))");
+            self.replace(
+                span,
+                "$((0))",
+                "an empty `$(( ))` is an error in some shells",
+            );
         } else if text != self.source(content) {
-            self.replace(span, format!("$(({text}))"));
+            self.replace(
+                span,
+                format!("$(({text}))"),
+                "this arithmetic is not the same in every sh",
+            );
         }
         Ok(())
     }
@@ -73,7 +81,7 @@ impl Editor {
         };
         let text = self.expression(content, inner)?;
         self.warn_of_bash_syntax(span, "`(( ))`");
-        self.replace(span, is_not_zero(text.trim()));
+        self.replace(span, is_not_zero(text.trim()), "sh has no `(( ))`");
         Ok(())
     }
 
@@ -229,14 +237,12 @@ impl Editor {
         if !is_set_by_bash(name) && !is_terminal_size(name) {
             return Ok(name.to_string());
         }
-        self.param(&format!("${name}"), &[], span, Quoting::InQuotes)
-            .map(|p| {
-                if p.text.starts_with("$(") || p.text == "0" {
-                    p.text
-                } else {
-                    name.to_string()
-                }
-            })
+        let param = self.param(&format!("${name}"), &[], span, Quoting::InQuotes)?;
+        if param.text.starts_with("$(") || param.text == "0" {
+            self.reasons.push((span.start, param.why));
+            return Ok(param.text);
+        }
+        Ok(name.to_string())
     }
 }
 

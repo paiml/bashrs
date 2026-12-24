@@ -1,0 +1,11 @@
+args.flags	Command line options
+files.rename_extension	Rename files
+loops.c_style	A counting loop
+loops.brace_range	Brace lists
+loops.here_string	Read from a string
+logic.case_patterns	Patterns
+functions.local_scope	Local variables
+text.echo_escapes	Escapes in echo
+files.backup	Back up files
+refused.array	Refused: an array
+refused.pipefail_with_pipeline	Refused: pipefail

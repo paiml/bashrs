@@ -12,6 +12,8 @@ struct Step {
     by: String,
 }
 
+const NO_ARITH_FOR: &str = "sh has no `for (( ))` loop";
+
 impl Editor {
     /// The loop becomes `i=-1; while i=$((i+1)); [ test ]; do`. The step comes
     /// before the test, so `continue` still takes it.
@@ -61,11 +63,11 @@ impl Editor {
         if !matches!(after, Some(';' | '\n')) {
             text.push(';');
         }
-        self.replace(header, text);
+        self.replace(header, text, NO_ARITH_FOR);
         self.nodes(body, Place::List)?;
         if place != Place::List {
             let one = format!("{{ {}; }}", self.render(span));
-            self.replace(span, one);
+            self.replace(span, one, NO_ARITH_FOR);
         }
         Ok(())
     }

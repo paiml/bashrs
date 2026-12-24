@@ -1549,30 +1549,66 @@ fn test_1357_a_set_can_go_on_through_quotes_and_variables() {
     }
 }
 
-/// A long word is not read again for each quote and each bracket in it. That would
-/// take minutes here.
+/// Each quote and each bracket of a long word is one more place to look for a set.
 #[test]
-fn test_1357_a_long_word_with_many_sets_is_read_in_time() {
-    let started = std::time::Instant::now();
+fn test_1357_a_long_word_with_many_sets_stays_as_written() {
     for piece in ["[:", "[\"a\"'b'$x[:", "[[:x:]", "[\\a"] {
         let word = piece.repeat(20_000);
         let script = format!("case a in {word}]) : ;; esac");
         assert!(fragment(&script).trim_end() == script, "{piece}");
     }
-    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 
-/// The time grows with the length of the script. It would be minutes here if each
-/// change and each warning read the script from its first line.
+/// The lines of a long script are counted once, and still right at its end.
 #[test]
-fn test_1357_a_long_script_is_purified_in_time() {
-    let started = std::time::Instant::now();
+fn test_1357_a_long_script_names_its_last_lines() {
     let script = "if [[ a == \"$b\" ]]; then echo $x; fi\ncat <<< \"$x\"\n".repeat(10_000);
     let purified = purify_source(&format!("#!/bin/bash\n{script}")).expect("purified");
     assert_eq!(purified.changes.len(), 20_001);
     assert_eq!(purified.changes[20_000].line, 20_001);
     assert_eq!(purified.warnings.last().map(|w| w.line), Some(20_000));
-    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// How much more CPU time `big` takes than `small`, each at its best of two runs. The
+/// clock on the wall would also count the other work of the machine.
+#[cfg(target_os = "linux")]
+fn times_as_long(small: &str, big: &str) -> f64 {
+    let used = || {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
+        let on_cpu = stat.split(' ').next().map(str::parse::<f64>);
+        on_cpu.expect("a first field").expect("nanoseconds")
+    };
+    let best = |script: &str| {
+        let run = |_| {
+            let before = used();
+            purify_source(script).expect("purified");
+            used() - before
+        };
+        (0..2).map(run).fold(f64::INFINITY, f64::min)
+    };
+    let small = best(small);
+    best(big) / small
+}
+
+/// A script of eight times the length takes about eight times as long. It would be up to
+/// 64 times if each change, reason, warning, quote or bracket read the script again.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_1361_the_time_grows_with_the_length_of_the_script() {
+    for (start, piece, end, count) in [
+        ("", "if [[ a == \"$b\" ]]; then echo $x; fi\n", "", 20_000),
+        ("", "cat <<< \"$x\"\n", "", 8_000),
+        ("", "f() { local a=$1; echo $a; }\n", "", 4_000),
+        ("", "cat <<E\n$x\nE\n", "", 8_000),
+        ("", "x=`echo $y`\n", "", 4_000),
+        ("ls", " $x", "\n", 20_000),
+        ("case a in ", "[\"a\"'b'$x[:", "]) : ;; esac\n", 20_000),
+    ] {
+        let script = |count: usize| format!("#!/bin/bash\n{start}{}{end}", piece.repeat(count));
+        let ratio = times_as_long(&script(count / 8), &script(count));
+        println!("{piece:?}: {ratio:.1}");
+        assert!(ratio < 16.0, "{piece}: {ratio:.1} times as long");
+    }
 }
 
 /// bash reads the subscript of an assignment to its `]`. sh would run `a[i`.

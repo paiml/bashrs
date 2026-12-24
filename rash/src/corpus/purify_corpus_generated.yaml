@@ -1,0 +1,1029 @@
+# Random scripts for `bashrs purify` (#1362), from the generator in
+# rash/src/bash_transpiler/source_purify/grammar_generator.rs. The format is the one of
+# purify_corpus.yaml.
+#
+# That generator makes new scripts in every test run. These 40 are kept, so that a change
+# of the generator or of its seed does not lose them.
+scripts:
+- id: generated.01
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    printf '[%s]' "$(
+    v=k; v+=\$; printf '%s' "$v"
+    )"
+- id: generated.02
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    ! [[ ! ( -n $y ) ]]
+    printf '<%s>' "$?"
+- id: generated.03
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    (
+    true && printf '[%s]' "${y#two}"{1..3} $(( (n * 3) % 4 ))"${y#two}"${p#*/} ${n}
+    printf '<%s>' "$?"
+    )
+- id: generated.04
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    fa() {
+    (( n % 2 )) | sort
+    printf '<%s>' "$?"
+    }; fa 
+    printf '<%s>' "$?"
+- id: generated.05
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    echo "$(printf '%s' "$b")"
+    printf '<%s>' "$?"
+    (
+    trap 'printf bye >>t' EXIT
+    printf '[%s]' '$x'${x}
+    )
+- id: generated.06
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    {
+    printf '[%s]' {1..3}$((n + 1)) '' $((n + 1))${x:+$'t\tu' v}
+    } &
+    wait
+    printf '<%s>' "$?"
+- id: generated.07
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    {
+    echo -n "$b"
+    printf '<%s>' "$?"
+    } &
+    wait
+    printf '<%s>' "$?"
+- id: generated.08
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    i=0; until (( i >= 3 )); do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    echo -n ${u:-$'t\tu'} | sort
+    printf '<%s>' "$?"
+    )
+    done
+- id: generated.09
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -u
+    {
+    let "n == 0"; echo $n || echo "${p%[!/]*}"$#'q  r'
+    printf '<%s>' "$?"
+    seen ${u:-$'t\tu'}\$$((n + 1))
+    printf '[%s]' \  "d  $y" "${y##*[^a-z"$x"]}"
+    printf '<%s>' "$?"
+    } >f 2>&1; cat f
+- id: generated.10
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    v="${p%[!/]*}"${p%%.*}"${u:-${e:-"c  d"}}"; printf '%s' "$v"
+    for w; do
+    {
+    cat <<<"$(false; echo $?)"
+    } &
+    wait
+    printf '<%s>' "$?"
+    done
+- id: generated.11
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    function fb {
+    local v="${p%[!/]*}" k
+    printf '%s' "$v"
+    for w; do
+    export v="${y%%$' '*}"; sh -c 'printf %s "$v"' || export v='$x'; sh -c 'printf %s "$v"'
+    done
+    printf '<%s>' "$?"
+    return 3
+    }; fb a
+- id: generated.12
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    (
+    trap 'printf bye >>t' EXIT
+    seen "d  $y"'$x'${u:-$'t\tu'} | sort
+    printf '<%s>' "$?"
+    echo -n ${#y}
+    printf '<%s>' "$?"
+    )
+    printf '<%s>' "$?"
+- id: generated.13
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    {
+    printf '[%s]' "$(
+    seen ${u:-$'t.u'}${u:-dflt}{1,2} | sort
+    echo "$(printf '%s' "$b")"
+    cat <<<"$(printf '%s' "$y")"${p#*/}"$1"
+    )"
+    } &
+    wait
+    printf '<%s>' "$?"
+- id: generated.14
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    (
+    trap 'printf bye >>t' EXIT
+    let "n > 1 && n < 9"; echo $n || declare v="${y%%$' '*}"; printf '%s' "$v"
+    cat <<EOF
+    A '${n}|${y}' $y
+      $(echo "$x") \$x
+    EOF
+    printf '[%s]' "$1x"$'t\tu' $x{,.b}
+    )
+    printf '<%s>' "$?"
+- id: generated.15
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    fa() {
+    function fb {
+    local v="${x:+$y}" k
+    printf '%s' "$v"
+    printf '[%s]' $n \ "${p#'a.'}"${u:-'~'} ${x}${#y}${x}
+    printf '<%s>' "$?"
+    return 3
+    }; fb a
+    }; fa "${y##*[^a-z"$x"]}"
+    printf '<%s>' "$?"
+- id: generated.16
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -u
+    v=$(
+    {
+    v=$(false; echo on); printf '%s' "$v"
+    echo $((n + 1))
+    printf '<%s>' "$?"
+    { exec 3<none || echo no; } 2>/dev/null
+    }
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+- id: generated.17
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    {
+    (
+    echo -n "$b"
+    [[ 'q  r' || "d  $y""$1x""${p%[!/]*}" || -5 = "$*" || $x != "$y" ]]
+    printf '<%s>' "$?"
+    )
+    } >f 2>&1; cat f
+    printf '<%s>' "$?"
+    source ./lib
+    printf '<%s>' "$?"
+- id: generated.18
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    v=$(
+    printf '[%s]' "$1"\$"${p#'a.'}" "$y" $(( (n * 3) % 4 ))${n}"$*" | sort
+    {
+    . ./lib
+    printf '<%s>' "$?"
+    echo -n "$b"
+    } &
+    wait
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+- id: generated.19
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -u
+    {
+    {
+    (( n % 2 ))
+    printf '<%s>' "$?"
+    ! seen \ 
+    printf '<%s>' "$?"
+    }
+    printf '<%s>' "$?"
+    } >f 2>&1; cat f
+    printf '<%s>' "$?"
+- id: generated.20
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    for w in \$ "${p#'a.'}"\$"${p#'a.'}" $y; do
+    printf '%s,' "$w"
+    (
+    echo ~
+    cat <<<- && [[ ! ( ${x:+$'t\tu' v}'q  r'a ) && ${u:-dflt}"${p%[^/]*}" ]]
+    printf '<%s>' "$?"
+    ) &>f; cat f
+    fa() {
+    echo ${u:-~/b}${p#*/}"${u:-a  b}"
+    }; fa `echo t`${p#*/}${u:-'~'}
+    printf '<%s>' "$?"
+    done
+- id: generated.21
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    i=0; while [[ $i -lt 3 ]]; do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    cat <<'EOF' | sort
+    $x `no` \ 
+    "q"
+    EOF
+    printf '<%s>' "$?"
+    echo "${u:-$b}"
+    printf '<%s>' "$?"
+    )
+    done
+- id: generated.22
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    fa() {
+    fa() {
+    let "n++"; echo $n
+    printf '<%s>' "$?"
+    }; fa "`echo \"a b\"`""${x:+$y}"a $x{,.b} "${y##*[^a-z"$x"]}"
+    (
+    seen "${p%[!/]*}"
+    printf '<%s>' "$?"
+    )
+    printf '<%s>' "$?"
+    }; fa ${p#*/}"${y}"${u:-dflt}
+    printf '<%s>' "$?"
+- id: generated.23
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    v=$(
+    {
+    v=k; v+=$(echo st); printf '%s' "$v"
+    } >f 2>&1; cat f
+    printf '<%s>' "$?"
+    fa() {
+    printf '[%s]' ''
+    printf '<%s>' "$?"
+    ! (( n % 2 ))
+    }; fa 
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+- id: generated.24
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    {
+    [ "$x" = one -a -n "$y" ]
+    {
+    (( n = $# + 1 ))
+    printf '<%s>' "$?"
+    echo -n "$b"
+    printf '<%s>' "$?"
+    } &
+    wait
+    printf '<%s>' "$?"
+    cat <<<$x && printf '[%s]' "$@"
+    printf '<%s>' "$?"
+    } >f 2>&1; cat f
+- id: generated.25
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    [[ ! ( ?.txt ) ]]
+    printf '<%s>' "$?"
+    {
+    late "" || while IFS= read -r l; do echo "<$l>"; done <in
+    printf '<%s>' "$?"
+    }
+    printf '[%s]' "$(
+    export v=${u:-~/b}; sh -c 'printf %s "$v"'
+    {
+    echo "$x $n"
+    printf '<%s>' "$?"
+    declare v="$(printf '%s' "$y")"; printf '%s' "$v"
+    }
+    printf '<%s>' "$?"
+    )"
+- id: generated.26
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    for w; do
+    echo "$@"
+    done
+    {
+    for w in "${e:-$y}"'$x' ${u:-~/b}\  b-c"${y##*[^a-z"$x"]}"$# $y; do
+    printf '%s,' "$w"
+    (( n > 1 && n < 9 )) | sort
+    done
+    printf '<%s>' "$?"
+    } |& sort
+    {
+    ! declare v=${n}; printf '%s' "$v"
+    printf '<%s>' "$?"
+    } >f 2>&1; cat f
+- id: generated.27
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    {
+    printf '[%s]' "$(
+    echo "$(printf '%s' "$y")"$((n + 1))b-c && late "$y"
+    printf '<%s>' "$?"
+    )"
+    printf '<%s>' "$?"
+    fa() {
+    printf '[%s]' "${y#two}"$'t\tu'"$1x" ${u:-$'t\tu'}"${x:+$y}" "${p#'a.'}"
+    printf '<%s>' "$?"
+    echo -e 'a\tb\\c' || echo -n "${y#two}"
+    printf '<%s>' "$?"
+    }; fa 
+    printf '<%s>' "$?"
+    } >f 2>&1; cat f
+- id: generated.28
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -u
+    {
+    let "n++"; echo $n
+    v=$( (exit 3); echo $?) || echo no
+    } >f 2>&1; cat f
+    printf '<%s>' "$?"
+    i=0; while [[ $i -lt 3 ]]; do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    [ "$x" = one -a -n "$y" ] && echo -n "`echo \"a b\"`"${u:-dflt}"${1-}x" "${u:-a  b}""${p%[!/]*}""${y%%$' '*}"
+    printf '<%s>' "$?"
+    echo "$x" "<$b>"
+    )
+    done
+- id: generated.29
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    v=$(
+    v=$(
+    {
+    { shift 9 || echo no; } 2>/dev/null
+    } &
+    wait
+    printf '<%s>' "$?"
+    echo "${u:-a  b}"
+    printf '<%s>' "$?"
+    (( n++ ))
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+    v="${y%%$' '*}" sh -c 'printf %s "$v"'
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+- id: generated.30
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    {
+    for ((k=0; k<2; k++)); do
+    (
+    (( n > 1 )) && v=[ab].txt; printf '%s' "$v"
+    printf '<%s>' "$?"
+    )
+    done
+    i=0; until (( i >= 3 )); do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    ! while IFS= read -r l; do echo "<$l>"; done <in
+    )
+    done
+    } |& sort
+    printf '<%s>' "$?"
+- id: generated.31
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    fa() {
+    v=$(
+    printf '[%s]' "$(
+    cat <<'EOF' | sort
+    $x `no` \ 
+    "q"
+    EOF
+    )"
+    printf '<%s>' "$?"
+    echo "${p#'a.'}"{1..3}"${y}" && echo "${u:-${e:-"c  d"}}"$((n + 1)){1..3}
+    v="$*" sh -c 'printf %s "$v"'
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+    printf '<%s>' "$?"
+    }; fa '' "${y##*[^a-z"$x"]}"
+    printf '<%s>' "$?"
+- id: generated.32
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    (
+    echo "$y"
+    printf '<%s>' "$?"
+    late "$y"
+    printf '<%s>' "$?"
+    )
+    printf '<%s>' "$?"
+    {
+    false
+    printf '<%s>' "$?"
+    printf '[%s]' "$(
+    [ "$x" = one -a -n "$y" ]
+    printf '<%s>' "$?"
+    v=$x; printf '%s' "$v"
+    printf '<%s>' "$?"
+    )"
+    } |& sort
+- id: generated.33
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    (
+    i=0; while [[ $i -lt 3 ]]; do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    cat <<'EOF' | sort
+    $x `no` \ 
+    "q"
+    EOF
+    cat <<EOF
+    A '\$|$'t\tu'|${u:-'~'}' $y
+      $(echo "$x") \$x
+    EOF
+    source ./lib && seen $x{,.b}
+    printf '<%s>' "$?"
+    )
+    done
+    )
+- id: generated.34
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    i=0; while [[ $i -lt 3 ]]; do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    {
+    cat <<'EOF' | sort
+    $x `no` \ 
+    "q"
+    EOF
+    echo "$1"$#$'t\tu' && printf '[%s]' "${x:+$y}" b-ca"$1x"
+    printf '<%s>' "$?"
+    }
+    for w; do
+    echo "${u:-$b}"
+    done
+    v=${u:-dflt} sh -c 'printf %s "$v"'
+    )
+    done
+- id: generated.35
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    for w in $(echo st)"${e:-$y}"${x:+$'t\tu' v} $(( (n * 3) % 4 ))`echo t`*.txt -- $y; do
+    printf '%s,' "$w"
+    echo ~ || v=k; v+="$1"; printf '%s' "$v"
+    echo "${y##*[^a-z"$x"]}" | sort
+    printf '<%s>' "$?"
+    done
+    printf '[%s]' "$(
+    {
+    late \ "${x:+$y}"$(( (n * 3) % 4 ))
+    } |& sort
+    printf '<%s>' "$?"
+    printf '[%s]' - $n a
+    printf '<%s>' "$?"
+    v=$(
+    echo "$(printf '%s' "$y")"
+    (( n == 0 ))
+    printf '<%s>' "$?"
+    ); printf '%s' "$v"
+    printf '<%s>' "$?"
+    )"
+- id: generated.36
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    i=0; until (( i >= 3 )); do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    echo "$b"
+    printf '<%s>' "$?"
+    printf '[%s]' "$(
+    function fb {
+    local v="${y#two}" k
+    printf '%s' "$v"
+    [ "$x" = one -a -n "$y" ] | sort
+    echo "$(printf '%s' "$b")"
+    v=$( (exit 3); echo $?) || echo no
+    printf '<%s>' "$?"
+    return 3
+    }; fb a
+    )"
+    printf '<%s>' "$?"
+    )
+    done
+- id: generated.37
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    v=$(
+    (
+    v="${e:-$y}"; printf '%s' "$v"
+    printf '<%s>' "$?"
+    cat <<EOF
+    A '$#|$((n + 1))' $y
+      $(echo "$x") \$x
+    EOF
+    v=$(
+    v=${#y} sh -c 'printf %s "$v"'
+    let "n++"
+    echo $n | sort
+    { shift 9 || echo no
+    } 2>/dev/null
+    )
+    printf '%s' "$v"
+    printf '<%s>' "$?"
+    )
+    ); printf '%s' "$v"
+    printf '<%s>' "$?"
+- id: generated.38
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -eu
+    {
+    function fb {
+    local v='$x' k
+    printf '%s' "$v"
+    printf '[%s]' - || export v=${x}; sh -c 'printf %s "$v"'
+    return 3
+    }; fb a
+    {
+    [ "$x" = one -a -n "$y" ]
+    printf '<%s>' "$?"
+    [ "$x" = one -a -n "$y" ] || v="${e:-$y}" sh -c 'printf %s "$v"'
+    echo -n "${y%%$' '*}"
+    } >f 2>&1; cat f
+    }
+    printf '<%s>' "$?"
+    {
+    export v=${u:-~/b}; sh -c 'printf %s "$v"'
+    } &
+    wait
+    printf '<%s>' "$?"
+- id: generated.39
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    set -f
+    for w in ${u:-$'t\tu'} "${p#'a.'}""$*""$*" ~ $y; do
+    printf '%s,' "$w"
+    fa() {
+    echo "$x" "<$b>"
+    echo $#
+    printf '<%s>' "$?"
+    echo -e 'a\tb\\c' | sort
+    }; fa 7$(( (n * 3) % 4 ))
+    printf '<%s>' "$?"
+    cat <<'EOF' | sort
+    $x `no` \ 
+    "q"
+    EOF
+    printf '<%s>' "$?"
+    printf '[%s]' 'q  r'"${u:-${e:-"c  d"}}" {1..3}$(( (n * 3) % 4 )) in
+    done
+    {
+    echo "${u:-$b}"
+    } &
+    wait
+- id: generated.40
+  set: train
+  expect: same
+  since: 8.1.0
+  script: |
+    #!/bin/bash
+    x=one y='two  three' n=2 p=a/b.c e= v= b='a\tb\\c'
+    set -- 'p q' r
+    : >a.txt; : >b.txt
+    printf 'l2\nl1\n' >in
+    printf 'printf lib\n' >lib
+    seen() { printf 's%s' "$?"; }
+    late() { :; printf 's%s' "$?"; }
+    printf '[%s]' "$(
+    fa() {
+    v=k; v+=${p#*/}; printf '%s' "$v"
+    printf '<%s>' "$?"
+    }; fa $(echo st)"${x:+$y}""$1x"
+    i=0; until (( i >= 3 )); do
+    i=$((i + 1))
+    [ $i -eq 1 ] && continue
+    (
+    for ((k=0; k<2; k++)); do
+    (
+    late `echo t`"$1x"
+    v=$( (exit 3); echo $?) || echo no
+    )
+    done
+    (
+    let "n = $# + 1"; echo $n
+    printf '<%s>' "$?"
+    ) &>f; cat f
+    )
+    done
+    )"

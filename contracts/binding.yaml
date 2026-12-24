@@ -582,6 +582,36 @@ bindings:
   file: bashrs-oracle/src/selfplay_loop.rs
   function: check_rules_only
   module_path: bashrs_oracle::selfplay_loop
+- contract: purify-corpus-v1.yaml
+  equation: verdict
+  status: implemented
+  file: rash/src/corpus/purify_corpus.rs
+  function: score
+  module_path: bashrs::corpus::purify_corpus
+- contract: purify-corpus-v1.yaml
+  equation: real_verdict
+  status: implemented
+  file: rash/src/corpus/purify_real.rs
+  function: score
+  module_path: bashrs::corpus::purify_real
+- contract: purify-showcase-v1.yaml
+  equation: page_state
+  status: implemented
+  file: bashrs-showcase/src/page.rs
+  function: result_html
+  module_path: bashrs_showcase::page
+- contract: purify-showcase-v1.yaml
+  equation: bundle
+  status: implemented
+  file: rash/src/cli/showcase/mod.rs
+  function: write
+  module_path: bashrs::cli::showcase
+- contract: purify-showcase-v1.yaml
+  equation: loopback
+  status: implemented
+  file: rash/src/cli/showcase/serve.rs
+  function: respond
+  module_path: bashrs::cli::showcase::serve
 - contract: format-layout-v1.yaml
   equation: layout_only
   status: implemented

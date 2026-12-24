@@ -133,3 +133,47 @@ bashrs corpus summary   # one line, for CI and scripts
 ```
 
 If either reports 0 entries, the corpus is broken — not clean.
+
+## The bash corpus for `purify` (v8.1.0)
+
+The entries above start from Rust, Makefile and Dockerfile input. None of them runs
+`bashrs purify`, so their score says nothing about it. `purify` has its own corpus of
+bash scripts:
+
+```bash
+bashrs corpus purify                 # all scripts
+bashrs corpus purify --set heldout   # only the scripts no learner may see
+bashrs corpus purify --format json   # each script with its output, exit code and files
+```
+
+Each script runs under `bash` as written and under `sh` after `purify`, both in an empty
+directory. It then counts as one of three:
+
+- **same behaviour**: output, exit code, files and directories are equal. File modes and error text
+  are not compared.
+- **refused**: `purify` stopped, because POSIX `sh` has no equivalent.
+- **wrong**: the purified script does something else.
+
+The command fails if a script gets another result than its entry asks for. So refusing
+everything does not give a good score, and one wrong script fails the test job.
+
+The report counts two groups apart: scripts written for the corpus, many of them for a bug
+found in `purify`, and random scripts that a generator made from the shell grammar.
+
+### Real scripts
+
+The repository also lists 23 scripts from well-known projects, by link and checksum. They are
+not copied into it. Fetch them and add them to the run:
+
+```bash
+scripts/fetch-wild-bash.sh bashrs-oracle/data/wild-bash-manifest.tsv wild
+bashrs corpus purify --real wild
+```
+
+`--real` takes any directory, so you can also point it at your own scripts. Real scripts
+install software and change settings, so nothing runs them. They are a third
+group in the report:
+
+- **purified**: `purify` wrote a script and `sh -n` can read it. It may still do something else.
+- **refused**: `purify` stopped. The report names the line and the reason.
+- **sh cannot read**: a bug in `purify`. The command fails.

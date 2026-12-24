@@ -18,6 +18,16 @@ pub fn is_shell_script_file(path: &Path, content: &str) -> bool {
     has_shell_extension(path) || has_shell_shebang(content)
 }
 
+/// The same for a file on disk. Only its name and its first line count, so a
+/// script that is not UTF-8 is one too.
+pub fn is_shell_script_at(path: &Path) -> std::io::Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(path)?;
+    Ok(is_shell_script_file(path, &String::from_utf8_lossy(&bytes)))
+}
+
 /// Check if a file has a shell script extension
 fn has_shell_extension(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
