@@ -23,8 +23,8 @@ use crate::linter::{lint_shell, Diagnostic, LintResult};
 /// ```
 /// use bashrs::repl::purifier::purify_for_display;
 ///
-/// let shown = purify_for_display("echo $x").unwrap();
-/// assert!(shown.starts_with("echo \"$x\"\n# warning, line 1: "));
+/// let shown = purify_for_display("cp $x copy").unwrap();
+/// assert!(shown.starts_with("cp \"$x\" copy\n# warning, line 1: "));
 /// ```
 pub fn purify_for_display(input: &str) -> anyhow::Result<String> {
     let purified = purify_fragment(input)?;
