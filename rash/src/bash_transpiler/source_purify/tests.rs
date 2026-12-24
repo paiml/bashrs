@@ -1602,7 +1602,10 @@ fn test_1361_the_time_grows_with_the_length_of_the_script() {
         ("", "cat <<E\n$x\nE\n", "", 8_000),
         ("", "x=`echo $y`\n", "", 4_000),
         ("ls", " $x", "\n", 20_000),
+        ("case a in ", "[:", "]) : ;; esac\n", 20_000),
         ("case a in ", "[\"a\"'b'$x[:", "]) : ;; esac\n", 20_000),
+        ("case a in ", "[[:x:]", "]) : ;; esac\n", 20_000),
+        ("case a in ", "[\\a", "]) : ;; esac\n", 20_000),
     ] {
         let script = |count: usize| format!("#!/bin/bash\n{start}{}{end}", piece.repeat(count));
         let ratio = times_as_long(&script(count / 8), &script(count));
