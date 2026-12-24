@@ -489,7 +489,18 @@ impl StepExecutor {
                     false,
                     format!("Package is installed (should be absent): {pkg}"),
                 ),
-                Ok(_) => (true, format!("Package is absent: {pkg}")),
+                // dpkg ends with 1 for a package that is not installed, and with 2 for an error
+                Ok(output) if output.status.code() == Some(1) => {
+                    (true, format!("Package is absent: {pkg}"))
+                }
+                Ok(output) => {
+                    let reason = String::from_utf8_lossy(&output.stderr);
+                    let reason = reason.lines().next().unwrap_or_default();
+                    (
+                        false,
+                        format!("Cannot tell whether {pkg} is installed: {reason}"),
+                    )
+                }
                 Err(e) => (
                     false,
                     format!("Cannot tell whether {pkg} is installed: {e}"),

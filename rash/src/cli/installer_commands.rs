@@ -399,26 +399,13 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
     println!();
     println!("Draft written");
     eprintln!(
-        "warning: check each step before you run it. Each line became a step with a shell of its \
-         own: variables, `cd` and blocks such as `if` do not reach the next step, and a \
-         here-document is printed, not written to its file"
+        "warning: check the draft before you run it. The commands are unchanged, but `installer run` \
+         gives them no arguments, runs them in the folder of installer.toml, and stops at the first \
+         step that fails"
     );
     println!("  Steps generated: {}", result.stats.steps_generated);
     println!("  Apt installs: {}", result.stats.apt_installs);
-    println!("  Heredocs converted: {}", result.stats.heredocs_converted);
     println!("  Sudo patterns: {}", result.stats.sudo_patterns);
-    println!(
-        "  Conditionals converted: {}",
-        result.stats.conditionals_converted
-    );
-
-    if !result.templates.is_empty() {
-        println!();
-        println!("Templates extracted:");
-        for template in &result.templates {
-            println!("  - templates/{}", template.name);
-        }
-    }
 
     if !result.warnings.is_empty() {
         println!();

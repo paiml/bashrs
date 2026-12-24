@@ -118,7 +118,7 @@ pub enum Commands {
         /// Output file (defaults to stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Include detailed traces
+        /// Has no effect yet
         #[arg(long)]
         detailed: bool,
     },

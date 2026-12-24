@@ -834,7 +834,7 @@ apr pipeline apply configs/pipeline/ssc.yaml
 # Manual step-by-step:
 bashrs corpus generate-conversations --entrenar -o conversations.jsonl
 verificar mutate --cwe-targets all --count 10000 --seed 42 --output jsonl > mutations.jsonl
-bashrs corpus label --input conversations.jsonl --format json -o labeled.jsonl
+bashrs corpus label --input conversations.jsonl -o labeled.jsonl
 bashrs corpus export-benchmark -o benchmark.jsonl
 bashrs corpus export-splits -o training/shellsafetybench/splits/
 ```

@@ -628,15 +628,31 @@ fn test_1417_a_package_is_not_absent_because_nothing_can_tell() {
         format!("{head}{step}"),
     )
     .unwrap();
-    let mut bashrs = bashrs_cmd();
-    let run = bashrs
-        .current_dir(folder.path())
-        .env("PATH", folder.path())
-        .args(["installer", "run", "."]);
-    let failure = run.assert().code(1);
+    let run = || {
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs.current_dir(folder.path()).env("PATH", folder.path());
+        bashrs.args(["installer", "run", "."]).assert()
+    };
+    let failure = run().code(1);
     failure.stdout(predicate::str::contains(
         "Cannot tell whether no-such-package is installed",
     ));
+
+    // dpkg ends with 2 when it cannot tell, as for a name that no package can have
+    let dpkg = folder.path().join("dpkg");
+    std::fs::write(
+        &dpkg,
+        "#!/bin/sh\necho 'illegal package name' >&2\nexit 2\n",
+    )
+    .unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&dpkg, executable).unwrap();
+    let failure = run().code(1);
+    failure.stdout(predicate::str::contains(
+        "is installed: illegal package name",
+    ));
+    std::fs::write(&dpkg, "#!/bin/sh\nexit 1\n").unwrap();
+    run().success();
 }
 
 /// #1417: quotes in a script or a description made an `installer.toml` that cannot be read
@@ -657,17 +673,81 @@ fn test_1417_quotes_stay_quotes_in_a_new_installer_toml() {
     installer(&["validate", "out"]).success();
     let toml = std::fs::read_to_string(folder.path().join("out/installer.toml")).unwrap();
     let toml: toml::Table = toml.parse().unwrap();
-    let steps = toml["step"].as_array().unwrap().iter();
-    let content: Vec<_> = steps
-        .map(|step| step["script"]["content"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        content[..2],
-        ["mkdir -p \"$PWD/a b\"", "echo \"c:\\d\" 'e'"]
-    );
+    let content = toml["step"][0]["script"]["content"].as_str();
+    assert_eq!(content, Some(script));
 
     installer(&["init", "new", "--description", "The \"best\" \\ app"]).success();
     installer(&["validate", "new"]).success();
+}
+
+/// #1417: `audit` advised settings that `run` refuses, and its date did not know leap years
+#[test]
+fn test_1417_audit_advises_only_what_works() {
+    let folder = TempDir::new().unwrap();
+    let artifact = "\n[[artifact]]\nid = \"app\"\nurl = \"https://example.com/latest/app\"\n";
+    let steps = [
+        step("a", "curl https://example.com | sh", ""),
+        step("b", ":", ""),
+    ];
+    let (_, report, _) = installer_in(&folder, &["audit", "."], &(steps.concat() + artifact));
+    for refused in [
+        "require_signatures",
+        "--hermetic",
+        "installer lock",
+        "keyring",
+        "heckpoint",
+    ] {
+        assert!(!report.contains(refused), "`{refused}` in {report}");
+    }
+    for rule in [
+        "SEC001", "SEC004", "SEC005", "HERM002", "QUAL001", "QUAL003",
+    ] {
+        assert!(report.contains(rule), "{rule} is not in {report}");
+    }
+    let today = Command::new("date").args(["-u", "+%F"]).assert().success();
+    let today = String::from_utf8_lossy(&today.get_output().stdout)
+        .trim()
+        .to_string();
+    assert!(
+        report.contains(&format!("Audited: {today}T")),
+        "{today}: {report}"
+    );
+}
+
+/// #1417: `graph` promised a parallel run
+#[test]
+fn test_1417_graph_says_that_run_is_not_parallel() {
+    let folder = TempDir::new().unwrap();
+    let steps = step("a", ":", "") + &step("b", ":", "");
+    let (code, graph, plan) = installer_in(&folder, &["graph", "."], &steps);
+    assert_eq!(code, Some(0));
+    assert!(
+        graph.starts_with("graph TD") && !graph.contains("note:"),
+        "{graph}"
+    );
+    assert!(
+        plan.contains("`installer run` runs one step after the other"),
+        "{plan}"
+    );
+}
+
+/// #1417: `from-bash` lost lines. Of this script it kept `cat templates/template-1.txt`.
+#[test]
+fn test_1417_a_converted_script_does_what_the_script_did() {
+    let folder = TempDir::new().unwrap();
+    let script = "echo $((1<<4)) > shifted\ntouch after-the-shift\n";
+    std::fs::write(folder.path().join("in.sh"), script).unwrap();
+    let installer = |args: &[&str]| {
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs.current_dir(folder.path()).arg("installer");
+        bashrs.args(args).assert().success()
+    };
+    installer(&["from-bash", "in.sh", "-o", "out"])
+        .stdout(predicate::str::contains("Line 1 is not independent"));
+    installer(&["run", "out"]);
+    let shifted = std::fs::read_to_string(folder.path().join("out/shifted")).unwrap();
+    assert_eq!(shifted, "16\n");
+    assert!(folder.path().join("out/after-the-shift").exists());
 }
 
 /// #1417: options that the program takes and does not use
@@ -680,8 +760,18 @@ fn test_1417_an_option_without_effect_says_so() {
     )
     .unwrap();
     std::fs::write(folder.path().join("a.sh"), "#!/bin/sh\necho a\n").unwrap();
+    std::fs::write(folder.path().join("a.jsonl"), "{\"script\":\"echo a\"}\n").unwrap();
     for (command, options) in [
-        (&["lint", "a.sh"][..], &[&["--graded"][..]][..]),
+        (&["inspect", "echo-example"][..], &[&["--detailed"][..]][..]),
+        (
+            &["dockerfile", "full-validate", "Dockerfile"],
+            &[&["--graded"]],
+        ),
+        (
+            &["corpus", "label", "--input", "a.jsonl"],
+            &[&["--format", "csv"]],
+        ),
+        (&["lint", "a.sh"], &[&["--graded"]]),
         (
             &["dockerfile", "purify", "Dockerfile"],
             &[
@@ -840,9 +930,7 @@ mkdir -p /opt/myapp
         .assert()
         .success()
         .stdout(predicate::str::contains("Draft written"))
-        .stderr(predicate::str::contains(
-            "check each step before you run it",
-        ))
+        .stderr(predicate::str::contains("The commands are unchanged"))
         .stdout(predicate::str::contains("Steps generated"));
 
     // Verify output structure

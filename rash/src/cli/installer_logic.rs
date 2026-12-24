@@ -209,6 +209,10 @@ pub(crate) fn installer_graph_command(path: &Path, format: InstallerGraphFormat)
         eprintln!();
         let plan = graph.create_plan();
         eprintln!("{}", format_execution_plan(&plan, 4));
+        eprintln!(
+            "note: this plan shows what could run at the same time, with assumed times. \
+             `installer run` runs one step after the other, in the order of the file"
+        );
     }
 
     Ok(())

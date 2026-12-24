@@ -93,7 +93,7 @@ pub enum InstallerCommands {
         description: Option<String>,
     },
 
-    /// Draft an installer.toml from a bash script: one step per line, to be checked by hand
+    /// Draft an installer.toml from a bash script, whose commands stay as they are
     FromBash {
         /// Input bash script
         #[arg(value_name = "FILE")]
@@ -191,7 +191,7 @@ pub enum InstallerCommands {
         verify: bool,
     },
 
-    /// Visualize installer build graph
+    /// Show which steps need which, and what could run at the same time (`run` runs one by one)
     Graph {
         /// Installer directory
         #[arg(value_name = "PATH")]

@@ -75,7 +75,7 @@ pub enum CommandsExt {
         #[arg(short = 'c', long)]
         command: Option<String>,
 
-        /// Shell type (bash, sh, zsh)
+        /// Has no effect yet
         #[arg(long, default_value = "bash")]
         shell: String,
 

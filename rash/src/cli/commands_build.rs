@@ -270,9 +270,11 @@ fn inspect_command(
     input: &str,
     format: InspectionFormat,
     output: Option<&Path>,
-    _detailed: bool,
+    detailed: bool,
 ) -> Result<()> {
     use crate::formal::{AbstractState, ProofInspector, TinyAst};
+
+    crate::cli::no_effect::warn(&[("--detailed", detailed)]);
 
     // Parse input - for now, we'll support JSON AST or a few predefined examples
     let ast = if input.starts_with('{') {

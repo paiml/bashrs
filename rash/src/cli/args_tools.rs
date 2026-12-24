@@ -450,7 +450,7 @@ pub enum DockerfileCommands {
         #[arg(long)]
         size_check: bool,
 
-        /// Include graded lab validation (for Coursera)
+        /// Has no effect yet
         #[arg(long)]
         graded: bool,
 
