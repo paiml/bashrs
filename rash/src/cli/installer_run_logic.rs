@@ -14,7 +14,7 @@ pub(crate) fn installer_run_command(
     diff: bool,
     hermetic: bool,
     verify_signatures: bool,
-    _parallel: bool,
+    parallel: bool,
     trace: bool,
     trace_file: Option<&Path>,
 ) -> Result<()> {
@@ -22,6 +22,8 @@ pub(crate) fn installer_run_command(
         self, CheckpointStore, ExecutionMode, ExecutorConfig, InstallerProgress, InstallerSpec,
         ProgressRenderer, StepExecutor, TerminalRenderer,
     };
+
+    crate::cli::no_effect::warn(&[("--parallel", parallel)]);
 
     // #756: accept a path to installer.toml as well as the project directory
     let path = if path.is_file() {

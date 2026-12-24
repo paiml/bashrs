@@ -18,7 +18,7 @@ The installer framework applies:
 | **Checkpointing** | Resume from any failure point |
 | **Dry-Run Mode** | Preview changes before executing |
 | **Dependency Graph** | Visualize step dependencies |
-| **Container Testing** | Test across multiple platforms |
+| **Validation** | Check `installer.toml` without running a step |
 | **Hermetic Builds** | Reproducible, locked dependencies |
 | **Signature Verification** | Ed25519 artifact signing |
 
@@ -107,4 +107,4 @@ curl -L https://example.com/app.tar.gz -o app.tar.gz
 - [Getting Started](./getting-started.md) - Create your first installer
 - [Step Types](./step-types.md) - Available action types
 - [Checkpointing](./checkpointing.md) - Resume from failures
-- [Testing](./testing.md) - Container-based testing
+- [Testing](./testing.md) - Check an installer, and try it in a container

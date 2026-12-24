@@ -95,8 +95,6 @@ fn test_dockerfile_profile_command_human() {
         false, // startup
         false, // memory
         false, // cpu
-        None,  // workload
-        "30s", // duration
         None,  // profile
         false, // simulate_limits
         false, // full

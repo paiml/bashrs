@@ -130,7 +130,7 @@ pub enum InstallerCommands {
         #[arg(long)]
         verify_signatures: bool,
 
-        /// Enable parallel execution
+        /// Has no effect: the steps run one after the other
         #[arg(long)]
         parallel: bool,
 
@@ -161,17 +161,17 @@ pub enum InstallerCommands {
         path: PathBuf,
     },
 
-    /// Run installer test suite
+    /// Validate installer.toml, without running a step
     Test {
         /// Installer directory
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Test matrix (platforms to test, comma-separated)
+        /// Refused: bashrs cannot test on other platforms yet
         #[arg(long)]
         matrix: Option<String>,
 
-        /// Enable coverage reporting
+        /// Has no effect
         #[arg(long)]
         coverage: bool,
     },
@@ -202,7 +202,7 @@ pub enum InstallerCommands {
         format: InstallerGraphFormat,
     },
 
-    /// Capture golden trace baseline
+    /// Save the steps of installer.toml as a trace, without running them
     GoldenCapture {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -213,7 +213,7 @@ pub enum InstallerCommands {
         trace: String,
     },
 
-    /// Compare execution against golden trace
+    /// Compare the steps of installer.toml with a saved trace, without running them
     GoldenCompare {
         /// Installer directory
         #[arg(value_name = "PATH")]

@@ -201,5 +201,5 @@ commands = [
 ## Next Steps
 
 - Artifacts - Download and verify files (coming soon)
-- [Testing](./testing.md) - Container-based testing
+- [Testing](./testing.md) - Check an installer, and try it in a container
 - Hermetic Builds - Reproducible installations (coming soon)

@@ -102,7 +102,7 @@ Rash uses a Cargo workspace with multiple crates:
 bashrs/
 ├── rash/              # Core library (parser, linter, transpiler)
 ├── rash-runtime/      # Runtime library for generated scripts
-├── rash-mcp/          # Model Context Protocol server
+├── rash-mcp/          # Transpile handler for an MCP server, which does not exist yet
 ├── book/              # mdbook documentation
 ├── examples/          # Example scripts and usage
 ├── scripts/           # Development scripts
@@ -123,9 +123,8 @@ bashrs/
   - POSIX-compliant shell functions
   - Helper utilities for generated scripts
 
-- **rash-mcp** - MCP server for AI integration:
-  - Model Context Protocol implementation
-  - AI-assisted shell script generation
+- **rash-mcp** - Handler that transpiles Rust to shell, for a Model Context Protocol server:
+  - The program only prints an example and ends, there is no server yet
 
 ## Initial Build
 

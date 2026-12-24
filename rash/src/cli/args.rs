@@ -184,7 +184,7 @@ pub enum Commands {
         /// Lint profile for specialized validation (standard, coursera, devcontainer)
         #[arg(long, value_enum, default_value = "standard")]
         profile: LintProfileArg,
-        /// Enable graded output mode (educational scoring with pass/fail criteria)
+        /// Has no effect
         #[arg(long)]
         graded: bool,
         /// CI mode: suppress colors, emit GitHub Actions annotations
@@ -384,7 +384,7 @@ pub enum Commands {
         port: u16,
     },
 
-    /// Check for a newer bashrs release (`update --check`; install not yet implemented)
+    /// Replace this program with the latest release (`--check` only reports it)
     Update {
         /// Report current vs latest release without installing
         #[arg(long)]
@@ -403,19 +403,19 @@ pub enum Commands {
         #[arg(long)]
         debug: bool,
 
-        /// Enable sandboxed execution
+        /// Refused: the REPL has no sandbox, and this option never restricted a command
         #[arg(long)]
         sandboxed: bool,
 
-        /// Maximum memory usage in MB (default: 100)
+        /// Has no effect: nothing limits the memory of a command
         #[arg(long)]
         max_memory: Option<usize>,
 
-        /// Timeout in seconds (default: 30)
+        /// Has no effect: nothing limits the time of a command
         #[arg(long)]
         timeout: Option<u64>,
 
-        /// Maximum recursion depth (default: 100)
+        /// Has no effect: nothing limits the recursion of a command
         #[arg(long)]
         max_depth: Option<usize>,
     },

@@ -162,11 +162,8 @@ graph TD
 
 ## Step 6: Test Across Platforms
 
-Test your installer on multiple platforms:
-
-```bash
-bashrs installer test my-app-installer --matrix "ubuntu:22.04,debian:12,fedora:39"
-```
+bashrs cannot start containers for a test yet. [Testing an Installer](./testing.md) shows how to
+run your installer in a container of another platform.
 
 ## Step 7: Execute
 

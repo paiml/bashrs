@@ -295,7 +295,7 @@ fn test_INSTALLER_CLI_006_test_matrix() {
         .assert()
         .success();
 
-    // Run tests with matrix
+    // #1417: this printed "PASS 2m 00s 7/7 passed" for each platform, and started none
     bashrs_cmd()
         .arg("installer")
         .arg("test")
@@ -303,10 +303,96 @@ fn test_INSTALLER_CLI_006_test_matrix() {
         .arg("--matrix")
         .arg("ubuntu:22.04,debian:12")
         .assert()
-        .success()
-        .stdout(predicate::str::contains("Container Test Matrix"))
-        .stdout(predicate::str::contains("ubuntu:22.04"))
-        .stdout(predicate::str::contains("debian:12"));
+        .code(1)
+        .stdout(predicate::str::contains("no step was run"))
+        .stdout(predicate::str::contains("PASS").not())
+        .stderr(predicate::str::contains(
+            "nothing ran on `ubuntu:22.04,debian:12`",
+        ));
+
+    let test = ["installer", "test", "--coverage"];
+    let success = bashrs_cmd()
+        .args(test)
+        .arg(&project_path)
+        .assert()
+        .success();
+    success
+        .stdout(predicate::str::contains("no step was run"))
+        .stderr(predicate::str::contains("`--coverage` has no effect"));
+}
+
+/// #1417: both commands spoke of a captured trace, and never ran a step
+#[test]
+fn test_1417_a_golden_trace_says_that_no_step_was_run() {
+    let folder = TempDir::new().unwrap();
+    let project = folder.path().join("demo");
+    let installer = |args: &[&str]| {
+        let mut command = bashrs_cmd();
+        command
+            .arg("installer")
+            .arg(args[0])
+            .arg(&project)
+            .args(&args[1..]);
+        command.assert()
+    };
+    installer(&["init"]).success();
+    for command in ["golden-capture", "golden-compare"] {
+        let success = installer(&[command, "--trace", "a"]).success();
+        success.stdout(predicate::str::contains("o step was run"));
+    }
+
+    let spec = project.join("installer.toml");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, text.replace("Hello World Example Step", "Another")).unwrap();
+    let failure = installer(&["golden-compare", "--trace", "a"]).code(1);
+    failure.stderr(predicate::str::contains("has other steps than the trace"));
+}
+
+/// #1417: options that the program takes and does not use
+#[test]
+fn test_1417_an_option_without_effect_says_so() {
+    let folder = TempDir::new().unwrap();
+    std::fs::write(
+        folder.path().join("Dockerfile"),
+        "FROM alpine:3.20\nUSER 1\n",
+    )
+    .unwrap();
+    std::fs::write(folder.path().join("a.sh"), "#!/bin/sh\necho a\n").unwrap();
+    for (command, options) in [
+        (&["lint", "a.sh"][..], &[&["--graded"][..]][..]),
+        (
+            &["dockerfile", "purify", "Dockerfile"],
+            &[
+                &["--report"],
+                &["--format", "json"],
+                &["--skip-bash-purify"],
+            ],
+        ),
+        (
+            &["dockerfile", "profile", "Dockerfile"],
+            &[&["--workload", "a.sh"], &["--duration", "5s"]],
+        ),
+    ] {
+        let run = |options: &[&str]| {
+            let mut bashrs = bashrs_cmd();
+            let output = bashrs
+                .current_dir(folder.path())
+                .args(command)
+                .args(options)
+                .output();
+            let output = output.unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            (output.status.code(), output.stdout, stderr)
+        };
+        let plain = run(&[]);
+        assert!(!plain.2.contains("no effect"), "{}", plain.2);
+        for option in options {
+            let (code, stdout, stderr) = run(option);
+            assert_eq!((code, &stdout), (plain.0, &plain.1), "{option:?}");
+            let warning = format!("warning: `{}` has no effect\n", option[0]);
+            assert!(stderr.contains(&warning), "{option:?}: {stderr}");
+        }
+    }
 }
 
 // =============================================================================

@@ -855,10 +855,8 @@ bashrs repl [OPTIONS]
 ### Options
 
 - `--debug` - Enable debug mode
-- `--sandboxed` - Enable sandboxed execution
-- `--max-memory <MB>` - Maximum memory usage in MB (default: 100)
-- `--timeout <SECS>` - Timeout in seconds (default: 30)
-- `--max-depth <DEPTH>` - Maximum recursion depth (default: 100)
+- `--sandboxed` - Refused: the REPL has no sandbox, and this option never restricted a command
+- `--max-memory <MB>`, `--timeout <SECS>`, `--max-depth <DEPTH>` - No effect, print a warning
 
 ### Examples
 
@@ -870,11 +868,6 @@ bashrs repl
 Debug mode:
 ```bash
 bashrs repl --debug
-```
-
-Sandboxed with limits:
-```bash
-bashrs repl --sandboxed --max-memory 50 --timeout 10
 ```
 
 ### REPL Features

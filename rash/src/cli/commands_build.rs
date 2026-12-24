@@ -447,12 +447,21 @@ fn handle_repl_command(
     use crate::repl::{run_repl, ReplConfig};
     use std::time::Duration;
 
+    if sandboxed {
+        return Err(Error::Validation(
+            "`--sandboxed` never restricted anything, so it is refused: the REPL runs each command \
+             with your permissions. Use a container for a script that you do not trust."
+                .to_string(),
+        ));
+    }
+    crate::cli::no_effect::warn(&[
+        ("--max-memory", max_memory.is_some()),
+        ("--timeout", timeout.is_some()),
+        ("--max-depth", max_depth.is_some()),
+    ]);
+
     // Build config from CLI args
-    let mut config = if sandboxed {
-        ReplConfig::sandboxed()
-    } else {
-        ReplConfig::default()
-    };
+    let mut config = ReplConfig::default();
 
     // Apply debug mode if requested
     if debug {

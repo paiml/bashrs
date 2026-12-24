@@ -1,4 +1,4 @@
-use crate::cli::args::{DockerfileCommands, LintFormat};
+use crate::cli::args::{DockerfileCommands, LintFormat, ReportFormat};
 use crate::cli::logic::purify_dockerfile_source;
 use crate::models::{Config, Error, Result};
 use std::fs;
@@ -42,7 +42,11 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             skip_bash_purify,
         } => {
             info!("Purifying {}", input.display());
-            let _ = (report, format, skip_bash_purify); // consumed by CLI args
+            crate::cli::no_effect::warn(&[
+                ("--report", report),
+                ("--format", !matches!(format, ReportFormat::Human)),
+                ("--skip-bash-purify", skip_bash_purify),
+            ]);
             dockerfile_purify_command(DockerfilePurifyCommandArgs {
                 input: &input,
                 output: output.as_deref(),
@@ -76,6 +80,10 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             format,
         } => {
             info!("Profiling {}", input.display());
+            crate::cli::no_effect::warn(&[
+                ("--workload", workload.is_some()),
+                ("--duration", !duration.is_empty()),
+            ]);
             super::dockerfile_profile_commands::dockerfile_profile_command(
                 &input,
                 build,
@@ -83,8 +91,6 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
                 startup,
                 memory,
                 cpu,
-                workload.as_deref(),
-                &duration,
                 profile,
                 simulate_limits,
                 full,

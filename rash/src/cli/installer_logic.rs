@@ -12,72 +12,22 @@ pub(crate) fn installer_test_command(
     matrix: Option<&str>,
     coverage: bool,
 ) -> Result<()> {
-    use crate::installer::{self, ContainerRuntime, ContainerTestMatrix, MatrixConfig};
-
     // Validate installer first
-    let result = installer::validate_installer(path)?;
+    let result = crate::installer::validate_installer(path)?;
+    crate::cli::no_effect::warn(&[("--coverage", coverage)]);
 
-    if let Some(platforms) = matrix {
-        // Detect container runtime
-        let runtime = ContainerRuntime::detect();
-        let runtime_name = runtime.map_or("none", |r| r.command());
+    println!("Installer test summary:");
+    println!("  Steps: {}", result.steps);
+    println!("  Artifacts: {}", result.artifacts);
+    println!("\u{2713} Installer specification validated, no step was run");
 
-        // Parse matrix configuration
-        let config = if platforms.is_empty() || platforms == "default" {
-            MatrixConfig::default_platforms()
-        } else if platforms == "extended" {
-            MatrixConfig::extended_platforms()
-        } else {
-            MatrixConfig::from_platform_string(platforms)
-        };
-
-        // Create and run test matrix (simulate for now)
-        let mut matrix_runner = ContainerTestMatrix::new(path, config);
-
-        // Check runtime availability
-        if runtime.is_none() {
-            println!("\u{26a0} Warning: No container runtime detected (docker/podman)");
-            println!("  Running in simulation mode\n");
-        }
-
-        // Simulate tests (actual execution would require container runtime)
-        let summary = matrix_runner.simulate();
-
-        // Display results
-        println!("{}", matrix_runner.format_results());
-        println!("{}", summary.format());
-
-        println!("  Steps per platform: {}", result.steps);
-        println!("  Artifacts: {}", result.artifacts);
-        println!("  Runtime: {}", runtime_name);
-        if coverage {
-            println!("  Coverage: enabled");
-        }
-        println!();
-
-        if summary.all_passed() {
-            println!("\u{2713} All {} platform(s) passed", summary.total);
-        } else {
-            println!(
-                "\u{2717} {} of {} platform(s) failed",
-                summary.failed, summary.total
-            );
-            return Err(Error::Validation(format!(
-                "{} platform(s) failed testing",
-                summary.failed
-            )));
-        }
-    } else {
-        println!("Installer test summary:");
-        println!("  Steps: {}", result.steps);
-        println!("  Artifacts: {}", result.artifacts);
-        if coverage {
-            println!("  Coverage: enabled");
-        }
-        println!("\u{2713} Installer specification validated");
+    match matrix {
+        Some(platforms) => Err(Error::Validation(format!(
+            "bashrs cannot test on other platforms yet, so nothing ran on `{platforms}`. \
+             To test there, start a container and use `bashrs installer run` in it."
+        ))),
+        None => Ok(()),
     }
-
-    Ok(())
 }
 
 pub(crate) fn installer_lock_command(path: &Path, update: bool, verify: bool) -> Result<()> {

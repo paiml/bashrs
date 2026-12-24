@@ -489,26 +489,18 @@ Customize REPL behavior with command-line flags:
 ```bash
 # Enable debug mode for verbose output
 $ bashrs repl --debug
-
-# Set resource limits
-$ bashrs repl --max-memory 200 --timeout 60
-
-# Run in sandboxed mode (restricted operations)
-$ bashrs repl --sandboxed
-
-# Combine options
-$ bashrs repl --debug --max-memory 1000 --timeout 300
 ```
+
+The REPL runs each command with your permissions. It has no sandbox and no limits, so
+use a container for a script that you do not trust.
 
 ### Available Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--debug` | false | Enable debug mode with verbose output |
-| `--max-memory <MB>` | 500 | Maximum memory usage in MB |
-| `--timeout <SECONDS>` | 120 | Command timeout in seconds |
-| `--max-depth <N>` | 1000 | Maximum recursion depth |
-| `--sandboxed` | false | Run in sandboxed mode (restricted operations) |
+| `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
+| `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
 
 ## Troubleshooting
 

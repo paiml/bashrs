@@ -32,8 +32,7 @@ pub(crate) fn installer_golden_capture_command(path: &Path, trace_name: &str) ->
     let trace_dir = path.parent().unwrap_or(path).join(".golden-traces");
     let manager = GoldenTraceManager::new(&trace_dir);
 
-    // Create simulated trace collector
-    // In production, this would integrate with renacer for real syscall tracing
+    // The events that the steps should cause. Nothing is run.
     let mut collector = SimulatedTraceCollector::new();
 
     // Record simulated events for each step
@@ -107,7 +106,7 @@ pub(crate) fn installer_golden_capture_command(path: &Path, trace_name: &str) ->
     // Save trace
     let trace_path = manager.save_trace(&trace)?;
 
-    println!("Golden trace captured successfully:");
+    println!("Trace made from installer.toml, no step was run:");
     println!("  Name: {}", trace_name);
     println!("  Path: {}", trace_path.display());
     println!("  Events: {}", trace.events.len());
@@ -152,7 +151,7 @@ pub(crate) fn installer_golden_compare_command(path: &Path, trace_name: &str) ->
     // Load golden trace
     let golden = manager.load_trace(trace_name)?;
 
-    // Capture current trace (simulated)
+    // The events that the steps should cause now. Nothing is run.
     let mut collector = SimulatedTraceCollector::new();
     for step in &spec.step {
         collector.record_process_event(
@@ -218,11 +217,11 @@ pub(crate) fn installer_golden_compare_command(path: &Path, trace_name: &str) ->
     println!("{}", comparison.to_report());
 
     if comparison.is_equivalent() {
-        println!("Result: PASS - No regression detected");
+        println!("Result: installer.toml has the same steps as the trace. No step was run.");
         Ok(())
     } else {
         Err(Error::Validation(format!(
-            "Trace regression detected: {} added, {} removed events",
+            "installer.toml has other steps than the trace: {} added, {} removed events",
             comparison.added.len(),
             comparison.removed.len()
         )))

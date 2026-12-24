@@ -25,7 +25,7 @@ fn dispatch_analysis(
             ci,
             fail_on,
         } => {
-            let _ = graded;
+            crate::cli::no_effect::warn(&[("--graded", graded)]);
             lint_command(LintCommandOptions {
                 inputs: &input,
                 format,

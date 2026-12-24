@@ -368,10 +368,8 @@ $ bashrs repl [OPTIONS]
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--debug` | false | Enable debug mode for verbose output |
-| `--max-memory <MB>` | 500 | Maximum memory usage in MB |
-| `--timeout <SECONDS>` | 120 | Command timeout in seconds |
-| `--max-depth <N>` | 1000 | Maximum recursion depth |
-| `--sandboxed` | false | Run in sandboxed mode (restricted operations) |
+| `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
+| `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
 
 ### Examples
 
@@ -382,18 +380,8 @@ bashrs REPL v6.7.0 (debug mode enabled)
 ...
 ```
 
-**Set resource limits**:
-```bash
-$ bashrs repl --max-memory 200 --timeout 60 --max-depth 500
-```
-
-**Sandboxed mode**:
-```bash
-$ bashrs repl --sandboxed
-bashrs REPL v6.7.0 (sandboxed mode)
-Note: Some operations are restricted in sandboxed mode
-...
-```
+The REPL runs each command with your permissions. It has no sandbox and no limits, so
+use a container for a script that you do not trust.
 
 ## Utility Commands (NEW in v6.19.0)
 
