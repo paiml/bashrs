@@ -13,6 +13,7 @@ use crate::triage_metrics::{
     best_mcc_threshold, confusion_at, threshold_for_recall, Confusion, ThresholdSource, NOTHING,
 };
 use crate::triage_model::TriageModel;
+use std::sync::LazyLock;
 
 // Fixture -------------------------------------------------------------------
 
@@ -99,6 +100,9 @@ fn text_of(specs: &[Spec]) -> String {
 fn learnable_text() -> String {
     text_of(&fixture(1500, true, 1))
 }
+
+/// One training run for all tests that only read its result.
+static LEARNED: LazyLock<Trained> = LazyLock::new(|| train(&learnable_text(), 42).unwrap());
 
 fn spec(source: &'static str, label: u8, hash: &str) -> Spec {
     Spec {
@@ -665,7 +669,7 @@ fn test_TRAIN_004_hyper_parameters_are_the_documented_ones() {
 
 #[test]
 fn test_TRAIN_006_report_has_every_section() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let r = &t.report;
     assert_eq!(r.seed, 42);
     assert_eq!(r.input_sha256.len(), 64);
@@ -688,7 +692,7 @@ fn test_TRAIN_006_report_has_every_section() {
 
 #[test]
 fn test_TRAIN_006_selected_model_is_the_best_on_validation() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let r = &t.report;
     let chosen = r.selected_model.unwrap();
     let chosen_val = r.models[chosen].quality.unwrap().val_mcc;
@@ -699,7 +703,7 @@ fn test_TRAIN_006_selected_model_is_the_best_on_validation() {
 
 #[test]
 fn test_TRAIN_006_model_bytes_are_the_selected_model_and_reload() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let model = TriageModel::from_bytes(&t.model_bytes).unwrap();
     let chosen = t.report.selected_model.unwrap();
     assert_eq!(
@@ -720,7 +724,7 @@ fn test_TRAIN_006_model_bytes_are_the_selected_model_and_reload() {
 
 #[test]
 fn test_TRAIN_006_report_json_has_no_speed_field() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let json = t.report_json().unwrap();
     assert!(json.ends_with("}\n"));
     for word in ["per_second", "seconds", "elapsed", "predictions"] {
@@ -735,7 +739,7 @@ fn test_TRAIN_006_report_json_has_no_speed_field() {
 
 #[test]
 fn test_TRAIN_008_kill_1_is_not_triggered_when_trees_beat_keyword_by_the_margin() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let k = &t.report.kill_1;
     assert_eq!(k.required_margin, 0.10);
     assert!(!k.triggered, "{k:?}");
@@ -850,7 +854,7 @@ fn assert_unmeasured_keyword_baseline_triggers() {
 
 #[test]
 fn test_TRAIN_009_ablation_covers_every_source_and_keeps_the_test_rows() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let a = &t.report.ablation;
     for name in [
         "decision_tree",
@@ -958,7 +962,7 @@ fn test_TRAIN_009_ablation_reports_a_failure_instead_of_dropping_the_entry() {
 #[test]
 fn test_TRAIN_010_two_runs_give_identical_model_bytes_and_report() {
     let text = learnable_text();
-    let a = train(&text, 42).unwrap();
+    let a = &*LEARNED;
     let b = train(&text, 42).unwrap();
     // One rayon thread and eight give the same bytes as the default pool.
     for threads in [1, 8] {
@@ -1006,7 +1010,7 @@ fn test_TRAIN_010_two_runs_give_identical_model_bytes_and_report() {
 fn test_TRAIN_010_row_order_does_not_change_the_result() {
     let text = learnable_text();
     let reversed: String = text.lines().rev().map(|l| format!("{l}\n")).collect();
-    let a = train(&text, 42).unwrap();
+    let a = &*LEARNED;
     let b = train(&reversed, 42).unwrap();
     assert_eq!(a.model_bytes, b.model_bytes);
     assert_eq!(a.report.models, b.report.models);
@@ -1100,7 +1104,7 @@ fn test_TRAIN_008_no_tree_model_still_gives_a_report_with_kill_1_triggered() {
 
 #[test]
 fn test_TRAIN_012_fresh_random_rows_have_no_twins() {
-    let t = train(&learnable_text(), 42).unwrap();
+    let t = &*LEARNED;
     let n = &t.report.novel_test;
     assert_eq!(n.exact_twins_in_train, 0);
     assert_eq!(n.novel.rows, n.test_rows);

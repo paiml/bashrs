@@ -158,7 +158,7 @@ BEGIN {
     uesc = 0; multi = 0; n = code_len($0); code = substr($0, 1, n); rest = substr($0, n + 1)
     if (multi) { bad = "line " NR " opens a multi-line string; write it on one line"; exit }
     if (uesc) { bad = "line " NR " uses a \\u escape; write the character itself"; exit }
-    if (index(code, "aprender") == 0) { if (mode == "rewrite") print; next }
+    if (index(code, "aprender") == 0 || code ~ /^[ \t]*\[[ \t]*profile[ \t]*\./) { if (mode == "rewrite") print; next }
     if (code ~ /^[ \t]*\[/ || code ~ /^[ \t]*([^=]*\.)?[ \t]*["\047]?package["\047]?[ \t]*=/) { bad = "line " NR " declares an aprender dependency as a table; write it on one line"; exit }
     other = code
     while (match(other, /["\047]?package["\047]?[ \t]*=[ \t]*["\047][^"\047]*["\047]/)) {

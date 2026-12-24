@@ -592,6 +592,19 @@ fn test_CE_002_bump_exact_pins_in_another_spelling_are_refused() {
     }
 }
 
+/// `[profile.dev.package.aprender-core]` says how to compile a crate. It holds no version.
+#[test]
+fn test_1408_bump_leaves_a_profile_section_alone() {
+    let dir = plant(TOOLCHAIN, 0);
+    let root = dir.path();
+    let section = "\n[profile.dev.package.aprender-core]\nopt-level = 3\n";
+    append(&root.join("rash/Cargo.toml"), section);
+    bump(root, "0.83.0").success();
+    let got = fs::read_to_string(root.join("rash/Cargo.toml")).unwrap();
+    assert!(got.ends_with(section), "{got}");
+    assert!(!got.contains("0.82.0"), "{got}");
+}
+
 #[test]
 fn test_CE_002_bump_committed_manifests_are_all_rewritten() {
     let dir = tempfile::tempdir().unwrap();
