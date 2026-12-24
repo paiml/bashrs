@@ -399,6 +399,7 @@ impl Editor {
     fn finish(mut self, code: String) -> Purified {
         self.warnings.sort();
         self.warnings.dedup();
+        self.reasons.sort_by_key(|(at, _)| *at);
         Purified {
             code,
             changes: self.changes(),
@@ -435,13 +436,14 @@ impl Editor {
         changes.filter(|c| c.before != c.after).collect()
     }
 
-    /// Each reason once, in the order of the script.
+    /// Each reason once, in the order of the script. `finish` has sorted them, so a
+    /// change does not read the reasons of all the others.
     fn reasons_in(&self, span: Span) -> Vec<&'static str> {
-        let inside = |at: &usize| span.start <= *at && *at <= span.end;
-        let mut found: Vec<_> = self.reasons.iter().filter(|(at, _)| inside(at)).collect();
-        found.sort_by_key(|(at, _)| *at);
+        let first = self.reasons.partition_point(|(at, _)| *at < span.start);
+        let inside = self.reasons[first..].iter();
+        let inside = inside.take_while(|(at, _)| *at <= span.end);
         let mut reasons = Vec::new();
-        for (_, why) in found {
+        for (_, why) in inside {
             if !reasons.contains(why) {
                 reasons.push(*why);
             }
