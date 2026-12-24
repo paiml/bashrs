@@ -674,8 +674,8 @@ fn test_1417_quotes_stay_quotes_in_a_new_installer_toml() {
     let toml = std::fs::read_to_string(folder.path().join("out/installer.toml")).unwrap();
     let toml: toml::Table = toml.parse().unwrap();
     let content = toml["step"][0]["script"]["content"].as_str();
-    assert_eq!(content, Some("bash templates/script.sh"));
-    let copy = std::fs::read_to_string(folder.path().join("out/templates/script.sh")).unwrap();
+    assert_eq!(content, Some("bash script.sh"));
+    let copy = std::fs::read_to_string(folder.path().join("out/script.sh")).unwrap();
     assert_eq!(copy, script);
 
     installer(&["init", "new", "--description", "The \"best\" \\ app"]).success();
@@ -733,25 +733,59 @@ fn test_1417_graph_says_that_run_is_not_parallel() {
     );
 }
 
-/// #1417: `from-bash` lost lines. Of this script it kept `cat templates/template-1.txt`.
+/// #1417: `from-bash` lost and rewrote lines, and split some that need each other. Each script
+/// here leaves the same files behind as when bash runs it.
 #[test]
 fn test_1417_a_converted_script_does_what_the_script_did() {
-    let folder = TempDir::new().unwrap();
-    let guard = "if [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then touch guarded; fi";
-    let script = format!("echo $((1<<4)) > shifted\ntouch after-the-shift\n{guard}\n");
-    std::fs::write(folder.path().join("in.sh"), script).unwrap();
-    let installer = |args: &[&str]| {
-        let mut bashrs = bashrs_cmd();
-        let bashrs = bashrs.current_dir(folder.path()).arg("installer");
-        bashrs.args(args).assert().success()
-    };
-    installer(&["from-bash", "in.sh", "-o", "out"])
-        .stdout(predicate::str::contains("Line 1 is not independent"));
-    installer(&["run", "out"]);
-    let shifted = std::fs::read_to_string(folder.path().join("out/shifted")).unwrap();
-    assert_eq!(shifted, "16\n");
-    assert!(folder.path().join("out/after-the-shift").exists());
-    assert!(folder.path().join("out/guarded").exists());
+    for script in [
+        "echo $((1<<4)) > shifted\ntouch after",
+        "echo a | cat > piped\necho \"if it fails, run apt update\" > text",
+        "main() { echo done > \"$1\"; }\nif [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then main guarded; fi",
+        "printf -v ready yes\ntest -v ready && touch ready || true",
+        "pgrep -f no-such-server-1417 > /dev/null || touch started",
+        "mkdir sub\ncd sub\nA=1\nexport A\nbash -c 'echo $A > exported'",
+        "cd \"$(dirname \"$0\")\"\ntouch here",
+        "cat > conf <<'END'\na = \"1\" # '''\nEND",
+        "false\ntouch after-a-failure",
+        "echo 'a\nb' > lines\numask 077\ntouch private",
+    ] {
+        let folder = TempDir::new().unwrap();
+        let original = folder.path().join("original");
+        std::fs::create_dir(&original).unwrap();
+        let script = format!("#!/bin/bash\n{script}\n");
+        std::fs::write(original.join("script.sh"), &script).unwrap();
+        let installer = |args: &[&str]| {
+            let mut bashrs = bashrs_cmd();
+            let bashrs = bashrs.current_dir(folder.path()).arg("installer");
+            bashrs.args(args).assert().success()
+        };
+        installer(&["from-bash", "original/script.sh", "-o", "project"]);
+        installer(&["run", "project"]);
+        let mut bash = Command::new("bash");
+        bash.current_dir(&original).arg("script.sh").assert().success();
+        assert!(files_in(&original).len() > 1, "{script}");
+        let added = [".checkpoint", "installer.toml", "templates", "tests"];
+        let mut project = files_in(&folder.path().join("project"));
+        project.retain(|file| !added.iter().any(|name| file.starts_with(name)));
+        assert_eq!(project, files_in(&original), "{script}");
+    }
+}
+
+/// The path, permissions and content of each file and folder in the folder
+fn files_in(folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let mode = std::fs::metadata(&path).unwrap().permissions();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        found.push(format!("{name} {mode:?} {text}"));
+        if path.is_dir() {
+            found.extend(files_in(&path).iter().map(|file| format!("{name}/{file}")));
+        }
+    }
+    found.sort();
+    found
 }
 
 /// #1417: options that the program takes and does not use
@@ -933,9 +967,11 @@ mkdir -p /opt/myapp
         .arg(&output_path)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Draft written"))
-        .stderr(predicate::str::contains("The commands are unchanged"))
-        .stdout(predicate::str::contains("Steps generated"));
+        .stdout(predicate::str::contains(
+            "one step, which runs a copy of the script",
+        ))
+        .stderr(predicate::str::contains("no input and no arguments"))
+        .stdout(predicate::str::contains("Apt installs: 1"));
 
     // Verify output structure
     assert!(output_path.join("installer.toml").exists());

@@ -1,38 +1,24 @@
-/// `text` as a TOML string, with its quotes
-fn quoted(text: &str) -> String {
-    toml::Value::String(text.to_string()).to_string()
-}
-
-/// One step for each text, which is not changed
-fn generate_installer_toml(steps: &[&str], interpreter: &str, name: &str) -> String {
-    let mut toml = format!(
-        r#"# A draft by `bashrs installer from-bash`. Check it before you run it.
+/// One step, which runs `script.sh` with the interpreter
+fn generate_installer_toml(interpreter: &str, name: &str) -> String {
+    format!(
+        r#"# Made by `bashrs installer from-bash`. The step runs an unchanged copy of the script.
 
 [installer]
 name = {}
 version = "1.0.0"
 description = "Converted from a bash script"
-"#,
-        quoted(name)
-    );
-    for (index, step) in steps.iter().enumerate() {
-        toml.push_str(&format!(
-            r#"
+
 [[step]]
-id = "step-{}"
-name = {}
+id = "script"
+name = "Run script.sh"
 action = "script"
 
 [step.script]
 interpreter = "{interpreter}"
-content = {}
+content = "{interpreter} script.sh"
 "#,
-            index + 1,
-            quoted(step),
-            quoted(step)
-        ));
-    }
-    toml
+        toml::Value::String(name.to_string())
+    )
 }
 
 include!("from_bash_generate.rs");

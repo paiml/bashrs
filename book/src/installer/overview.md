@@ -9,7 +9,7 @@ conditions that have to hold before and after each one. The first step that fail
 | **Validation** | `validate` and `run --dry-run` check the file without running a step |
 | **Dependency graph** | `graph` draws which step needs which |
 | **Audit** | `audit` looks for security and quality problems in the file |
-| **Draft from bash** | `from-bash` puts the commands of a script into steps, unchanged. If lines need each other, one step runs the whole script from `templates/script.sh` |
+| **From bash** | `from-bash` makes a project with one step, which runs an unchanged copy of a bash script |
 
 **Not done yet:** downloading artifacts, checking signatures, locking versions, resuming, rolling
 back, running steps in parallel, and testing on other platforms. Up to 8.0.0, some commands said
@@ -88,7 +88,7 @@ curl -L https://example.com/app.tar.gz -o app.tar.gz
 | `test <path>` | The same as `validate` |
 | `graph <path>` | Generate dependency graph |
 | `audit <path>` | Look for security and quality problems |
-| `from-bash <file>` | Draft an `installer.toml` from a bash script, whose commands stay as they are |
+| `from-bash <file>` | Make a project with one step, which runs a copy of a bash script |
 | `keyring` | Manage signing keys, which no command uses yet |
 
 ## Next Steps

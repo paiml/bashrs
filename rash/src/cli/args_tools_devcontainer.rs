@@ -93,7 +93,7 @@ pub enum InstallerCommands {
         description: Option<String>,
     },
 
-    /// Draft an installer.toml from a bash script, whose commands stay as they are
+    /// Make an installer project with one step, which runs a copy of a bash script
     FromBash {
         /// Input bash script
         #[arg(value_name = "FILE")]

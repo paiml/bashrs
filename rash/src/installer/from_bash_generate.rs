@@ -1,13 +1,13 @@
 /// Lines of the script that deserve a look
 fn generate_warnings(script: &str) -> Vec<String> {
     let mut warnings = Vec::new();
-    for (_, line) in commands(script) {
+    for line in commands(script) {
         if line.starts_with("sudo ") {
             warnings.push(format!("Sudo command may need manual review: {line}"));
         }
         let mut words = line.split(|c: char| c.is_whitespace() || ";&|(".contains(c));
         if words.any(|word| word == "read" || word == "select") {
-            warnings.push(format!("`installer run` gives a step no input: {line}"));
+            warnings.push(format!("`installer run` gives the script no input: {line}"));
         }
         if line.contains("eval") {
             warnings.push(format!("eval usage detected - potential security risk: {line}"));
@@ -69,11 +69,11 @@ pub fn convert_file_to_project(input: &Path, output_dir: &Path) -> Result<Conver
     })?;
 
     for template in &result.templates {
-        let path = output_dir.join("templates").join(&template.name);
+        let path = output_dir.join(&template.name);
         std::fs::write(path, &template.content).map_err(|e| {
             Error::Io(std::io::Error::new(
                 e.kind(),
-                format!("Failed to write template {}: {}", template.name, e),
+                format!("Failed to write {}: {}", template.name, e),
             ))
         })?;
     }
