@@ -400,8 +400,8 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
     println!("Draft written");
     eprintln!(
         "warning: check the draft before you run it. The commands are unchanged, but `installer run` \
-         gives them no arguments, runs them in the folder of installer.toml, and stops at the first \
-         step that fails"
+         gives them no input and no arguments, runs them in the folder of installer.toml, and stops \
+         at the first step that fails. Files next to the script are not copied"
     );
     println!("  Steps generated: {}", result.stats.steps_generated);
     println!("  Apt installs: {}", result.stats.apt_installs);

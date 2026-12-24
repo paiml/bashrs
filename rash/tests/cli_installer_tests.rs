@@ -674,7 +674,9 @@ fn test_1417_quotes_stay_quotes_in_a_new_installer_toml() {
     let toml = std::fs::read_to_string(folder.path().join("out/installer.toml")).unwrap();
     let toml: toml::Table = toml.parse().unwrap();
     let content = toml["step"][0]["script"]["content"].as_str();
-    assert_eq!(content, Some(script));
+    assert_eq!(content, Some("bash templates/script.sh"));
+    let copy = std::fs::read_to_string(folder.path().join("out/templates/script.sh")).unwrap();
+    assert_eq!(copy, script);
 
     installer(&["init", "new", "--description", "The \"best\" \\ app"]).success();
     installer(&["validate", "new"]).success();
@@ -735,7 +737,8 @@ fn test_1417_graph_says_that_run_is_not_parallel() {
 #[test]
 fn test_1417_a_converted_script_does_what_the_script_did() {
     let folder = TempDir::new().unwrap();
-    let script = "echo $((1<<4)) > shifted\ntouch after-the-shift\n";
+    let guard = "if [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then touch guarded; fi";
+    let script = format!("echo $((1<<4)) > shifted\ntouch after-the-shift\n{guard}\n");
     std::fs::write(folder.path().join("in.sh"), script).unwrap();
     let installer = |args: &[&str]| {
         let mut bashrs = bashrs_cmd();
@@ -748,6 +751,7 @@ fn test_1417_a_converted_script_does_what_the_script_did() {
     let shifted = std::fs::read_to_string(folder.path().join("out/shifted")).unwrap();
     assert_eq!(shifted, "16\n");
     assert!(folder.path().join("out/after-the-shift").exists());
+    assert!(folder.path().join("out/guarded").exists());
 }
 
 /// #1417: options that the program takes and does not use

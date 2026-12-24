@@ -16,11 +16,6 @@ description = "Converted from a bash script"
         quoted(name)
     );
     for (index, step) in steps.iter().enumerate() {
-        let name = if step.contains('\n') {
-            "The whole script"
-        } else {
-            step
-        };
         toml.push_str(&format!(
             r#"
 [[step]]
@@ -33,7 +28,7 @@ interpreter = "{interpreter}"
 content = {}
 "#,
             index + 1,
-            quoted(name),
+            quoted(step),
             quoted(step)
         ));
     }

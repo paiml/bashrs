@@ -32,7 +32,7 @@ fn test_1417_independent_lines_become_steps_unchanged() {
         "wget https://example.com/x.tar.gz",
         "sudo mkdir -p '/opt/a b' && sudo chmod 700 \"/opt/a b\"",
         "echo it\twas > log; echo \"it's\" >> log",
-        "[ -f log ] || touch log",
+        "./configure --prefix=/usr || touch log",
     ];
     assert_eq!(texts(&lines.join("\n")), lines);
     let script = format!("#!/bin/sh\n# packages\n\n  {}\n", lines.join("\n\t"));
@@ -43,14 +43,17 @@ fn test_1417_independent_lines_become_steps_unchanged() {
 fn test_1417_a_script_whose_lines_need_each_other_stays_whole() {
     for line in [
         "cd /opt", "c\"d\" /opt", "true && cd /opt", "cd>/dev/null /opt", "umask 077", "set -e",
-        "A=1", "A+=1", "a[1]=2", "echo $HOME", "echo `date`", "export A", "f() { :; }", "exit",
+        "A=1", "A+=1", "a[1]=2", "a[1 + 1]=2", "a[1+1]=2", "printf -v a b", "p\"rint\"f -v a b", "test -v a", "[ -v a ]", "echo $HOME", "echo `date`", "export A", "f() { :; }", "exit",
         "if true; then", "fi", "for i in 1 2; do", "done", "case a in", "esac", "{ true", "}",
         "echo 'a", "echo \"a", "echo a |", "true &&", "false ||", "echo a \\", "sleep 1 &",
         "cat <<EOF", "echo $((1<<4)) > shifted", "true && # go on", "exec > log", ". ./lib.sh",
         "source lib.sh", "trap : EXIT", "wait", "read a", "eval a", "echo a\r", "echo a 2>&1",
     ] {
         let script = format!("#!/bin/bash\ntrue\n{line}\ntouch after\n");
-        assert_eq!(texts(&script), [script.as_str()], "{line}");
+        assert_eq!(texts(&script), ["bash templates/script.sh"], "{line}");
+        let copy = convert_bash_to_installer(&script, "demo").unwrap().templates;
+        assert_eq!(copy.len(), 1);
+        assert_eq!((copy[0].name.as_str(), &copy[0].content), ("script.sh", &script));
         let warnings = warnings(&script).join("\n");
         assert!(warnings.contains("Line 3 is not independent"), "{line}: {warnings}");
     }
@@ -58,9 +61,11 @@ fn test_1417_a_script_whose_lines_need_each_other_stays_whole() {
 
 /// Runs the texts one after the other in a new folder, each in a shell of its own, and returns
 /// what is in the folder then: the paths, permissions and contents.
-fn result_of(steps: &[(String, String)]) -> Vec<String> {
+fn result_of(script: &str, steps: &[(String, String)]) -> Vec<String> {
     let folder = tempfile::tempdir().unwrap();
     std::fs::create_dir(folder.path().join("sub")).unwrap();
+    std::fs::create_dir(folder.path().join("templates")).unwrap();
+    std::fs::write(folder.path().join("templates/script.sh"), script).unwrap();
     for (shell, text) in steps {
         let mut shell = Command::new(shell);
         shell.current_dir(folder.path()).args(["-c", text]);
@@ -94,6 +99,10 @@ fn test_1417_the_steps_do_what_the_script_does() {
         "if test -d sub; then\n  touch in-sub\nfi", "cat > conf <<EOF\na = \"1\"\nEOF",
         "echo 'one\ntwo' >> log", "echo a |\n  cat >> log", "f() { touch by-f; }", "f",
         "echo $((1<<4)) > shifted", "exit", "exec >> log", "echo out", ": it's\n: it's",
+        "printf -v ready yes",
+        "test -v ready && touch ready || true",
+        "if [[ \"${BASH_SOURCE[0]}\" == \"$0\" ]]; then touch guard; fi",
+        "cat \"$(dirname \"$0\")/script.sh\" >> log",
     ];
     let mut split = 0;
     for first in parts {
@@ -101,8 +110,12 @@ fn test_1417_the_steps_do_what_the_script_does() {
             let script = format!("{first}\n{second}\n");
             let steps = steps(&script);
             split += usize::from(steps.len() > 1);
-            let whole = [("bash".to_string(), script.clone())];
-            assert_eq!(result_of(&steps), result_of(&whole), "{script}{steps:?}");
+            // A script in one piece runs the same command both ways: once for each part is enough
+            if steps.len() == 1 && first != second {
+                continue;
+            }
+            let whole = [("bash".to_string(), "exec bash templates/script.sh".to_string())];
+            assert_eq!(result_of(&script, &steps), result_of(&script, &whole), "{script}{steps:?}");
         }
     }
     assert!(split >= 36, "only {split} scripts were split");
@@ -149,14 +162,15 @@ fn test_INSTALLER_115_a_script_without_commands_has_no_steps() {
 
 #[test]
 fn test_INSTALLER_115_warnings() {
-    let script = "sudo systemctl stop a\neval \"$command\"\necho $RANDOM\necho $$\n";
+    let script = "sudo systemctl stop a\neval \"$command\"\necho $RANDOM\necho $$\nread -r a\n";
     let warnings = warnings(script);
     let expected = [
-        "The script became one step. Line 2 is not independent of the other lines: eval",
+        "The script became one step, which runs templates/script.sh. Line 2 is not independent of the other lines: eval",
         "Sudo command may need manual review: sudo systemctl stop a",
         "eval usage detected",
         "Non-deterministic pattern detected: echo $RANDOM",
         "Non-deterministic pattern detected: echo $$",
+        "`installer run` gives a step no input: read -r a",
     ];
     assert_eq!(warnings.len(), expected.len(), "{warnings:?}");
     for (warning, expected) in warnings.iter().zip(expected) {
@@ -190,4 +204,16 @@ fn test_convert_file_to_project_missing_input() {
     let folder = tempfile::tempdir().unwrap();
     let result = convert_file_to_project(Path::new("/nonexistent/file.sh"), folder.path());
     assert!(result.unwrap_err().to_string().contains("Failed to read"));
+}
+
+/// Each keyword and builtin that bash has is in `SHARED`, but for those that no other line can see
+#[test]
+fn test_1417_the_list_of_builtins_is_complete() {
+    let names = Command::new("bash").args(["-c", "compgen -b; compgen -k"]).output().unwrap();
+    let names = String::from_utf8(names.stdout).unwrap();
+    assert!(names.lines().count() > 60, "{names}");
+    let harmless = [":", "echo", "false", "pwd", "true", "in", "!", "{", "}", "]]"];
+    for name in names.lines().filter(|name| !harmless.contains(name)) {
+        assert!(!stands_alone(&format!("{name} a")), "{name}");
+    }
 }
