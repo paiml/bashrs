@@ -361,6 +361,18 @@ impl StepExecutor {
     pub fn execute_step(&self, step: &super::spec::Step) -> Result<StepExecutionResult> {
         let start = std::time::Instant::now();
 
+        if let Some(failed) = self.failed_precondition(&step.preconditions) {
+            return Ok(StepExecutionResult {
+                step_id: step.id.clone(),
+                success: false,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: format!("Precondition failed: {}", failed.details),
+                duration_ms: start.elapsed().as_millis() as u64,
+                postcondition_results: vec![],
+            });
+        }
+
         // Dispatch based on action type
         let mut result = match step.action.as_str() {
             "script" => {
@@ -428,6 +440,20 @@ impl StepExecutor {
 
         result.duration_ms = start.elapsed().as_millis() as u64;
         Ok(result)
+    }
+
+    /// The first condition that has to hold before the step runs, and does not (#1417)
+    fn failed_precondition(
+        &self,
+        preconditions: &super::spec::Precondition,
+    ) -> Option<PostconditionResult> {
+        let file = preconditions.file_exists.as_ref();
+        let command = preconditions.command_succeeds.as_ref();
+        let file = file.map(|path| self.check_file_exists(path));
+        file.filter(|result| !result.passed).or_else(|| {
+            let command = command.map(|command| self.check_command_succeeds(command));
+            command.filter(|result| !result.passed)
+        })
     }
 
     /// Check all postconditions for a step

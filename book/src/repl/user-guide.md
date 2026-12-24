@@ -10,7 +10,6 @@ The bashrs REPL transforms how you work with shell scripts:
 2. **Rapid Development**: Test script snippets without creating files
 3. **Quality Assurance**: Get real-time linting and purification feedback
 4. **Interactive Debugging**: Step through scripts and understand their behavior
-5. **Safe Experimentation**: Try dangerous commands in a safe environment
 
 ## Core Philosophy
 
@@ -559,26 +558,6 @@ Failed to initialize REPL: Terminal error
 1. Ensure you're using a compatible terminal
 2. Update to latest bashrs version
 3. Check if Ctrl-I works as alternative to Tab
-
-### Problem: Out of Memory
-
-**Symptoms**:
-```bash
-REPL out of memory
-```
-
-**Solutions**:
-1. Increase memory limit:
-   ```bash
-   $ bashrs repl --max-memory 1000  # 1GB
-   ```
-
-2. Avoid loading very large scripts (>1MB)
-
-3. Clear history periodically:
-   ```bash
-   $ rm ~/.bashrs_history
-   ```
 
 ### Problem: Multiline Input Stuck
 

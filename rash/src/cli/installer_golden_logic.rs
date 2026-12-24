@@ -217,11 +217,14 @@ pub(crate) fn installer_golden_compare_command(path: &Path, trace_name: &str) ->
     println!("{}", comparison.to_report());
 
     if comparison.is_equivalent() {
-        println!("Result: installer.toml has the same steps as the trace. No step was run.");
+        println!(
+            "Result: the names, interpreters and files of the steps are those of the trace. \
+             Scripts are not compared, and no step was run."
+        );
         Ok(())
     } else {
         Err(Error::Validation(format!(
-            "installer.toml has other steps than the trace: {} added, {} removed events",
+            "the steps have other names, interpreters or files than the trace: {} added, {} removed events",
             comparison.added.len(),
             comparison.removed.len()
         )))

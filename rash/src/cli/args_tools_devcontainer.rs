@@ -104,29 +104,29 @@ pub enum InstallerCommands {
         output: Option<PathBuf>,
     },
 
-    /// Run installer (with optional resume, dry-run, etc.)
+    /// Run the steps of installer.toml, one after the other
     Run {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Checkpoint directory for resuming
+        /// Folder for checkpoint.json, which records the steps
         #[arg(long)]
         checkpoint_dir: Option<PathBuf>,
 
-        /// Dry-run without making changes
+        /// Validate installer.toml, without running a step
         #[arg(long)]
         dry_run: bool,
 
-        /// Show unified diff of changes
+        /// Show the number of steps, without running one
         #[arg(long)]
         diff: bool,
 
-        /// Enable hermetic mode (reproducible builds)
+        /// Refused: bashrs does not download or lock artifacts yet
         #[arg(long)]
         hermetic: bool,
 
-        /// Verify artifact signatures
+        /// Refused: bashrs does not check signatures yet
         #[arg(long)]
         verify_signatures: bool,
 
@@ -143,13 +143,13 @@ pub enum InstallerCommands {
         trace_file: Option<PathBuf>,
     },
 
-    /// Resume installer from checkpoint
+    /// Refused: bashrs cannot resume an installer yet
     Resume {
         /// Installer directory
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Step to resume from
+        /// Has no effect
         #[arg(long)]
         from: Option<String>,
     },
@@ -176,7 +176,7 @@ pub enum InstallerCommands {
         coverage: bool,
     },
 
-    /// Generate lockfile for hermetic builds
+    /// Write installer.lock with the date and locale. Refused if there are artifacts
     Lock {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -202,7 +202,7 @@ pub enum InstallerCommands {
         format: InstallerGraphFormat,
     },
 
-    /// Save the steps of installer.toml as a trace, without running them
+    /// Save the outline of the steps as a trace, without running them
     GoldenCapture {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -213,7 +213,7 @@ pub enum InstallerCommands {
         trace: String,
     },
 
-    /// Compare the steps of installer.toml with a saved trace, without running them
+    /// Compare the outline of the steps with a saved trace, without running them
     GoldenCompare {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -248,7 +248,7 @@ pub enum InstallerCommands {
         ignore: Vec<String>,
     },
 
-    /// Initialize or manage keyring for artifact verification
+    /// Manage signing keys, which no command uses yet
     Keyring {
         #[command(subcommand)]
         command: KeyringCommands,

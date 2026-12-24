@@ -338,14 +338,204 @@ fn test_1417_a_golden_trace_says_that_no_step_was_run() {
     installer(&["init"]).success();
     for command in ["golden-capture", "golden-compare"] {
         let success = installer(&[command, "--trace", "a"]).success();
-        success.stdout(predicate::str::contains("o step was run"));
+        success
+            .stdout(predicate::str::contains("o step was run"))
+            .stdout(predicate::str::contains("regression").not());
     }
 
     let spec = project.join("installer.toml");
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(&spec, text.replace("Hello World Example Step", "Another")).unwrap();
     let failure = installer(&["golden-compare", "--trace", "a"]).code(1);
-    failure.stderr(predicate::str::contains("has other steps than the trace"));
+    failure.stderr(predicate::str::contains(
+        "other names, interpreters or files",
+    ));
+}
+
+/// Runs `installer COMMAND` in a new folder with this `installer.toml`: exit code, stdout, stderr
+fn installer_in(folder: &TempDir, command: &[&str], toml: &str) -> (Option<i32>, String, String) {
+    let head = "[installer]\nname = \"demo\"\nversion = \"2.5.0\"\n";
+    std::fs::write(
+        folder.path().join("installer.toml"),
+        format!("{head}{toml}"),
+    )
+    .unwrap();
+    let mut bashrs = bashrs_cmd();
+    let output = bashrs
+        .current_dir(folder.path())
+        .arg("installer")
+        .args(command)
+        .output();
+    let output = output.unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// A step that runs `script`, and any more lines of TOML
+fn step(id: &str, script: &str, more: &str) -> String {
+    let head = format!("[[step]]\nid = \"{id}\"\nname = \"{id}\"\naction = \"script\"\n{more}\n");
+    format!("{head}[step.script]\ncontent = '''\n{script}\n'''\n")
+}
+
+/// #1417: a failed step ended with "SUCCESS" and exit code 0
+#[test]
+fn test_1417_a_failed_step_fails_the_run() {
+    let folder = TempDir::new().unwrap();
+    let toml = step("a", "touch a", "") + &step("b", "exit 7", "") + &step("c", "touch c", "");
+    let (code, stdout, stderr) = installer_in(&folder, &["run", ".", "--trace"], &toml);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("installation failed at step `b`"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("v2.5.0 - ✗ FAILED"), "{stdout}");
+    assert!(stdout.contains("b: exit status 7"), "{stdout}");
+    assert!(!stdout.contains("SUCCESS"), "{stdout}");
+    assert!(folder.path().join("a").exists() && !folder.path().join("c").exists());
+
+    let record = folder.path().join(".checkpoint/checkpoint.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+    let steps = record["steps"].as_array().unwrap().iter();
+    let status: Vec<_> = steps
+        .map(|step| step["status"].as_str().unwrap().to_lowercase())
+        .collect();
+    assert_eq!(status, ["completed", "failed", "pending"]);
+
+    for (script, reason) in [
+        ("echo a >&2; echo no >&2; exit 1", "no"),
+        ("kill -9 $$", "stopped by a signal"),
+    ] {
+        let (code, stdout, _) = installer_in(&folder, &["run", "."], &step("b", script, ""));
+        assert_eq!(code, Some(1));
+        assert!(stdout.contains(&format!("✗ b: {reason}")), "{stdout}");
+    }
+    let missing = step("b", ":", "").replace("content", "interpreter = \"no-such-sh\"\ncontent");
+    let (code, stdout, _) = installer_in(&folder, &["run", ".", "--trace"], &missing);
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.contains("✗ b: ") && stdout.contains("no-such-sh"),
+        "{stdout}"
+    );
+}
+
+/// #1417: a precondition was read and never checked
+#[test]
+fn test_1417_a_step_does_not_run_without_its_precondition() {
+    let folder = TempDir::new().unwrap();
+    let run = |condition: &str| {
+        let step = step(
+            "a",
+            "touch ran",
+            &format!("preconditions = {{ {condition} }}"),
+        );
+        let ran = folder.path().join("ran");
+        let (code, stdout, _) = installer_in(&folder, &["run", "."], &step);
+        let has_run = ran.exists();
+        if has_run {
+            std::fs::remove_file(ran).unwrap();
+        }
+        (code, has_run, stdout)
+    };
+    for condition in [
+        "file_exists = \"/no/such/file\"",
+        "command_succeeds = \"false\"",
+    ] {
+        let (code, has_run, stdout) = run(condition);
+        assert_eq!((code, has_run), (Some(1), false), "{condition}: {stdout}");
+        assert!(
+            stdout.contains("Precondition failed"),
+            "{condition}: {stdout}"
+        );
+    }
+    let after = "postconditions = { file_exists = \"/no/such/file\" }";
+    let (code, stdout, _) = installer_in(&folder, &["run", "."], &step("a", "echo a >&2", after));
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.contains("✗ a: File does not exist: /no/such/file"),
+        "{stdout}"
+    );
+
+    for condition in ["file_exists = \"/\"", "command_succeeds = \"true\"", ""] {
+        let (code, has_run, stdout) = run(condition);
+        assert_eq!((code, has_run), (Some(0), true), "{condition}: {stdout}");
+    }
+}
+
+/// #1417: `run` showed "Signatures: ✓" without a check, and ran a step before the one that it needs
+#[test]
+fn test_1417_a_run_refuses_what_it_cannot_do() {
+    let folder = TempDir::new().unwrap();
+    let ok = step("a", "touch ran", "");
+    let needs = step("b", "touch ran", "depends_on = [\"a\"]");
+    let signed = format!("[installer.security]\nrequire_signatures = true\n{ok}");
+    let home = ok.replace(
+        "\"script\"",
+        "\"file-write\"\npath = \"~/a\"\ncontent = \"\"",
+    );
+    for (toml, reason) in [
+        (signed, "does not check signatures yet"),
+        (
+            format!("{needs}{ok}"),
+            "step `b` needs `a`, which does not come before it",
+        ),
+        (needs.clone(), "depends on unknown step"),
+        (
+            ok.replace("\"script\"", "\"verify\""),
+            "step `a` has the action `verify`",
+        ),
+        (home, "which is not expanded"),
+    ] {
+        for command in [
+            &["run", "."][..],
+            &["run", ".", "--dry-run"],
+            &["validate", "."],
+            &["test", "."],
+        ] {
+            let (code, stdout, stderr) = installer_in(&folder, command, &toml);
+            assert_eq!(code, Some(1), "{command:?} {reason}: {stdout}");
+            assert!(stderr.contains(reason), "{command:?} {reason}: {stderr}");
+        }
+    }
+    let artifact = format!("[[artifact]]\nid = \"x\"\nurl = \"https://example.com/x\"\n{ok}");
+    for (command, toml) in [
+        (&["run", ".", "--hermetic"][..], &ok),
+        (&["run", ".", "--verify-signatures"], &ok),
+        (&["resume", "."], &ok),
+        (&["lock", "."], &artifact),
+        (&["lock", ".", "--verify"], &artifact),
+    ] {
+        let (code, stdout, stderr) = installer_in(&folder, command, toml);
+        assert_eq!(code, Some(1), "{command:?}: {stdout}");
+        assert!(stderr.contains("yet"), "{command:?}: {stderr}");
+    }
+    assert!(!folder.path().join("ran").exists());
+    assert!(!folder.path().join("installer.lock").exists());
+
+    let (code, stdout, stderr) = installer_in(&folder, &["run", "."], &format!("{ok}{needs}"));
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("no effect"), "{stderr}");
+}
+
+/// #1417: parts of `installer.toml` that a run did not read, and did not mention
+#[test]
+fn test_1417_a_run_names_the_parts_without_effect() {
+    let folder = TempDir::new().unwrap();
+    let artifact = "[installer.requirements]\nos = [\"plan9\"]\n[installer.environment]\n\
+                    [[artifact]]\nid = \"x\"\nurl = \"https://example.com/x\"\n";
+    let more = "timing = { timeout = \"1s\" }\npostconditions = { file_exists = \"/\", file_mode = \"755\" }";
+    let toml = format!("{artifact}{}{}", step("a", ":", more), step("b", ":", more));
+    for command in ["run", "validate", "test"] {
+        let (code, stdout, stderr) = installer_in(&folder, &[command, "."], &toml);
+        assert_eq!(code, Some(0), "{command}: {stdout}{stderr}");
+        let parts = "`artifact`, `installer.requirements`, `step.postconditions.file_mode`, `step.timing`\n";
+        let warning = format!("warning: these parts of installer.toml have no effect: {parts}");
+        assert!(stderr.contains(&warning), "{command}: {stderr}");
+    }
 }
 
 /// #1417: options that the program takes and does not use

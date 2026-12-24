@@ -71,14 +71,15 @@ mod installer_resume_cmd {
             trace: false,
             trace_file: None,
         };
-        let _ = super::super::super::installer_commands::handle_installer_command(run_cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(run_cmd);
+        assert!(res.is_ok(), "run failed: {:?}", res);
         // Now try resume
         let cmd = InstallerCommands::Resume {
             path: project_path,
             from: None,
         };
-        // May fail if no steps were successful, but exercises the code path
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_err(), "nothing can be resumed (#1417)");
     }
 }
 

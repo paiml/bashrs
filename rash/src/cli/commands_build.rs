@@ -448,7 +448,7 @@ fn handle_repl_command(
     use std::time::Duration;
 
     if sandboxed {
-        return Err(Error::Validation(
+        return Err(Error::Unsupported(
             "`--sandboxed` never restricted anything, so it is refused: the REPL runs each command \
              with your permissions. Use a container for a script that you do not trust."
                 .to_string(),

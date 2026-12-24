@@ -993,16 +993,6 @@ $ ls -la ~/.bashrs_history
 $ chmod 600 ~/.bashrs_history
 ```
 
-### Out of Memory
-
-**Error**: `REPL out of memory`
-
-**Solution**: Increase memory limit:
-
-```bash
-$ bashrs repl --max-memory 1000  # 1GB
-```
-
 ## Next Steps
 
 - [REPL Commands Reference](../reference/repl-commands.md) - Complete command reference
