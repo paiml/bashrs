@@ -160,7 +160,7 @@ fn test_1360_a_script_runs_once_where_sh_is_dash() {
     // `dash` counts only if it is installed and another shell than `sh`.
     let dash_runs = sandbox
         .run("2", "dash", "exit 0")
-        .is_ok_and(|result| result.status.success());
+        .is_ok_and(|code| code == 0);
     let expected = 1 + usize::from(dash_runs && !sandbox.sh_is_dash());
     assert_eq!(runs.lines().count(), expected);
 }

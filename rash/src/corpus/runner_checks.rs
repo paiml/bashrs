@@ -255,12 +255,8 @@ impl CorpusRunner {
     pub(crate) fn check_shell_execution(&self, output: &str) -> bool {
         // Execute in sh (must pass), sandboxed: private tempdir cwd/$HOME,
         // minimal PATH (PMAT-256 / #318 -- see runner_sandbox.rs).
-        let sh_ok = match runner_sandbox::shared().run("2", "sh", output) {
-            Ok(result) => result.status.code().unwrap_or(128) != 124,
-            Err(_) => return false,
-        };
-
-        sh_ok && self.check_dash_execution(output)
+        let sh_ok = runner_sandbox::shared().run("2", "sh", output);
+        sh_ok.is_ok_and(|code| code != 124) && self.check_dash_execution(output)
     }
 
     /// KAIZEN-074: Execute only in dash (sh already verified by check_behavioral).
@@ -269,11 +265,8 @@ impl CorpusRunner {
         if runner_sandbox::shared().sh_is_dash() {
             return true;
         }
-        match runner_sandbox::shared().run("2", "dash", output) {
-            Ok(result) => result.status.code().unwrap_or(128) != 124,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-            Err(_) => true,
-        }
+        let dash = runner_sandbox::shared().run("2", "dash", output);
+        dash.map_or(true, |code| code != 124)
     }
 
     // -----------------------------------------------------------------------
@@ -385,13 +378,9 @@ impl CorpusRunner {
     /// it terminates within 2 seconds.
     pub(crate) fn check_behavioral(&self, output: &str, format: CorpusFormat) -> bool {
         match format {
-            CorpusFormat::Bash => match runner_sandbox::shared().run("2", "sh", output) {
-                Ok(result) => {
-                    let code = result.status.code().unwrap_or(128);
-                    code != 124
-                }
-                Err(_) => false,
-            },
+            CorpusFormat::Bash => runner_sandbox::shared()
+                .run("2", "sh", output)
+                .is_ok_and(|code| code != 124),
             CorpusFormat::Makefile => self.check_makefile_dry_run(output),
             CorpusFormat::Dockerfile => true,
         }

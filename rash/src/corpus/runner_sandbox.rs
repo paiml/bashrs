@@ -19,13 +19,15 @@
 //! The sandbox is created once per process (i.e. once per `corpus run`
 //! invocation, not once per entry -- creating a fresh tempdir per entry
 //! would be far slower across a 17k+ entry corpus) via [`shared`], and is
-//! shared read-only across the runner's worker threads.
+//! shared read-only across the runner's worker threads. Each thread that runs a script
+//! takes a running [`SandboxShell`] and gives it back afterwards.
 
+use super::sandbox_shell::{check_argument, SandboxShell};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Interpreters whose directories make up the sandboxed `PATH`.
 const REQUIRED_TOOLS: &[&str] = &["sh", "dash", "shellcheck", "make"];
@@ -42,6 +44,15 @@ pub(crate) struct Sandbox {
     bwrap: Option<PathBuf>,
     timeout_bin: PathBuf,
     warn_count: AtomicU32,
+    /// Running shells that no thread is using
+    idle: Mutex<Vec<SandboxShell>>,
+    #[cfg(test)]
+    starts: AtomicU32,
+}
+
+/// A script that a signal ended counts as 128
+fn code_of(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(128)
 }
 
 impl Sandbox {
@@ -62,12 +73,19 @@ impl Sandbox {
     /// without relying on (or mutating) this machine's real `PATH`.
     #[cfg(test)]
     pub(crate) fn with_parts_for_test(path_env: String, bwrap: Option<PathBuf>) -> Self {
+        Self::with_parts(Self::fresh_tempdir(), path_env, bwrap)
+    }
+
+    fn with_parts(dir: PathBuf, path_env: String, bwrap: Option<PathBuf>) -> Self {
         Self {
-            dir: Self::fresh_tempdir(),
+            dir,
             path_env,
             bwrap,
             timeout_bin: which("timeout").unwrap_or_else(|| PathBuf::from("timeout")),
             warn_count: AtomicU32::new(0),
+            idle: Mutex::default(),
+            #[cfg(test)]
+            starts: AtomicU32::new(0),
         }
     }
 
@@ -82,43 +100,31 @@ impl Sandbox {
         // the vacuous-green class of GH-284. Probe it once, here, and fall
         // back to the scoped run when the probe fails.
         let bwrap = bwrap.filter(|b| Self::bwrap_works(b, &dir));
-        Self {
-            dir,
-            path_env: minimal_path(),
-            bwrap,
-            timeout_bin: which("timeout").unwrap_or_else(|| PathBuf::from("timeout")),
-            warn_count: AtomicU32::new(0),
-        }
+        Self::with_parts(dir, minimal_path(), bwrap)
+    }
+
+    /// `bwrap` with all of its options, up to the program that runs inside. The programs inside
+    /// have their own process numbers, so a script cannot signal anything outside.
+    fn bwrap_command(bwrap: &Path, dir: &Path) -> Command {
+        let mut command = Command::new(bwrap);
+        command
+            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+            .args(["--tmpfs", "/tmp", "--bind"])
+            .args([dir, dir])
+            .arg("--chdir")
+            .arg(dir)
+            .args(["--unshare-net", "--unshare-pid", "--die-with-parent", "--"]);
+        command
     }
 
     /// Can this bwrap actually build the sandbox we ask for? Runs `true`
     /// inside the real argument set and requires a zero exit.
     fn bwrap_works(bwrap: &Path, dir: &Path) -> bool {
-        let dir_str = dir.to_string_lossy().to_string();
-        Command::new(bwrap)
-            .args([
-                "--ro-bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/tmp",
-                "--bind",
-                &dir_str,
-                &dir_str,
-                "--chdir",
-                &dir_str,
-                "--unshare-net",
-                "--die-with-parent",
-                "--",
-                "/bin/true",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+        Self::bwrap_command(bwrap, dir)
+            .arg("/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .map(|st| st.success())
             .unwrap_or(false)
@@ -145,18 +151,65 @@ impl Sandbox {
         &self.dir
     }
 
-    /// Run `timeout <secs> <interpreter> -c <script>` inside the sandbox.
-    /// Preserves the caller-visible contract of the plain
-    /// `Command::new("timeout")...output()` call it replaces: stdin is
-    /// null, stdout/stderr are discarded, and a 124 exit code means timeout.
-    pub(crate) fn run(&self, secs: &str, interpreter: &str, script: &str) -> io::Result<Output> {
-        match &self.bwrap {
-            Some(bwrap) => self.run_bwrap(bwrap, secs, interpreter, script),
-            None => {
-                self.warn_once();
-                self.run_plain(secs, interpreter, script)
+    /// The exit code of `timeout <secs> <interpreter> -c <script>` inside the sandbox.
+    /// stdin is null, stdout/stderr are discarded, and 124 means timeout.
+    pub(crate) fn run(&self, secs: &str, interpreter: &str, script: &str) -> io::Result<i32> {
+        check_argument(script)?;
+        let timeout = self.timeout_bin.to_string_lossy();
+        let program = [&*timeout, secs, interpreter, "-c", script];
+        let Some(bwrap) = &self.bwrap else {
+            self.warn_once();
+            let mut command = Command::new(program[0]);
+            command.current_dir(&self.dir).args(&program[1..]);
+            return self.run_alone(command);
+        };
+        if let Some(code) = self.run_in_idle(bwrap, &program) {
+            return Ok(code);
+        }
+        let mut command = Self::bwrap_command(bwrap, &self.dir);
+        command.args(program);
+        self.run_alone(command)
+    }
+
+    /// Runs the program in a shell that is already there, or in a new one. `None` if the shell
+    /// did not survive that, as after `kill -9 -1`.
+    fn run_in_idle(&self, bwrap: &Path, program: &[&str]) -> Option<i32> {
+        let take = || {
+            let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+            idle.pop()
+        };
+        // One that a script before this one has broken is dropped here
+        while let Some(mut shell) = take() {
+            if let Ok(code) = shell.exit_code(program) {
+                return Some(self.put_back(shell, code));
             }
         }
+        #[cfg(test)]
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let mut sandbox = Self::bwrap_command(bwrap, &self.dir);
+        self.set_env(&mut sandbox);
+        let mut shell = SandboxShell::start(sandbox).ok()?;
+        let code = shell.exit_code(program).ok()?;
+        Some(self.put_back(shell, code))
+    }
+
+    fn put_back(&self, shell: SandboxShell, code: i32) -> i32 {
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.push(shell);
+        code
+    }
+
+    fn set_env(&self, command: &mut Command) {
+        command
+            .env_clear()
+            .env("HOME", &self.dir)
+            .env("PATH", &self.path_env);
+    }
+
+    fn run_alone(&self, mut command: Command) -> io::Result<i32> {
+        self.set_env(&mut command);
+        let command = command.stdin(Stdio::null()).stdout(Stdio::null());
+        command.stderr(Stdio::null()).status().map(code_of)
     }
 
     /// Whether `sh` and `dash` are the same file here, as on Debian and Ubuntu.
@@ -164,62 +217,6 @@ impl Sandbox {
     pub(crate) fn sh_is_dash(&self) -> bool {
         let file = |name| which_in(name, &self.path_env).and_then(|path| path.canonicalize().ok());
         file("dash").is_some_and(|dash| file("sh") == Some(dash))
-    }
-
-    fn run_plain(&self, secs: &str, interpreter: &str, script: &str) -> io::Result<Output> {
-        Command::new(&self.timeout_bin)
-            .args([secs, interpreter, "-c", script])
-            .current_dir(&self.dir)
-            .env_clear()
-            .env("HOME", &self.dir)
-            .env("PATH", &self.path_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-    }
-
-    fn run_bwrap(
-        &self,
-        bwrap: &Path,
-        secs: &str,
-        interpreter: &str,
-        script: &str,
-    ) -> io::Result<Output> {
-        let dir_str = self.dir.to_string_lossy().to_string();
-        let timeout_str = self.timeout_bin.to_string_lossy().to_string();
-        Command::new(bwrap)
-            .args([
-                "--ro-bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/tmp",
-                "--bind",
-                dir_str.as_str(),
-                dir_str.as_str(),
-                "--chdir",
-                dir_str.as_str(),
-                "--unshare-net",
-                "--die-with-parent",
-                "--",
-                timeout_str.as_str(),
-                secs,
-                interpreter,
-                "-c",
-                script,
-            ])
-            .env_clear()
-            .env("HOME", &self.dir)
-            .env("PATH", &self.path_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
     }
 
     /// Warn once per sandbox (i.e. once per run) rather than once per entry.
@@ -230,7 +227,7 @@ impl Sandbox {
             .is_ok()
         {
             eprintln!(
-                "bashrs corpus: bwrap not found on PATH -- running corpus entries with a \
+                "bashrs corpus: bwrap is missing or cannot start here -- running corpus entries with a \
                  scoped temp cwd/$HOME/PATH but without namespace isolation"
             );
         }
@@ -244,6 +241,11 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        // First the shells, whose working directory it is
+        self.idle
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -326,7 +328,7 @@ mod tests {
             .run("2", "sh", &format!("printf ok > {}", marker.display()))
             .expect("the run itself must not fail");
         assert!(
-            !out.status.success() || marker.exists(),
+            out != 0 || marker.exists(),
             "either the broken bwrap failed loudly, or the script really ran"
         );
     }
@@ -356,7 +358,7 @@ mod tests {
         assert_eq!(sandbox.warn_count_for_test(), 0);
 
         let result = sandbox.run("2", "sh", "true").unwrap();
-        assert_ne!(result.status.code(), Some(124));
+        assert_eq!(result, 0);
         assert_eq!(sandbox.warn_count_for_test(), 1, "warn must fire once");
 
         // A second entry executed against the same sandbox must not warn again.
@@ -388,9 +390,8 @@ mod tests {
         let result = sandbox.run("2", "dash", "true");
 
         match result {
-            Ok(output) => assert_ne!(
-                output.status.code(),
-                Some(124),
+            Ok(code) => assert_ne!(
+                code, 124,
                 "unresolvable interpreter must not surface as a timeout"
             ),
             Err(e) => assert_ne!(
@@ -408,5 +409,116 @@ mod tests {
         let a = shared().dir().to_path_buf();
         let b = shared().dir().to_path_buf();
         assert_eq!(a, b, "shared() must return the same sandbox across calls");
+    }
+
+    /// What `script` writes to `$HOME/out`, with its exit code
+    fn output_of(sandbox: &Sandbox, script: &str) -> (i32, String) {
+        let out = sandbox.dir().join("out");
+        let _ = std::fs::remove_file(&out);
+        let code = sandbox.run("2", "sh", script).unwrap();
+        (code, std::fs::read_to_string(&out).unwrap_or_default())
+    }
+
+    /// The number of sandboxes that were started. Without `bwrap` there are none.
+    fn assert_starts(sandbox: &Sandbox, expected: u32) {
+        let expected = if sandbox.bwrap.is_some() { expected } else { 0 };
+        assert_eq!(sandbox.starts.load(Ordering::SeqCst), expected);
+    }
+
+    #[test]
+    fn test_1408_one_sandbox_runs_many_scripts() {
+        let sandbox = Sandbox::new();
+        for code in [0, 1, 3, 124, 255, 0] {
+            assert_eq!(output_of(&sandbox, &format!("exit {code}")).0, code);
+        }
+        assert_eq!(sandbox.run("0.2", "sh", "sleep 5").unwrap(), 124);
+        assert_eq!(sandbox.run("2", "no-such-shell", ":").unwrap(), 127);
+        assert_eq!(output_of(&sandbox, "echo a > out"), (0, "a\n".into()));
+        assert_starts(&sandbox, 1);
+    }
+
+    #[test]
+    fn test_1408_a_script_arrives_as_it_is() {
+        let sandbox = Sandbox::new();
+        let plain = Sandbox::new_without_bwrap();
+        for script in [
+            "printf '%s' 'it'\\''s' > out",
+            "printf '%s\\n' \"$HOME\" 'a  b' \"\\\\\" '$x' `echo c` \"é\" | tail -n +2 > out",
+            "cat > out <<'E'\n'one\ntwo'\nE",
+            "cat > out; echo \"$? $# $0\" >> out",
+            "'",
+            "",
+            "# only a comment",
+            "exit 4; echo not here > out",
+        ] {
+            assert_eq!(
+                output_of(&sandbox, script),
+                output_of(&plain, script),
+                "{script}"
+            );
+        }
+        assert_starts(&sandbox, 1);
+    }
+
+    #[test]
+    fn test_1408_each_script_has_an_empty_tmp() {
+        let sandbox = Sandbox::new();
+        if sandbox.bwrap.is_none() {
+            return; // Then the scripts use the /tmp of this machine
+        }
+        let list = "ls -A /tmp > out";
+        let empty = output_of(&sandbox, list);
+        let files = "cd /tmp && mkdir .a ..b c && touch .a/d c/e './-f g' h && ln -s no i";
+        assert_eq!(output_of(&sandbox, files).0, 0);
+        assert_eq!(output_of(&sandbox, list), empty);
+        assert_starts(&sandbox, 1);
+
+        // Nobody can remove what is in a folder without permissions, except root
+        let locked = "mkdir -p /tmp/j/k && chmod 0 /tmp/j";
+        assert_eq!(output_of(&sandbox, locked).0, 0);
+        assert_eq!(output_of(&sandbox, list), empty);
+    }
+
+    #[test]
+    fn test_1408_a_script_that_ends_the_sandbox_harms_no_other() {
+        let sandbox = Sandbox::new();
+        if sandbox.bwrap.is_none() {
+            return; // `kill -1` would reach every process of this user
+        }
+        assert_eq!(output_of(&sandbox, "echo a > out").1, "a\n");
+        assert_ne!(output_of(&sandbox, "kill -9 -1").0, 124);
+        assert_eq!(output_of(&sandbox, "echo b > out"), (0, "b\n".into()));
+    }
+
+    #[test]
+    fn test_1408_a_script_that_no_program_can_get_is_an_error() {
+        for sandbox in [Sandbox::new(), Sandbox::new_without_bwrap()] {
+            let longest = format!("#{}", "x".repeat(128 * 1024 - 2));
+            assert_eq!(sandbox.run("2", "sh", &longest).unwrap(), 0);
+            for script in [format!("{longest}x"), "echo \0".to_string()] {
+                let error = sandbox.run("2", "sh", &script).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            }
+        }
+    }
+
+    #[test]
+    fn test_1408_threads_do_not_share_a_running_sandbox() {
+        let sandbox = Sandbox::new();
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let sandbox = &sandbox;
+                scope.spawn(move || {
+                    for i in 0..5 {
+                        let file = format!("t{thread}-{i}");
+                        let script = format!("echo {i} > /tmp/x; cat /tmp/x > {file}; exit {i}");
+                        assert_eq!(sandbox.run("5", "sh", &script).unwrap(), i);
+                        let text = std::fs::read_to_string(sandbox.dir().join(file)).unwrap();
+                        assert_eq!(text, format!("{i}\n"));
+                    }
+                });
+            }
+        });
+        assert!(sandbox.starts.load(Ordering::SeqCst) <= 4);
     }
 }

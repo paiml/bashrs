@@ -184,3 +184,13 @@ falsification_tests:
   prediction: 'an entry that writes to HOME leaves the callers home untouched'
   test: cargo test -p bashrs --lib test_PMAT258_sandbox_home_writes_confined_to_tempdir
   if_fails: 'Contract violation: HOME is inherited from the caller again'
+- id: F-CORPUS-013
+  rule: a sandbox that is used again gives a script the same exit code and files as a new one
+  prediction: 'scripts with quotes, newlines, a here-document, stdin, a syntax error or no text write the same as without a sandbox, in one started sandbox'
+  test: cargo test -p bashrs --lib test_1408_a_script_arrives_as_it_is
+  if_fails: 'Contract violation: the shell that keeps the sandbox open changes the script on its way in'
+- id: F-CORPUS-014
+  rule: no script sees what an earlier one left in /tmp, or ends the sandbox of a later one
+  prediction: 'after files, hidden files, a link and a locked folder in /tmp, and after kill -9 -1, the next script finds an empty /tmp and runs'
+  test: cargo test -p bashrs --lib -- test_1408_each_script_has_an_empty_tmp test_1408_a_script_that_ends_the_sandbox_harms_no_other
+  if_fails: 'Contract violation: the score of an entry depends on the entries before it'
