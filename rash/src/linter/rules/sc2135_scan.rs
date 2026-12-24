@@ -3,13 +3,15 @@
 //! Words that are not keywords are skipped. Whatever the scanner does not know
 //! makes it answer "no", and the caller then reports the line as it always did.
 
-use super::quoted;
+use super::{is_name, quoted};
 
-/// What the line has opened and not closed yet. `Loop` waits for its `do`, and
-/// `If` (or `elif`) for its `then`.
-#[derive(Clone, Copy)]
+/// What the line has opened and not closed yet. `Loop` and `For` wait for their
+/// `do`, `If` (or `elif`) for its `then`, and `Command` (`$(`) for its `)`.
+#[derive(Clone, Copy, PartialEq)]
 enum Open {
     Loop,
+    For,
+    Command,
     Do,
     If,
     Then,
@@ -25,6 +27,9 @@ enum At {
     Sep,
     Word,
     Closed,
+    /// The name after `for`, then its `in`.
+    Name,
+    In,
 }
 
 struct Scan {
@@ -55,12 +60,53 @@ impl Scan {
         if rest.starts_with([' ', '\t']) {
             return Some(1);
         }
-        if !rest.starts_with([';', '|', '&']) {
-            let (len, plain) = word(rest)?;
-            self.word(if plain { &rest[..len] } else { "" })?;
-            return Some(len);
+        match rest.as_bytes()[0] {
+            b';' | b'|' | b'&' => self.separator(rest),
+            b'<' | b'>' => self.redirect(rest),
+            b')' if self.at != At::Need && self.open.pop() == Some(Open::Command) => {
+                self.at = At::Word;
+                Some(1)
+            }
+            b'$' if rest.starts_with("$(") && !rest.starts_with("$((") => {
+                self.word("")?;
+                self.opens(Open::Command);
+                Some(2)
+            }
+            _ => {
+                // The digits in `2>x` belong to the redirect.
+                let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+                if tail.len() < rest.len() && tail.starts_with(['<', '>']) {
+                    return self.redirect(tail).map(|len| rest.len() - tail.len() + len);
+                }
+                let (len, plain) = word(rest)?;
+                self.word(if plain { &rest[..len] } else { "" })?;
+                (len > 0).then_some(len)
+            }
         }
-        if matches!(self.at, At::Need | At::Sep) {
+    }
+
+    /// Reads a redirect and its file. After `fi` or `done` nothing else may follow.
+    fn redirect(&mut self, rest: &str) -> Option<usize> {
+        if rest.starts_with("<<") || self.open.last() == Some(&Open::For) {
+            return None;
+        }
+        let ops = [">>", ">&", ">|", "<&", ">", "<"];
+        let file = ops.iter().find_map(|op| rest.strip_prefix(op))?;
+        let file = file.trim_start_matches([' ', '\t']);
+        let (len, _) = word(file)?;
+        // In `> 2>x` the 2 belongs to the second redirect.
+        if file[len..].starts_with(['<', '>']) {
+            return None;
+        }
+        if self.at != At::Closed {
+            self.at = At::Word;
+        }
+        (len > 0).then_some(rest.len() - file.len() + len)
+    }
+
+    fn separator(&mut self, rest: &str) -> Option<usize> {
+        let list = self.open.last() == Some(&Open::For) && !rest.starts_with(';');
+        if list || !matches!(self.at, At::Word | At::Closed) {
             return None;
         }
         self.at = At::Need;
@@ -78,9 +124,19 @@ impl Scan {
 
     fn word(&mut self, word: &str) -> Option<()> {
         let before = std::mem::replace(&mut self.at, At::Word);
+        if before == At::Sep && self.open.last() == Some(&Open::For) && word != "do" {
+            return None;
+        }
         match (before, word) {
             (At::Closed, _) | (At::Word, "then") => return None,
             (At::Word, _) => {}
+            (At::Name, w) if is_name(w) => self.at = At::In,
+            (At::Name, _) => return None,
+            (At::In, w) => return (w == "in").then_some(()),
+            (_, "for") => {
+                self.open.push(Open::For);
+                self.at = At::Name;
+            }
             (_, "if") => self.opens(Open::If),
             (_, "while" | "until") => self.opens(Open::Loop),
             (_, "!") => self.at = At::Need,
@@ -99,7 +155,7 @@ impl Scan {
     fn closes(&mut self, word: &str) -> Option<()> {
         self.at = At::Closed;
         match (self.open.pop()?, word) {
-            (Open::Loop, "do") => self.opens(Open::Do),
+            (Open::Loop | Open::For, "do") => self.opens(Open::Do),
             (Open::If, "then") => self.opens(Open::Then),
             (Open::Then, "elif") => self.opens(Open::If),
             (Open::Then, "else") => self.opens(Open::Else),
@@ -111,20 +167,22 @@ impl Scan {
 }
 
 /// Length of the word that `text` starts with, and whether it is plain text,
-/// the only kind that can be a keyword.
+/// the only kind that can be a keyword. A `$(` ends it.
 fn word(text: &str) -> Option<(usize, bool)> {
+    if text.starts_with('#') {
+        return None;
+    }
     let (mut len, mut plain) = (0, true);
     while let Some(c) = text[len..].chars().next() {
         match c {
-            ' ' | '\t' | ';' | '&' | '|' => break,
-            '(' | ')' | '<' | '>' | '`' | '\\' => return None,
-            '#' if len == 0 => return None,
+            ' ' | '\t' | ';' | '&' | '|' | '<' | '>' | ')' => break,
+            '$' if text[len..].starts_with("$(") => return Some((len, false)),
             '[' if len > 0 => return None, // `a[` opens a subscript
             '\'' | '"' | '$' => {
                 len += opaque(&text[len..])?;
                 plain = false;
             }
-            c if c.is_ascii_control() => return None,
+            '(' | '`' | '\\' | '\0'..='\x1f' | '\x7f' => return None,
             c => len += c.len_utf8(),
         }
     }
@@ -134,11 +192,28 @@ fn word(text: &str) -> Option<(usize, bool)> {
 /// Length of the quoted string or the `$` that `text` starts with. A string that
 /// holds a keyword of this rule is not read.
 fn opaque(text: &str) -> Option<usize> {
+    if let Some(text) = text.strip_prefix("$'") {
+        // In `$'..'` a `\` keeps the next character out of the search.
+        let mut escaped = false;
+        let end = text.bytes().position(|b| {
+            let ends = b == b'\'' && !escaped;
+            escaped = b == b'\\' && !escaped;
+            ends
+        })?;
+        return (!has_keyword(&text[..end])).then_some(end + 3);
+    }
+    if text.starts_with("$$") {
+        return Some(2);
+    }
     if let Some(rest) = text.strip_prefix('$') {
         let known = !rest.starts_with(['(', '[', '{', '\'', '"']);
         return known.then_some(1);
     }
     let end = quoted(text, 0)?;
-    let mut words = text[..end].split(|c: char| !(c.is_alphanumeric() || c == '_'));
-    (!words.any(|w| matches!(w, "then" | "while" | "for"))).then_some(end)
+    (!has_keyword(&text[..end])).then_some(end)
+}
+
+fn has_keyword(text: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| matches!(w, "then" | "while" | "for"))
 }

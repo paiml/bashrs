@@ -22,7 +22,7 @@
 // `then` belongs to an `if` inside the loop body (see `parses`; a quoted
 // string is one word and a comment is skipped), and (b) the lines before it
 // leave nothing open (see `Before`). Otherwise the loop line is reported as before.
-// `scan::balanced` does the same for lines with a pipe, `&&` or `$x`.
+// `scan::balanced` does the same for lines with a pipe, a redirect or `$x`.
 
 #[path = "sc2135_before.rs"]
 mod before;
@@ -145,7 +145,7 @@ fn quoted(line: &str, i: usize) -> Option<usize> {
     }
     let end = i + close + 2;
     match bytes.get(end).copied() {
-        None | Some(b' ' | b'\t' | b';') => Some(end),
+        None | Some(b' ' | b'\t' | b';' | b'|' | b')') => Some(end),
         Some(_) => None,
     }
 }
@@ -540,15 +540,9 @@ while true then echo "2"; done
 
     #[test]
     fn test_sc2135_expanded_nested_if_still_flagged() {
-        // `$(` and `${` are outside the predicate: still reported.
-        let cases = [
-            r#"out=$(printf '%s\n' "$rows" | while read -r cop; do if true; then echo "$cop"; fi; done)"#,
-            r#"while read l; do if a; then echo "${l}"; fi; done"#,
-        ];
-        for code in cases {
-            let result = check(code);
-            assert_eq!(result.diagnostics.len(), 1, "must report: {code}");
-        }
+        // `${` is outside the predicate: still reported.
+        let code = r#"while read l; do if a; then echo "${l}"; fi; done"#;
+        assert_eq!(check(code).diagnostics.len(), 1, "must report: {code}");
     }
 
     #[test]
