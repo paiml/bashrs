@@ -59,7 +59,7 @@
 - [Getting Started](./installer/getting-started.md)
 - [Step Types](./installer/step-types.md)
 - [Checkpointing](./installer/checkpointing.md)
-- [Container Testing](./installer/testing.md)
+- [Testing an Installer](./installer/testing.md)
 
 ## Examples
 

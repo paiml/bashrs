@@ -211,7 +211,8 @@ impl StepExecutor {
         }
 
         // Create parent directories if needed
-        if let Some(parent) = Path::new(path).parent() {
+        let file = self.resolve(path);
+        if let Some(parent) = file.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     Error::Io(std::io::Error::new(
@@ -223,7 +224,7 @@ impl StepExecutor {
         }
 
         // Write the file
-        std::fs::write(path, content).map_err(|e| {
+        std::fs::write(&file, content).map_err(|e| {
             Error::Io(std::io::Error::new(
                 e.kind(),
                 format!("Failed to write file {}: {}", path, e),
@@ -291,9 +292,15 @@ impl StepExecutor {
         })
     }
 
+    /// The commands run in the working directory, and a relative path starts there too (#1417)
+    fn resolve(&self, path: &str) -> std::path::PathBuf {
+        let folder = self.config.working_dir.as_deref().unwrap_or_default();
+        Path::new(folder).join(path)
+    }
+
     /// Check a postcondition: file_exists
     pub fn check_file_exists(&self, path: &str) -> PostconditionResult {
-        let exists = Path::new(path).exists();
+        let exists = self.resolve(path).exists();
         PostconditionResult {
             check_type: "file_exists".to_string(),
             passed: exists,
@@ -360,6 +367,18 @@ impl StepExecutor {
     /// Execute a step from the spec
     pub fn execute_step(&self, step: &super::spec::Step) -> Result<StepExecutionResult> {
         let start = std::time::Instant::now();
+
+        if let Some(failed) = self.failed_precondition(&step.preconditions) {
+            return Ok(StepExecutionResult {
+                step_id: step.id.clone(),
+                success: false,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: format!("Precondition failed: {}", failed.details),
+                duration_ms: start.elapsed().as_millis() as u64,
+                postcondition_results: vec![],
+            });
+        }
 
         // Dispatch based on action type
         let mut result = match step.action.as_str() {
@@ -430,6 +449,20 @@ impl StepExecutor {
         Ok(result)
     }
 
+    /// The first condition that has to hold before the step runs, and does not (#1417)
+    fn failed_precondition(
+        &self,
+        preconditions: &super::spec::Precondition,
+    ) -> Option<PostconditionResult> {
+        let file = preconditions.file_exists.as_ref();
+        let command = preconditions.command_succeeds.as_ref();
+        let file = file.map(|path| self.check_file_exists(path));
+        file.filter(|result| !result.passed).or_else(|| {
+            let command = command.map(|command| self.check_command_succeeds(command));
+            command.filter(|result| !result.passed)
+        })
+    }
+
     /// Check all postconditions for a step
     fn check_postconditions(
         &self,
@@ -451,19 +484,32 @@ impl StepExecutor {
 
         // Check packages_absent (packages should NOT be installed)
         for pkg in &postconditions.packages_absent {
-            let result = self.run_command("dpkg", &["-s", pkg]);
-            let is_absent = match result {
-                Ok(output) => !output.status.success(),
-                Err(_) => true, // Command failed, package likely not installed
+            let (passed, details) = match self.run_command("dpkg", &["-s", pkg]) {
+                Ok(output) if output.status.success() => (
+                    false,
+                    format!("Package is installed (should be absent): {pkg}"),
+                ),
+                // dpkg ends with 1 for a package that is not installed, and with 2 for an error
+                Ok(output) if output.status.code() == Some(1) => {
+                    (true, format!("Package is absent: {pkg}"))
+                }
+                Ok(output) => {
+                    let reason = String::from_utf8_lossy(&output.stderr);
+                    let reason = reason.lines().next().unwrap_or_default();
+                    (
+                        false,
+                        format!("Cannot tell whether {pkg} is installed: {reason}"),
+                    )
+                }
+                Err(e) => (
+                    false,
+                    format!("Cannot tell whether {pkg} is installed: {e}"),
+                ),
             };
             results.push(PostconditionResult {
                 check_type: "package_absent".to_string(),
-                passed: is_absent,
-                details: if is_absent {
-                    format!("Package is absent: {}", pkg)
-                } else {
-                    format!("Package is installed (should be absent): {}", pkg)
-                },
+                passed,
+                details,
             });
         }
 

@@ -306,11 +306,11 @@ pub enum DockerfileCommands {
         #[arg(long)]
         dry_run: bool,
 
-        /// Show detailed transformation report
+        /// Has no effect
         #[arg(long)]
         report: bool,
 
-        /// Report format
+        /// Has no effect
         #[arg(long, value_enum, default_value = "human")]
         format: ReportFormat,
 
@@ -318,7 +318,7 @@ pub enum DockerfileCommands {
         #[arg(long)]
         skip_user: bool,
 
-        /// Don't purify bash in RUN commands
+        /// Has no effect: RUN commands are purified as without it
         #[arg(long)]
         skip_bash_purify: bool,
     },
@@ -364,12 +364,12 @@ pub enum DockerfileCommands {
         #[arg(long)]
         cpu: bool,
 
-        /// Run custom workload script for profiling
+        /// Has no effect: no script is run
         #[arg(long, value_name = "SCRIPT")]
         workload: Option<PathBuf>,
 
-        /// Duration for runtime profiling (e.g., "30s", "1m")
-        #[arg(long, default_value = "30s")]
+        /// Has no effect
+        #[arg(long, default_value = "", hide_default_value = true)]
         duration: String,
 
         /// Apply platform-specific constraints (coursera)
@@ -450,7 +450,7 @@ pub enum DockerfileCommands {
         #[arg(long)]
         size_check: bool,
 
-        /// Include graded lab validation (for Coursera)
+        /// Has no effect yet
         #[arg(long)]
         graded: bool,
 

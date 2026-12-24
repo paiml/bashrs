@@ -25,7 +25,7 @@ fn dispatch_analysis(
             ci,
             fail_on,
         } => {
-            let _ = graded;
+            crate::cli::no_effect::warn(&[("--graded", graded)]);
             lint_command(LintCommandOptions {
                 inputs: &input,
                 format,
@@ -275,11 +275,13 @@ fn dispatch_interactive(command: Commands) -> Result<()> {
 fn explain_error_command(
     error: &str,
     command: Option<&str>,
-    _shell: &str,
+    shell: &str,
     format: ExplainErrorFormat,
     detailed: bool,
 ) -> Result<()> {
     use bashrs_oracle::{ErrorFeatures, Oracle};
+
+    crate::cli::no_effect::warn(&[("--shell", shell != "bash")]);
 
     // Load or train the oracle (cached model for performance)
     let oracle = Oracle::load_or_train()

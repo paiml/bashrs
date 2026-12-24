@@ -106,18 +106,6 @@ fn test_REPL_003_002_repl_custom_config() {
         .success();
 }
 
-/// Test: REPL-003-002-008 - REPL with sandboxed mode
-#[test]
-fn test_REPL_003_002_repl_sandboxed() {
-    let mut cmd = assert_cmd::cargo_bin_cmd!("bashrs");
-    cmd.arg("repl")
-        .arg("--sandboxed")
-        .write_stdin("quit\n")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("bashrs REPL"));
-}
-
 // ===== REPL-003-003: HISTORY PERSISTENCE TESTS =====
 
 /// Test: REPL-003-003-001 - History persists across sessions

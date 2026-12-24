@@ -122,7 +122,6 @@ impl AuditContext {
     /// Audit quality configuration from parsed spec
     fn audit_quality_parsed(&self, spec: &super::spec::InstallerSpec, report: &mut AuditReport) {
         audit_qual001_postconditions(&spec.step, report);
-        audit_qual002_checkpoints(&spec.step, report);
         audit_qual003_timeouts(&spec.step, report);
         audit_qual004_duplicate_ids(&spec.step, report);
         audit_qual005_dependencies(&spec.step, report);
@@ -139,10 +138,10 @@ impl AuditContext {
                     "HERM001",
                     AuditSeverity::Info,
                     AuditCategory::Hermetic,
-                    "No lockfile configuration",
-                    "Consider using a lockfile for reproducible installations.",
+                    "Artifacts are not locked",
+                    "bashrs does not download artifacts yet, and cannot lock them.",
                 )
-                .with_suggestion("Run 'bashrs installer lock' to generate installer.lock"),
+                .with_suggestion("Download a fixed version in the script of a step and compare its checksum"),
             );
         }
 
@@ -187,11 +186,11 @@ impl AuditContext {
                     AuditCategory::Hermetic,
                     "Network-dependent steps",
                     format!(
-                        "{} steps may require network access for hermetic builds.",
+                        "{} steps may need the network.",
                         network_steps
                     ),
                 )
-                .with_suggestion("Pre-download artifacts and use --hermetic mode"),
+                .with_suggestion("Put the files next to installer.toml and use them from there"),
             );
         }
     }

@@ -162,7 +162,7 @@ impl ComplyConfig {
     }
 }
 
-fn chrono_now() -> String {
+pub(crate) fn chrono_now() -> String {
     // ISO 8601 UTC timestamp without external chrono dependency
     let duration = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

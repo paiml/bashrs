@@ -27,6 +27,8 @@ mkdir -p ~/.local/bin
 | `interpreter` | Shell interpreter | `sh` |
 | `content` | Script content | required |
 
+The step fails if the last command of the script fails. Start the script with `set -e` to stop at the first command that fails. A step gets no input, so a script that asks a question reads an empty answer. It ends when all programs that it started have closed their output, so redirect the output of a program that stays in the background.
+
 ## Package Installation (apt)
 
 Install packages via apt package manager:
@@ -39,18 +41,6 @@ action = "apt-install"
 packages = ["curl", "git", "build-essential"]
 ```
 
-## Package Removal (apt)
-
-Remove packages:
-
-```toml
-[[step]]
-id = "cleanup"
-name = "Remove Build Dependencies"
-action = "apt-remove"
-packages = ["build-essential"]
-```
-
 ## File Write
 
 Write content to a file:
@@ -60,12 +50,14 @@ Write content to a file:
 id = "create-config"
 name = "Create Configuration File"
 action = "file-write"
-path = "~/.config/my-app/config.toml"
+path = "/etc/my-app/config.toml"
 content = '''
 [settings]
 log_level = "info"
 '''
 ```
+
+A relative path starts in the folder of `installer.toml`, where the scripts run too. bashrs refuses `~` and `$` in a path, because it does not expand them.
 
 ## User/Group Management
 
@@ -75,31 +67,14 @@ Add users to groups:
 [[step]]
 id = "add-docker-group"
 name = "Add User to Docker Group"
-action = "user-group"
-user = "$USER"
+action = "user-add-to-group"
+user = "alice"
 group = "docker"
-```
-
-## Verification
-
-Run verification commands without side effects:
-
-```toml
-[[step]]
-id = "verify-install"
-name = "Verify Installation"
-action = "verify"
-
-[step.verification]
-commands = [
-    { cmd = "my-app --version", expect = "1.0" },
-    { cmd = "test -f ~/.config/my-app/config.toml" }
-]
 ```
 
 ## Step Dependencies
 
-Steps can depend on other steps:
+The steps run one after the other, in the order of the file. `depends_on` names the steps that have to come before this one. bashrs refuses the file if one of them does not:
 
 ```toml
 [[step]]
@@ -113,7 +88,7 @@ content = "echo 'Step A'"
 id = "step-b"
 name = "Second Step"
 action = "script"
-depends_on = ["step-a"]  # Runs after step-a
+depends_on = ["step-a"]
 [step.script]
 content = "echo 'Step B'"
 
@@ -121,44 +96,14 @@ content = "echo 'Step B'"
 id = "step-c"
 name = "Third Step"
 action = "script"
-depends_on = ["step-a", "step-b"]  # Runs after both
+depends_on = ["step-a", "step-b"]
 [step.script]
 content = "echo 'Step C'"
 ```
 
-## Parallel Execution
-
-Steps without dependencies can run in parallel:
-
-```toml
-# These run in parallel (wave 1)
-[[step]]
-id = "download-a"
-name = "Download Component A"
-action = "script"
-[step.script]
-content = "curl -O https://example.com/a.tar.gz"
-
-[[step]]
-id = "download-b"
-name = "Download Component B"
-action = "script"
-[step.script]
-content = "curl -O https://example.com/b.tar.gz"
-
-# This waits for both (wave 2)
-[[step]]
-id = "install"
-name = "Install Components"
-action = "script"
-depends_on = ["download-a", "download-b"]
-[step.script]
-content = "tar xzf a.tar.gz && tar xzf b.tar.gz"
-```
-
 ## Preconditions and Postconditions
 
-Validate state before and after steps:
+A step does not run if a precondition does not hold, and it fails if a postcondition does not hold afterwards:
 
 ```toml
 [[step]]
@@ -173,78 +118,23 @@ command_succeeds = "which curl"
 
 # Postconditions (must be true after step completes)
 [step.postconditions]
-file_exists = "~/.local/bin/my-app"
-file_mode = "755"
-command_succeeds = "~/.local/bin/my-app --version"
+file_exists = "/usr/local/bin/my-app"
+command_succeeds = "my-app --version"
 
 [step.script]
 content = '''
-curl -fsSL https://example.com/my-app -o ~/.local/bin/my-app
-chmod +x ~/.local/bin/my-app
+curl -fsSL https://example.com/my-app -o /usr/local/bin/my-app
+chmod +x /usr/local/bin/my-app
 '''
 ```
 
-## Timeouts and Retries
+Preconditions are `file_exists` and `command_succeeds`. Postconditions are these two, `service_active` and `packages_absent`. A relative path starts in the folder of `installer.toml`, and `~` is not expanded. bashrs refuses other conditions, such as `file_mode`: use `command_succeeds` for them. `packages_absent` needs `dpkg`.
 
-Configure step timing:
+## Parts without effect
 
-```toml
-[[step]]
-id = "download-large"
-name = "Download Large File"
-action = "script"
-
-[step.timing]
-timeout = "10m"  # 10 minute timeout
-
-[step.timing.retry]
-count = 3        # Retry up to 3 times
-delay = "30s"    # Wait 30 seconds between retries
-backoff = "exponential"  # exponential or linear
-
-[step.script]
-content = "curl -fsSL https://example.com/large-file.tar.gz -o file.tar.gz"
-```
-
-## Failure Handling
-
-Configure what happens on failure:
-
-```toml
-[[step]]
-id = "optional-step"
-name = "Optional Enhancement"
-action = "script"
-
-[step.on_failure]
-action = "continue"  # continue, stop, abort, retry
-message = "Enhancement failed, continuing without it"
-preserve_state = true
-
-[step.script]
-content = "install-optional-feature || true"
-```
-
-## Privilege Escalation
-
-Some steps may need elevated privileges:
-
-```toml
-[[step]]
-id = "install-system"
-name = "Install System Package"
-action = "script"
-privileges = "root"  # Requires sudo
-
-[step.script]
-content = '''
-apt-get update
-apt-get install -y my-package
-'''
-```
+bashrs reads some parts of `installer.toml` and does not use them yet, such as `[[artifact]]`, `[installer.requirements]`, `[step.timing]`, `[step.checkpoint]`, `[step.on_failure]` and `privileges`. `run`, `validate` and `test` print a warning that names those in your file. `[step.verification]` is refused: put its command into `command_succeeds` of `[step.postconditions]`. To retry a command or to limit its time, do that in the script of the step.
 
 ## Next Steps
 
-- [Checkpointing](./checkpointing.md) - Resume from failures
-- Artifacts - Download and verify files (coming soon)
-- [Testing](./testing.md) - Container-based testing
+- [Checkpointing](./checkpointing.md) - What a run records
+- [Testing](./testing.md) - Check an installer, and try it in a container

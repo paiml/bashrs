@@ -12,7 +12,7 @@ use super::args_corpus::{CorpusFormatArg, CorpusOutputFormat};
 /// Corpus scoring, reporting, and failure-analysis subcommands (flattened into `CorpusCommands`)
 #[derive(Subcommand)]
 pub enum CorpusScoringCommands {
-    /// Run V2 corpus scoring on all 500 entries
+    /// Run V2 corpus scoring on all entries
     Run {
         /// Output format
         #[arg(short, long, value_enum, default_value = "human")]

@@ -70,7 +70,7 @@ pub enum CorpusAnalysisPipelineCommands {
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
 
-        /// Output format
+        /// Has no effect: the output is always JSONL
         #[arg(long, default_value = "json")]
         format: String,
     },

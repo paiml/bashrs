@@ -23,7 +23,7 @@ Output:
   Created:
     - installer.toml (installer specification)
     - tests/mod.rs (test harness)
-    - tests/falsification.rs (Popper-style tests)
+    - tests/falsification.rs (placeholders for your tests)
     - templates/ (template files)
 
 Next steps:
@@ -43,12 +43,6 @@ version = "1.0.0"
 description = "Installs My Application"
 author = "Your Name <you@example.com>"
 
-[installer.requirements]
-os = ["ubuntu >= 20.04", "debian >= 11", "fedora >= 38"]
-arch = ["x86_64", "aarch64"]
-privileges = "user"  # or "root"
-network = true
-
 # Step 1: Create directories
 [[step]]
 id = "create-dirs"
@@ -58,16 +52,11 @@ action = "script"
 [step.script]
 interpreter = "sh"
 content = '''
-mkdir -p ~/.local/bin
-mkdir -p ~/.config/my-app
+mkdir -p /opt/my-app/bin /etc/my-app
 '''
 
 [step.postconditions]
-file_exists = "~/.local/bin"
-
-[step.checkpoint]
-enabled = true
-rollback = "rm -rf ~/.local/bin ~/.config/my-app"
+file_exists = "/opt/my-app/bin"
 
 # Step 2: Download binary
 [[step]]
@@ -79,13 +68,12 @@ depends_on = ["create-dirs"]
 [step.script]
 content = '''
 curl -fsSL https://github.com/example/my-app/releases/latest/download/my-app-linux-amd64 \
-  -o ~/.local/bin/my-app
-chmod +x ~/.local/bin/my-app
+  -o /opt/my-app/bin/my-app
+chmod +x /opt/my-app/bin/my-app
 '''
 
 [step.postconditions]
-file_exists = "~/.local/bin/my-app"
-file_mode = "755"
+command_succeeds = "test -x /opt/my-app/bin/my-app"
 
 # Step 3: Create config
 [[step]]
@@ -96,10 +84,10 @@ depends_on = ["download-binary"]
 
 [step.script]
 content = '''
-cat > ~/.config/my-app/config.toml << 'EOF'
+cat > /etc/my-app/config.toml << 'EOF'
 [settings]
 log_level = "info"
-data_dir = "~/.local/share/my-app"
+data_dir = "/var/lib/my-app"
 EOF
 '''
 
@@ -112,13 +100,8 @@ depends_on = ["create-config"]
 
 [step.script]
 content = '''
-~/.local/bin/my-app --version
+/opt/my-app/bin/my-app --version
 '''
-
-[step.verification]
-commands = [
-    { cmd = "~/.local/bin/my-app --version", expect = "my-app" }
-]
 ```
 
 ## Step 3: Validate
@@ -138,10 +121,10 @@ Output:
 
 ## Step 4: Preview with Dry-Run
 
-See what changes will be made without executing:
+Check the file as `run` would, without running a step:
 
 ```bash
-bashrs installer run my-app-installer --dry-run --diff
+bashrs installer run my-app-installer --dry-run
 ```
 
 ## Step 5: Visualize Dependencies
@@ -162,36 +145,22 @@ graph TD
 
 ## Step 6: Test Across Platforms
 
-Test your installer on multiple platforms:
-
-```bash
-bashrs installer test my-app-installer --matrix "ubuntu:22.04,debian:12,fedora:39"
-```
+bashrs cannot start containers for a test yet. [Testing an Installer](./testing.md) shows how to
+run your installer in a container of another platform.
 
 ## Step 7: Execute
 
-Run the installer:
+Run the installer. This example writes to `/opt` and `/etc`, so it needs root:
 
 ```bash
 bashrs installer run my-app-installer
 ```
 
-## Resuming from Failures
+## If a step fails
 
-If a step fails, the installer checkpoints progress. Resume with:
-
-```bash
-bashrs installer resume my-app-installer
-```
-
-Or restart from a specific step:
-
-```bash
-bashrs installer resume my-app-installer --from download-binary
-```
+The run stops there and exits with 1. bashrs cannot resume an installer yet, so the next run starts with the first step. [Checkpointing](./checkpointing.md) shows what is recorded.
 
 ## Next Steps
 
 - Learn about [Step Types](./step-types.md)
-- Configure [Checkpointing](./checkpointing.md)
-- Set up Artifact Verification (coming soon)
+- Read about [Checkpointing](./checkpointing.md)

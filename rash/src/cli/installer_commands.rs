@@ -7,6 +7,8 @@ use tracing::info;
 // Extracted submodules for installer subcommands
 #[path = "installer_golden_logic.rs"]
 mod installer_golden_logic;
+#[path = "installer_limits.rs"]
+mod installer_limits;
 #[path = "installer_logic.rs"]
 mod installer_logic;
 #[path = "installer_run_logic.rs"]
@@ -30,7 +32,7 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             println!("  Created:");
             println!("    - installer.toml (installer specification)");
             println!("    - tests/mod.rs (test harness)");
-            println!("    - tests/falsification.rs (Popper-style tests)");
+            println!("    - tests/falsification.rs (placeholders for your tests)");
             println!("    - templates/ (template files)");
             println!();
             println!("Next steps:");
@@ -76,14 +78,14 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             )
         }
 
-        InstallerCommands::Resume { path, from } => {
+        InstallerCommands::Resume { path, .. } => {
             info!("Resuming installer from: {}", path.display());
-            installer_logic::installer_resume_command(&path, from.as_deref())
+            installer_logic::installer_resume_command(&path)
         }
 
         InstallerCommands::Validate { path } => {
             info!("Validating installer: {}", path.display());
-            let result = installer::validate_installer(&path)?;
+            let result = installer_logic::validate(&path)?;
             println!("\u{2713} Installer is valid");
             println!("  Steps: {}", result.steps);
             println!("  Artifacts: {}", result.artifacts);
@@ -395,23 +397,13 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
     let result = installer::convert_file_to_project(input, &output_dir)?;
 
     println!();
-    println!("Conversion complete!");
-    println!("  Steps generated: {}", result.stats.steps_generated);
-    println!("  Apt installs: {}", result.stats.apt_installs);
-    println!("  Heredocs converted: {}", result.stats.heredocs_converted);
-    println!("  Sudo patterns: {}", result.stats.sudo_patterns);
-    println!(
-        "  Conditionals converted: {}",
-        result.stats.conditionals_converted
+    println!("Project written: one step, which runs a copy of the script (script.sh)");
+    eprintln!(
+        "warning: `installer run` gives the script no input and no arguments, and runs it in the \
+         folder of installer.toml. Files next to the script are not copied"
     );
-
-    if !result.templates.is_empty() {
-        println!();
-        println!("Templates extracted:");
-        for template in &result.templates {
-            println!("  - templates/{}", template.name);
-        }
-    }
+    println!("  Apt installs: {}", result.stats.apt_installs);
+    println!("  Sudo patterns: {}", result.stats.sudo_patterns);
 
     if !result.warnings.is_empty() {
         println!();
@@ -423,7 +415,10 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
 
     println!();
     println!("Next steps:");
-    println!("  1. Review: {}/installer.toml", output_dir.display());
+    println!(
+        "  1. Check the script: bashrs lint {}/script.sh",
+        output_dir.display()
+    );
     println!(
         "  2. Validate: bashrs installer validate {}",
         output_dir.display()

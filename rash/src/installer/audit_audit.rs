@@ -1,24 +1,3 @@
-/// QUAL002: Check for checkpoints
-fn audit_qual002_checkpoints(steps: &[super::spec::Step], report: &mut AuditReport) {
-    let steps_without_checkpoint = steps.iter().filter(|s| !s.checkpoint.enabled).count();
-    if steps_without_checkpoint > 0 && steps.len() > 1 {
-        report.add_finding(
-            AuditFinding::new(
-                "QUAL002",
-                AuditSeverity::Suggestion,
-                AuditCategory::Quality,
-                "Steps without checkpoints",
-                format!(
-                    "{} of {} steps have no checkpoint configuration.",
-                    steps_without_checkpoint,
-                    steps.len()
-                ),
-            )
-            .with_suggestion("Enable checkpoints for resumable installations"),
-        );
-    }
-}
-
 /// QUAL003: Check for timeouts
 fn audit_qual003_timeouts(steps: &[super::spec::Step], report: &mut AuditReport) {
     for step in steps {
@@ -32,7 +11,7 @@ fn audit_qual003_timeouts(steps: &[super::spec::Step], report: &mut AuditReport)
                     format!("Step '{}' has no timeout configuration.", step.id),
                 )
                 .with_location(&step.id)
-                .with_suggestion("Add timing configuration with appropriate timeout"),
+                .with_suggestion("Limit the command in the script, for example with timeout 300"),
             );
         }
     }
@@ -90,10 +69,10 @@ fn audit_sec001_signatures(security: &super::spec::InstallerSecurity, report: &m
                 "SEC001",
                 AuditSeverity::Warning,
                 AuditCategory::Security,
-                "Signatures not required",
-                "Artifact signature verification is disabled. This allows potentially tampered artifacts.",
+                "Signatures are not checked",
+                "bashrs does not check signatures yet, so a changed download is not noticed.",
             )
-            .with_suggestion("Set require_signatures = true in [installer.security]"),
+            .with_suggestion("Compare a checksum in the script of the step, for example with sha256sum -c"),
         );
     }
 }
@@ -107,9 +86,9 @@ fn audit_sec002_trust_model(security: &super::spec::InstallerSecurity, report: &
                 AuditSeverity::Info,
                 AuditCategory::Security,
                 "Using Trust-On-First-Use model",
-                "TOFU is suitable for development but explicit keyring is recommended for production.",
+                "bashrs does not check signatures yet, so trust_model has no effect.",
             )
-            .with_suggestion("Consider using trust_model = \"keyring\" for production"),
+            .with_suggestion("Compare a checksum in the script of the step, for example with sha256sum -c"),
         );
     }
 }
@@ -130,7 +109,7 @@ fn audit_artifact_security(artifacts: &[super::spec::Artifact], report: &mut Aud
                     ),
                 )
                 .with_location(&artifact.id)
-                .with_suggestion("Add signature and signed_by fields to artifact"),
+                .with_suggestion("bashrs does not check signatures yet: check it in the script of a step"),
             );
         }
         if artifact.sha256.is_none() {
@@ -146,7 +125,7 @@ fn audit_artifact_security(artifacts: &[super::spec::Artifact], report: &mut Aud
                     ),
                 )
                 .with_location(&artifact.id)
-                .with_suggestion("Add sha256 field with the artifact's content hash"),
+                .with_suggestion("bashrs does not check artifacts yet: use sha256sum -c in the script of a step"),
             );
         }
     }
@@ -203,31 +182,9 @@ fn audit_step_script_security(steps: &[super::spec::Step], report: &mut AuditRep
     }
 }
 
-/// Generate ISO-8601 timestamp
+/// The current time in ISO-8601 (UTC)
 fn chrono_timestamp() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs();
-
-    // Simple ISO-8601 format
-    let days = secs / 86400;
-    let years = 1970 + days / 365;
-    let remaining_days = days % 365;
-    let months = remaining_days / 30 + 1;
-    let day = remaining_days % 30 + 1;
-
-    let day_secs = secs % 86400;
-    let hours = day_secs / 3600;
-    let minutes = (day_secs % 3600) / 60;
-    let seconds = day_secs % 60;
-
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        years, months, day, hours, minutes, seconds
-    )
+    crate::comply::config::chrono_now()
 }
 
 #[cfg(test)]

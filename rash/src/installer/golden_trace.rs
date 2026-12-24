@@ -279,7 +279,7 @@ impl TraceComparison {
         ));
 
         if self.is_equivalent() {
-            report.push_str("✅ Traces are EQUIVALENT - no regression detected\n");
+            report.push_str("✅ Traces are EQUIVALENT\n");
             return report;
         }
 

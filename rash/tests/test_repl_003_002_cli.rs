@@ -55,32 +55,38 @@ fn test_REPL_003_002_cli_debug_flag_accepted() {
     // This is documented as a limitation of assert_cmd for interactive programs
 }
 
-/// Test: REPL-003-002-CLI-003 - REPL with --sandboxed flag
+/// #1417: `--sandboxed` promised a sandbox, and each command ran with all permissions of the user
 #[test]
-fn test_REPL_003_002_cli_sandboxed_flag_accepted() {
-    // Verify sandboxed flag is accepted by CLI parser
-    // Note: Can't test interactive behavior with assert_cmd
+fn test_1417_sandboxed_is_refused_before_a_command_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut repl = bashrs_cmd();
+    repl.current_dir(folder.path())
+        .args(["repl", "--sandboxed"]);
+    let refused = repl.write_stdin("touch made\nquit\n").assert().code(1);
+    refused.stderr(predicate::str::contains("with your permissions"));
+    assert!(!folder.path().join("made").exists());
 }
 
-/// Test: REPL-003-002-CLI-004 - REPL with custom memory limit
+/// #1417: the limits never limited anything
 #[test]
-fn test_REPL_003_002_cli_max_memory_flag_accepted() {
-    // Verify max-memory flag is accepted by CLI parser
-    // Note: Can't test interactive behavior with assert_cmd
-}
-
-/// Test: REPL-003-002-CLI-005 - REPL with custom timeout
-#[test]
-fn test_REPL_003_002_cli_timeout_flag_accepted() {
-    // Verify timeout flag is accepted by CLI parser
-    // Note: Can't test interactive behavior with assert_cmd
-}
-
-/// Test: REPL-003-002-CLI-006 - REPL with custom recursion depth
-#[test]
-fn test_REPL_003_002_cli_max_depth_flag_accepted() {
-    // Verify max-depth flag is accepted by CLI parser
-    // Note: Can't test interactive behavior with assert_cmd
+fn test_1417_each_limit_says_that_it_has_no_effect() {
+    let limits = [
+        ("--max-memory", "200"),
+        ("--timeout", "60"),
+        ("--max-depth", "50"),
+    ];
+    for (option, value) in limits {
+        let mut repl = bashrs_cmd();
+        let success = repl
+            .args(["repl", option, value])
+            .write_stdin("quit\n")
+            .assert()
+            .success();
+        success.stderr(format!("warning: `{option}` has no effect\n"));
+    }
+    let mut repl = bashrs_cmd();
+    let success = repl.arg("repl").write_stdin("quit\n").assert().success();
+    success.stderr(predicate::str::contains("no effect").not());
 }
 
 // NOTE: Full interactive REPL testing

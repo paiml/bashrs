@@ -16,8 +16,6 @@ pub(crate) fn dockerfile_profile_command(
     startup: bool,
     memory: bool,
     cpu: bool,
-    _workload: Option<&Path>,
-    _duration: &str,
     profile: Option<LintProfileArg>,
     simulate_limits: bool,
     full: bool,

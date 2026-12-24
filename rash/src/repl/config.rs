@@ -14,14 +14,11 @@ use std::time::Duration;
 
 /// Configuration for the bashrs REPL (Read-Eval-Print Loop).
 ///
-/// `ReplConfig` controls resource limits, history management, and execution modes
-/// for the interactive bash purification shell. It provides sensible defaults while
-/// allowing fine-grained control for specialized use cases.
+/// `ReplConfig` controls the history and the debug mode of the interactive shell.
 ///
-/// Inspired by Ruchy REPL configuration pattern:
-/// - Resource limits for safety (memory, timeout, recursion depth)
-/// - Sandboxed mode for untrusted input
-/// - Configurable constraints prevent runaway execution
+/// **It protects nothing.** The REPL runs each command with `bash` and the permissions of the
+/// user. `max_memory`, `timeout`, `max_depth` and `sandboxed` are stored, and nothing enforces
+/// them (#1417). Run a script that you do not trust in a container.
 ///
 /// # Examples
 ///
@@ -51,41 +48,15 @@ use std::time::Duration;
 /// assert!(config.debug);
 /// ```
 ///
-/// ## Sandboxed mode for untrusted input
-///
-/// ```
-/// use bashrs::repl::ReplConfig;
-///
-/// let config = ReplConfig::sandboxed();
-/// assert!(config.sandboxed);
-/// assert_eq!(config.max_memory, 10_000_000);  // More restrictive
-/// assert_eq!(config.timeout.as_secs(), 5);    // Shorter timeout
-/// ```
-///
-/// # Safety
-///
-/// This configuration does not directly handle unsafe operations, but the resource
-/// limits it defines help prevent:
-/// - Memory exhaustion from unbounded allocations
-/// - Infinite loops or excessive recursion
-/// - Denial of service from malicious input
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplConfig {
-    /// Maximum memory usage in bytes (default: 100MB).
-    ///
-    /// Prevents runaway memory consumption from malformed or malicious scripts.
+    /// Memory in bytes (default: 100MB). Not enforced.
     pub max_memory: usize,
 
-    /// Execution timeout for commands (default: 30 seconds).
-    ///
-    /// Commands exceeding this duration will be terminated to prevent
-    /// infinite loops or excessive processing.
+    /// Time for a command (default: 30 seconds). Not enforced.
     pub timeout: Duration,
 
-    /// Maximum recursion depth (default: 100).
-    ///
-    /// Prevents stack overflow from deeply nested function calls or
-    /// recursive scripts.
+    /// Recursion depth (default: 100). Not enforced.
     pub max_depth: usize,
 
     /// Enable debug mode (default: false).
@@ -94,10 +65,7 @@ pub struct ReplConfig {
     /// for troubleshooting and development.
     pub debug: bool,
 
-    /// Enable sandboxed execution (default: false).
-    ///
-    /// When enabled, applies more restrictive resource limits suitable for
-    /// untrusted input from external sources.
+    /// Whether this is [`ReplConfig::sandboxed`] (default: false). It restricts nothing.
     pub sandboxed: bool,
 
     /// Maximum history entries (default: 1000).
@@ -182,17 +150,10 @@ impl ReplConfig {
         }
     }
 
-    /// Creates a sandboxed configuration with restrictive limits for untrusted input.
+    /// A configuration with lower limits, and a history of 100 entries instead of 1000.
     ///
-    /// Sandboxed mode applies much tighter resource constraints compared to default
-    /// configuration, making it suitable for executing user-provided scripts or
-    /// handling input from untrusted sources.
-    ///
-    /// **Sandboxed limits:**
-    /// - Memory: 10MB (vs 100MB default)
-    /// - Timeout: 5 seconds (vs 30 seconds default)
-    /// - Recursion depth: 10 (vs 100 default)
-    /// - History: 100 entries (vs 1000 default)
+    /// **This is no sandbox, whatever its name says.** Nothing enforces the limits, and each
+    /// command runs with the permissions of the user (#1417).
     ///
     /// # Examples
     ///
@@ -206,21 +167,14 @@ impl ReplConfig {
     /// assert_eq!(config.timeout.as_secs(), 5);
     /// assert_eq!(config.max_depth, 10);
     /// ```
-    ///
-    /// # Use Cases
-    ///
-    /// - Processing scripts from external APIs
-    /// - Educational environments with untrusted user code
-    /// - CI/CD pipelines running third-party scripts
-    /// - Interactive demos with public access
     pub fn sandboxed() -> Self {
         Self {
-            max_memory: 10_000_000,          // 10MB (more restrictive)
-            timeout: Duration::from_secs(5), // 5s (shorter timeout)
-            max_depth: 10,                   // Shallow recursion
+            max_memory: 10_000_000,
+            timeout: Duration::from_secs(5),
+            max_depth: 10,
             debug: false,
             sandboxed: true,
-            max_history: 100, // Limited history in sandboxed mode
+            max_history: 100,
             history_ignore_dups: true,
             history_ignore_space: true,
             history_path: None,

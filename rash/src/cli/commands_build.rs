@@ -270,9 +270,11 @@ fn inspect_command(
     input: &str,
     format: InspectionFormat,
     output: Option<&Path>,
-    _detailed: bool,
+    detailed: bool,
 ) -> Result<()> {
     use crate::formal::{AbstractState, ProofInspector, TinyAst};
+
+    crate::cli::no_effect::warn(&[("--detailed", detailed)]);
 
     // Parse input - for now, we'll support JSON AST or a few predefined examples
     let ast = if input.starts_with('{') {
@@ -447,12 +449,21 @@ fn handle_repl_command(
     use crate::repl::{run_repl, ReplConfig};
     use std::time::Duration;
 
+    if sandboxed {
+        return Err(Error::Unsupported(
+            "`--sandboxed` never restricted anything, so it is refused: the REPL runs each command \
+             with your permissions. Use a container for a script that you do not trust."
+                .to_string(),
+        ));
+    }
+    crate::cli::no_effect::warn(&[
+        ("--max-memory", max_memory.is_some()),
+        ("--timeout", timeout.is_some()),
+        ("--max-depth", max_depth.is_some()),
+    ]);
+
     // Build config from CLI args
-    let mut config = if sandboxed {
-        ReplConfig::sandboxed()
-    } else {
-        ReplConfig::default()
-    };
+    let mut config = ReplConfig::default();
 
     // Apply debug mode if requested
     if debug {

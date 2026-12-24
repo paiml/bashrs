@@ -10,7 +10,6 @@ The bashrs REPL transforms how you work with shell scripts:
 2. **Rapid Development**: Test script snippets without creating files
 3. **Quality Assurance**: Get real-time linting and purification feedback
 4. **Interactive Debugging**: Step through scripts and understand their behavior
-5. **Safe Experimentation**: Try dangerous commands in a safe environment
 
 ## Core Philosophy
 
@@ -489,26 +488,18 @@ Customize REPL behavior with command-line flags:
 ```bash
 # Enable debug mode for verbose output
 $ bashrs repl --debug
-
-# Set resource limits
-$ bashrs repl --max-memory 200 --timeout 60
-
-# Run in sandboxed mode (restricted operations)
-$ bashrs repl --sandboxed
-
-# Combine options
-$ bashrs repl --debug --max-memory 1000 --timeout 300
 ```
+
+The REPL runs each command with your permissions. It has no sandbox and no limits, so
+use a container for a script that you do not trust.
 
 ### Available Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--debug` | false | Enable debug mode with verbose output |
-| `--max-memory <MB>` | 500 | Maximum memory usage in MB |
-| `--timeout <SECONDS>` | 120 | Command timeout in seconds |
-| `--max-depth <N>` | 1000 | Maximum recursion depth |
-| `--sandboxed` | false | Run in sandboxed mode (restricted operations) |
+| `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
+| `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
 
 ## Troubleshooting
 
@@ -567,26 +558,6 @@ Failed to initialize REPL: Terminal error
 1. Ensure you're using a compatible terminal
 2. Update to latest bashrs version
 3. Check if Ctrl-I works as alternative to Tab
-
-### Problem: Out of Memory
-
-**Symptoms**:
-```bash
-REPL out of memory
-```
-
-**Solutions**:
-1. Increase memory limit:
-   ```bash
-   $ bashrs repl --max-memory 1000  # 1GB
-   ```
-
-2. Avoid loading very large scripts (>1MB)
-
-3. Clear history periodically:
-   ```bash
-   $ rm ~/.bashrs_history
-   ```
 
 ### Problem: Multiline Input Stuck
 

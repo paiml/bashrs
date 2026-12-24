@@ -16,18 +16,6 @@ mod installer_from_bash_cmd {
     }
 
     #[test]
-    fn test_cov_installer_from_bash_default_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let script = super::write_bash_script(dir.path());
-        let cmd = InstallerCommands::FromBash {
-            input: script,
-            output: None,
-        };
-        // Output defaults to <stem>-installer in CWD; may produce directory in unexpected location
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
-    }
-
-    #[test]
     fn test_cov_installer_from_bash_missing_file() {
         let cmd = InstallerCommands::FromBash {
             input: std::path::PathBuf::from("/tmp/nonexistent-script-xyz.sh"),
@@ -71,14 +59,15 @@ mod installer_resume_cmd {
             trace: false,
             trace_file: None,
         };
-        let _ = super::super::super::installer_commands::handle_installer_command(run_cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(run_cmd);
+        assert!(res.is_ok(), "run failed: {:?}", res);
         // Now try resume
         let cmd = InstallerCommands::Resume {
             path: project_path,
             from: None,
         };
-        // May fail if no steps were successful, but exercises the code path
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_err(), "nothing can be resumed (#1417)");
     }
 }
 

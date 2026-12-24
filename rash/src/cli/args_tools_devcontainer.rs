@@ -93,7 +93,7 @@ pub enum InstallerCommands {
         description: Option<String>,
     },
 
-    /// Convert bash script to installer.toml format
+    /// Make an installer project with one step, which runs a copy of a bash script
     FromBash {
         /// Input bash script
         #[arg(value_name = "FILE")]
@@ -104,33 +104,33 @@ pub enum InstallerCommands {
         output: Option<PathBuf>,
     },
 
-    /// Run installer (with optional resume, dry-run, etc.)
+    /// Run the steps of installer.toml, one after the other
     Run {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Checkpoint directory for resuming
+        /// Folder for checkpoint.json, which records the steps
         #[arg(long)]
         checkpoint_dir: Option<PathBuf>,
 
-        /// Dry-run without making changes
+        /// Validate installer.toml, without running a step
         #[arg(long)]
         dry_run: bool,
 
-        /// Show unified diff of changes
+        /// Show the number of steps, without running one
         #[arg(long)]
         diff: bool,
 
-        /// Enable hermetic mode (reproducible builds)
+        /// Refused: bashrs does not download or lock artifacts yet
         #[arg(long)]
         hermetic: bool,
 
-        /// Verify artifact signatures
+        /// Refused: bashrs does not check signatures yet
         #[arg(long)]
         verify_signatures: bool,
 
-        /// Enable parallel execution
+        /// Has no effect: the steps run one after the other
         #[arg(long)]
         parallel: bool,
 
@@ -138,18 +138,18 @@ pub enum InstallerCommands {
         #[arg(long)]
         trace: bool,
 
-        /// Export traces to file (JSON format)
+        /// Export traces to file (JSON format), turns on --trace
         #[arg(long)]
         trace_file: Option<PathBuf>,
     },
 
-    /// Resume installer from checkpoint
+    /// Refused: bashrs cannot resume an installer yet
     Resume {
         /// Installer directory
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Step to resume from
+        /// Has no effect
         #[arg(long)]
         from: Option<String>,
     },
@@ -161,22 +161,22 @@ pub enum InstallerCommands {
         path: PathBuf,
     },
 
-    /// Run installer test suite
+    /// Validate installer.toml, without running a step
     Test {
         /// Installer directory
         #[arg(value_name = "PATH")]
         path: PathBuf,
 
-        /// Test matrix (platforms to test, comma-separated)
+        /// Refused: bashrs cannot test on other platforms yet
         #[arg(long)]
         matrix: Option<String>,
 
-        /// Enable coverage reporting
+        /// Has no effect
         #[arg(long)]
         coverage: bool,
     },
 
-    /// Generate lockfile for hermetic builds
+    /// Write installer.lock with the date and locale. Refused if there are artifacts
     Lock {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -191,7 +191,7 @@ pub enum InstallerCommands {
         verify: bool,
     },
 
-    /// Visualize installer build graph
+    /// Show which steps need which, and what could run at the same time (`run` runs one by one)
     Graph {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -202,7 +202,7 @@ pub enum InstallerCommands {
         format: InstallerGraphFormat,
     },
 
-    /// Capture golden trace baseline
+    /// Save the outline of the steps as a trace, without running them
     GoldenCapture {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -213,7 +213,7 @@ pub enum InstallerCommands {
         trace: String,
     },
 
-    /// Compare execution against golden trace
+    /// Compare the outline of the steps with a saved trace, without running them
     GoldenCompare {
         /// Installer directory
         #[arg(value_name = "PATH")]
@@ -224,7 +224,9 @@ pub enum InstallerCommands {
         trace: String,
     },
 
-    /// Audit installer for security, quality, and best practices
+    /// Audit installer.toml for security, quality and best practices
+    ///
+    /// A script that a step runs from a file is not read. Use `bashrs lint` for it.
     Audit {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]
@@ -243,12 +245,12 @@ pub enum InstallerCommands {
         min_severity: Option<String>,
 
         /// Issue #110: Ignore specific rules (can be specified multiple times)
-        /// Example: --ignore SEC001 --ignore QUAL002
+        /// Example: --ignore SEC001 --ignore QUAL003
         #[arg(long, value_name = "RULE")]
         ignore: Vec<String>,
     },
 
-    /// Initialize or manage keyring for artifact verification
+    /// Manage signing keys, which no command uses yet
     Keyring {
         #[command(subcommand)]
         command: KeyringCommands,

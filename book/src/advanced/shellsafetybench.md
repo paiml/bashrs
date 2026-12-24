@@ -196,7 +196,7 @@ bashrs corpus generate-conversations --limit 100 --seed 123 --output sample.json
 
 ```text
 # Label entries with safe/unsafe using bashrs linter
-bashrs corpus label --input data.jsonl --format json --output labeled.jsonl
+bashrs corpus label --input data.jsonl --output labeled.jsonl
 ```
 
 Accepts both corpus conversation format and verificar mutation format. Verificar entries use the `unsafe_script` field for labeling.

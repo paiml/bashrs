@@ -149,8 +149,8 @@ mod installer_run_cmd {
             trace: false,
             trace_file: None,
         };
-        // Actual execution may fail on steps, but exercises all the code paths
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_ok(), "run failed: {:?}", res);
     }
 
     #[test]
@@ -169,7 +169,8 @@ mod installer_run_cmd {
             trace: true,
             trace_file: Some(trace_file),
         };
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_ok(), "run with trace failed: {:?}", res);
     }
 
     #[test]
@@ -205,9 +206,8 @@ mod installer_run_cmd {
             trace: false,
             trace_file: None,
         };
-        // Should fail because there's no lockfile
         let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "hermetic without lockfile should fail");
+        assert!(res.is_err(), "bashrs does not lock artifacts (#1417)");
     }
 }
 
@@ -255,8 +255,7 @@ mod installer_test_cmd {
             coverage: false,
         };
         let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        // May fail due to container runtime not being available; exercises the code path
-        let _ = res;
+        assert!(res.is_err(), "no platform is tested (#1417)");
     }
 
     #[test]
@@ -267,7 +266,8 @@ mod installer_test_cmd {
             matrix: Some("extended".to_string()),
             coverage: true,
         };
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_err(), "no platform is tested (#1417)");
     }
 
     #[test]
@@ -278,7 +278,8 @@ mod installer_test_cmd {
             matrix: Some("ubuntu:22.04,debian:12".to_string()),
             coverage: false,
         };
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
+        let res = super::super::super::installer_commands::handle_installer_command(cmd);
+        assert!(res.is_err(), "no platform is tested (#1417)");
     }
 }
 

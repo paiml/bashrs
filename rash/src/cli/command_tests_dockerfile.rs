@@ -95,8 +95,6 @@ fn test_dockerfile_profile_command_human() {
         false, // startup
         false, // memory
         false, // cpu
-        None,  // workload
-        "30s", // duration
         None,  // profile
         false, // simulate_limits
         false, // full
@@ -123,8 +121,6 @@ fn test_dockerfile_profile_command_full_human() {
         false,
         false,
         None,
-        "30s",
-        None,
         false,
         true, // full (enables all sections)
         ReportFormat::Human,
@@ -145,8 +141,6 @@ fn test_dockerfile_profile_command_json() {
         false,
         false,
         false,
-        None,
-        "30s",
         None,
         false,
         false,
@@ -169,8 +163,6 @@ fn test_dockerfile_profile_command_markdown() {
         false,
         false,
         None,
-        "30s",
-        None,
         false,
         false,
         ReportFormat::Markdown,
@@ -191,8 +183,6 @@ fn test_dockerfile_profile_command_coursera_with_limits() {
         true,
         true,
         true,
-        None,
-        "30s",
         Some(LintProfileArg::Coursera),
         true, // simulate_limits
         false,

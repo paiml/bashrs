@@ -12,7 +12,7 @@ pub(crate) fn dockerfile_full_validate_command(
     input: &Path,
     profile: Option<LintProfileArg>,
     size_check: bool,
-    _graded: bool,
+    graded: bool,
     runtime: bool,
     strict: bool,
     format: ReportFormat,
@@ -21,6 +21,7 @@ pub(crate) fn dockerfile_full_validate_command(
     use crate::linter::rules::LintProfile;
 
     info!("Full validation of {}", input.display());
+    crate::cli::no_effect::warn(&[("--graded", graded)]);
 
     let source = fs::read_to_string(input).map_err(Error::Io)?;
 

@@ -203,8 +203,6 @@ bashrs mutate script.sh --count 10
   settings in a TOML file. A script it cannot read stays as it is.
 - **Deterministic Output** -- Same input always produces identical
   scripts. Verified across 18,814 corpus entries.
-- **MCP Server** -- Model Context Protocol server for AI-assisted shell
-  generation (`rash-mcp`, registered as `io.github.paiml/rash`).
 - **Mutation Sites** -- `bashrs mutate` counts the places in a script that
   10 mutation operators would change. It does not run the changed scripts.
 
@@ -252,7 +250,7 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,255 pass |
+| Library tests | 17,249 pass |
 | `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 

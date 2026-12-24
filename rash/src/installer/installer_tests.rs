@@ -4,14 +4,11 @@
 //! Tests for installer audit functions, focusing on `audit_hermetic_parsed`
 //! and related audit functionality.
 //!
-//! These tests exercise the audit pipeline through two paths:
-//! 1. Directly constructing `InstallerSpec` from TOML strings
-//! 2. Converting bash scripts via `convert_bash_to_installer` then auditing
+//! These tests construct an `InstallerSpec` from TOML strings and audit it.
 
 use std::path::PathBuf;
 
 use crate::installer::audit::{AuditCategory, AuditContext, AuditReport, AuditSeverity};
-use crate::installer::from_bash::convert_bash_to_installer;
 use crate::installer::spec::InstallerSpec;
 
 // =============================================================================
@@ -29,13 +26,13 @@ fn audit_toml_with_context(toml: &str, ctx: AuditContext) -> AuditReport {
     ctx.audit_parsed_spec(&spec, &PathBuf::from("/test/installer.toml"))
 }
 
-/// Convert a bash script to installer TOML, parse it, and audit it.
+/// Audit an installer whose only step has the bash script as its text.
 fn audit_bash_script(bash: &str, name: &str) -> AuditReport {
-    let conversion = convert_bash_to_installer(bash, name).expect("Conversion should succeed");
-    let spec =
-        InstallerSpec::parse(&conversion.installer_toml).expect("Converted TOML should be valid");
-    let ctx = AuditContext::new();
-    ctx.audit_parsed_spec(&spec, &PathBuf::from("/test/installer.toml"))
+    let (name, bash) = (toml::Value::from(name), toml::Value::from(bash));
+    audit_toml(&format!(
+        "[installer]\nname = {name}\nversion = \"1\"\n[[step]]\nid = \"a\"\nname = \"a\"\naction = \"script\"\n\
+         [step.script]\ninterpreter = \"bash\"\ncontent = {bash}\n"
+    ))
 }
 
 // =============================================================================
@@ -302,7 +299,7 @@ content = "echo hello && cp /tmp/a /tmp/b"
 }
 
 // =============================================================================
-// 4. Bash-to-installer conversion then audit
+// 4. A whole bash script in a step
 // =============================================================================
 
 #[test]
@@ -316,7 +313,7 @@ chmod +x /tmp/setup.sh
 
     assert!(
         report.findings.iter().any(|f| f.rule_id == "HERM003"),
-        "Converted bash script with curl should trigger HERM003"
+        "A bash script with curl should trigger HERM003"
     );
 }
 
@@ -331,12 +328,9 @@ apt-get install -y nginx
     // apt-get update triggers HERM003
     assert!(
         report.findings.iter().any(|f| f.rule_id == "HERM003"),
-        "Converted bash script with apt-get update should trigger HERM003"
+        "A bash script with apt-get update should trigger HERM003"
     );
 }
-
-// Skipped: convert_bash_to_installer generates TOML with unescaped quotes
-// which fails to parse. The audit functions are tested via direct TOML input above.
 
 // =============================================================================
 // 5. Security audit rules via parsed spec (SEC007, SEC008)

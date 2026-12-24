@@ -1,3 +1,4 @@
+use super::installer_limits::unsupported;
 use crate::models::{Error, Result};
 use std::path::Path;
 
@@ -14,51 +15,58 @@ pub(crate) fn installer_run_command(
     diff: bool,
     hermetic: bool,
     verify_signatures: bool,
-    _parallel: bool,
+    parallel: bool,
     trace: bool,
     trace_file: Option<&Path>,
 ) -> Result<()> {
     use crate::installer::{
-        self, CheckpointStore, ExecutionMode, ExecutorConfig, InstallerProgress, InstallerSpec,
-        ProgressRenderer, StepExecutor, TerminalRenderer,
+        self, CheckpointStore, ExecutionMode, ExecutorConfig, InstallerProgress, ProgressRenderer,
+        StepExecutor, TerminalRenderer,
     };
+
+    for (option, is_set) in [
+        ("--hermetic", hermetic),
+        ("--verify-signatures", verify_signatures),
+    ] {
+        if is_set {
+            return Err(unsupported(&format!(
+                "`{option}`: bashrs does not download artifacts or check signatures yet"
+            )));
+        }
+    }
+    crate::cli::no_effect::warn(&[("--parallel", parallel)]);
+
+    let trace = trace || trace_file.is_some();
 
     // #756: accept a path to installer.toml as well as the project directory
-    let path = if path.is_file() {
-        // A bare file name ("installer.toml") has parent Some(""), not a usable directory.
-        match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => Path::new(".").to_path_buf(),
-        }
+    let (path, installer_toml) = if path.is_file() {
+        let folder = path.parent().filter(|folder| *folder != Path::new(""));
+        (folder.unwrap_or_else(|| Path::new(".")), path.to_path_buf())
     } else {
-        path.to_path_buf()
+        (path, path.join("installer.toml"))
     };
-    let path = path.as_path();
 
     // Phase 1: Validate and parse installer spec
-    let result = installer::validate_installer(path)?;
-    let installer_toml = path.join("installer.toml");
+    let result = installer::validate_installer(&installer_toml)?;
     let spec_content = std::fs::read_to_string(&installer_toml).map_err(|e| {
         Error::Io(std::io::Error::new(
             e.kind(),
             format!("Failed to read installer.toml: {}", e),
         ))
     })?;
-    let spec = InstallerSpec::parse(&spec_content)?;
+    let spec = super::installer_limits::check(&spec_content)?;
 
-    // Phase 2: Set up hermetic context and signature keyring
-    let hermetic_context = installer_setup_hermetic_context(path, hermetic)?;
-    let keyring = installer_setup_signature_keyring(verify_signatures)?;
-
-    // Phase 3: Handle early-exit modes (diff preview, dry-run)
+    // Phase 2: Handle early-exit modes (diff preview, dry-run)
     if diff {
-        return installer_handle_diff_preview(&result, &hermetic_context, &keyring);
+        installer_print_diff_preview(&result);
+        return Ok(());
     }
     if dry_run {
-        return installer_handle_dry_run(&result, &hermetic_context, &keyring);
+        installer_print_dry_run(&result);
+        return Ok(());
     }
 
-    // Phase 4: Set up checkpoint store
+    // Phase 3: Set up checkpoint store
     let checkpoint_path =
         checkpoint_dir.map_or_else(|| path.join(".checkpoint"), |p| p.to_path_buf());
 
@@ -77,33 +85,24 @@ pub(crate) fn installer_run_command(
         .and_then(|s| s.to_str())
         .unwrap_or("installer");
 
-    if let Some(ref ctx) = hermetic_context {
-        store.start_hermetic_run(installer_name, "1.0.0", &ctx.lockfile.content_hash)?;
-    } else {
-        store.start_run(installer_name, "1.0.0")?;
-    }
+    let version = &spec.installer.version;
+    store.start_run(installer_name, version)?;
 
-    // Phase 5: Set up progress tracking
-    let execution_mode = if hermetic {
-        ExecutionMode::Hermetic
-    } else {
-        ExecutionMode::Normal
-    };
-
-    let mut progress = InstallerProgress::new(installer_name, "1.0.0")
+    // Phase 4: Set up progress tracking
+    let execution_mode = ExecutionMode::Normal;
+    let mut progress = InstallerProgress::new(installer_name, version)
         .with_mode(execution_mode)
-        .with_artifacts(0, result.artifacts)
-        .with_signatures(keyring.is_some())
         .with_trace(trace);
 
     for step in &spec.step {
         progress.add_step(&step.id, &step.name);
+        store.add_step(&step.id)?;
     }
 
-    // Phase 6: Set up tracing context
-    let mut tracing_ctx = installer_setup_tracing(trace, trace_file, path, &result, hermetic);
+    // Phase 5: Set up tracing context
+    let mut tracing_ctx = installer_setup_tracing(trace, trace_file, path, &spec);
 
-    // Phase 7: Render initial progress header
+    // Phase 6: Render initial progress header
     let renderer = TerminalRenderer::new();
     println!("{}", renderer.render_header(&progress));
     println!("  Installer: {}", path.display());
@@ -112,7 +111,7 @@ pub(crate) fn installer_run_command(
     println!("  Mode: {}", execution_mode.label());
     println!();
 
-    // Phase 8: Create executor
+    // Phase 7: Create executor
     let executor_config = ExecutorConfig {
         dry_run,
         use_sudo: false,
@@ -122,123 +121,33 @@ pub(crate) fn installer_run_command(
     };
     let executor = StepExecutor::with_config(executor_config);
 
-    // Phase 9: Execute steps
-    let all_succeeded =
-        installer_execute_steps(&spec, &executor, &mut progress, &mut tracing_ctx, &renderer);
-
-    // Phase 10: Finalize
-    installer_finalize_run(
-        &progress,
+    // Phase 8: Execute steps
+    let failed = installer_execute_steps(
+        &spec,
+        &executor,
+        &mut progress,
+        &mut store,
         &mut tracing_ctx,
         &renderer,
-        trace_file,
-        path,
-        all_succeeded,
-    )
+    )?;
+
+    // Phase 9: Finalize
+    installer_finalize_run(&progress, &mut tracing_ctx, &renderer, trace_file, failed)
 }
 
-/// Set up hermetic context if requested.
-fn installer_setup_hermetic_context(
-    path: &Path,
-    hermetic: bool,
-) -> Result<Option<crate::installer::HermeticContext>> {
-    use crate::installer::HermeticContext;
-
-    if !hermetic {
-        return Ok(None);
-    }
-
-    let lockfile_path = path.join("installer.lock");
-    if !lockfile_path.exists() {
-        return Err(Error::Validation(format!(
-            "Hermetic mode requires a lockfile. Run 'bashrs installer lock {}' first.",
-            path.display()
-        )));
-    }
-
-    let context = HermeticContext::load(&lockfile_path)?;
-    println!("Hermetic mode enabled");
-    println!("  Lockfile: {}", lockfile_path.display());
-    println!("  SOURCE_DATE_EPOCH: {}", context.source_date_epoch());
-    println!("  Artifacts locked: {}", context.lockfile.artifacts.len());
-    println!();
-    Ok(Some(context))
-}
-
-/// Set up signature verification keyring if requested.
-fn installer_setup_signature_keyring(
-    verify_signatures: bool,
-) -> Result<Option<crate::installer::Keyring>> {
-    use crate::installer::Keyring;
-
-    if !verify_signatures {
-        return Ok(None);
-    }
-
-    // One resolver, shared with the keyring commands (#339). The second copy of this path was free to
-    // drift from the first, and a keyring the installer cannot find is a signature check that quietly
-    // is not one.
-    let keyring_path = crate::cli::installer_commands::keyring_default_path();
-
-    if !keyring_path.exists() {
-        return Err(Error::Validation(
-            "Signature verification requires a keyring. Run 'bashrs installer keyring init' first."
-                .to_string(),
-        ));
-    }
-
-    let kr = Keyring::with_storage(&keyring_path)?;
-    println!("Signature verification enabled");
-    println!("  Keyring: {}", keyring_path.display());
-    println!("  Keys: {}", kr.len());
-    println!(
-        "  TOFU mode: {}",
-        if kr.is_tofu_enabled() {
-            "enabled"
-        } else {
-            "disabled"
-        }
-    );
-    println!();
-    Ok(Some(kr))
-}
-
-/// Handle diff preview mode: print summary and return early.
-fn installer_handle_diff_preview(
-    result: &crate::installer::ValidationResult,
-    hermetic_context: &Option<crate::installer::HermeticContext>,
-    keyring: &Option<crate::installer::Keyring>,
-) -> Result<()> {
+/// Prints how much a run would do.
+fn installer_print_diff_preview(result: &crate::installer::ValidationResult) {
     println!("=== Dry-Run Diff Preview ===");
     println!();
     println!("Steps to execute: {}", result.steps);
-    println!("Artifacts to download: {}", result.artifacts);
-    if hermetic_context.is_some() {
-        println!("Mode: hermetic (reproducible)");
-    }
-    if keyring.is_some() {
-        println!("Signatures: will be verified");
-    }
-    Ok(())
 }
 
-/// Handle dry-run mode: print validation summary and return early.
-fn installer_handle_dry_run(
-    result: &crate::installer::ValidationResult,
-    hermetic_context: &Option<crate::installer::HermeticContext>,
-    keyring: &Option<crate::installer::Keyring>,
-) -> Result<()> {
+/// Prints the result of the validation.
+fn installer_print_dry_run(result: &crate::installer::ValidationResult) {
     println!("Dry-run mode: validating only");
     println!("  Steps: {}", result.steps);
     println!("  Artifacts: {}", result.artifacts);
-    if hermetic_context.is_some() {
-        println!("  Mode: hermetic (reproducible)");
-    }
-    if keyring.is_some() {
-        println!("  Signatures: will be verified");
-    }
     println!("\u{2713} Installer validated successfully");
-    Ok(())
 }
 
 /// Set up OpenTelemetry tracing context if tracing is enabled.
@@ -246,8 +155,7 @@ fn installer_setup_tracing(
     trace: bool,
     trace_file: Option<&Path>,
     path: &Path,
-    result: &crate::installer::ValidationResult,
-    hermetic: bool,
+    spec: &crate::installer::InstallerSpec,
 ) -> Option<crate::installer::TracingContext> {
     use crate::installer::{AttributeValue, TracingContext};
 
@@ -260,14 +168,14 @@ fn installer_setup_tracing(
         .and_then(|s| s.to_str())
         .unwrap_or("installer");
 
-    let mut ctx = TracingContext::new(installer_name, "1.0.0");
+    let mut ctx = TracingContext::new(installer_name, &spec.installer.version);
     ctx.start_root("installer_run");
     ctx.set_attribute(
         "installer.path",
         AttributeValue::string(path.display().to_string()),
     );
-    ctx.set_attribute("installer.steps", AttributeValue::int(result.steps as i64));
-    ctx.set_attribute("installer.hermetic", AttributeValue::bool(hermetic));
+    let steps = spec.step.len() as i64;
+    ctx.set_attribute("installer.steps", AttributeValue::int(steps));
     println!("Tracing enabled");
     println!("  Trace ID: {}", ctx.trace_id());
     if let Some(f) = trace_file {
@@ -278,16 +186,16 @@ fn installer_setup_tracing(
 }
 
 /// Execute all installer steps, updating progress and tracing along the way.
-/// Returns `true` if all steps succeeded.
+/// Returns the ID of the step that failed.
 fn installer_execute_steps(
     spec: &crate::installer::InstallerSpec,
     executor: &crate::installer::StepExecutor,
     progress: &mut crate::installer::InstallerProgress,
+    store: &mut crate::installer::CheckpointStore,
     tracing_ctx: &mut Option<crate::installer::TracingContext>,
     renderer: &crate::installer::TerminalRenderer,
-) -> bool {
+) -> Result<Option<String>> {
     let total_steps = spec.step.len();
-    let mut all_succeeded = true;
 
     for step in &spec.step {
         if let Some(ref mut ctx) = tracing_ctx {
@@ -295,33 +203,51 @@ fn installer_execute_steps(
         }
 
         progress.start_step(&step.id, "Executing...");
-        let exec_result = executor.execute_step(step);
-
-        match exec_result {
+        store.start_step(&step.id)?;
+        let error = match executor.execute_step(step) {
+            Ok(result) if result.success => {
+                installer_handle_step_success(step, &result, progress, tracing_ctx);
+                None
+            }
             Ok(result) => {
-                if result.success {
-                    installer_handle_step_success(step, &result, progress, tracing_ctx);
-                } else {
-                    installer_handle_step_failure(step, &result, progress, tracing_ctx);
-                    all_succeeded = false;
-                    installer_render_step_progress(progress, renderer, &step.id, total_steps);
-                    break;
-                }
+                installer_handle_step_failure(step, &result, tracing_ctx);
+                Some(failure_reason(&result))
             }
             Err(e) => {
-                all_succeeded = false;
                 println!("  \u{274c} Step '{}' error: {}", step.id, e);
                 if let Some(ref mut ctx) = tracing_ctx {
                     ctx.end_span_error(&e.to_string());
                 }
-                installer_render_step_progress(progress, renderer, &step.id, total_steps);
-                break;
+                Some(e.to_string())
             }
+        };
+        if let Some(error) = &error {
+            progress.fail_step(&step.id, error);
+            store.fail_step(&step.id, error)?;
+        } else {
+            store.complete_step(&step.id, None)?;
         }
-
         installer_render_step_progress(progress, renderer, &step.id, total_steps);
+        if error.is_some() {
+            return Ok(Some(step.id.clone()));
+        }
     }
-    all_succeeded
+    store.complete_run()?;
+    Ok(None)
+}
+
+/// The condition that does not hold, the last line of what the step said, or its exit status.
+fn failure_reason(result: &crate::installer::StepExecutionResult) -> String {
+    let mut conditions = result.postcondition_results.iter();
+    if let Some(condition) = conditions.find(|condition| !condition.passed) {
+        return condition.details.clone();
+    }
+    let mut lines = result.stderr.lines().map(str::trim);
+    match (lines.rfind(|line| !line.is_empty()), result.exit_code) {
+        (Some(line), _) => line.to_string(),
+        (None, Some(code)) => format!("exit status {code}"),
+        (None, None) => "stopped by a signal".to_string(),
+    }
 }
 
 /// Handle a successful step execution: update progress and tracing.
@@ -346,15 +272,12 @@ fn installer_handle_step_success(
     }
 }
 
-/// Handle a failed step execution: update progress, tracing, and print diagnostics.
+/// Handle a failed step execution: update tracing, and print diagnostics.
 fn installer_handle_step_failure(
     step: &crate::installer::Step,
     result: &crate::installer::StepExecutionResult,
-    progress: &mut crate::installer::InstallerProgress,
     tracing_ctx: &mut Option<crate::installer::TracingContext>,
 ) {
-    progress.update_step(&step.id, 0, "Failed");
-
     if let Some(ref mut ctx) = tracing_ctx {
         ctx.end_span_error(&result.stderr);
     }
@@ -393,13 +316,15 @@ fn installer_finalize_run(
     tracing_ctx: &mut Option<crate::installer::TracingContext>,
     renderer: &crate::installer::TerminalRenderer,
     trace_file: Option<&Path>,
-    path: &Path,
-    all_succeeded: bool,
+    failed: Option<String>,
 ) -> Result<()> {
     use crate::installer::{generate_summary, ProgressRenderer};
 
     if let Some(ref mut ctx) = tracing_ctx {
-        ctx.end_root_ok();
+        match &failed {
+            Some(step) => ctx.end_root_error(&format!("step `{step}` failed")),
+            None => ctx.end_root_ok(),
+        }
     }
 
     println!("{}", renderer.render_footer(progress));
@@ -423,14 +348,10 @@ fn installer_finalize_run(
         }
     }
 
-    if all_succeeded {
-        println!("\n\u{2705} Installation completed successfully!");
-    } else {
-        println!(
-            "\n\u{274c} Installation failed. Use 'bashrs installer resume {}' to retry.",
-            path.display()
-        );
+    if let Some(step) = failed {
+        let message = format!("installation failed at step `{step}`");
+        return Err(Error::CommandFailed { message });
     }
-
+    println!("\n\u{2705} Installation completed successfully!");
     Ok(())
 }

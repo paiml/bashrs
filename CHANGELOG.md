@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [8.1.0] - 2026-12-24
+## [8.1.0] - 2026-12-25
 
 `bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
 
@@ -15,7 +15,7 @@ Measured on the release build:
 
 - `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,255 library tests pass.
+- 17,249 library tests pass.
 - Mutation testing was not run.
 
 ### Added
@@ -101,6 +101,17 @@ Measured on the release build:
 - **SC2317 no longer calls the line after a one-line block unreachable** (#1382). It took the `exit 1` of `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm for the end of the script, and so it did with `exit 1 | cat`, `sudo exit 1` and an `exit 1` in a here-document or an awk program. On 673 real scripts all of its 362 findings were wrong.
 - **Lint rules read `2>&1`, `>&2` and `>|` as redirections** (#1382). In `2>/dev/null rm $x` the shared command reader took `2` for the command, and `>&2` ended it.
 - **Lint rules find the command after `x+=1`, `a[0]=1`, `function f {` and `coproc c if`** (#1382). They took the assignment or `f` for the command, and what it runs for an argument.
+- **`bashrs repl --sandboxed` is refused, because there was never a sandbox** (#1417). Each command ran with all permissions of the user, with the option as without it. `--max-memory`, `--timeout` and `--max-depth` never had an effect either, and now print a warning that says so. Use a container for a script that you do not trust.
+- **`bashrs installer run` fails when a step fails** (#1417). It printed "✓ SUCCESS" and "Installation failed", and exited with 0. It exits with 1 now and names the step. `.checkpoint/checkpoint.json` records the state of each step; it recorded none.
+- **`bashrs installer run` checks preconditions** (#1417). A step ran whether its `file_exists` and `command_succeeds` held or not. `file_exists` and `file-write` now start in the folder of `installer.toml`, where the scripts run; they started in the current folder, so a file from elsewhere could pass for the result. `packages_absent` fails if `dpkg` is missing or reports an error.
+- **`bashrs installer` refuses what it cannot do** (#1417). `run --verify-signatures` showed "Signatures: ✓" without checking one, `test --matrix` printed "PASS" with an invented time for platforms that it never started, and `lock` wrote `sha256:placeholder` for each artifact. These, `run --hermetic` and `resume` are refused now. So is an `installer.toml` with `require_signatures = true`, with an unknown action, with no step or a step that has nothing to do, with a step before one that it needs, with a condition that is not checked (`file_mode`, `user_in_group`, `env_matches`, `[step.verification]`), or with a `file-write` to `~/…` or `$HOME/…`, which wrote to a folder of that name. `validate` and `test` refuse such a file too.
+- **`bashrs installer run FILE` runs that file** (#1417), and not the `installer.toml` next to it. `--trace-file` turns on `--trace`; alone it wrote nothing.
+- **`bashrs installer from-bash` changes no command any more** (#1417). It cut off what it did not know: `curl … | sh` became a download, `apt-get update && apt-get install …` only the update, and `echo $((1<<4))` with all lines after it a here-document. Now it makes one step, which runs an unchanged copy of the script. Splitting the script into steps is left to you, because a `cd`, a variable or an `if` does not reach the next step. It refuses scripts for other shells, and options in the first line such as `#!/bin/bash -e`, and does not overwrite an `installer.toml` or `script.sh`. Quotes in the script, or in the description for `installer init`, no longer break the `installer.toml`.
+- **`bashrs installer audit` advises only what works** (#1417). It suggested `require_signatures`, `--hermetic`, a lockfile and checkpoints, which bashrs refuses or ignores; the rule QUAL002 about checkpoints is gone. Its date was 14 days off, because the leap years were missing. `installer graph` says that `run` does not run steps at the same time.
+- **`bashrs installer` names the parts of `installer.toml` that have no effect** (#1417), such as `[[artifact]]` and `[step.timing]`. `installer init` no longer writes such parts. `golden-capture` and `golden-compare` say that they do not run a step, and what they compare.
+- **Options that do nothing say so** (#1417): `lint --graded`, `dockerfile purify --report`, `--format` and `--skip-bash-purify`, `dockerfile profile --workload` and `--duration`, `dockerfile full-validate --graded`, `installer run --parallel`, `installer test --coverage`, `inspect --detailed`, `explain-error --shell` and `corpus label --format`.
+- **`bashrs --help` says that `bashrs update` installs the latest release** (#1417). It said that this was not implemented, but the command replaces the program, and keeps the old one as `bashrs.prev`. `bashrs update --check` only reports.
+- **The README no longer lists an MCP server** (#1417). `rash-mcp` prints an example and ends.
 - **`quality-dashboard`, `quality-gate` and `rash-metrics` report only what they measure** (#1412). `cargo install bashrs` installs them next to `bashrs`. `quality-dashboard` always wrote "All checks passing" and "90/100", also for `--help`. `quality-gate` passed when there was no report, or one that it could not read. All three now have a `--help`, and exit with 2 when there is nothing to read.
 - **The READMEs no longer claim what the program does not do** (#1412). A build needs Rust 1.91, not 1.82, and `bashrs` and `bashrs-oracle` now declare it. There is no watch mode, no LSP server and no `rash` command. The README of `bashrs-oracle` had an example that did not compile, categories that do not exist, a second license and a claim of GPU use. `ErrorCategory::COUNT` is now 23, the number of categories; it was 24.
 

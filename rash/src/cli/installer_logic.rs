@@ -7,83 +7,49 @@ use std::path::Path;
 // Extracted from installer_commands.rs for module size compliance
 // ============================================================================
 
+/// Validates `installer.toml`, and refuses what `installer run` would refuse.
+pub(super) fn validate(path: &Path) -> Result<crate::installer::ValidationResult> {
+    let result = crate::installer::validate_installer(path)?;
+    let file = if path.is_dir() {
+        path.join("installer.toml")
+    } else {
+        path.to_path_buf()
+    };
+    super::installer_limits::check(&std::fs::read_to_string(file)?)?;
+    Ok(result)
+}
+
 pub(crate) fn installer_test_command(
     path: &Path,
     matrix: Option<&str>,
     coverage: bool,
 ) -> Result<()> {
-    use crate::installer::{self, ContainerRuntime, ContainerTestMatrix, MatrixConfig};
+    let result = validate(path)?;
+    crate::cli::no_effect::warn(&[("--coverage", coverage)]);
 
-    // Validate installer first
-    let result = installer::validate_installer(path)?;
+    println!("Installer test summary:");
+    println!("  Steps: {}", result.steps);
+    println!("  Artifacts: {}", result.artifacts);
+    println!("\u{2713} Installer specification validated, no step was run");
 
-    if let Some(platforms) = matrix {
-        // Detect container runtime
-        let runtime = ContainerRuntime::detect();
-        let runtime_name = runtime.map_or("none", |r| r.command());
-
-        // Parse matrix configuration
-        let config = if platforms.is_empty() || platforms == "default" {
-            MatrixConfig::default_platforms()
-        } else if platforms == "extended" {
-            MatrixConfig::extended_platforms()
-        } else {
-            MatrixConfig::from_platform_string(platforms)
-        };
-
-        // Create and run test matrix (simulate for now)
-        let mut matrix_runner = ContainerTestMatrix::new(path, config);
-
-        // Check runtime availability
-        if runtime.is_none() {
-            println!("\u{26a0} Warning: No container runtime detected (docker/podman)");
-            println!("  Running in simulation mode\n");
-        }
-
-        // Simulate tests (actual execution would require container runtime)
-        let summary = matrix_runner.simulate();
-
-        // Display results
-        println!("{}", matrix_runner.format_results());
-        println!("{}", summary.format());
-
-        println!("  Steps per platform: {}", result.steps);
-        println!("  Artifacts: {}", result.artifacts);
-        println!("  Runtime: {}", runtime_name);
-        if coverage {
-            println!("  Coverage: enabled");
-        }
-        println!();
-
-        if summary.all_passed() {
-            println!("\u{2713} All {} platform(s) passed", summary.total);
-        } else {
-            println!(
-                "\u{2717} {} of {} platform(s) failed",
-                summary.failed, summary.total
-            );
-            return Err(Error::Validation(format!(
-                "{} platform(s) failed testing",
-                summary.failed
-            )));
-        }
-    } else {
-        println!("Installer test summary:");
-        println!("  Steps: {}", result.steps);
-        println!("  Artifacts: {}", result.artifacts);
-        if coverage {
-            println!("  Coverage: enabled");
-        }
-        println!("\u{2713} Installer specification validated");
+    match matrix {
+        Some(platforms) => Err(super::installer_limits::unsupported(&format!(
+            "bashrs cannot test on other platforms yet, so nothing ran on `{platforms}`. \
+             To test there, start a container and use `bashrs installer run` in it."
+        ))),
+        None => Ok(()),
     }
-
-    Ok(())
 }
 
 pub(crate) fn installer_lock_command(path: &Path, update: bool, verify: bool) -> Result<()> {
     use crate::installer::{self, Lockfile};
 
     let result = installer::validate_installer(path)?;
+    if result.artifacts > 0 {
+        return Err(super::installer_limits::unsupported(
+            "bashrs does not download artifacts yet, so it cannot lock them",
+        ));
+    }
     let lockfile_path = path.join("installer.lock");
 
     println!("Managing lockfile for installer at {}", path.display());
@@ -104,7 +70,7 @@ pub(crate) fn installer_lock_command(path: &Path, update: bool, verify: bool) ->
         );
     }
 
-    installer_lock_generate(path, &lockfile_path, &result)
+    installer_lock_generate(&lockfile_path)
 }
 
 fn installer_lock_verify(
@@ -157,12 +123,8 @@ fn installer_lock_verify(
     Ok(())
 }
 
-fn installer_lock_generate(
-    path: &Path,
-    lockfile_path: &Path,
-    result: &crate::installer::ValidationResult,
-) -> Result<()> {
-    use crate::installer::{LockedArtifact, Lockfile, LockfileEnvironment, LOCKFILE_VERSION};
+fn installer_lock_generate(lockfile_path: &Path) -> Result<()> {
+    use crate::installer::{Lockfile, LockfileEnvironment};
 
     let epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -171,52 +133,11 @@ fn installer_lock_generate(
 
     let mut lockfile = Lockfile::new();
     lockfile.environment = LockfileEnvironment::deterministic(epoch);
-
-    if result.artifacts == 0 {
-        println!("\u{2713} No external artifacts to lock");
-        println!("  Hermetic mode will use empty lockfile");
-        lockfile.finalize();
-        lockfile.save(lockfile_path)?;
-        println!("  Created: {}", lockfile_path.display());
-        println!(
-            "  SOURCE_DATE_EPOCH: {}",
-            lockfile.environment.source_date_epoch
-        );
-        return Ok(());
-    }
-
-    println!("Generating lockfile for {} artifacts...", result.artifacts);
-    println!();
-
-    for i in 0..result.artifacts {
-        let artifact = LockedArtifact::new(
-            &format!("artifact-{}", i + 1),
-            "1.0.0",
-            "https://example.com/artifact.tar.gz",
-            "sha256:placeholder",
-            0,
-        );
-        lockfile.add_artifact(artifact);
-    }
-
     lockfile.finalize();
     lockfile.save(lockfile_path)?;
-
-    println!("\u{2713} Generated lockfile: {}", lockfile_path.display());
-    println!("  Version: {}", LOCKFILE_VERSION);
-    println!("  Content hash: {}", lockfile.content_hash);
-    println!("  Artifacts locked: {}", lockfile.artifacts.len());
-    println!(
-        "  SOURCE_DATE_EPOCH: {}",
-        lockfile.environment.source_date_epoch
-    );
-    println!();
-    println!("Note: Run with real artifact URLs to generate proper hashes.");
-    println!(
-        "      Use 'bashrs installer run {} --hermetic' to execute.",
-        path.display()
-    );
-
+    println!("\u{2713} No external artifacts to lock");
+    println!("  Created: {}", lockfile_path.display());
+    println!("  SOURCE_DATE_EPOCH: {epoch}");
     Ok(())
 }
 
@@ -288,101 +209,18 @@ pub(crate) fn installer_graph_command(path: &Path, format: InstallerGraphFormat)
         eprintln!();
         let plan = graph.create_plan();
         eprintln!("{}", format_execution_plan(&plan, 4));
+        eprintln!(
+            "note: this plan shows what could run at the same time, with assumed times. \
+             `installer run` runs one step after the other, in the order of the file"
+        );
     }
 
     Ok(())
 }
 
-pub(crate) fn installer_resume_command(path: &Path, from: Option<&str>) -> Result<()> {
-    use crate::installer::{self, CheckpointStore};
-
-    // Validate installer exists
-    let validation = installer::validate_installer(path)?;
-
-    // Check for checkpoint directory
-    let checkpoint_dir = path.join(".checkpoint");
-
-    if !checkpoint_dir.exists() {
-        return Err(Error::Validation(format!(
-            "No checkpoint found at {} - run 'bashrs installer run {}' first",
-            checkpoint_dir.display(),
-            path.display()
-        )));
-    }
-
-    // Load checkpoint
-    let store = CheckpointStore::load(&checkpoint_dir)?;
-
-    println!("Resume installer: {}", path.display());
-    println!();
-
-    // Show checkpoint status
-    if let Some(run_id) = store.current_run_id() {
-        println!("Checkpoint found: {}", run_id);
-        println!(
-            "  Hermetic mode: {}",
-            if store.is_hermetic() { "yes" } else { "no" }
-        );
-
-        let steps = store.steps();
-        let completed = steps
-            .iter()
-            .filter(|s| s.status == installer::StepStatus::Completed)
-            .count();
-        let failed = steps
-            .iter()
-            .filter(|s| s.status == installer::StepStatus::Failed)
-            .count();
-        let pending = steps
-            .iter()
-            .filter(|s| s.status == installer::StepStatus::Pending)
-            .count();
-
-        println!(
-            "  Steps: {} total, {} completed, {} failed, {} pending",
-            steps.len(),
-            completed,
-            failed,
-            pending
-        );
-
-        if let Some(last) = store.last_successful_step() {
-            println!("  Last successful: {}", last.step_id);
-        }
-
-        // Determine resume point
-        let resume_from = match from {
-            Some(step_id) => {
-                if store.get_step(step_id).is_none() {
-                    return Err(Error::Validation(format!(
-                        "Step '{}' not found in checkpoint",
-                        step_id
-                    )));
-                }
-                step_id.to_string()
-            }
-            None => store
-                .last_successful_step()
-                .map(|s| s.step_id.clone())
-                .ok_or_else(|| {
-                    Error::Validation("No successful steps to resume from".to_string())
-                })?,
-        };
-
-        println!();
-        println!("Would resume from step: {}", resume_from);
-        println!();
-        println!("Note: Full execution not yet implemented.");
-        println!("  Steps in spec: {}", validation.steps);
-        println!(
-            "  Run with --dry-run to validate: bashrs installer run {} --dry-run",
-            path.display()
-        );
-    } else {
-        return Err(Error::Validation(
-            "Checkpoint exists but has no active run".to_string(),
-        ));
-    }
-
-    Ok(())
+pub(crate) fn installer_resume_command(path: &Path) -> Result<()> {
+    crate::installer::validate_installer(path)?;
+    Err(super::installer_limits::unsupported(
+        "bashrs cannot resume an installer yet. `bashrs installer run` starts with the first step",
+    ))
 }
