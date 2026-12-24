@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="bashrs showcase">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>bashrs purify</title>
+<style>
+:root { color-scheme: light dark; --edge: #8886; --old: #d1242f22; --new: #1a7f3722; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 75rem; margin: 0 auto; padding: 1rem; }
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 2rem; }
+main > * { min-width: 0; }
+h1, h2, h3 { line-height: 1.25; }
+h2 { font-size: 1.2rem; }
+h3 { font-size: 1rem; margin-bottom: .25rem; }
+label { font-weight: 600; }
+select, button, textarea { font: inherit; padding: .4rem .6rem; }
+select { max-width: 100%; margin-bottom: 1rem; }
+textarea, pre { font: 14px/1.5 ui-monospace, monospace; box-sizing: border-box; width: 100%; border: 1px solid var(--edge); border-radius: 4px; }
+textarea { height: 24rem; resize: vertical; }
+pre { padding: .5rem; margin: .25rem 0; overflow-x: auto; }
+pre del, pre ins { text-decoration: none; }
+.before { background: var(--old); }
+.after { background: var(--new); }
+#status { font-weight: 600; border-left: 4px solid var(--edge); padding-left: .75rem; }
+#status.purified { border-color: #1a7f37; }
+#status.refused { border-color: #d1242f; }
+</style>
+</head>
+<body>
+<header>
+<h1>bashrs purify</h1>
+<p>Type a bash script. bashrs rewrites it as a POSIX sh script that does the same, gives the reason for each change, and refuses what it cannot translate.</p>
+<p>This page does not run scripts. Your script stays in your browser. For the examples, it shows what they did when they were run and recorded.</p>
+<p id="loading">Loading. If this line stays, the browser does not run the page, as when it is opened from a file. Then use <code>bashrs showcase --serve</code>.</p>
+</header>
+<main>
+<form>
+<label for="examples">Example</label>
+{{examples}}
+<label for="script">Script</label>
+<textarea id="script" spellcheck="false" autocapitalize="off" autocomplete="off" disabled>
+{{script}}</textarea>
+</form>
+<div id="result">{{result}}</div>
+</main>
+<footer><p>bashrs {{version}}. <a href="https://github.com/paiml/bashrs">Source</a></p></footer>
+<noscript><p>This page needs JavaScript and WebAssembly to purify other scripts.</p></noscript>
+<script type="module" src="./boot.js"></script>
+</body>
+</html>

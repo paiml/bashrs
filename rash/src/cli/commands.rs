@@ -329,6 +329,10 @@ fn dispatch_command(
         } => action_cmds::handle_action_build(&contract, &output),
         Commands::Config { command: cmd } => config_cmds::handle_config_command(cmd),
         Commands::Update { check } => super::update_check::handle_update_command(check),
+        #[cfg(feature = "showcase")]
+        Commands::Showcase { dir, serve, port } => {
+            super::showcase::handle_showcase_command(&dir, serve, port)
+        }
         Commands::Ext(CommandsExt::Installer { command: cmd }) => {
             super::installer_commands::handle_installer_command(cmd)
         }

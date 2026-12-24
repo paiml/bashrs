@@ -42,8 +42,8 @@ impl Editor {
             self.warn_of_bash_syntax(span, &format!("`{}`", redirect.op));
         }
         match redirect.op.as_str() {
-            "&>" => self.replace(span, format!(">{file} 2>&1")),
-            "&>>" => self.replace(span, format!(">>{file} 2>&1")),
+            "&>" => self.replace(span, format!(">{file} 2>&1"), "sh has no `&>`"),
+            "&>>" => self.replace(span, format!(">>{file} 2>&1"), "sh has no `&>>`"),
             ">&" | "<&" => return self.copied_descriptor(redirect, target, &file),
             _ => {}
         }
@@ -167,7 +167,11 @@ impl Editor {
             return Ok(());
         }
         if redirect.op == ">&" && redirect.fd.is_none() && !digits && !value.ends_with('-') {
-            self.replace(span, format!(">{file} 2>&1"));
+            self.replace(
+                span,
+                format!(">{file} 2>&1"),
+                "in sh, only a number can follow `>&`",
+            );
             return Ok(());
         }
         self.refuse_at(span, format!("the redirect `{}`", self.source(span)))
@@ -203,7 +207,9 @@ impl Editor {
         };
         let has_newline = !place.needs_newline || self.inserts.contains_key(&place.at);
         let before = if has_newline { "" } else { "\n" };
-        self.replace(span, format!("{fd}<<{marker}"));
+        let why = "sh has no `<<<`";
+        self.replace(span, format!("{fd}<<{marker}"), why);
+        self.reasons.push((place.at.saturating_sub(1), why));
         let added = self.inserts.entry(place.at).or_default();
         added.push_str(&format!("{before}{body}\n{delimiter}\n"));
         Ok(())
@@ -257,7 +263,7 @@ impl Editor {
             }
             Part::Param { raw, inner, span } if !quoted => {
                 let param = self.param(raw, inner, *span, Quoting::GetsQuotes)?;
-                self.replace_if_changed(*span, param.text);
+                self.replace_if_changed(*span, param);
                 Ok(self.render(*span))
             }
             other => {

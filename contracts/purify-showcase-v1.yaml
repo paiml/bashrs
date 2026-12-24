@@ -1,0 +1,103 @@
+metadata:
+  version: 1.0.0
+  verification_level: L2
+  kind: pattern
+  description: 'The browser page of `bashrs showcase`. It runs the same `purify_source` as the command line, compiled to
+    WebAssembly, and shows each changed line with its reasons, the warnings, or the refusal. It cannot run scripts: the
+    results shown for the examples were recorded by the purify corpus.'
+  verification_command: cargo test -p bashrs -p bashrs-showcase --lib -- PSHOW
+  references:
+  - 'GH-1361: browser demo of purify'
+  - contracts/purify-corpus-v1.yaml
+  - contracts/purification-pipeline-v1.yaml
+equations:
+  page_state:
+    formula: 'page(s) = Refused(line, message) if purify(s) is Err; Purified(code, changes, warnings) otherwise'
+    domain: 's: any text'
+    codomain: 'Refused | Purified'
+    invariants:
+    - The code shown is byte for byte the output of `bashrs purify`
+    - Every change has at least one reason
+    - No text from the script becomes markup
+  bundle:
+    formula: 'files(showcase(dir)) == [boot.js, bashrs_showcase.js, bashrs_showcase_bg.wasm, index.html]'
+    domain: 'dir: a directory whose index.html is from an earlier showcase, or that has none of these files'
+    codomain: 'the files of the page'
+    invariants:
+    - No file refers to another host
+    - Without an index.html from an earlier showcase, no existing file is overwritten
+    - The policy in index.html stops the browser from contacting another host
+  loopback:
+    formula: 'served(r) => peer is loopback and host(r) is loopback and method(r) in {GET, HEAD} and path(r) in files'
+    domain: 'r: an HTTP request to `bashrs showcase --serve`'
+    codomain: 'a file of the page, or an error status'
+    invariants:
+    - Binds 127.0.0.1 only
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: the page shows what the command line writes
+  formal: 'for all s: page(s).code == purify(s).code'
+  applies_to: all
+- type: invariant
+  id: PO-002
+  property: every change is explained
+  formal: 'for all s, c in purify(s).changes: c.reasons is not empty'
+  applies_to: all
+- type: invariant
+  id: PO-003
+  property: script text is always escaped
+  formal: 'for all s: the elements of html(page(s)) do not depend on markup inside s'
+  applies_to: all
+- type: invariant
+  id: PO-004
+  property: the page needs no network and overwrites nothing of the user
+  formal: 'no file has an absolute URL that is loaded; an unknown file in dir stops the command'
+  applies_to: all
+- type: invariant
+  id: PO-005
+  property: only this computer is served, and only the files of the page
+  formal: 'a request with another Host, another method, or another path is refused'
+  applies_to: all
+- type: invariant
+  id: PO-006
+  property: the examples show recorded results
+  formal: 'each example is a corpus entry, and its result equals the recorded one'
+  applies_to: all
+falsification_tests:
+- id: F-PSHOW-001
+  obligation: PO-001
+  rule: Page and command line agree
+  prediction: 'for every script of the purify corpus, the code or the refusal shown is the one of `purify_source`'
+  test: cargo test -p bashrs-showcase --lib falsify_PSHOW_001_page_shows_the_purified_script
+  if_fails: 'Contract violation: the demo shows something the tool does not do'
+- id: F-PSHOW-002
+  obligation: PO-002
+  rule: No change without a reason
+  prediction: 'for the corpus and for generated scripts, every change has a reason'
+  test: cargo test -p bashrs --lib falsify_PSHOW_002_every_change_has_a_reason
+  if_fails: 'Contract violation: a line changes and the page cannot say why'
+- id: F-PSHOW-003
+  obligation: PO-003
+  rule: Markup in a script stays text
+  prediction: '`<script>`, `<img onerror>` and quotes in code, warnings, refusals and changes come out escaped'
+  test: cargo test -p bashrs-showcase --lib falsify_PSHOW_003_script_text_is_escaped
+  if_fails: 'Contract violation: a pasted script can run code in the page'
+- id: F-PSHOW-004
+  obligation: PO-004
+  rule: The files are self-contained and careful
+  prediction: 'no loaded absolute URL in any file; a foreign index.html in the directory is kept and the command fails'
+  test: cargo test -p bashrs --lib falsify_PSHOW_004_bundle_is_self_contained
+  if_fails: 'Contract violation: the page needs the network, or a file of the user is lost'
+- id: F-PSHOW-005
+  obligation: PO-005
+  rule: Strangers are refused
+  prediction: 'Host evil.example, POST, `/../Cargo.toml` and an unknown path each get an error status'
+  test: cargo test -p bashrs --lib falsify_PSHOW_005_only_page_files_on_loopback
+  if_fails: 'Contract violation: another site or computer can read files through the server'
+- id: F-PSHOW-006
+  obligation: PO-006
+  rule: Example results are the recorded ones
+  prediction: 'every example id is in the corpus results, with equal output, exit code and files'
+  test: cargo test -p bashrs-showcase --lib falsify_PSHOW_006_examples_show_recorded_results
+  if_fails: 'Contract violation: the page claims a result nobody measured'

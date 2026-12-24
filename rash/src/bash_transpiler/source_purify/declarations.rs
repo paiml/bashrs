@@ -32,6 +32,9 @@ impl Declared {
     }
 }
 
+const NO_DECLARE: &str = "sh has no `declare` or `typeset`";
+const FRESH_LOCAL: &str = "in some shells, a new `local` variable keeps its value from outside";
+
 impl Editor {
     pub(super) fn assignment(&mut self, assign: &Assign) -> Res<()> {
         if assign.elements.is_some() || !text::is_name(&assign.name) {
@@ -47,7 +50,11 @@ impl Editor {
             let value = assign.value.as_ref().map(|v| self.render(v.span));
             let value = value.unwrap_or_default();
             let name = &assign.name;
-            self.replace(assign.span, format!("{name}=\"${{{name}-}}\"{value}"));
+            self.replace(
+                assign.span,
+                format!("{name}=\"${{{name}-}}\"{value}"),
+                "sh has no `+=`",
+            );
         }
         Ok(())
     }
@@ -202,7 +209,7 @@ impl Editor {
             }
         }
         if words.is_empty() {
-            self.replace(all_words(simple), ":");
+            self.replace(all_words(simple), ":", NO_DECLARE);
             return Ok(());
         }
         // Not trimmed: the last value can end in an escaped space
@@ -212,7 +219,7 @@ impl Editor {
         } else if declared.iter().any(|d| d.runs_command) {
             text = format!("{{ {text} || :; }}");
         }
-        self.replace(all_words(simple), text);
+        self.replace(all_words(simple), text, NO_DECLARE);
         Ok(())
     }
 
@@ -234,17 +241,23 @@ impl Editor {
             self.replace(
                 all_words(simple),
                 format!("{{ local {words}; unset {unset}; }}"),
+                FRESH_LOCAL,
             );
             return Ok(());
         }
         if simple.argv[0].text != "local" || simple.argv.len() != declared.len() + 1 {
             let words: Vec<String> = declared.iter().map(|d| d.local(&fresh)).collect();
-            self.replace(all_words(simple), format!("local {}", words.join(" ")));
+            let why = if simple.argv[0].text == "local" {
+                FRESH_LOCAL
+            } else {
+                NO_DECLARE
+            };
+            self.replace(all_words(simple), format!("local {}", words.join(" ")), why);
             return Ok(());
         }
         for (one, word) in declared.iter().zip(&simple.argv[1..]) {
             if fresh.contains(&one.name.as_str()) {
-                self.replace(word.span, one.local(&fresh));
+                self.replace(word.span, one.local(&fresh), FRESH_LOCAL);
             }
         }
         Ok(())

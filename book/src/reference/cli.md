@@ -1274,7 +1274,8 @@ Strings, here-documents, quoting, redirects and comments stay as written. The re
 again before it is written. If it is not the same script, or if the script cannot be parsed,
 `format` stops with an error and leaves the file as it is.
 
-Extended patterns such as `@(a|b)` stay as written too, if each stands on one line.
+Extended patterns such as `@(a|b)` stay as written too, if each stands on one line. Inside `[[ ]]`,
+`format` stops with an error at a pattern with an unquoted `;` or a `#` after a blank.
 
 Put `# bashrs-fmt-ignore` on the line above a command to keep the layout of that command. It has no
 effect between the parts of a pipeline.

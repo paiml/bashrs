@@ -206,7 +206,7 @@ x=42
         .success()
         .stdout(predicate::str::contains("Purification Report"))
         .stdout(predicate::str::contains(
-            "Transformations Applied:\x1b[0m\n  line 1:\n    - #!/bin/bash\n    + #!/bin/sh\n\n",
+            "Transformations Applied:\x1b[0m\n  line 1:\n    - #!/bin/bash\n    + #!/bin/sh\n    why: the script now runs with `sh`\n\n",
         ))
         .stdout(predicate::str::contains("$RANDOM").not());
 }
@@ -224,7 +224,9 @@ fn test_PURIFY_003_report_lists_only_real_changes() {
         String::from_utf8_lossy(&done.get_output().stdout).into_owned()
     };
     let changed = report("#!/bin/sh\necho hi\nmkdir a\n");
-    assert!(changed.contains("Applied:\x1b[0m\n  line 3:\n    - mkdir a\n    + mkdir -p a\n\n"));
+    assert!(
+        changed.contains("Applied:\x1b[0m\n  line 3:\n    - mkdir a\n    + mkdir -p a\n    why: running the script a second time must not fail here\n\n")
+    );
     assert!(report("#!/bin/sh\necho hi\n").contains("Applied:\x1b[0m\n  none\n\n"));
 }
 
@@ -388,6 +390,26 @@ echo $RELEASE
 // ============================================================================
 
 include!("fragments/cli_purify_tests_tests_PURIFY.rs");
+
+#[test]
+fn test_1361_report_gives_the_reason_for_each_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("a.sh");
+    std::fs::write(&script, "#!/bin/bash\nmkdir out\ncat <<<hi &>log\n").unwrap();
+    assert_cmd::cargo_bin_cmd!("bashrs")
+        .args(["purify", "--report"])
+        .arg(&script)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "why: the script now runs with `sh`",
+        ))
+        .stdout(predicates::str::contains(
+            "why: running the script a second time must not fail here",
+        ))
+        .stdout(predicates::str::contains("why: sh has no `<<<`"))
+        .stdout(predicates::str::contains("why: sh has no `&>`"));
+}
 
 /// The older parser is not asked where the error is: it has another limit
 #[test]

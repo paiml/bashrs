@@ -35,7 +35,7 @@ pub(crate) struct PurifyReportData<'a> {
     pub total_time: std::time::Duration,
 }
 
-/// Each rewritten line of the original, before and after.
+/// Each rewritten line of the original, before and after, with the reasons.
 fn changed_lines(changes: &[crate::bash_transpiler::source_purify::Change]) -> String {
     if changes.is_empty() {
         return "  none\n".to_string();
@@ -47,6 +47,9 @@ fn changed_lines(changes: &[crate::bash_transpiler::source_purify::Change]) -> S
             for line in text.lines() {
                 out.push_str(&format!("    {mark} {line}\n"));
             }
+        }
+        for reason in &change.reasons {
+            out.push_str(&format!("    why: {reason}\n"));
         }
     }
     out

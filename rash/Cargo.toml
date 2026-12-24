@@ -65,7 +65,7 @@ schemars = "1.2"  # For JSON schema generation (Issue #12)
 bashrs-oracle = { version = "8.0", path = "../bashrs-oracle", optional = true }  # ML-powered error classification
 aprender = { package = "aprender-core", version = "=0.82.0", default-features = false, optional = true }  # BPE tokenizer for SSC C-TOK-001
 entrenar = { package = "aprender-train", version = "=0.82.0", optional = true }  # CodeBERT encoder for SSC CLF-RUN classifier
-aprender-update = "=0.82.0"  # Sovereign self-update check and `update` subcommand (#377, EPIC aprender#4232)
+aprender-update = { version = "=0.82.0", optional = true }  # Sovereign self-update check and `update` subcommand (#377, EPIC aprender#4232)
 aprender-contracts-macros = "=0.82.0"  # #[contract] on every function contracts/binding.yaml binds (CE-4, #1235)
 
 # Watch mode dependencies (file system watching)
@@ -93,12 +93,14 @@ crossterm = { version = "0.29", optional = true }
 # WASM support removed - use probar/simular/jugar instead
 
 [features]
+# The command line, with its update check over HTTP; neither builds for the browser
+clap = ["dep:clap", "dep:aprender-update"]
 # Default includes core features for full functionality
-default = ["validation", "pretty-errors", "basic", "compile", "clap", "tokio", "tracing-subscriber", "rand", "rand_chacha", "rustyline", "sysinfo", "watch"]
+default = ["validation", "pretty-errors", "basic", "compile", "clap", "tokio", "tracing-subscriber", "rand", "rand_chacha", "rustyline", "sysinfo", "watch", "showcase"]
 # Minimal build for smallest binary size (<3MB)
 minimal = []
 # Full build with all features (~6MB)
-full = ["pattern-matching", "loops", "verification", "optimization", "lsp", "completions", "watch", "compile", "clap", "tokio", "tracing-subscriber", "rand", "rand_chacha", "rustyline", "sysinfo"]
+full = ["pattern-matching", "loops", "verification", "optimization", "lsp", "completions", "watch", "compile", "clap", "tokio", "tracing-subscriber", "rand", "rand_chacha", "rustyline", "sysinfo", "showcase"]
 # Individual features
 basic = []
 compile = ["tokio", "zstd", "tar", "flate2", "base64"]  # Binary compilation and self-extracting scripts
@@ -110,6 +112,7 @@ validation = []
 pretty-errors = []
 lsp = ["tower-lsp", "tokio"]  # Language Server Protocol for editor integration (Sprint 8)
 completions = []
+showcase = ["clap", "flate2"]  # `bashrs showcase`: the browser page of purify (#1361)
 watch = ["notify", "notify-debouncer-mini"]  # File watching with debounced re-runs (World-Class Linter Spec)
 oracle = ["bashrs-oracle"]  # ML-powered error classification and fix suggestions
 ml = ["aprender", "entrenar"]  # SSC tokenizer validation, CodeBERT encoder, and ML classifier integration

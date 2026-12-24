@@ -24,6 +24,7 @@ const NUMERIC: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
 const BASH_COMPARISONS: [&str; 6] = ["-nt", "-ot", "-ef", "=~", "<", ">"];
 const POSIX_UNARY: &str = "bcdefghLnprsStuwxz";
 const BASH_UNARY: &str = "abcdefghknoprstuvwxzGLNORS";
+const PLAIN_IN_TEST: &str = "`[ ]` expands wildcards and reads `-f` as an operator, unlike `[[ ]]`";
 
 /// How many `!`, `(`, `&&` and `||` one `[[ ]]` may have
 const MOST_CONNECTIVES: usize = 50;
@@ -76,7 +77,7 @@ impl Editor {
         if words.at < words.words.len() {
             return self.refuse_at(span, format!("`{}`", self.source(span)));
         }
-        self.replace(span, placed(&test, place));
+        self.replace(span, placed(&test, place), "sh has no `[[ ]]`");
         Ok(())
     }
 
@@ -165,7 +166,7 @@ impl Editor {
                 start: span.start + tilde,
                 end: span.end,
             };
-            self.replace(span, super::text::single_quoted(rest));
+            self.replace(span, super::text::single_quoted(rest), PLAIN_IN_TEST);
         }
     }
 
@@ -315,7 +316,7 @@ impl Editor {
     fn bracket_comparison(&mut self, operator: &Word) -> Res<()> {
         let text = text_of(operator);
         if text == "==" {
-            self.replace(operator.span, "=");
+            self.replace(operator.span, "=", "`==` in `[ ]` is only in bash");
         } else if BASH_COMPARISONS.contains(&text.as_str()) {
             return self.refuse_at(operator.span, format!("the test `{}`", operator.text));
         }
@@ -330,12 +331,12 @@ impl Editor {
                 start: operator.span.start,
                 end: operand.span.end,
             };
-            self.replace(span, test);
+            self.replace(span, test, "sh has no `-v` test");
             return Ok(());
         }
         let posix = self.unary_operator(&text, operator.span)?;
         if posix != text {
-            self.replace(operator.span, posix);
+            self.replace(operator.span, posix, "sh writes this test in another way");
         }
         Ok(())
     }

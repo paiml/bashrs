@@ -27,6 +27,8 @@ pub(super) struct Param {
     pub text: String,
     /// Can hold blanks or glob characters, so it needs double quotes
     pub needs_quotes: bool,
+    /// Why the text differs from the script, if it does
+    pub why: &'static str,
 }
 
 pub(super) fn split(raw: &str) -> Option<Expansion<'_>> {
@@ -132,16 +134,31 @@ impl Editor {
         };
         if let Some(text) = self.replaced_variable(&expansion, raw, span)? {
             let needs_quotes = text.starts_with("$(") || text == "$0";
-            return Ok(Param { text, needs_quotes });
+            return Ok(Param {
+                text,
+                needs_quotes,
+                why: if super::variables::CHANGING_VARIABLES.contains(&expansion.name) {
+                    "every run must give the same result"
+                } else {
+                    "only bash sets this variable"
+                },
+            });
         }
         self.check_operation(&expansion, raw, span, quoting)?;
         if expansion.length && matches!(expansion.name, "@" | "*") {
             return Ok(plain("$#"));
         }
         self.operand(expansion.operation, inner, span, quoting)?;
+        let text = self.joined_arguments(&expansion, raw, span)?;
+        let why = if text.contains('*') && raw.contains('@') {
+            "`$@` gives several words here in sh, and `$*` gives one"
+        } else {
+            "a digit after a variable can be read as part of its name"
+        };
         Ok(Param {
-            text: self.joined_arguments(&expansion, raw, span)?,
+            text,
             needs_quotes: !is_number(&expansion),
+            why,
         })
     }
 
@@ -257,6 +274,7 @@ fn plain(text: &str) -> Param {
     Param {
         text: text.to_string(),
         needs_quotes: false,
+        why: "this expansion is only in bash",
     }
 }
 

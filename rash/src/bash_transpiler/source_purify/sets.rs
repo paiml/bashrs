@@ -104,7 +104,8 @@ impl Editor {
             }
             if set.has_caret() {
                 let (start, end) = (place(1), place(1) + 1);
-                self.replace(Span { start, end }, "!");
+                let why = "in a pattern, sh writes `[^` as `[!`";
+                self.replace(Span { start, end }, "!", why);
             }
         }
         Ok(())

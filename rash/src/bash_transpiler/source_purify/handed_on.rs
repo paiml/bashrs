@@ -318,13 +318,13 @@ impl Editor {
     /// The code in the words of an `eval`, or in the action of a `trap`.
     pub(super) fn code_in_words(&mut self, name: &str, words: &[Word]) -> Res<()> {
         let span = span_of(words);
-        let line = self.line_at(span.start);
         let values: Option<Vec<String>> = words.iter().map(Word::value).collect();
         if let Some(values) = values {
             let code = values.join(" ");
-            let purified = self.nested(&code, line)?;
+            let purified = self.nested(&code, span.start)?;
             if purified != code {
-                self.replace(span, text::single_quoted(&purified));
+                let why = "the script inside this text is purified too";
+                self.replace(span, text::single_quoted(&purified), why);
             }
             return Ok(());
         }

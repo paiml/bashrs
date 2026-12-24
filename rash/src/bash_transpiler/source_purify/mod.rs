@@ -119,6 +119,8 @@ pub struct Change {
     pub line: usize,
     pub before: String,
     pub after: String,
+    /// Why, in the order of the script; never empty
+    pub reasons: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,26 +149,44 @@ pub fn purify_with_guards(source: &str, guards: &BTreeMap<String, String>) -> Re
     for node in &program {
         editor.guard_assignment(node, guards);
     }
+    let shebang = source.lines().next().filter(|l| l.starts_with("#!"));
+    let before = shebang.unwrap_or_default();
     let mut code = text::posix_shebang(source);
-    code.push_str(&editor.with_directive(&program));
+    let header = code.trim_end().to_string();
+    let (purified, directive) = editor.with_directive(&program);
+    code.push_str(&purified);
     if !code.ends_with(['\n', '\\']) {
         code.push('\n');
     }
     check_settled(&code)?;
     editor.warn_of_own_text(source, &code);
     let mut purified = editor.finish(code);
-    let before = source.lines().next().filter(|l| l.starts_with("#!"));
-    let before = before.unwrap_or_default();
-    let after = text::posix_shebang(source);
-    if before != after.trim_end() {
+    if let Some(directive) = directive {
+        purified.add_directive(directive);
+    }
+    if before != header {
         let change = Change {
             line: 1,
             before: before.to_string(),
-            after: after.trim_end().to_string(),
+            after: header,
+            reasons: vec!["the script now runs with `sh`"],
         };
         purified.changes.insert(0, change);
     }
     Ok(purified)
+}
+
+impl Purified {
+    /// `directive` is a line more above the first command, whose line may be changed too.
+    fn add_directive(&mut self, directive: Change) {
+        match self.changes.first_mut() {
+            Some(first) if first.line == directive.line => {
+                first.after = format!("{}\n{}", text::LOCAL_DIRECTIVE, first.after);
+                first.reasons.splice(0..0, directive.reasons);
+            }
+            _ => self.changes.insert(0, directive),
+        }
+    }
 }
 
 /// Whether the script parses, before any of it is purified.
@@ -234,6 +254,8 @@ struct Editor {
     inserts: BTreeMap<usize, String>,
     facts: Rc<Facts>,
     warnings: Vec<Warning>,
+    /// Why the text at a point changes
+    reasons: Vec<(usize, &'static str)>,
     in_function: bool,
     in_loop: bool,
     certain: Certain,
@@ -318,6 +340,7 @@ impl Editor {
             inserts: BTreeMap::new(),
             facts,
             warnings: Vec::new(),
+            reasons: Vec::new(),
             in_function,
             in_loop: false,
             certain: Certain::default(),
@@ -337,32 +360,46 @@ impl Editor {
 
     /// The whole purified text, with the comment that shellcheck needs for `local`. The
     /// comment stands after the header, whose lines a script may print by their numbers.
-    fn with_directive(&self, program: &[Node]) -> String {
+    fn with_directive(&self, program: &[Node]) -> (String, Option<Change>) {
         let code = self.render_all();
         let is_there = code.contains(text::LOCAL_DIRECTIVE);
         // A script that reads its own text could print the comment too
         if !self.facts.uses_local || !self.own_text.is_empty() || is_there {
-            return code;
+            return (code, None);
         }
-        let first = program.first().map(|node| self.whole_lines(node.span));
-        let end = first.map_or(0, |line| line.start);
+        let start = program.first().map_or(0, |node| node.span.start);
+        let first = self.whole_lines(Span { start, end: start });
         // Nothing before the first command is changed, so `code` starts with the same header
+        let end = first.start;
         let header = self.source(Span { start: 0, end });
         let commands = &code[header.len()..];
-        format!("{header}{}\n{commands}", text::LOCAL_DIRECTIVE)
+        let before = self.source(first);
+        let change = Change {
+            line: self.line_at(end),
+            after: format!("{}\n{before}", text::LOCAL_DIRECTIVE),
+            before,
+            reasons: vec!["`local` is not in the POSIX standard, but every common sh has it"],
+        };
+        let code = format!("{header}{}\n{commands}", text::LOCAL_DIRECTIVE);
+        (code, Some(change))
     }
 
     /// Purify code held in a string: backticks, `trap` and `eval` arguments.
-    fn nested(&mut self, code: &str, line: usize) -> Res<String> {
-        let mut inner = self.inner(code, line)?;
+    /// The string starts at `at`.
+    fn nested(&mut self, code: &str, at: usize) -> Res<String> {
+        let mut inner = self.inner(code, self.line_at(at))?;
         self.warnings.append(&mut inner.warnings);
         self.own_text.append(&mut inner.own_text);
+        inner.reasons.sort_by_key(|(place, _)| *place);
+        let reasons = inner.reasons.iter().map(|(_, why)| (at, *why));
+        self.reasons.extend(reasons);
         Ok(inner.render_all())
     }
 
     fn finish(mut self, code: String) -> Purified {
         self.warnings.sort();
         self.warnings.dedup();
+        self.reasons.sort_by_key(|(at, _)| *at);
         Purified {
             code,
             changes: self.changes(),
@@ -393,9 +430,25 @@ impl Editor {
                 line: self.line_at(span.start),
                 before: self.source(span),
                 after,
+                reasons: self.reasons_in(span),
             }
         });
         changes.filter(|c| c.before != c.after).collect()
+    }
+
+    /// Each reason once, in the order of the script. `finish` has sorted them, so a
+    /// change does not read the reasons of all the others.
+    fn reasons_in(&self, span: Span) -> Vec<&'static str> {
+        let first = self.reasons.partition_point(|(at, _)| *at < span.start);
+        let inside = self.reasons[first..].iter();
+        let inside = inside.take_while(|(at, _)| *at <= span.end);
+        let mut reasons = Vec::new();
+        for (_, why) in inside {
+            if !reasons.contains(why) {
+                reasons.push(*why);
+            }
+        }
+        reasons
     }
 
     /// The here-document bodies added after the whole lines of `span`. One line can
@@ -471,10 +524,15 @@ impl Editor {
         out
     }
 
-    /// Replace `span`, and with it every edit already made inside it.
-    fn replace(&mut self, span: Span, text: impl Into<String>) {
+    /// Replace `span`, and with it every edit already made inside it. The
+    /// reasons for those edits stay, because `text` is made from them.
+    fn replace(&mut self, span: Span, text: impl Into<String>, why: &'static str) {
+        let text = text.into();
+        if text != self.render(span) {
+            self.reasons.push((span.start, why));
+        }
         self.undo(span);
-        self.edits.insert((span.start, span.end), text.into());
+        self.edits.insert((span.start, span.end), text);
     }
 
     /// Drop the edits made inside `span`.
@@ -504,7 +562,11 @@ impl Editor {
             .collect();
         if !found.is_empty() {
             let guarded = format!("{}\n{}", self.render(node.span), found.join("\n"));
-            self.replace(node.span, guarded);
+            self.replace(
+                node.span,
+                guarded,
+                "the comment above asks for a check of this value",
+            );
         }
     }
 
@@ -631,7 +693,7 @@ impl Editor {
                     return self.refuse_at(node.span, "the `time` keyword");
                 }
                 for pipe in both {
-                    self.replace(*pipe, "2>&1 |");
+                    self.replace(*pipe, "2>&1 |", "sh has no `|&`");
                 }
                 if stages.len() > 1 {
                     self.inside_pipelines.push(self.first_line + node.line - 1);
@@ -715,7 +777,11 @@ impl Editor {
             } else {
                 ""
             };
-            self.replace(header, format!("{name}(){gap}"));
+            self.replace(
+                header,
+                format!("{name}(){gap}"),
+                "sh has no `function` keyword",
+            );
         }
         self.certain.define(name);
         let in_body = self.certain.called();

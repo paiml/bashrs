@@ -59,6 +59,12 @@ const SET_NAMES: [&str; 11] = [
     "xtrace",
 ];
 
+const OTHER_ECHO: &str = "`echo` treats options and backslashes differently in each sh";
+const ONE_TEXT: &str = "`echo` joins its arguments with spaces; `printf` needs them joined";
+const READ_NAMES: &str = "in sh, `read` needs the name of a variable";
+const ENDS_ONLY_SH: &str = "an error in this command ends an sh script, but not a bash script";
+const SIGNAL_NAMES: &str = "sh knows signals by names such as `INT`, without `SIG`";
+
 impl Editor {
     pub(super) fn simple(&mut self, simple: &Simple, span: Span) -> Res<()> {
         for assign in &simple.assignments {
@@ -106,7 +112,7 @@ impl Editor {
             return;
         }
         match name {
-            ":" if !self.as_written => self.replace(simple.argv[0].span, "true"),
+            ":" if !self.as_written => self.replace(simple.argv[0].span, "true", ENDS_ONLY_SH),
             _ => self.go_on_after_an_error(simple),
         }
     }
@@ -117,7 +123,7 @@ impl Editor {
             return self.warn_of_end(&command.text, command.span);
         }
         let safe = format!("command {}", self.render(command.span));
-        self.replace(command.span, safe);
+        self.replace(command.span, safe, ENDS_ONLY_SH);
     }
 
     pub(super) fn warn_of_end(&mut self, name: &str, span: Span) {
@@ -215,7 +221,11 @@ impl Editor {
         };
         if !flags.clone().any(has) {
             let text = format!("{} {flag}", self.render(command.span));
-            self.replace(command.span, text);
+            self.replace(
+                command.span,
+                text,
+                "running the script a second time must not fail here",
+            );
         }
     }
 
@@ -236,7 +246,7 @@ impl Editor {
             return Ok(());
         };
         if self.as_written {
-            self.replace(argv[0].span, "printf");
+            self.replace(argv[0].span, "printf", OTHER_ECHO);
             return Ok(());
         }
         let blanks = blanks_between(words);
@@ -256,7 +266,7 @@ impl Editor {
             start: argv[0].span.start,
             end: options.last().unwrap_or(&argv[0]).span.end,
         };
-        self.replace(replaced, format!("printf '{format}{newline}'"));
+        self.replace(replaced, format!("printf '{format}{newline}'"), OTHER_ECHO);
         Ok(())
     }
 
@@ -358,7 +368,7 @@ impl Editor {
         if blank.before || blank.after {
             let before = if blank.before { "${1+ }" } else { "" };
             let after = if blank.after { "${1+ }" } else { "" };
-            self.replace(word.span, format!("\"{before}$*{after}\""));
+            self.replace(word.span, format!("\"{before}$*{after}\""), ONE_TEXT);
             return Ok(());
         }
         let all = |p: &Part| is_all(p, &["$@", "${@}", "$*", "${*}"]);
@@ -366,10 +376,10 @@ impl Editor {
             match part {
                 Part::Double { parts, .. } => {
                     for part in parts.iter().filter(|p| all(p)) {
-                        self.replace(part.span(), "$*");
+                        self.replace(part.span(), "$*", ONE_TEXT);
                     }
                 }
-                part if all(part) => self.replace(part.span(), "\"$*\""),
+                part if all(part) => self.replace(part.span(), "\"$*\"", ONE_TEXT),
                 _ => {}
             }
         }
@@ -422,7 +432,7 @@ impl Editor {
                         } else {
                             text::single_quoted(&portable)
                         };
-                        self.replace(*span, quoted);
+                        self.replace(*span, quoted, "not every sh knows this escape");
                     }
                 }
                 Part::Double { parts, .. } => self.portable_parts(parts, true, style),
@@ -469,7 +479,7 @@ impl Editor {
             return self.refuse_at(command.span, format!("`{}` with arguments", command.text));
         };
         if command.text != "." {
-            self.replace(command.span, ".");
+            self.replace(command.span, ".", "sh has `.` in place of `source`");
         }
         if !self.facts.is_sh {
             let what = format!(
@@ -480,7 +490,11 @@ impl Editor {
         }
         if file.value().is_some_and(|f| !f.contains('/')) {
             let path = format!("./{}", self.render(file.span));
-            self.replace(file.span, path);
+            self.replace(
+                file.span,
+                path,
+                "sh looks for a name without `/` only in `PATH`",
+            );
         }
         Ok(())
     }
@@ -506,12 +520,12 @@ impl Editor {
         if words.peek().is_none() {
             let last = argv[argv.len() - 1].span;
             if argv.len() == 1 {
-                self.replace(last, "IFS= read REPLY");
+                self.replace(last, "IFS= read REPLY", READ_NAMES);
             } else {
                 let end = format!("{} REPLY", self.render(last));
-                self.replace(last, end);
+                self.replace(last, end, READ_NAMES);
                 let first = format!("IFS= {}", self.render(argv[0].span));
-                self.replace(argv[0].span, first);
+                self.replace(argv[0].span, first, READ_NAMES);
             }
         }
         Ok(())
@@ -537,7 +551,7 @@ impl Editor {
                 self.warn_of_exit_trap(signal);
             }
             if posix != name {
-                self.replace(signal.span, posix);
+                self.replace(signal.span, posix, SIGNAL_NAMES);
             }
         }
         self.code_in_words("trap", std::slice::from_ref(action))
@@ -555,7 +569,7 @@ impl Editor {
             let short = word.text.replacen("SIG", "", 1);
             let is_signal = word.text.starts_with("-SIG") || word.text.starts_with("SIG");
             if is_signal && short.len() > 1 {
-                self.replace(word.span, short);
+                self.replace(word.span, short, SIGNAL_NAMES);
             }
         }
         Ok(())
@@ -577,7 +591,8 @@ impl Editor {
         let is_status = matches!(name, "exit" | "return");
         match value.trim().parse::<i64>() {
             Ok(n) if is_status && !(0..=255).contains(&n) => {
-                self.replace(word.span, (n & 255).to_string());
+                let why = "in sh, a status is from 0 to 255";
+                self.replace(word.span, (n & 255).to_string(), why);
                 Ok(())
             }
             Ok(n) if is_status || n > 0 || (n == 0 && name == "shift") => Ok(()),
@@ -615,7 +630,8 @@ impl Editor {
             start: argv[0].span.start,
             end: expression.span.end,
         };
-        self.replace(whole, super::arith::is_not_zero(text.trim()));
+        let test = super::arith::is_not_zero(text.trim());
+        self.replace(whole, test, "sh has no `let`");
         Ok(())
     }
 
@@ -672,7 +688,7 @@ impl Editor {
             start: argv[0].span.start,
             end: argv[argv.len() - 1].span.end,
         };
-        self.replace(whole, text);
+        self.replace(whole, text, "sh does not have this `set` option");
         Ok(())
     }
 

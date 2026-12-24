@@ -1,0 +1,116 @@
+[
+  {
+    "id": "args.flags",
+    "title": "Command line options",
+    "script": "#!/bin/bash\nset -- -v --name=demo file1 \"file two\"\nverbose=0\nname=none\nwhile [[ $# -gt 0 ]]; do\n  case \"$1\" in\n    -v|--verbose) verbose=1; shift ;;\n    --name=*) name=\"${1#*=}\"; shift ;;\n    --) shift; break ;;\n    -*) echo \"unknown option: $1\" >&2; exit 2 ;;\n    *) break ;;\n  esac\ndone\necho \"verbose=$verbose name=$name left=$#\"\nfor f in \"$@\"; do echo \"file: $f\"; done\n",
+    "recorded": {
+      "stdout": "verbose=1 name=demo left=2\nfile: file1\nfile: file two\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "files.rename_extension",
+    "title": "Rename files",
+    "script": "#!/bin/bash\ntouch a.jpeg \"b c.jpeg\" d.png\nfor f in *.jpeg; do\n  mv -- \"$f\" \"${f%.jpeg}.jpg\"\ndone\nprintf '%s\\n' *\n",
+    "recorded": {
+      "stdout": "a.jpg\nb c.jpg\nd.png\n",
+      "exit_code": 0,
+      "files": {
+        "a.jpg": "",
+        "b c.jpg": "",
+        "d.png": ""
+      }
+    }
+  },
+  {
+    "id": "loops.c_style",
+    "title": "A counting loop",
+    "script": "#!/bin/bash\nsum=0\nfor ((i = 1; i <= 5; i++)); do\n  sum=$((sum + i))\ndone\necho \"sum $sum\"\n",
+    "recorded": {
+      "stdout": "sum 15\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "loops.brace_range",
+    "title": "Brace lists",
+    "script": "#!/bin/bash\nfor i in {1..3} {a,b}; do printf '%s ' \"$i\"; done\necho\nmkdir -p dir/{one,two}\nls dir\n",
+    "recorded": {
+      "stdout": "1 2 3 a b \none\ntwo\n",
+      "exit_code": 0,
+      "files": {
+        "//DIR/WORKDIR/dir/one": "",
+        "//DIR/WORKDIR/dir/two": ""
+      }
+    }
+  },
+  {
+    "id": "loops.here_string",
+    "title": "Read from a string",
+    "script": "#!/bin/bash\nline=\"k1=v1 k2=v2\"\nread -r first second <<< \"$line\"\necho \"$first|$second\"\ntr a-z A-Z <<< \"$line\"\n",
+    "recorded": {
+      "stdout": "k1=v1|k2=v2\nK1=V1 K2=V2\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "logic.case_patterns",
+    "title": "Patterns",
+    "script": "#!/bin/bash\nfor v in 12 3x \"\" '*' yes; do\n  case $v in\n    '') echo empty ;;\n    *[!0-9]*) case $v in [Yy]*) echo yes ;; \\*) echo star ;; *) echo mixed ;; esac ;;\n    *) echo number ;;\n  esac\ndone\n",
+    "recorded": {
+      "stdout": "number\nmixed\nempty\nstar\nyes\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "functions.local_scope",
+    "title": "Local variables",
+    "script": "#!/bin/bash\nx=outer\nfunction show {\n  local x=\"inner $1\"\n  echo \"$x\"\n}\nshow 'a  b'\necho \"$x\"\n",
+    "recorded": {
+      "stdout": "inner a  b\nouter\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "text.echo_escapes",
+    "title": "Escapes in echo",
+    "script": "#!/bin/bash\necho -e 'one\\ttwo\\nthree'\necho -n \"no newline\"\necho\necho 'keep \\n as is'\n",
+    "recorded": {
+      "stdout": "one\ttwo\nthree\nno newline\nkeep \\n as is\n",
+      "exit_code": 0,
+      "files": {}
+    }
+  },
+  {
+    "id": "files.backup",
+    "title": "Back up files",
+    "script": "#!/bin/bash\nmkdir -p data backup\necho one > data/a.txt\necho two > \"data/b c.txt\"\nfor f in data/*.txt; do\n  base=$(basename \"$f\" .txt)\n  if [[ -f \"$f\" && ! -e \"backup/$base.bak\" ]]; then\n    cp \"$f\" \"backup/$base.bak\"\n    echo \"saved $base\"\n  fi\ndone\nls backup | sort\n",
+    "recorded": {
+      "stdout": "saved a\nsaved b c\na.bak\nb c.bak\n",
+      "exit_code": 0,
+      "files": {
+        "backup/a.bak": "one\n",
+        "backup/b c.bak": "two\n",
+        "data/a.txt": "one\n",
+        "data/b c.txt": "two\n"
+      }
+    }
+  },
+  {
+    "id": "refused.array",
+    "title": "Refused: an array",
+    "script": "#!/bin/bash\nfiles=(a b c)\necho \"${files[1]}\"\n",
+    "recorded": null
+  },
+  {
+    "id": "refused.pipefail_with_pipeline",
+    "title": "Refused: pipefail",
+    "script": "#!/bin/bash\nset -o pipefail\nfalse | true\necho $?\n",
+    "recorded": null
+  }
+]
