@@ -67,11 +67,21 @@ These edits can change what the script does. They are the reason to run `purify`
 
 | In your script | Purified | Why |
 |----------------|----------|-----|
-| `mkdir dir` | `mkdir -p dir` | A second run does not fail |
-| `rm file` | `rm -f file` | A second run does not fail |
+| `mkdir dir` | `mkdir -p dir`, without a warning | A second run does not fail |
+| `rm file` | `rm -f file`, without a warning | A second run does not fail |
 | `$RANDOM` | `0`, with a warning | Every run gives the same result |
 | `cmd $x` | `cmd "$x"`, with a warning | The value is always one word |
 | `cmd $@` | `cmd "$@"`, with a warning | Each argument stays one word |
+
+`mkdir` and `rm` stay as written where the script looks at the result, because `mkdir -p` and `rm -f` succeed where the plain commands fail:
+
+```sh
+mkdir app.lock || exit 1            # only one copy may run
+if ! mkdir app.lock; then wait_for_it; fi
+rm old.log && echo "removed"
+```
+
+The same holds before a command that uses `$?`, and for the last command of a function whose result is looked at. If a script takes a lock with `mkdir` and only `set -e` stops it, `purify` cannot tell this from a folder that may exist. It adds `-p`, and warns if the name has `lock` in it. Write `mkdir app.lock || exit 1` instead.
 
 Check each warning. If a variable is meant to hold several words, as in `cc $CFLAGS`, quoting it is wrong. Pass the words as arguments (`"$@"`) or loop over them instead.
 
@@ -218,6 +228,7 @@ The rest print no warning, unless noted:
 - A redirect of a block that fails under `set -e`, as in `while read -r x; do ...; done <missing`. bash ends the script. `dash` before 0.5.12 (Ubuntu 22.04, Debian 11) and busybox print the error and go on after the block. `purify` warns, unless `set` gets its `-e` from outside the script or from a command, as in `set $(options)`. Test the file first: `[ -r "$file" ] || exit 1`.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
+- `mkdir dir` or `rm file` when nothing in the script looks at the result, but the program that started the script does. The purified script goes on, or exits with 0, where the original fails.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.
 - `$SHELL` and `$TERM` when the environment does not set them. bash gives them a value, `dash` does not.
 

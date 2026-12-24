@@ -12,7 +12,7 @@ This page is for contributors. [What is Purification?](../concepts/purification.
 
 Nothing is printed from the tree. An earlier version did that, and lost everything the tree had no place for, such as redirects and quotes.
 
-An edit that can change what the script does also records a warning with the line number.
+An edit that can change what the script does also records a warning with the line number. [What is Purification?](../concepts/purification.md) lists the exceptions, such as `mkdir -p`.
 
 ## Where Things Are
 
@@ -33,6 +33,7 @@ The rewriting is in `rash/src/bash_transpiler/source_purify/`:
 | `words.rs`, `params.rs`, `operands.rs`, `text.rs` | Quoting, `{a,b}`, `$x` and `${...}` |
 | `redirects.rs` | Redirects, here-documents, `<<<` |
 | `status.rs`, `variables.rs` | Places where `$?` or a variable differs between bash and `sh` |
+| `looked_at.rs` | Commands whose result the script looks at, which stay without `-p` and `-f` |
 
 `purify_source` is the entry point for the library, the command, the REPL and the browser page:
 

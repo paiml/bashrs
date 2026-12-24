@@ -67,6 +67,16 @@ pub(super) fn beginning(body: &Node) -> (bool, Vec<String>) {
     (status.from_before.is_some(), status.early)
 }
 
+/// Whether the first of these commands uses the `$?` from before it.
+pub(super) fn reads_status(commands: &[Node], readers: &HashSet<String>) -> bool {
+    let mut status = Status {
+        readers: Some(readers),
+        ..Status::default()
+    };
+    status.first(commands);
+    status.from_before.is_some()
+}
+
 /// Follows one command in the order in which bash expands it.
 #[derive(Default)]
 struct Status<'f> {

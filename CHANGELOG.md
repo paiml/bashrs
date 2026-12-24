@@ -13,9 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Measured on the release build:
 
-- `bashrs corpus purify`: of 207 scripts written for it, 122 do the same under `sh` as under `bash`, 85 are refused and none do something else. All 40 random scripts do the same.
+- `bashrs corpus purify`: of 214 scripts written for it, 129 do the same under `sh` as under `bash`, 85 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,249 library tests pass.
+- 17,253 library tests pass.
 - Mutation testing was not run.
 
 ### Added
@@ -44,6 +44,7 @@ Measured on the release build:
 
 ### Fixed
 
+- **`mkdir` and `rm` stay as written where the script looks at the result** (#1405). `purify` turned `mkdir app.lock || exit 1` into `mkdir -p app.lock || exit 1`. That always succeeds, so a script that uses the folder as a lock could run twice at once. The same went for `if`, `while`, `&&`, a following `$?`, and functions called in those places. Elsewhere `purify` still adds `-p` and `-f`, and warns when the name of the folder has `lock` in it.
 - **Contract files name only Kani proofs that exist** (Refs #1238). Many `harness:` lines named a function that no `#[kani::proof]` defines. Those lines are gone. The entries stay, as claims with no proof. In `transpiler-core-v1` and `property-invariants-v1`, stub entries are also gone, and `transpiler-core-v1` now cites `verify_injection_safety` for the escaper only.
 - **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Earlier lines of the script no longer turn this off, unless one runs `alias` or they seem to leave something open, such as a string, an array or a `case` header.
 - **SC2135 reads a pipe, `&&`, `||`, `$x`, `$(...)` and a redirect in a one-line loop** (Refs #1131): a valid loop such as `list | while read -r x; do if ok "$x"; then echo $x; fi; done` is no longer reported. Some loops with these still are, such as those that also have `${x}`, `"$(...)"`, `[[`, `<<<` or a comment.
