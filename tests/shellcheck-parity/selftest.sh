@@ -26,7 +26,8 @@ out="$(SC_KNOWN="$T/known0.tsv" bash "$R" 2>&1)"
 if grep -qx 'known-diffs: 0' <<<"$out"; then echo "ok   empty known-diffs file prints 0"; else echo "FAIL selftest: empty known-diffs file did not print 0"; exit 1; fi
 # #1104: bashrs. A stub that prints nothing for unquoted-var.sh must fail the bashrs comparison
 REAL_BASHRS="${BASHRS:-bashrs}"
-mkdir -p "$T/bstub"; printf '#!/bin/sh\ncase "$*" in *unquoted-var.sh*) exit 0;; esac\nexec "%s" "$@"\n' "$REAL_BASHRS" >"$T/bstub/bashrs"; chmod +x "$T/bstub/bashrs"
+mkdir -p "$T/bstub"
+printf '#!/bin/sh\ncase "$*" in *unquoted-var.sh*) exit 0;; esac\nexec "%s" "$@"\n' "$REAL_BASHRS" >"$T/bstub/bashrs"; chmod +x "$T/bstub/bashrs"
 out="$(BASHRS="$T/bstub/bashrs" bash "$R" 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && grep -qxF 'bashrs SC2086 matched 1/2' <<<"$out" && grep -qx 'FAIL replay' <<<"$out"; then echo "ok   bashrs stub that prints nothing for unquoted-var.sh FAILS the bashrs comparison"; else echo "FAIL selftest: bashrs planted drop was not caught"; exit 1; fi
 # #1104: a known-diffs row that no longer differs is stale and fails the replay

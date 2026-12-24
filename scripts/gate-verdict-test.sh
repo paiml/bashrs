@@ -6,7 +6,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 verdict="$here/gate-verdict.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 fails=0
 
 printf 'scripts/lib.rs\nsrc/main.rs\n' > "$work/diff.txt"
