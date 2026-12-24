@@ -29,8 +29,9 @@ kernel_structure:
   - name: inject
     description: >-
       `generate_model_card_from(&registry)`, `generate_ssc_report_from(&registry)`,
-      `run_all_contracts_from(&registry)`, `check_c_clf_001_baselines_from(&registry)` and
-      `check_dataset_split_from(&registry)` take the registry as a parameter and walk only it.
+      `run_all_contracts_from(&registry)`, `check_c_clf_001_baselines_from(&registry)`,
+      `check_dataset_split_from(&registry)` and `run_label_audit_from(&registry, limit)` take
+      the registry as a parameter and walk only it.
     invariant: The generator's output is a function of the registry it is given.
   - name: compose
     description: >-

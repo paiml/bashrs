@@ -507,7 +507,8 @@ fn test_tokenizer_section_structure() {
 
 #[test]
 fn test_label_section_structure() {
-    let section = label_section();
+    let tier1 = crate::corpus::registry::CorpusRegistry::load_tier1();
+    let section = label_section_from(&tier1);
     assert_eq!(section.name, "Label Audit (C-LABEL-001)");
     assert_eq!(section.spec_ref, "S5.3");
     assert_eq!(section.metrics.len(), 3);

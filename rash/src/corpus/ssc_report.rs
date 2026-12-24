@@ -61,7 +61,7 @@ fn generate_ssc_report_from(registry: &crate::corpus::registry::CorpusRegistry) 
     let sections = vec![
         corpus_section_from(registry),
         tokenizer_section(),
-        label_section(),
+        label_section_from(registry),
         baselines,
         generalization_section(),
         dataset_section_from(entries.clone()),
@@ -172,10 +172,8 @@ fn tokenizer_section() -> SscSection {
     }
 }
 
-fn label_section() -> SscSection {
-    use crate::corpus::label_audit::run_corpus_label_audit;
-
-    let report = run_corpus_label_audit(100);
+fn label_section_from(registry: &crate::corpus::registry::CorpusRegistry) -> SscSection {
+    let report = crate::corpus::label_audit::run_label_audit_from(registry, 100);
 
     SscSection {
         name: "Label Audit (C-LABEL-001)".to_string(),

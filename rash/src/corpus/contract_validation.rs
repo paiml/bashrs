@@ -58,10 +58,10 @@ pub fn check_c_tok_001() -> ContractResult {
 
 /// Run C-LABEL-001: Label accuracy >= 90%.
 pub fn check_c_label_001(limit: usize) -> ContractResult {
-    use crate::corpus::label_audit::run_corpus_label_audit;
+    label_result(&crate::corpus::label_audit::run_corpus_label_audit(limit))
+}
 
-    let report = run_corpus_label_audit(limit);
-
+fn label_result(report: &crate::corpus::label_audit::LabelAuditReport) -> ContractResult {
     ContractResult {
         id: "C-LABEL-001".to_string(),
         name: "Label accuracy".to_string(),
@@ -222,7 +222,9 @@ pub fn run_all_contracts_from(
     contracts.push(check_c_tok_001());
 
     // C-LABEL-001
-    contracts.push(check_c_label_001(100));
+    contracts.push(label_result(
+        &crate::corpus::label_audit::run_label_audit_from(registry, 100),
+    ));
 
     // C-CLF-001 baselines
     contracts.extend(baseline_results(&corpus));
