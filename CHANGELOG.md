@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [8.1.0] - 2026-12-24
+## [8.1.0] - 2026-12-25
 
 `bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
 
