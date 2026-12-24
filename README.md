@@ -249,14 +249,15 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | @@TESTS@@ pass |
-| Line coverage | @@COVERAGE@@ |
-| `purify` corpus | @@PURIFY@@ |
+| Library tests | 17,249 pass |
+| `purify` corpus | of 207 scripts, 122 do the same, 85 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 
 The second corpus does not compare what a script does with what the Rust
 program does. [The book](https://paiml.github.io/bashrs/transpiler/corpus.html)
 says what its score means.
+
+A release needs at least 95% line coverage (`make coverage-gate`).
 
 bashrs uses Popperian falsification -- tests attempt to disprove
 functionality rather than confirm it. A passing test means the
