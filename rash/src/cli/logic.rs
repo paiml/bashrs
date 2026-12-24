@@ -66,7 +66,7 @@ pub use format::{
 
 // From logic_shell.rs
 pub use shell::{
-    count_duplicate_path_entries, detect_platform, is_dockerfile, is_makefile,
+    count_duplicate_path_entries, detect_platform, is_dockerfile, is_makefile, is_shell_script_at,
     is_shell_script_file, is_stdio_path, normalize_shell_script, parse_shell_dialect,
     should_output_to_stdout,
 };

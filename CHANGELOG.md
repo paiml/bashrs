@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A bash corpus for `purify`, with its own score** (#1362). `bashrs corpus purify` runs each script under `bash` as written and under `sh` after `purify`, and reports same behaviour, refused or wrong. The existing corpus score is unchanged. About a third of the scripts are held out, so a learner can be measured on scripts it never saw. `--real DIR` also purifies the scripts of a directory, such as the 23 listed ones from well-known projects. Those are read, never run, and counted apart.
 - **The allowlist can say which arguments a program writes** (#1129, #1099). A program or subcommand takes an optional `writes:` with `flags` (`-o`), `target_flags` (`-t` of `cp`: its value is written and the operands are only read), `prefixes` (`of=`) and `operands` (`last` or `all`). `bashrs action build` refuses a step whose marked output is not in the contract's `side_effects.paths`. A gate step may not name a marked output at all. A marked `-o` or `-ro` written as `-o=V` or `-ro=V` counts as writing both `V` and `=V`, and a param operand of a program with `prefixes` counts as a write. A listed flag that goes around a marked one is refused: `-rt` beside a marked `-t`, or `--targ` beside a marked `--target-directory`. Mark every spelling you list, by its full name: a mark on `--targ` alone does not cover `--target-directory`. Contract `action-outputs-v1`.
 
 ### Changed
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`purify --report` lists the lines it changed** (#1357). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
 - **`format` no longer quotes variables or turns `[ ]` into `[[ ]]`** (#1358). Both change what a script does. `quote_variables` and `use_double_brackets` in `.bashrs-fmt.toml` have no effect, and `format` prints a note when a file turns them on. Use `bashrs purify` to quote variables.
 - **`purify --recursive` fails when a file is refused** (#1357). It exits with 1 and says how many files had errors. It used to exit with 0, although those files are missing from the output.
+- **`purify --recursive` names a script that it cannot read** (#1362). A script that is not UTF-8 counts as an error, and so does a `.sh` file without read permission. Both were skipped without a word. For another file that it may not read, it prints a warning.
 - **`purify --learned` compares its output with the original** (#1357). When no learned rewrite passes, it runs the normal output against the original script and stops with an error if they behave differently.
 
 ### Fixed

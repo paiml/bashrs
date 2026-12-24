@@ -196,6 +196,8 @@ mod corpus_ml_commands_cov_tests;
 pub(super) mod corpus_ops_commands;
 #[path = "corpus_pipeline_commands.rs"]
 pub(super) mod corpus_pipeline_commands;
+#[path = "corpus_purify_commands.rs"]
+mod corpus_purify_commands;
 #[path = "corpus_ranking_commands.rs"]
 pub(super) mod corpus_ranking_commands;
 #[path = "corpus_report_commands.rs"]

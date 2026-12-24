@@ -24,6 +24,15 @@ pub enum CorpusOutputFormat {
     Json,
 }
 
+/// Set of the purify corpus
+#[derive(Clone, Debug, ValueEnum)]
+pub enum CorpusSetArg {
+    /// Scripts that a learner may use
+    Train,
+    /// Scripts that only measure a learner
+    Heldout,
+}
+
 /// Corpus format filter
 #[derive(Clone, Debug, ValueEnum)]
 pub enum CorpusFormatArg {

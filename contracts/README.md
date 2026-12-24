@@ -14,6 +14,7 @@ that are tested by the corresponding `*_contract_tests.rs` file.
 | linter-det-idem-v1.yaml | linter_det_idem_contract_tests.rs | DET001-004, IDEM001-003 |
 | linter-docker-make-v1.yaml | linter_docker_make_contract_tests.rs | DOCKER/MAKE rules |
 | purification-pipeline-v1.yaml | purification_contract_tests.rs | Purify invariants |
+| purify-corpus-v1.yaml | `corpus::purify_corpus` and `corpus::purify_real` lib tests (F-PCORPUS-001..005) | Every script of the purify corpus does the same after `purify`, or is refused as expected; real scripts are purified but never run (GH-1362) |
 | property-invariants-v1.yaml | property_falsification_tests.rs | Universal properties (proptest) |
 | transpiler-stdlib-v1.yaml | transpile_stdlib_tests.rs | Stdlib function emission |
 | linter-coverage-v1.yaml | linter_coverage_contract_tests.rs | Rule coverage per format (GAP-4) |

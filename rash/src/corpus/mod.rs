@@ -47,6 +47,8 @@ pub mod label_audit;
 pub mod model_card;
 pub mod oip;
 pub mod pattern_store;
+pub mod purify_corpus;
+pub mod purify_real;
 #[allow(clippy::expect_used)] // Quality gates uses expect() for internal invariants
 pub mod quality_gates;
 pub mod registry;

@@ -590,3 +590,47 @@ fn test_1357_recursive_fails_when_a_file_is_refused() {
             "1 of 2 shell script(s) had errors",
         ));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_1362_recursive_names_what_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().expect("a temporary directory");
+    let write = |name: &str, text: &[u8]| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("written");
+        path
+    };
+    let purify = || {
+        bashrs_cmd()
+            .args(["purify", "--recursive"])
+            .arg(dir.path())
+            .assert()
+    };
+    write("good.sh", b"#!/bin/bash\necho good\n");
+    write("picture.png", &[0x89, b'P', 0xff]);
+    purify().success();
+
+    let latin = write("install", b"#!/bin/bash\n# \xe9\necho x\n");
+    purify()
+        .code(1)
+        .stdout(predicate::str::contains("echo good"))
+        .stderr(predicate::str::contains("install"))
+        .stderr(predicate::str::contains("1 of 2 shell script(s)"));
+    fs::remove_file(latin).expect("removed");
+
+    let lock = |path: &std::path::Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("locked");
+        fs::read(path).is_err() // root still reads it
+    };
+    if !lock(&write("key", b"x\n")) {
+        return;
+    }
+    purify()
+        .success()
+        .stderr(predicate::str::contains("warning: ").and(predicate::str::contains("key: ")));
+    lock(&write("locked.sh", b"echo x\n"));
+    purify()
+        .code(1)
+        .stderr(predicate::str::contains("locked.sh"));
+}
