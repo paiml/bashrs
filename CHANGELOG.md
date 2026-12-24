@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`bashrs corpus run` waits much less** (#1408). It started a sandbox for each of its 17,000 scripts, and the kernel starts those one after the other. A sandbox now stays open and runs one script after another. On a busy machine with 32 threads the run took 289 seconds instead of 1,620, and 478 seconds of CPU time instead of 856. A script in the sandbox can no longer signal a process outside.
+- **The reports on the corpus lint it once, on all cores** (#1408): `corpus ssc-report`, `validate-contracts`, `model-card`, `training-config` and the label audit. Their output is the same, byte for byte.
+
 ## [8.1.0] - 2026-12-24
 
 `bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
