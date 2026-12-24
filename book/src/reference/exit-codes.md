@@ -16,7 +16,7 @@ Every command exits with 0, 1 or 2.
 | `bashrs purify` | Written | The script has a syntax error, or uses something POSIX `sh` cannot do | A file cannot be read or written |
 | `bashrs format` | Written | The script has a syntax error | A file cannot be read or written |
 | `bashrs format --check` | Formatted | Not formatted, or a syntax error | A file cannot be read |
-| `bashrs build` | Written | The Rust code uses something that is not supported | A file cannot be read, or is not Rust |
+| `bashrs build` | Written. Some unsupported code, such as a closure, is not noticed | The Rust code uses something that `build` knows it does not support | A file cannot be read, or is not Rust |
 | `bashrs audit` | No errors, warnings are allowed | | Errors, or a file cannot be read |
 | `bashrs test` | All tests pass, or there are none | | A test fails |
 | `bashrs config lint` | Nothing found | Something found | A file cannot be read |

@@ -387,6 +387,9 @@ impl Editor {
         inner.in_quoted_substitution = self.in_quoted_substitution;
         inner.is_subshell = self.is_subshell;
         inner.as_written = self.as_written;
+        let is_looked_at = self.looked_at.contains(self.place);
+        let readers = &self.facts.status_readers;
+        inner.looked_at = self.looked_at.and(&program, is_looked_at, readers);
         inner.function.clone_from(&self.function);
         inner.readonly.clone_from(&self.readonly);
         inner.certain = self.certain.called();

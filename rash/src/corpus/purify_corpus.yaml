@@ -1954,3 +1954,89 @@ scripts:
     v=$(false; echo "value")
     echo "$# arguments, $v"
     grep 'set [+]e' "$0" || echo "no option was turned on"
+- id: found.folder_as_a_lock
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir app.lock
+    mkdir app.lock 2>/dev/null || { echo "already running"; exit 1; }
+    echo "got the lock"
+- id: found.folder_as_a_lock_in_a_loop
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir app.lock
+    tries=0
+    until mkdir app.lock 2>/dev/null; do
+      tries=$((tries + 1))
+      echo "waiting $tries"
+      if [ "$tries" -eq 3 ]; then rmdir app.lock; fi
+    done
+    echo "got the lock after $tries tries"
+- id: found.folder_as_a_lock_in_a_function
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    take_lock() {
+      local name=$1
+      mkdir "$name" 2>/dev/null
+    }
+    for turn in first second; do
+      if take_lock app.lock; then echo "$turn: got it"; else echo "$turn: busy"; fi
+    done
+- id: found.status_of_mkdir
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir out
+    mkdir out 2>/dev/null
+    status=$?
+    echo "mkdir gave $status"
+    rm missing.txt 2>/dev/null
+    if [[ $? -ne 0 ]]; then echo "nothing to remove"; fi
+- id: found.answer_of_rm
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    touch old.log
+    for file in old.log older.log; do
+      rm "$file" 2>/dev/null && echo "removed $file" || echo "no $file"
+    done
+- id: found.folder_as_a_lock_in_eval
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir app.lock
+    eval 'mkdir app.lock 2>/dev/null' || echo "busy"
+    held=$(mkdir app.lock 2>/dev/null; echo $?)
+    echo "$held"
+- id: found.second_run_of_setup
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir build
+    touch build/a.o
+    rm build/a.o
+    [[ -d logs ]] || mkdir logs
+    echo build/* logs

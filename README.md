@@ -158,9 +158,13 @@ if case "$release" in v*) true ;; *) false ;; esac && [ -n "$APP_DIR" ]; then
 fi
 ```
 
-Each change that can make a difference is a warning that names the line. A
-bash feature that cannot be written in `sh`, such as an array, is an error:
-`purify` translates it or refuses it, and does not guess.
+Quoting a variable or replacing `$RANDOM` can change what the script does, so
+each prints a warning with the line. `-p` and `-f` are added without one, so
+that a second run does not fail. Where the script looks at the result, as in
+`mkdir lock || exit 1`, both commands stay as written. A bash feature that
+cannot be written in `sh`, such as an array, is an error: `purify` translates
+it or refuses it, and does not guess. The book lists
+[what it cannot check](https://paiml.github.io/bashrs/concepts/purification.html).
 
 ### CLI Usage
 
@@ -180,7 +184,7 @@ bashrs score script.sh
 # Interactive REPL
 bashrs repl
 
-# Mutation testing
+# List the places that a mutation test would change
 bashrs mutate script.sh --count 10
 ```
 
@@ -203,8 +207,8 @@ bashrs mutate script.sh --count 10
 - **MCP Server** -- Model Context Protocol server for AI-assisted shell
   generation (`rash-mcp`, registered as `io.github.paiml/rash`).
 - **LSP Server** -- Language Server Protocol for editor integration.
-- **Mutation Testing** -- 10 mutation operators (string, command,
-  conditional, redirect) for test quality verification.
+- **Mutation Sites** -- `bashrs mutate` counts the places in a script that
+  10 mutation operators would change. It does not run the changed scripts.
 
 ### Next to ShellCheck
 
@@ -249,8 +253,8 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,249 pass |
-| `purify` corpus | of 207 scripts, 122 do the same, 85 are refused, 0 do something else |
+| Library tests | 17,253 pass |
+| `purify` corpus | of 214 scripts, 129 do the same, 85 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 
 The second corpus does not compare what a script does with what the Rust

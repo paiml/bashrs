@@ -2,6 +2,7 @@
 
 use super::declarations::is_named_by_value;
 use super::facts::signal_name;
+use super::looked_at::may_be_lock;
 use super::params::{cuts, has_all_arguments};
 use super::text::EscapeStyle;
 use super::{text, Editor, Res};
@@ -65,6 +66,9 @@ const READ_NAMES: &str = "in sh, `read` needs the name of a variable";
 const ENDS_ONLY_SH: &str = "an error in this command ends an sh script, but not a bash script";
 const SIGNAL_NAMES: &str = "sh knows signals by names such as `INT`, without `SIG`";
 
+const LOCK: &str = "`mkdir -p` succeeds even if the folder exists. If it is a lock, write \
+                    `mkdir ... || exit 1`, which stays as it is";
+
 impl Editor {
     pub(super) fn simple(&mut self, simple: &Simple, span: Span) -> Res<()> {
         for assign in &simple.assignments {
@@ -93,7 +97,7 @@ impl Editor {
         }
         self.words_of(&simple.argv)?;
         self.description(&name, simple, span)?;
-        self.idempotent(simple);
+        self.idempotent(simple, span);
         self.builtin(&name, &simple.argv, span)?;
         self.survive_errors(&name, simple);
         self.handed_on(&simple.argv, span)
@@ -195,9 +199,10 @@ impl Editor {
         Ok(())
     }
 
-    /// `mkdir -p` and `rm -f` succeed however often they run.
-    fn idempotent(&mut self, simple: &Simple) {
-        if self.as_written {
+    /// `mkdir -p` and `rm -f` succeed however often they run. Where the script looks at
+    /// the result, a success would send it another way.
+    fn idempotent(&mut self, simple: &Simple, span: Span) {
+        if self.as_written || self.looked_at.contains(span.start) {
             return;
         }
         let index = match simple.argv.first().map(|w| w.text.as_str()) {
@@ -226,6 +231,10 @@ impl Editor {
                 text,
                 "running the script a second time must not fail here",
             );
+            let arguments = &simple.argv[index + 1..];
+            if letter == 'p' && arguments.iter().any(|w| may_be_lock(&w.text)) {
+                self.warn_at(span, LOCK);
+            }
         }
     }
 
