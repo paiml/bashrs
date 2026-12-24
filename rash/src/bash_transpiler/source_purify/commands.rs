@@ -93,7 +93,7 @@ impl Editor {
         }
         self.words_of(&simple.argv)?;
         self.description(&name, simple, span)?;
-        self.idempotent(simple);
+        self.idempotent(simple, span);
         self.builtin(&name, &simple.argv, span)?;
         self.survive_errors(&name, simple);
         self.handed_on(&simple.argv, span)
@@ -195,9 +195,10 @@ impl Editor {
         Ok(())
     }
 
-    /// `mkdir -p` and `rm -f` succeed however often they run.
-    fn idempotent(&mut self, simple: &Simple) {
-        if self.as_written {
+    /// `mkdir -p` and `rm -f` succeed however often they run. Where the script looks at
+    /// the result, a success would send it another way.
+    fn idempotent(&mut self, simple: &Simple, span: Span) {
+        if self.as_written || self.looked_at.contains(span.start) {
             return;
         }
         let index = match simple.argv.first().map(|w| w.text.as_str()) {
@@ -226,6 +227,15 @@ impl Editor {
                 text,
                 "running the script a second time must not fail here",
             );
+            let (name, when) = match letter {
+                'p' => ("mkdir", "the folder exists"),
+                _ => ("rm", "the file is missing"),
+            };
+            let message = format!(
+                "`{name}` is now `{name} {flag}`, which succeeds even if {when}. If the \
+                 script needs the error, write `{name} ... || exit 1`"
+            );
+            self.warn_at(span, message);
         }
     }
 

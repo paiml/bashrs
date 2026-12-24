@@ -71,8 +71,7 @@
 
 ## Advanced Topics
 
-- [AST-Level Transformation](./advanced/ast-transformation.md)
-- [Corpus Testing](./advanced/corpus-testing.md)
+- [How `purify` Works Inside](./advanced/ast-transformation.md)
 - [Probar Testing (playbook/mutate/simulate)](./advanced/probar-testing.md)
 - [Property Testing](./advanced/property-testing.md)
 - [Mutation Testing](./advanced/mutation-testing.md)

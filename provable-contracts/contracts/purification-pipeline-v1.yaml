@@ -233,6 +233,11 @@ falsification_tests:
   prediction: a missing file or value in a redirect gives the same output with bash (original) and sh (purified) for set -e and set -u in a list, a branch, a function, a subshell or an eval, for commands behind if, !, && and ||, and for functions that are defined before, after or in a branch, or purify refuses the script or warns
   test: cargo test -p bashrs --lib falsify_PURIFY_028_a_failed_redirect_ends_the_same_scripts_or_is_named
   if_fails: 'Contract violation: set -eu; date >"$LOG" || echo no goes on in bash and stops in sh, and purify says nothing'
+- id: F-PURIFY-029
+  rule: A result that the script looks at stays the same
+  prediction: mkdir of a folder that exists and rm of a missing file give the same output with bash (original) and sh (purified) in a condition, before && and ||, before a command that uses $?, and as the last command of a function, a string for eval or a $( ) whose result is looked at
+  test: cargo test -p bashrs --lib falsify_PURIFY_029_a_result_that_the_script_looks_at_is_the_same
+  if_fails: 'Contract violation: mkdir lock || exit 1 becomes mkdir -p lock || exit 1, which always succeeds'
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

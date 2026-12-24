@@ -27,7 +27,7 @@ autobins = false
 path = "src/lib.rs"
 
 [dependencies]
-bashrs = { path = "rash", version = "8.0.0" }
+bashrs = { path = "rash", version = "8.1.0" }
 
 [dev-dependencies]
 aprender-contracts = "=0.82.0"
@@ -107,9 +107,9 @@ itertools = "0.15"
 # unified nothing.
 
 [workspace.package]
-version = "8.0.0"
+version = "8.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.91"
 authors = ["Pragmatic AI Labs"]
 license = "MIT"
 repository = "https://github.com/paiml/bashrs"

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Shell error categories for ML classification.
 ///
-/// 24 categories covering:
+/// 22 kinds of error, and `Unknown` for the rest:
 /// - Syntax errors (0-9)
 /// - Command errors (10-19)
 /// - File errors (20-29)
@@ -77,7 +77,7 @@ pub enum ErrorCategory {
 
 impl ErrorCategory {
     /// Number of categories (for ML output layer).
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 23;
 
     /// Convert from u8 class label.
     #[must_use]
@@ -109,7 +109,7 @@ impl ErrorCategory {
         }
     }
 
-    /// Convert to ML label index (0-23 for training).
+    /// Convert to ML label index (0-22 for training).
     #[must_use]
     pub fn to_label_index(&self) -> usize {
         match self {
@@ -139,7 +139,7 @@ impl ErrorCategory {
         }
     }
 
-    /// Convert from ML label index (0-23).
+    /// Convert from ML label index (0-22).
     #[must_use]
     pub fn from_label_index(idx: usize) -> Self {
         match idx {
@@ -277,6 +277,7 @@ mod tests {
     fn test_all_categories_count() {
         // 23 defined + Unknown = 23 in all() (Unknown included)
         assert_eq!(ErrorCategory::all().len(), 23);
+        assert_eq!(ErrorCategory::COUNT, ErrorCategory::all().len());
     }
 
     #[test]

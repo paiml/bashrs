@@ -983,6 +983,39 @@ fn test_1357_variables_only_bash_sets_are_refused() {
     }
 }
 
+/// bash ignores the `!` before a command that it runs in the background, sh does not.
+#[test]
+fn test_1409_not_before_a_command_in_the_background_is_refused() {
+    for script in [
+        "! false &",
+        "! false & wait $! || echo failed",
+        "! { false; } &",
+        "! true | false &",
+        "echo a; f() { ! false & }; f",
+    ] {
+        let refusal = refusal(script);
+        assert!(
+            refusal.contains("line 2: `!` before a command that ends with `&`"),
+            "{script}: {refusal}"
+        );
+    }
+    // Both shells read these in the same way
+    for script in [
+        "true && ! false &",
+        "! false && true &",
+        "{ ! false; } &",
+        "( ! false ) &",
+        "! false; true &",
+    ] {
+        assert_eq!(
+            refusal(script),
+            format!("not refused: #!/bin/sh\n{script}\n")
+        );
+    }
+    let for_sh = "#!/bin/sh\n! false &\n";
+    assert_eq!(purify_source(for_sh).expect("accepted").code, for_sh);
+}
+
 #[test]
 fn test_1357_a_variable_of_bash_belongs_to_the_script_once_it_is_set() {
     for script in [

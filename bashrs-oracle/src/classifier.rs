@@ -4,7 +4,7 @@ use crate::ErrorCategory;
 
 /// Keyword-based classifier for shell errors.
 ///
-/// Maps error message keywords to the 24 error categories.
+/// Maps error message keywords to the error categories.
 /// Used as fallback when ML model is not trained.
 pub struct ErrorClassifier {
     /// Keywords mapped to categories.
@@ -18,7 +18,7 @@ impl Default for ErrorClassifier {
 }
 
 impl ErrorClassifier {
-    /// Create a new keyword-based classifier with 24 category mappings.
+    /// Create a new keyword-based classifier.
     #[must_use]
     pub fn new() -> Self {
         Self {

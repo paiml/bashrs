@@ -46,7 +46,7 @@ mkdir -p /tmp/deploy-"$SESSION_ID"
 cd /tmp/deploy-"$SESSION_ID"
 ```
 
-`purify` warns that `$RANDOM` is now 0 and that `$SESSION_ID` is now quoted. A better value for `SESSION_ID`, such as a version passed in as an argument, is yours to choose.
+`purify` warns that `$RANDOM` is now 0, that `mkdir` is now `mkdir -p`, and that `$SESSION_ID` is now quoted. A better value for `SESSION_ID`, such as a version passed in as an argument, is yours to choose.
 
 ### Design Philosophy: Toyota Way
 

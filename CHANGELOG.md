@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-24
+
+`bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
+
+Measured on the release build:
+
+- `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
+- `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
+- 17,255 library tests pass.
+- Mutation testing was not run.
+
 ### Added
 
 - **`bashrs showcase`, a browser page that purifies as you type** (#1361). It shows the changed lines with their reasons, the warnings and the refusals, and for each example the recorded output of `bash` and `sh`. `--serve` serves it to this computer only; without it the page is written to a folder. Scripts stay in the browser.
@@ -24,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A commit on another branch no longer rebuilds the workspace in every worktree** (Refs #1360). `rash/build.rs` watches the reflog of its own checkout instead of the shared `refs/heads` directory. The end-to-end tests run the built binary instead of nested `cargo run`.
 - **`purify` edits your script instead of rewriting it** (#1357). The old version rebuilt the script from a simplified tree, and could drop redirects, quoting, comments and here-documents, or change what a command did. It now replaces only the text that has to change. Bash features with a POSIX equivalent are translated (`[[ ]]`, `(( ))`, `for ((…))`, `{a,b}`, `<<<`, `&>`, `|&`, `echo -e`, `echo -n`, `function f`). `local` is kept. `echo "$x"` becomes `printf '%s\n' "$x"` when the value may hold a backslash, which the `echo` of `sh` can read as an escape. An error in `shift`, `.`, `:` or `exec` ends an `sh` script but not a bash script, so these get `command` in front (`command shift`). bash turns `set -e` off inside `$(…)`, so `x=$(a; b)` in a `set -e` script becomes `x=$(set +e; a; b)`.
 - **`purify` refuses what POSIX `sh` cannot do** (#1357). Arrays, `${x//a/b}`, `${x:1:2}`, `${x^^}`, `<(cmd)`, `select`, `coproc`, `;&`, `$x{a,b}` (bash reads it as `$xa $xb`) and `set -o pipefail` before a pipeline now stop with an error that names the line and the feature, and nothing is written. Scripts that used to be purified incorrectly may now be refused.
-- **`purify` warns when an edit can change the result** (#1357). Quoting an argument and replacing `$RANDOM` with 0 each print a warning with the line number. So does an `EXIT` trap that prints when the script can end inside a redirected block: bash sends that output to the block's file, `sh` does not. A variable in the list of a `for` loop stays unquoted.
+- **`purify` warns when an edit can change the result** (#1357, #1405). Quoting an argument, replacing `$RANDOM` with 0, and adding `-p` to `mkdir` or `-f` to `rm` each print a warning with the line number. So does an `EXIT` trap that prints when the script can end inside a redirected block: bash sends that output to the block's file, `sh` does not. A variable in the list of a `for` loop stays unquoted.
 - **`purify --report` lists the lines it changed, each with its reason** (#1357, #1361). It used to print the same four claims for every script, such as "Removed $RANDOM, timestamps".
 - **`format` no longer quotes variables or turns `[ ]` into `[[ ]]`** (#1358). Both change what a script does. `quote_variables` and `use_double_brackets` in `.bashrs-fmt.toml` have no effect, and `format` prints a note when a file turns them on. Use `bashrs purify` to quote variables.
 - **`purify --recursive` fails when a file is refused** (#1357). It exits with 1 and says how many files had errors. It used to exit with 0, although those files are missing from the output.
@@ -33,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`purify` keeps `mkdir app.lock || exit 1` as written** (#1405). It used to add `-p`. Then the command always succeeds, and a script that uses the folder as a lock could run twice at once. `mkdir` and `rm` now stay as written where `purify` sees that the script looks at the result: in conditions, before `&&` and `||`, before a command that uses `$?`, and in functions called there. Elsewhere it still adds `-p` and `-f`, and now prints a warning with the line each time.
+- **`purify` refuses `! cmd &`** (#1409). bash ignores the `!` when the command runs in the background and `sh` does not, so the result changed without a warning. `{ ! cmd; } &` is accepted, because it is the same in both.
 - **Contract files name only Kani proofs that exist** (Refs #1238). Many `harness:` lines named a function that no `#[kani::proof]` defines. Those lines are gone. The entries stay, as claims with no proof. In `transpiler-core-v1` and `property-invariants-v1`, stub entries are also gone, and `transpiler-core-v1` now cites `verify_injection_safety` for the escaper only.
 - **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Earlier lines of the script no longer turn this off, unless one runs `alias` or they seem to leave something open, such as a string, an array or a `case` header.
 - **SC2135 reads a pipe, `&&`, `||`, `$x`, `$(...)` and a redirect in a one-line loop** (Refs #1131): a valid loop such as `list | while read -r x; do if ok "$x"; then echo $x; fi; done` is no longer reported. Some loops with these still are, such as those that also have `${x}`, `"$(...)"`, `[[`, `<<<` or a comment.
@@ -88,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SC2317 no longer calls the line after a one-line block unreachable** (#1382). It took the `exit 1` of `[ -r "$f" ] || { echo no; exit 1; }`, `ok() { return 0; }`, `if x; then exit 1; fi` or a `case` arm for the end of the script, and so it did with `exit 1 | cat`, `sudo exit 1` and an `exit 1` in a here-document or an awk program. On 673 real scripts all of its 362 findings were wrong.
 - **Lint rules read `2>&1`, `>&2` and `>|` as redirections** (#1382). In `2>/dev/null rm $x` the shared command reader took `2` for the command, and `>&2` ended it.
 - **Lint rules find the command after `x+=1`, `a[0]=1`, `function f {` and `coproc c if`** (#1382). They took the assignment or `f` for the command, and what it runs for an argument.
-- **SC2135 reads quoted strings and comments in a one-line loop** (Refs #1131). `while read -r x; do if true; then echo "$x"; fi; done` is no longer reported. Loops with a pipe or an unquoted `$` are reported as before.
+- **`quality-dashboard`, `quality-gate` and `rash-metrics` report only what they measure** (#1412). `cargo install bashrs` installs them next to `bashrs`. `quality-dashboard` always wrote "All checks passing" and "90/100", also for `--help`. `quality-gate` passed when there was no report, or one that it could not read. All three now have a `--help`, and exit with 2 when there is nothing to read.
+- **The READMEs no longer claim what the program does not do** (#1412). A build needs Rust 1.91, not 1.82, and `bashrs` and `bashrs-oracle` now declare it. There is no watch mode, no LSP server and no `rash` command. The README of `bashrs-oracle` had an example that did not compile, categories that do not exist, a second license and a claim of GPU use. `ErrorCategory::COUNT` is now 23, the number of categories; it was 24.
 
 ## [8.0.0] - 2026-12-21
 

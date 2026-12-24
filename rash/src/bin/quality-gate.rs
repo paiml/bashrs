@@ -1,10 +1,32 @@
+//! Compares the values in two JSON reports with limits.
+
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::fs;
-use std::process;
+use std::io::ErrorKind;
+use std::process::ExitCode;
+
+const COMPLEXITY: &str = "complexity-current.json";
+const DEAD_CODE: &str = "deadcode-current.json";
+
+const USAGE: &str = "\
+Usage: quality-gate [OPTIONS]
+
+Reads two reports in this folder, and fails if a file in them is above a limit:
+
+  complexity-current.json  {\"files\": [{\"file_path\", \"max_cyclomatic\", \"max_cognitive\"}]}
+  deadcode-current.json    {\"files\": [{\"file_path\", \"dead_code_count\"}]}
+
+One of the two is enough. With neither, nothing is checked, and that is an error.
+
+Options:
+  --complexity-threshold <N>  Cyclomatic complexity [default: 10]
+  --cognitive-threshold <N>   Cognitive complexity [default: 15]
+  --dead-code-threshold <N>   Dead code [default: 5]";
 
 #[derive(Deserialize)]
-struct ComplexityReport {
-    files: Vec<FileComplexity>,
+struct Report<File> {
+    files: Vec<File>,
 }
 
 #[derive(Deserialize)]
@@ -12,11 +34,6 @@ struct FileComplexity {
     file_path: String,
     max_cyclomatic: u32,
     max_cognitive: u32,
-}
-
-#[derive(Deserialize)]
-struct DeadCodeReport {
-    files: Vec<DeadCodeFile>,
 }
 
 #[derive(Deserialize)]
@@ -34,118 +51,90 @@ fn parse_threshold_arg(args: &[String], flag: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-/// Check complexity violations and report them
-fn check_complexity_violations(complexity_threshold: u32, cognitive_threshold: u32) -> bool {
-    let content = match fs::read_to_string("complexity-current.json") {
-        Ok(c) => c,
-        Err(_) => return true, // No report = pass
+/// The files of a report, or `None` where there is no such report
+fn files_of<File: DeserializeOwned>(report: &str) -> Result<Option<Vec<File>>, String> {
+    let text = match fs::read_to_string(report) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{report}: {error}")),
     };
-
-    let report = match serde_json::from_str::<ComplexityReport>(&content) {
-        Ok(r) => r,
-        Err(_) => return true, // Invalid report = pass
-    };
-
-    let mut passed = true;
-
-    // Check cyclomatic complexity
-    let complexity_violations: Vec<_> = report
-        .files
-        .iter()
-        .filter(|f| f.max_cyclomatic > complexity_threshold)
-        .collect();
-
-    if !complexity_violations.is_empty() {
-        eprintln!("❌ Cyclomatic complexity threshold violations:");
-        for v in complexity_violations {
-            eprintln!("  {} - cyclomatic: {}", v.file_path, v.max_cyclomatic);
-        }
-        passed = false;
-    }
-
-    // Check cognitive complexity
-    let cognitive_violations: Vec<_> = report
-        .files
-        .iter()
-        .filter(|f| f.max_cognitive > cognitive_threshold)
-        .collect();
-
-    if !cognitive_violations.is_empty() {
-        eprintln!("❌ Cognitive complexity threshold violations:");
-        for v in cognitive_violations {
-            eprintln!("  {} - cognitive: {}", v.file_path, v.max_cognitive);
-        }
-        passed = false;
-    }
-
-    passed
+    let parsed = serde_json::from_str::<Report<File>>(&text);
+    let parsed = parsed.map_err(|error| format!("{report}: {error}"))?;
+    Ok(Some(parsed.files))
 }
 
-/// Check dead code violations and report them
-fn check_dead_code_violations(dead_code_threshold: u32) -> bool {
-    let content = match fs::read_to_string("deadcode-current.json") {
-        Ok(c) => c,
-        Err(_) => return true, // No report = pass
-    };
-
-    let report = match serde_json::from_str::<DeadCodeReport>(&content) {
-        Ok(r) => r,
-        Err(_) => return true, // Invalid report = pass
-    };
-
-    let violations: Vec<_> = report
-        .files
-        .iter()
-        .filter(|f| f.dead_code_count > dead_code_threshold)
-        .collect();
-
-    if violations.is_empty() {
+/// Says whether each value is within the limit, and names the files where it is not
+fn is_within<'a>(what: &str, limit: u32, values: impl Iterator<Item = (&'a str, u32)>) -> bool {
+    let (above, within): (Vec<_>, Vec<_>) = values.partition(|(_, value)| *value > limit);
+    let files = above.len() + within.len();
+    if above.is_empty() {
+        println!("Passed: {what} up to {limit}, files in the report: {files}");
         return true;
     }
-
-    eprintln!("❌ Dead code threshold violations:");
-    for v in violations {
-        eprintln!("  {} - dead code items: {}", v.file_path, v.dead_code_count);
+    eprintln!("Failed: {what} up to {limit}, files in the report: {files}");
+    for (file, value) in above {
+        eprintln!("  {file}: {value}");
     }
     false
 }
 
-/// Report final results and exit appropriately
-fn report_results(
-    all_passed: bool,
-    complexity_threshold: u32,
-    cognitive_threshold: u32,
-    dead_code_threshold: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if all_passed {
-        println!("✅ All quality gates passed!");
-        println!("  Complexity threshold: {complexity_threshold}");
-        println!("  Cognitive threshold: {cognitive_threshold}");
-        println!("  Dead code threshold: {dead_code_threshold}");
-        Ok(())
-    } else {
-        process::exit(1);
-    }
+fn is_complexity_within(files: &[FileComplexity], args: &[String]) -> bool {
+    let limit = parse_threshold_arg(args, "--complexity-threshold", 10);
+    let values = files
+        .iter()
+        .map(|f| (f.file_path.as_str(), f.max_cyclomatic));
+    let cyclomatic = is_within("cyclomatic complexity", limit, values);
+    let limit = parse_threshold_arg(args, "--cognitive-threshold", 15);
+    let values = files
+        .iter()
+        .map(|f| (f.file_path.as_str(), f.max_cognitive));
+    is_within("cognitive complexity", limit, values) && cyclomatic
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn is_dead_code_within(files: &[DeadCodeFile], args: &[String]) -> bool {
+    let limit = parse_threshold_arg(args, "--dead-code-threshold", 5);
+    let values = files
+        .iter()
+        .map(|f| (f.file_path.as_str(), f.dead_code_count));
+    is_within("dead code", limit, values)
+}
+
+/// Whether every value in the reports is within its limit
+fn gate(args: &[String]) -> Result<bool, String> {
+    let complexity = files_of::<FileComplexity>(COMPLEXITY)?;
+    let dead_code = files_of::<DeadCodeFile>(DEAD_CODE)?;
+    if complexity.is_none() && dead_code.is_none() {
+        return Err(format!(
+            "nothing was checked: this folder has no {COMPLEXITY} and no {DEAD_CODE}"
+        ));
+    }
+    for (report, is_missing) in [
+        (COMPLEXITY, complexity.is_none()),
+        (DEAD_CODE, dead_code.is_none()),
+    ] {
+        if is_missing {
+            eprintln!("Not checked: {report}: there is no such file");
+        }
+    }
+    let complexity = complexity.is_none_or(|files| is_complexity_within(&files, args));
+    let dead_code = dead_code.is_none_or(|files| is_dead_code_within(&files, args));
+    Ok(complexity && dead_code)
+}
+
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-
-    let complexity_threshold = parse_threshold_arg(&args, "--complexity-threshold", 10);
-    let cognitive_threshold = parse_threshold_arg(&args, "--cognitive-threshold", 15);
-    let dead_code_threshold = parse_threshold_arg(&args, "--dead-code-threshold", 5);
-
-    let complexity_passed = check_complexity_violations(complexity_threshold, cognitive_threshold);
-    let dead_code_passed = check_dead_code_violations(dead_code_threshold);
-
-    let all_passed = complexity_passed && dead_code_passed;
-
-    report_results(
-        all_passed,
-        complexity_threshold,
-        cognitive_threshold,
-        dead_code_threshold,
-    )
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match gate(&args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 #[cfg(test)]

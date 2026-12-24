@@ -11,7 +11,7 @@ if [ "$("$bindgen" --version)" != "wasm-bindgen $wanted" ]; then
     exit 1
 fi
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+trap 'rm -rf "${out:?}"' EXIT
 sh bashrs-showcase/examples.sh rash/src/corpus
 CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build -p bashrs-showcase --lib --release \
     --target wasm32-unknown-unknown

@@ -2,7 +2,7 @@
 schema_version: "1.0"
 kind: cli
 entrypoints: [rash/src/bin/bashrs.rs]
-contract_count: 19
+contract_count: 30
 ---
 
 <p align="center">
@@ -29,8 +29,8 @@ contract_count: 19
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License">
   </a>
-  <a href="https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html">
-    <img src="https://img.shields.io/badge/rust-1.82%2B-blue.svg" alt="Rust 1.82+">
+  <a href="https://blog.rust-lang.org/2025/10/30/Rust-1.91.0/">
+    <img src="https://img.shields.io/badge/rust-1.91%2B-blue.svg" alt="Rust 1.91+">
   </a>
 </p>
 
@@ -97,7 +97,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bashrs = "7.4"
+bashrs = "8.1"
 ```
 
 ## Quick Start
@@ -106,20 +106,19 @@ bashrs = "7.4"
 
 ```rust
 // install.rs
-#[rash::main]
 fn main() {
     let version = env_var_or("VERSION", "1.0.0");
     let prefix = env_var_or("PREFIX", "/usr/local");
+    let bin = format!("{}/bin", prefix);
 
-    echo("Installing MyApp {version} to {prefix}");
+    println!("Installing MyApp {} to {}", version, bin);
 
-    mkdir_p("{prefix}/bin");
-    mkdir_p("{prefix}/share/myapp");
-
-    if exec("cp myapp {prefix}/bin/") {
-        echo("Binary installed");
+    if fs_exists("myapp") {
+        mkdir(bin);
+        cp("myapp", bin);
+        println!("Installed");
     } else {
-        eprint("Failed to install binary");
+        eprintln!("There is no myapp in this folder");
         exit(1);
     }
 }
@@ -133,21 +132,38 @@ bashrs build install.rs -o install.sh
 
 ### Purify Existing Bash
 
-**Before** (unsafe bash):
+**Before** (bash):
 ```text
 #!/bin/bash
-SESSION_ID=$RANDOM                      # Different on every run
-mkdir /app/releases/$RELEASE            # Fails on the second run
-rm /app/current                         # Fails if missing
+set -euo pipefail
+release=$1
+if [[ $release == v* && -n $APP_DIR ]]; then
+  mkdir $APP_DIR/releases/$release
+  rm $APP_DIR/current
+  ln -s $APP_DIR/releases/$release $APP_DIR/current
+  echo -e "installed\t$release"
+fi
 ```
 
-**After** (purified by Rash):
+**After** (what `bashrs purify` writes, for any POSIX `sh`):
 ```text
 #!/bin/sh
-SESSION_ID=0                            # Different on every run
-mkdir -p /app/releases/"$RELEASE"       # Fails on the second run
-rm -f /app/current                      # Fails if missing
+set -eu
+release="$1"
+if case "$release" in v*) true ;; *) false ;; esac && [ -n "$APP_DIR" ]; then
+  mkdir -p "$APP_DIR"/releases/"$release"
+  rm -f "$APP_DIR"/current
+  ln -s "$APP_DIR"/releases/"$release" "$APP_DIR"/current
+  printf '%b\n' "installed\t$release"
+fi
 ```
+
+Quoting an argument, replacing `$RANDOM` and adding `-p` or `-f` can change what
+the script does, so each prints a warning with the line. `mkdir lock || exit 1`
+stays as written, because there the script needs the error. A bash feature that
+cannot be written in `sh`, such as an array, is an error: `purify` translates
+it or refuses it, and does not guess. The book lists
+[what it cannot check](https://paiml.github.io/bashrs/concepts/purification.html).
 
 ### CLI Usage
 
@@ -167,45 +183,45 @@ bashrs score script.sh
 # Interactive REPL
 bashrs repl
 
-# Mutation testing
+# List the places that a mutation test would change
 bashrs mutate script.sh --count 10
 ```
 
 ## Features
 
-- **POSIX Compliance** -- Generated scripts target POSIX sh and run on
-  sh, dash, bash, ash, zsh, and mksh.
+- **POSIX Compliance** -- Generated scripts target POSIX `sh`. The tests
+  run them with `dash` and `bash`.
 - **Injection Prevention** -- Automatic variable quoting, word-split
   protection, and glob expansion suppression at the AST level.
-- **ShellCheck Integration** -- All transpiler output passes strict
-  ShellCheck validation (99.9% compliance).
+- **ShellCheck** -- 16,886 of the 16,970 scripts that the corpus
+  transpiles from Rust have no ShellCheck error.
 - **Dockerfile/Makefile Transpilation** -- Transpile and lint
   Dockerfiles and Makefiles alongside shell scripts.
 - **Built-in Linter** -- 100+ lint rules with auto-fix, severity
-  levels, `.bashrsignore` support, and watch mode.
-- **Built-in Formatter** -- Configurable shell script formatter with
-  TOML configuration.
+  levels, and `.bashrsignore` support.
+- **Built-in Formatter** -- Changes only the layout of a script, with
+  settings in a TOML file. A script it cannot read stays as it is.
 - **Deterministic Output** -- Same input always produces identical
-  scripts. Verified across 17,882 corpus entries.
+  scripts. Verified across 18,814 corpus entries.
 - **MCP Server** -- Model Context Protocol server for AI-assisted shell
   generation (`rash-mcp`, registered as `io.github.paiml/rash`).
-- **LSP Server** -- Language Server Protocol for editor integration.
-- **Mutation Testing** -- 10 mutation operators (string, command,
-  conditional, redirect) for test quality verification.
+- **Mutation Sites** -- `bashrs mutate` counts the places in a script that
+  10 mutation operators would change. It does not run the changed scripts.
 
-### Beyond ShellCheck
+### Next to ShellCheck
 
-| ShellCheck | bashrs |
-|------------|--------|
-| Warns about unquoted variables | Quotes them, and names each line where that matters |
-| Warns about non-deterministic `$RANDOM` | Replaces it with 0, with a warning |
-| Warns about non-idempotent `mkdir` | Transforms to `mkdir -p` |
-| Static pattern matching | Full AST semantic understanding |
-| Read-only analysis | Read-write transformation |
+ShellCheck finds problems. `bashrs purify` also writes the changed script:
+
+| In the script | ShellCheck | `bashrs purify` |
+|---------------|------------|-----------------|
+| `rm $dir/x` | Warns: not quoted | `rm -f "$dir"/x`, with a warning |
+| `[[ $x == v* ]]` run by `sh` | Warns: not in POSIX `sh` | A `case` that means the same |
+| `mkdir build` | -- | `mkdir -p build`, with a warning |
+| `x=$RANDOM` | -- | `x=0`, with a warning |
 
 ## Architecture
 
-bashrs is a workspace of five crates:
+bashrs is a workspace of six crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -213,7 +229,8 @@ bashrs is a workspace of five crates:
 | `bashrs-specs` | Formal verification specs and benchmarks |
 | `bashrs-oracle` | ML-powered error classification |
 | `bashrs-wasm` | Browser-compatible WASM build |
-| `rash-runtime` | Runtime support for transpiled scripts |
+| `bashrs-showcase` | The browser page that purifies as you type |
+| `bashrs-runtime` | Runtime support for transpiled scripts |
 
 The transpilation pipeline:
 
@@ -233,15 +250,17 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 ## Quality
 
-| Metric | Value |
-|--------|-------|
-| Tests | 15,117 passing |
-| Line Coverage | 95.04% |
-| Corpus Score | 97.5/100 (Grade A+) |
-| Corpus Entries | 17,882 (100% pass) |
-| ShellCheck Compliance | 99.9% |
-| Cross-Shell Compatibility | 6 shells (sh, dash, bash, ash, zsh, mksh) |
-| Deterministic | 100% (same input = same output) |
+| What | Measured |
+|------|----------|
+| Library tests | 17,255 pass |
+| `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
+| Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
+
+The second corpus does not compare what a script does with what the Rust
+program does. [The book](https://paiml.github.io/bashrs/transpiler/corpus.html)
+says what its score means.
+
+A release needs at least 95% line coverage (`make coverage-gate`).
 
 bashrs uses Popperian falsification -- tests attempt to disprove
 functionality rather than confirm it. A passing test means the
@@ -257,11 +276,12 @@ cargo test -p bashrs --test dockerfile_dcode_tests
 
 ### Performance
 
-| Operation | Time |
-|-----------|------|
-| Rust-to-Shell transpilation | 21.1 us |
-| Makefile parsing | 0.034--1.43 ms |
-| Memory usage | < 10 MB |
+Measured with the two example scripts above, in a release build:
+
+| Command | CPU time | Peak memory |
+|---------|----------|-------------|
+| `build`, `purify`, `format` | about 4 ms | about 10 MB |
+| `lint` | about 0.1 s | 25 MB |
 
 ## Sovereign AI Stack
 
@@ -305,7 +325,7 @@ each to be refused.
 
 ## Contracts
 
-bashrs carries <!-- CONTRACT_COUNT_START -->9<!-- CONTRACT_COUNT_END -->
+bashrs carries <!-- CONTRACT_COUNT_START -->20<!-- CONTRACT_COUNT_END -->
 contract files under [`contracts/`](contracts/). `pv-readme --write` renders
 that number by walking the directory for regular `*.yaml` files; the 10
 symlinked contracts from `provable-contracts` are not followed. The

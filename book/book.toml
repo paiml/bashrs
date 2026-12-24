@@ -19,6 +19,9 @@ git-repository-url = "https://github.com/paiml/bashrs"
 edit-url-template = "https://github.com/paiml/bashrs/edit/main/book/{path}"
 site-url = "/bashrs/"
 
+[output.html.redirect]
+"/advanced/corpus-testing.html" = "../transpiler/corpus.html"
+
 [output.html.playground]
 editable = true
 copyable = true

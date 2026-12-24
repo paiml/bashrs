@@ -68,11 +68,13 @@ bashrs purify deploy.sh -o deploy_purified.sh
 ```text
 deploy.sh:4: warning: `$RANDOM` is now 0, so that every run gives the same result
 deploy.sh:8: warning: `$RELEASE` is now quoted, so it is always one word
+deploy.sh:8: warning: `mkdir` is now `mkdir -p`, which succeeds even if the folder exists. If the script needs the error, write `mkdir ... || exit 1`
 deploy.sh:9: warning: `$RELEASE` is now quoted, so it is always one word
+deploy.sh:10: warning: `rm` is now `rm -f`, which succeeds even if the file is missing. If the script needs the error, write `rm ... || exit 1`
 deploy.sh:11: warning: `$RELEASE` is now quoted, so it is always one word
 ```
 
-Each warning is a place where the new script can differ from the old one. Here all four are fine: the session number is only printed, and a release name is one word.
+Each warning is a place where the new script can differ from the old one. Here all six are fine: the session number is only printed, a release name is one word, and nothing in the script looks at the result of `mkdir` or `rm`.
 
 ## Step 3: Read the Result
 

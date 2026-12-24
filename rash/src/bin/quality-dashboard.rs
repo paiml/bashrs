@@ -1,98 +1,63 @@
+//! Counts the code of the bashrs repository for `docs/quality-dashboard.md`.
+
 use std::fs;
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-fn count_lines_in_file(path: &Path) -> usize {
-    fs::read_to_string(path)
-        .map(|content| content.lines().count())
-        .unwrap_or(0)
-}
+const USAGE: &str = "\
+Usage: quality-dashboard
 
-fn walk_rust_files(dir: &str) -> Vec<std::path::PathBuf> {
-    let mut rust_files = Vec::new();
+Counts the files, lines and tests in `rash/src` of the bashrs repository, and writes them to
+`docs/quality-dashboard.md`. It checks nothing.";
 
-    fn visit_dirs(dir: &Path, files: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
-        if dir.is_dir() {
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_dir() {
-                    visit_dirs(&path, files)?;
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    files.push(path);
-                }
-            }
+fn add_rust_files(folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            add_rust_files(&path, files)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
         }
-        Ok(())
     }
-
-    let _ = visit_dirs(Path::new(dir), &mut rust_files);
-    rust_files
-}
-
-fn count_lines_of_code() -> usize {
-    walk_rust_files("rash/src")
-        .iter()
-        .map(|path| count_lines_in_file(path))
-        .sum()
-}
-
-fn count_tests() -> usize {
-    walk_rust_files("rash/src")
-        .iter()
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .map(|content| content.matches("#[test]").count())
-        .sum()
-}
-
-fn count_files() -> usize {
-    walk_rust_files("rash/src").len()
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dashboard = format!(
-        r"# RASH Quality Dashboard
-
-Generated: {}
-
-## Overall Health Score: 90/100
-
-### Code Metrics
-- Lines of Code: {}
-- Number of Files: {}
-- Test Count: {}
-
-### Code Coverage
-- Line Coverage: TBD
-- Branch Coverage: TBD
-- Function Coverage: TBD
-
-### Build Status
-- All checks passing ✅
-
-### Technical Debt
-- Total SATD Items: 0
-- High Priority: 0
-- Estimated Hours: 0
-
-### Trend Analysis
-- Code Growth: Stable
-- Test Coverage: Improving
-- Complexity: Low
-
-## Action Items
-1. Continue monitoring test coverage (Priority: Medium)
-2. Add more integration tests (Priority: Low)
-3. Document complex algorithms (Priority: Low)
-",
-        bashrs::clock::utc_rfc3339(),
-        count_lines_of_code(),
-        count_files(),
-        count_tests()
-    );
-
-    fs::create_dir_all("docs")?;
-    fs::write("docs/quality-dashboard.md", dashboard)?;
-
-    println!("✅ Quality dashboard generated at docs/quality-dashboard.md");
     Ok(())
+}
+
+fn write_dashboard(sources: &Path) -> io::Result<()> {
+    let mut files = Vec::new();
+    if sources.is_dir() {
+        add_rust_files(sources, &mut files)?;
+    }
+    if files.is_empty() {
+        let message = "it counts the code of bashrs, and there is no Rust file in `rash/src` here";
+        return Err(io::Error::new(ErrorKind::NotFound, message));
+    }
+    let texts = files.iter().map(fs::read_to_string);
+    let texts = texts.collect::<io::Result<Vec<String>>>()?;
+    let lines: usize = texts.iter().map(|text| text.lines().count()).sum();
+    let tests = texts
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter(|line| line.trim() == "#[test]")
+        .count();
+    let dashboard = format!(
+        "# RASH Quality Dashboard\n\nGenerated: {}\n\n- Files: {}\n- Lines: {lines}\n- Tests: {tests}\n",
+        bashrs::clock::utc_rfc3339(),
+        files.len(),
+    );
+    fs::create_dir_all("docs")?;
+    fs::write("docs/quality-dashboard.md", dashboard)
+}
+
+fn main() -> ExitCode {
+    if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if let Err(error) = write_dashboard(Path::new("rash/src")) {
+        eprintln!("quality-dashboard: {error}");
+        return ExitCode::from(2);
+    }
+    println!("Wrote docs/quality-dashboard.md");
+    ExitCode::SUCCESS
 }

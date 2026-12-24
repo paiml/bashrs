@@ -895,7 +895,22 @@ patch release. Yanking does not break existing lockfiles.
 - [ ] ✅ **crates.io listing updated**: Verify version on crates.io
 - [ ] ✅ **Installation works**: Test `cargo install bashrs`
 - [ ] ✅ **Documentation builds**: Check docs.rs/bashrs
-- [ ] ✅ **Public site published**: `make site` builds the book and the purify page into `target/site`. Commit that folder's content to the `gh-pages` branch, then read <https://paiml.github.io/bashrs/> and <https://paiml.github.io/bashrs/showcase/> back. No workflow does this (#1386)
+- [ ] ✅ **Public site updated** (#1386): the book and the `purify` page, from a clean checkout of the tag
+  ```bash
+  make site
+  git worktree add ../bashrs-pages gh-pages
+  cp -R target/site/. ../bashrs-pages/
+  cd ../bashrs-pages
+  git add -A
+  git commit -m "site: v<version>"
+  git push origin gh-pages
+  ```
+  - Never force-push `gh-pages`: to undo, revert the commit and push
+  - Read it back after some minutes. Both comparisons must print nothing, then purify a script on the page:
+    ```bash
+    curl -s https://paiml.github.io/bashrs/print.html | cmp - target/site/print.html
+    curl -s https://paiml.github.io/bashrs/showcase/ | cmp - target/site/showcase/index.html
+    ```
 
 ### Release Types (SemVer)
 - **MAJOR**: Breaking changes
@@ -957,6 +972,10 @@ bash -c 'while true; do printf "HTTP/1.1 200 OK\nContent-Type: text/html\n\n$(ca
 3. Property-Based Tests: Fuzzing with proptest
 4. Mutation Testing: >90% kill rate
 
+**What exists today** (#1361): the tests of the packages `bashrs-wasm` and `bashrs-showcase`, and browser tests of every
+control of the `bashrs showcase` page in Chrome, Firefox and WebKitGTK. They fail above 5 s to load, 100 ms for 1 KB and
+10 MB of memory. The numbered tests B01-B40, the streaming tests and mutation testing are not written yet.
+
 ### Performance Baselines (MANDATORY)
 
 All operations must meet these targets:
@@ -985,29 +1004,27 @@ Tests automatically **FAIL** if performance degrades.
 
 **Before Commit**:
 ```bash
-# Fast canary tests (<2 min)
+# The page in Chrome
 make wasm-canary
 
-# Verify WASM builds
-make wasm-build
+# The code still builds for the browser
+cargo check -p bashrs-wasm --target wasm32-unknown-unknown
 
-# Unit tests
-cargo test --lib --features wasm
+# Tests without a browser
+cargo test -p bashrs-wasm -p bashrs-showcase
 ```
 
 **Before Release**:
 ```bash
-# Full browser matrix (~15 min)
+# Build the page from the code of the release, and commit it if it changed
+make showcase-bundle
+
+# The page in Chrome, Firefox and WebKit. It also prints the times and the memory (`make wasm-bench` is the same run).
+# Where WebKitWebDriver is not installed, add WEBKIT_DRIVER=$PWD/bashrs-showcase/e2e/webkit/driver.sh
 make wasm-canary-all
 
-# Property-based tests
-cargo test --lib --features wasm --release -- --include-ignored
-
-# Mutation testing (>90% kill rate required)
-make wasm-mutation
-
-# Performance benchmarks
-make wasm-bench
+# Tests without a browser
+cargo test -p bashrs-wasm -p bashrs-showcase
 ```
 
 ### Deployment Targets
@@ -1026,40 +1043,19 @@ make wasm-bench
 ### Building WASM
 
 ```bash
-# Install wasm-pack (first time only)
-cargo install wasm-pack
+# The page of `bashrs showcase`, written to rash/assets/showcase
+make showcase-bundle
 
-# Build for web
-cd rash
-wasm-pack build --target web --features wasm
-
-# Output: pkg/bashrs_bg.wasm (960KB)
-
-# Serve with ruchy
-cd examples/wasm
-ruchy serve --port 8000 --watch-wasm
+# Look at it
+cargo run -p bashrs -- showcase --serve
 ```
 
 ### WASM Testing Commands
 
 ```bash
-# Development (fast)
-make wasm-canary              # Chromium only (~2 min)
-make wasm-canary-fast         # Config tests only (~1 min)
-
-# Pre-release (comprehensive)
-make wasm-canary-all          # All browsers (~15 min)
-make wasm-canary-chromium     # Chromium only
-make wasm-canary-firefox      # Firefox only
-make wasm-canary-webkit       # WebKit only
-
-# Debugging
-make wasm-canary-headed       # Visible browser
-make wasm-canary-ui           # Playwright UI mode
-make wasm-canary-debug        # Debugger attached
-
-# Reports
-make wasm-canary-report       # HTML test report
+make wasm-canary                    # Chrome only
+make wasm-canary-all                # Chrome, Firefox and WebKit
+make showcase-e2e SHOWCASE_ONLY=firefox   # one browser: chrome, firefox or webkit
 ```
 
 ### Anomaly Testing (CRITICAL)

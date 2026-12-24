@@ -122,6 +122,7 @@ test-*.sh
 *-out.sh
 *-portable.sh
 Dockerfile
+!bashrs-showcase/e2e/webkit/Dockerfile
 shellcheck
 shellcheck-stable/
 analyze_*.py

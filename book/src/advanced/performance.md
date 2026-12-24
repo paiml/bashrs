@@ -621,8 +621,6 @@ $ bashrs compile script.sh       # Optimized
 $ bashrs compile --no-optimize script.sh
 ```
 
-**Documentation**: See the optimization configuration in `bashrs.toml` for complete details.
-
 ## Real-World bashrs Optimizations
 
 ### Optimization 1: Tokenizer Speedup (2.5× faster)
@@ -1108,4 +1106,4 @@ bashrs performance optimization follows these principles:
 
 bashrs achieves production-grade performance through systematic profiling, targeted optimizations, and continuous performance testing.
 
-For more on comprehensive quality, see [AST Transformation](./ast-transformation.md), [Property Testing](./property-testing.md), and [Mutation Testing](./mutation-testing.md).
+For more on comprehensive quality, see [Property Testing](./property-testing.md) and [Mutation Testing](./mutation-testing.md).

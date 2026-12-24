@@ -58,7 +58,10 @@ and this to standard error:
 
 ```text
 deploy.sh:12: warning: `$RELEASE` is now quoted, so it is always one word
+deploy.sh:12: warning: `mkdir` is now `mkdir -p`, which succeeds even if the folder exists. If the script needs the error, write `mkdir ... || exit 1`
+deploy.sh:13: warning: `rm` is now `rm -f`, which succeeds even if the file is missing. If the script needs the error, write `rm ... || exit 1`
 deploy.sh:14: warning: `$RELEASE` is now quoted, so it is always one word
+deploy.sh:17: warning: `mkdir` is now `mkdir -p`, which succeeds even if the folder exists. If the script needs the error, write `mkdir ... || exit 1`
 ```
 
 ## What Changes on Purpose
@@ -67,11 +70,28 @@ These edits can change what the script does. They are the reason to run `purify`
 
 | In your script | Purified | Why |
 |----------------|----------|-----|
-| `mkdir dir` | `mkdir -p dir` | A second run does not fail |
-| `rm file` | `rm -f file` | A second run does not fail |
+| `mkdir dir` | `mkdir -p dir`, with a warning | A second run does not fail |
+| `rm file` | `rm -f file`, with a warning | A second run does not fail |
 | `$RANDOM` | `0`, with a warning | Every run gives the same result |
 | `cmd $x` | `cmd "$x"`, with a warning | The value is always one word |
 | `cmd $@` | `cmd "$@"`, with a warning | Each argument stays one word |
+
+`mkdir -p` and `rm -f` succeed where the plain commands fail. So `purify` leaves the commands as written where it sees that the script looks at the result:
+
+```sh
+mkdir app.lock || exit 1            # only one copy may run
+if ! mkdir app.lock; then wait_for_it; fi
+rm old.log && echo "removed"
+```
+
+The same holds before a command that uses `$?`, and for the last command of a function whose result is looked at. `purify` does not see every way to look:
+
+- a lock that relies on `set -e` to stop the script
+- a script that reads the text of the error, as in `err=$(mkdir app.lock 2>&1)`
+- a file that the script loads with `.`
+- another program that looks at the exit code of the whole script
+
+That is why each added `-p` and `-f` prints a warning. If the script needs the error, write `mkdir app.lock || exit 1`.
 
 Check each warning. If a variable is meant to hold several words, as in `cc $CFLAGS`, quoting it is wrong. Pass the words as arguments (`"$@"`) or loop over them instead.
 
@@ -135,6 +155,7 @@ Unsupported feature: No POSIX sh equivalent: line 1: the array `servers`
 - A redirect that sets a variable, as in `cat >out.$((n++))` or a here-document for `cat` with `${port:=80}`. bash makes the redirects of a program in a process of its own and forgets the new value, `sh` keeps it. Set the variable on a line before it. For a builtin, a function or a block, and inside a pipeline, both shells do the same.
 - `x=$(cat <<E)` with the text of the here-document after the `)`. bash reads it as that text from version 5.2 on, `dash` runs it as commands. Put the text and its end line inside the `$( )`.
 - `select`, `coproc`, `time`, and `case` arms that end in `;&` or `;;&`
+- `! cmd &`. bash ignores the `!` when the command runs in the background, and `sh` does not. `{ ! cmd; } &` is the same in both.
 - job control (`set -m`, `fg` and `bg`), which `sh` has only at a terminal
 - `set -o pipefail` in a script that has a pipeline. Without a pipeline it has no effect and is dropped.
 - variables that only bash sets, such as `$_`, `$LINENO` and `$SHLVL`, and `$PS1`, which `sh` sets and bash does not
@@ -215,7 +236,7 @@ The rest print no warning, unless noted:
 - The exit status of a script that ends because of an error, such as an unset variable under `set -u`: 127 in bash, 2 in `dash`. A builtin or a redirect that fails, such as `shift 9` or `<missing`, can also give 2 where bash gives 1.
 - Under `set -u`, a variable without a value in a here-document or after `<<<`. It ends the script in bash; `sh` goes on if a builtin, a function or a block reads the text. `purify` warns when the script never sets the variable.
 - A variable without a value in the name of a file, as in `date >"${log:?}"`, or `date >"$log"` under `set -u`. `sh` ends the script. bash leaves out the program and goes on, unless `set -e` ends it. `purify` warns.
-- A redirect of a block that fails under `set -e`, as in `while read -r x; do ...; done <missing`. bash ends the script. `dash` before 0.5.12 (Ubuntu 22.04, Debian 11) and busybox print the error and go on after the block. `purify` warns. Test the file first: `[ -r "$file" ] || exit 1`.
+- A redirect of a block that fails under `set -e`, as in `while read -r x; do ...; done <missing`. bash ends the script. `dash` before 0.5.12 (Ubuntu 22.04, Debian 11) and busybox print the error and go on after the block. `purify` warns, unless `set` gets its `-e` from outside the script or from a command, as in `set $(options)`. Test the file first: `[ -r "$file" ] || exit 1`.
 - A pattern with `[^a]` that comes from outside the script, such as from an argument or a file.
 - Characters outside ASCII, such as `é`. bash counts and matches characters, `dash` bytes. So `${#x}`, `${x#?}` and `case $x in ?)` can differ.
 - The order of the names that `*` matches. bash sorts them by the rules of the locale, `dash` by byte. `LC_ALL=C` makes both the same.

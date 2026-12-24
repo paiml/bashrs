@@ -3,17 +3,13 @@
 
 //! ML-powered error classification oracle for bashrs.
 //!
-//! Uses aprender Random Forest classifier (GPU-accelerated via trueno/wgpu) to:
-//! - Classify shell errors into actionable categories (24 categories)
+//! Uses the random forest of aprender to:
+//! - Classify shell errors into actionable categories (22, and `Unknown` for the rest)
 //! - Suggest fixes based on error patterns
 //! - Detect error drift requiring model retraining
 //!
-//! ## GPU Acceleration
-//!
-//! Enable GPU feature for RTX 4090 acceleration via wgpu/trueno:
-//! ```toml
-//! bashrs-oracle = { version = "*", features = ["gpu"] }
-//! ```
+//! The classifier runs on the CPU. The feature `gpu` turns on `aprender/gpu`, which the random
+//! forest does not use.
 //!
 //! ## Performance Targets (from depyler-oracle)
 //! - Accuracy: >90% (depyler achieved 97.73%)
@@ -27,6 +23,10 @@ extern crate provable_contracts_macros;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 use aprender::format::{self, Compression, ModelType, SaveOptions};
 use aprender::metrics::drift::{DriftConfig, DriftDetector, DriftStatus};
@@ -132,7 +132,7 @@ const DEFAULT_MODEL_NAME: &str = "bashrs_oracle.apr";
 
 /// ML-powered shell error classification oracle.
 pub struct Oracle {
-    /// Random Forest classifier (GPU-accelerated via aprender).
+    /// Random forest of aprender.
     classifier: RandomForestClassifier,
     /// Configuration used to create the classifier.
     #[allow(dead_code)]

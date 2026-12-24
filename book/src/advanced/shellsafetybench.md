@@ -441,5 +441,5 @@ The entire pipeline avoids Python and PyTorch:
 ## See Also
 
 - [Shell Safety Classifier](./shell-safety-classifier.md) -- full SSC architecture and usage
-- [Corpus Testing](./corpus-testing.md) -- corpus scoring and validation
+- [Corpus Testing](../transpiler/corpus.md) -- corpus scoring and validation
 - [Probar Testing](./probar-testing.md) -- WASM + contract testing
