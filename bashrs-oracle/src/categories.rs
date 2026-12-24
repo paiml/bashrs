@@ -139,7 +139,7 @@ impl ErrorCategory {
         }
     }
 
-    /// Convert from ML label index (0-23).
+    /// Convert from ML label index (0-22).
     #[must_use]
     pub fn from_label_index(idx: usize) -> Self {
         match idx {

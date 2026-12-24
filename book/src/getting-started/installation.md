@@ -1,16 +1,13 @@
 # Installation
 
-There are several ways to install Rash depending on your platform and preferences.
-
-## Using cargo (Recommended)
-
-The easiest way to install Rash is from crates.io:
+## Using cargo
 
 ```bash
 cargo install bashrs
 ```
 
-This will install both the `bashrs` and `rash` commands (they are aliases).
+This installs `bashrs`, and three small programs that the developers of bashrs use:
+`quality-dashboard`, `quality-gate` and `rash-metrics`.
 
 ### Verify Installation
 
@@ -18,11 +15,21 @@ This will install both the `bashrs` and `rash` commands (they are aliases).
 bashrs --version
 ```
 
-You should see output like:
+The output starts with `bashrs` and the version number.
 
-```text
-bashrs 6.67.0
+## Prebuilt Binary for Linux
+
+Each [release](https://github.com/paiml/bashrs/releases/latest) has a program that is
+statically linked, so it runs on any distribution. For `x86_64`:
+
+```bash
+wget https://github.com/paiml/bashrs/releases/download/v8.1.0/bashrs-v8.1.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf bashrs-v8.1.0-x86_64-unknown-linux-musl.tar.gz
+sudo cp bashrs-v8.1.0-x86_64-unknown-linux-musl/bashrs /usr/local/bin/
 ```
+
+For `aarch64`, write that name in place of `x86_64`. On Windows, both ways work inside WSL. On
+macOS, use `cargo install bashrs`. There is no package for Homebrew, Debian, Ubuntu or Arch.
 
 ## From Source
 
@@ -33,44 +40,6 @@ git clone https://github.com/paiml/bashrs.git
 cd bashrs
 cargo build --release
 sudo cp target/release/bashrs /usr/local/bin/
-```
-
-## Platform-Specific Installation
-
-### macOS
-
-Using Homebrew (coming soon):
-
-```bash
-# brew install bashrs  # Not yet available
-```
-
-For now, use `cargo install bashrs`.
-
-### Linux
-
-#### Debian/Ubuntu (coming soon)
-
-```bash
-wget https://github.com/paiml/bashrs/releases/download/v7.5.0/bashrs-v7.5.0-x86_64-unknown-linux-musl.tar.gz
-tar -xzf bashrs-v7.5.0-x86_64-unknown-linux-musl.tar.gz
-```
-
-#### Arch Linux (coming soon)
-
-```bash
-# yay -S bashrs
-```
-
-For now, use `cargo install bashrs`.
-
-### Windows
-
-Using WSL (Windows Subsystem for Linux):
-
-```bash
-# Inside WSL
-cargo install bashrs
 ```
 
 ## Requirements

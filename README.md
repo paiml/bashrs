@@ -276,11 +276,11 @@ cargo test -p bashrs --test dockerfile_dcode_tests
 
 ### Performance
 
-For the example script of each command above, in a release build:
+Measured with the two example scripts above, in a release build:
 
 | Command | CPU time | Peak memory |
 |---------|----------|-------------|
-| `build`, `purify`, `format` | about 4 ms | under 10 MB |
+| `build`, `purify`, `format` | about 4 ms | about 10 MB |
 | `lint` | about 0.1 s | 25 MB |
 
 ## Sovereign AI Stack

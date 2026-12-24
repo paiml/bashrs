@@ -383,3 +383,181 @@ fn test_mock_executor_program_wildcard_matching() {
     assert!(result2.success);
     assert!(result3.success);
 }
+
+/// The three programs that are installed next to `bashrs` (#1412). `quality-dashboard` wrote
+/// "All checks passing" and "90/100" without a check, also for `--help`. `quality-gate` passed
+/// without a report to read.
+mod programs_next_to_bashrs {
+    use assert_cmd::{cargo_bin_cmd, Command};
+    use predicates::prelude::*;
+    use std::path::Path;
+
+    fn command(name: &str, folder: &Path) -> Command {
+        let mut command = match name {
+            "quality-dashboard" => cargo_bin_cmd!("quality-dashboard"),
+            "quality-gate" => cargo_bin_cmd!("quality-gate"),
+            _ => cargo_bin_cmd!("rash-metrics"),
+        };
+        command.current_dir(folder);
+        command
+    }
+
+    fn is_empty(folder: &Path) -> bool {
+        std::fs::read_dir(folder).unwrap().next().is_none()
+    }
+
+    #[test]
+    fn test_1412_help_says_what_it_reads_and_writes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, reads) in [
+            ("quality-dashboard", "rash/src"),
+            ("quality-gate", "complexity-current.json"),
+            ("rash-metrics", "rash/src"),
+        ] {
+            for flag in ["--help", "-h"] {
+                let mut command = command(name, folder.path());
+                let usage = predicate::str::starts_with(format!("Usage: {name}"));
+                let success = command.arg(flag).assert().success();
+                success.stdout(usage.and(predicate::str::contains(reads)));
+                assert!(is_empty(folder.path()), "{name} {flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_1412_nothing_to_read_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, message) in [
+            ("quality-dashboard", "this folder has no `rash/src`"),
+            ("quality-gate", "nothing was checked"),
+            ("rash-metrics", "this folder has no `rash/src`"),
+        ] {
+            let failure = command(name, folder.path()).assert().code(2);
+            failure
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains(message));
+            assert!(is_empty(folder.path()), "{name}");
+        }
+    }
+
+    /// Two files with three lines of code, one comment, one blank line and one test
+    fn sources() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        let modules = folder.path().join("rash/src/ast");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(
+            modules.join("mod.rs"),
+            "// a comment\n\n#[test]\nfn a() {}\n",
+        )
+        .unwrap();
+        std::fs::write(folder.path().join("rash/src/lib.rs"), "mod ast;\n").unwrap();
+        std::fs::write(folder.path().join("rash/src/notes.txt"), "no code\n").unwrap();
+        folder
+    }
+
+    #[test]
+    fn test_1412_the_dashboard_has_only_what_it_counted() {
+        let folder = sources();
+        let success = command("quality-dashboard", folder.path())
+            .assert()
+            .success();
+        success.stdout(predicate::str::contains("docs/quality-dashboard.md"));
+        let text = std::fs::read_to_string(folder.path().join("docs/quality-dashboard.md"));
+        let text = text.unwrap();
+        let (head, counts) = text.split_once("\n\n- ").unwrap();
+        assert!(head.starts_with("# RASH Quality Dashboard\n\nGenerated: 2"));
+        assert_eq!(counts, "Files: 2\n- Lines: 5\n- Tests: 1\n");
+    }
+
+    #[test]
+    fn test_1412_a_dashboard_that_cannot_be_written_is_an_error() {
+        let folder = sources();
+        std::fs::write(folder.path().join("docs"), "").unwrap();
+        let failure = command("quality-dashboard", folder.path()).assert().code(2);
+        failure.stderr(predicate::str::starts_with("quality-dashboard: "));
+    }
+
+    #[test]
+    fn test_1412_the_metrics_are_counted() {
+        let folder = sources();
+        let success = command("rash-metrics", folder.path()).assert().success();
+        for line in [
+            "- Total Lines: 5\n",
+            "- Code Lines: 3 (60.0%)\n",
+            "- Comment Lines: 1 (20.0%)\n",
+            "- Blank Lines: 1 (20.0%)\n",
+            "- Average File Size: 2 lines\n",
+            "- ast: 4 lines (2 code)\n",
+        ] {
+            let output = success.get_output().stdout.clone();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(line), "{line} is not in {output}");
+        }
+    }
+
+    const COMPLEXITY: &str = "complexity-current.json";
+    const DEAD_CODE: &str = "deadcode-current.json";
+
+    fn gate(reports: &[(&str, &str)], args: &[&str]) -> (Option<i32>, String, String) {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, text) in reports {
+            std::fs::write(folder.path().join(name), text).unwrap();
+        }
+        let output = command("quality-gate", folder.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    }
+
+    #[test]
+    fn test_1412_the_gate_names_what_it_checked() {
+        let complexity =
+            r#"{"files":[{"file_path":"a.rs","max_cyclomatic":10,"max_cognitive":15}]}"#;
+        let dead_code = r#"{"files":[{"file_path":"b.rs","dead_code_count":5}]}"#;
+        let (code, stdout, stderr) = gate(&[(COMPLEXITY, complexity), (DEAD_CODE, dead_code)], &[]);
+        let all = "Passed: cyclomatic complexity up to 10\nPassed: cognitive complexity up to 15\n\
+                   Passed: dead code up to 5\n";
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), all, ""));
+
+        // One report is enough, and the other one is named
+        let (code, stdout, stderr) = gate(&[(DEAD_CODE, dead_code)], &[]);
+        assert_eq!(
+            (code, stdout.as_str()),
+            (Some(0), "Passed: dead code up to 5\n")
+        );
+        assert!(
+            stderr.starts_with("Not checked: complexity-current.json: "),
+            "{stderr}"
+        );
+
+        let limits = ["--complexity-threshold", "9", "--cognitive-threshold", "14"];
+        let limits = [&limits[..], &["--dead-code-threshold", "4"]].concat();
+        let (code, stdout, stderr) =
+            gate(&[(COMPLEXITY, complexity), (DEAD_CODE, dead_code)], &limits);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""));
+        let failed = "Failed: cyclomatic complexity up to 9\n  a.rs: 10\n\
+                      Failed: cognitive complexity up to 14\n  a.rs: 15\n\
+                      Failed: dead code up to 4\n  b.rs: 5\n";
+        assert_eq!(stderr, failed);
+    }
+
+    #[test]
+    fn test_1412_a_report_that_cannot_be_read_is_an_error() {
+        let good = r#"{"files":[]}"#;
+        for bad in ["", "{}", r#"{"files":[{"file_path":"a.rs"}]}"#] {
+            let (code, stdout, stderr) = gate(&[(COMPLEXITY, bad), (DEAD_CODE, good)], &[]);
+            assert_eq!((code, stdout.as_str()), (Some(2), ""), "{bad}");
+            assert!(stderr.starts_with("complexity-current.json: "), "{stderr}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join(DEAD_CODE)).unwrap();
+        let failure = command("quality-gate", folder.path()).assert().code(2);
+        failure.stderr(predicate::str::starts_with("deadcode-current.json: "));
+    }
+}
