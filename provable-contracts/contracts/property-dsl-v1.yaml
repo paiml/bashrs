@@ -100,7 +100,6 @@ kani_harnesses:
   property: Forbid rules flag matching lines
   bound: 4
   strategy: stub_float
-  harness: verify_property_dsl_invariant
 - id: KANI-PROPERTY_DSL-002
   obligation: Require rules flag missing patterns
   property: Require rules flag missing patterns

@@ -108,4 +108,3 @@ kani_harnesses:
   property: Safe scripts produce safe classification
   bound: 4
   strategy: stub_float
-  harness: verify_probar_shell_safety_invariant

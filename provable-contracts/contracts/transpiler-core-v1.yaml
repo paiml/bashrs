@@ -206,26 +206,8 @@ falsification_tests:
   if_fails: 'Contract violation: a transpiled script is not POSIX-clean under shellcheck'
 kani_harnesses:
 - id: KANI-TRANSPILER_CORE-001
-  obligation: Output passes shellcheck -s sh
-  property: Output passes shellcheck -s sh
+  obligation: An escaped argument is one word, so user text cannot start a second word
+  property: 'forall inputs of up to 4 bytes: the escaped argument is one balanced word with no reachable shell metacharacter, so user text cannot start a second word (escaper only; variable quoting, shellcheck cleanliness, determinism and the main wrapper are not proven)'
   bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_core_shellcheck
-- id: KANI-TRANSPILER_CORE-002
-  obligation: Same input produces identical output (deterministic)
-  property: Same input produces identical output (deterministic)
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_core_determinism
-- id: KANI-TRANSPILER_CORE-003
-  obligation: Output is POSIX-structured with shebang, set -euf, and main() wrapper
-  property: 'Output is POSIX-structured: #!/bin/sh, set -euf, main() wrapper'
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_core_posix_structure
-- id: KANI-TRANSPILER_CORE-004
-  obligation: All variables are double-quoted to prevent word splitting
-  property: All variables are double-quoted to prevent word splitting
-  bound: 4
-  strategy: stub_float
-  harness: verify_transpiler_core_variable_quoting
+  strategy: bounded_int
+  harness: verify_injection_safety

@@ -82,4 +82,3 @@ kani_harnesses:
   property: Kernel works for any power-of-2 dimension
   bound: 4
   strategy: stub_float
-  harness: verify_dimension_independent_kernels_invariant

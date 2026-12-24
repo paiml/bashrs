@@ -90,4 +90,3 @@ kani_harnesses:
   property: NF4 GEMM matches dequantized f32 GEMM within tolerance
   bound: 4
   strategy: stub_float
-  harness: verify_nf4_cublas_parity_invariant

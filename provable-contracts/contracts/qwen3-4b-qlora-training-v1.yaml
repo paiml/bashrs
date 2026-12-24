@@ -316,4 +316,3 @@ kani_harnesses:
   property: Base weight freezing
   bound: 4
   strategy: stub_float
-  harness: verify_qwen3_4b_qlora_training_invariant

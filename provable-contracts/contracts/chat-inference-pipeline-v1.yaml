@@ -77,4 +77,3 @@ kani_harnesses:
   property: Generation terminates
   bound: 4
   strategy: stub_float
-  harness: verify_chat_inference_pipeline_invariant

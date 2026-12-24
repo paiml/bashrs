@@ -40,4 +40,3 @@ kani_harnesses:
   property: Position in range
   bound: 4
   strategy: stub_float
-  harness: verify_learned_position_embedding_invariant

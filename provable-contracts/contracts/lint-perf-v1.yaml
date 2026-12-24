@@ -72,4 +72,3 @@ kani_harnesses:
   property: 'Sub-linear scaling: 20x lines < 5x latency'
   bound: 4
   strategy: stub_float
-  harness: verify_lint_perf_invariant

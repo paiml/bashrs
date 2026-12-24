@@ -157,19 +157,16 @@ kani_harnesses:
   property: 'forall s with len(s) <= 64: len(mask_literals(s)) = len(s)'
   bound: 64
   strategy: bounded_int
-  harness: verify_mask_preserves_length
 - id: KANI-LEXER_CONTEXT-002
   obligation: the quoting scanner is total - it never panics on arbitrary input up to the bound
   property: 'forall s with len(s) <= 64: QuotedRegions::analyze(s) returns'
   bound: 64
   strategy: bounded_int
-  harness: verify_scanner_is_total
 - id: KANI-LEXER_CONTEXT-003
   obligation: an escaped special inside double quotes is classified literal
   property: 'forall prefix, c in {$, `, ", \}: literal(position of c in "\"" + prefix + "\\" + c + "\"") with len(prefix) <= 16'
   bound: 16
   strategy: bounded_int
-  harness: verify_escaped_special_is_literal
 falsification_tests:
 - id: F-LCX-001
   rule: an apostrophe inside a double-quoted string is text (pinned; fixed before this contract)
