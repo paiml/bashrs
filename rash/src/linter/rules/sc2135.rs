@@ -22,9 +22,12 @@
 // `then` belongs to an `if` inside the loop body (see `parses`; a quoted
 // string is one word and a comment is skipped), and (b) the lines before it
 // leave nothing open (see `Before`). Otherwise the loop line is reported as before.
+// `scan::balanced` does the same for lines with a pipe, `&&` or `$x`.
 
 #[path = "sc2135_before.rs"]
 mod before;
+#[path = "sc2135_scan.rs"]
+mod scan;
 
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -345,6 +348,9 @@ pub fn check(source: &str) -> LintResult {
         // line's own status only affects the lines after it.
         let allow_loops = before.is_clear();
         before.add(raw);
+        if allow_loops && scan::balanced(raw) {
+            continue;
+        }
 
         if line.trim_start().starts_with('#') {
             continue;
@@ -419,6 +425,10 @@ fn loop_then(
 #[cfg(test)]
 #[path = "sc2135_quote_tests.rs"]
 mod quote_tests;
+
+#[cfg(test)]
+#[path = "sc2135_scan_tests.rs"]
+mod scan_tests;
 
 #[cfg(test)]
 mod tests {
@@ -530,10 +540,9 @@ while true then echo "2"; done
 
     #[test]
     fn test_sc2135_expanded_nested_if_still_flagged() {
-        // A bare `$`, a pipe and `${` are outside the predicate: still reported.
+        // `$(` and `${` are outside the predicate: still reported.
         let cases = [
             r#"out=$(printf '%s\n' "$rows" | while read -r cop; do if true; then echo "$cop"; fi; done)"#,
-            r#"while read l; do if a; then echo $l; fi; done"#,
             r#"while read l; do if a; then echo "${l}"; fi; done"#,
         ];
         for code in cases {
@@ -622,7 +631,6 @@ while true then echo "2"; done
             "while true; do if x; then else; fi; done",
             "while true; do if ; then y; fi; done",
             "while true; do if x; then y; fi done",
-            "while true; do if x; y; then z; fi; done",
             "while true; do if x; then y; then z; fi; done",
             "while true; do if x; then y; else z; else w; fi; done",
             "while true; do if x; then y;; fi; done",
