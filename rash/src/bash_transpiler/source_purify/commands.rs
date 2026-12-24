@@ -2,7 +2,6 @@
 
 use super::declarations::is_named_by_value;
 use super::facts::signal_name;
-use super::looked_at::may_be_lock;
 use super::params::{cuts, has_all_arguments};
 use super::text::EscapeStyle;
 use super::{text, Editor, Res};
@@ -65,9 +64,6 @@ const ONE_TEXT: &str = "`echo` joins its arguments with spaces; `printf` needs t
 const READ_NAMES: &str = "in sh, `read` needs the name of a variable";
 const ENDS_ONLY_SH: &str = "an error in this command ends an sh script, but not a bash script";
 const SIGNAL_NAMES: &str = "sh knows signals by names such as `INT`, without `SIG`";
-
-const LOCK: &str = "`mkdir -p` succeeds even if the folder exists. If it is a lock, write \
-                    `mkdir ... || exit 1`, which stays as it is";
 
 impl Editor {
     pub(super) fn simple(&mut self, simple: &Simple, span: Span) -> Res<()> {
@@ -231,10 +227,15 @@ impl Editor {
                 text,
                 "running the script a second time must not fail here",
             );
-            let arguments = &simple.argv[index + 1..];
-            if letter == 'p' && arguments.iter().any(|w| may_be_lock(&w.text)) {
-                self.warn_at(span, LOCK);
-            }
+            let (name, when) = match letter {
+                'p' => ("mkdir", "the folder exists"),
+                _ => ("rm", "the file is missing"),
+            };
+            let message = format!(
+                "`{name}` is now `{name} {flag}`, which succeeds even if {when}. If the \
+                 script needs the error, write `{name} ... || exit 1`"
+            );
+            self.warn_at(span, message);
         }
     }
 

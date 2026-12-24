@@ -158,10 +158,9 @@ if case "$release" in v*) true ;; *) false ;; esac && [ -n "$APP_DIR" ]; then
 fi
 ```
 
-Quoting a variable or replacing `$RANDOM` can change what the script does, so
-each prints a warning with the line. `-p` and `-f` are added without one, so
-that a second run does not fail. Where the script looks at the result, as in
-`mkdir lock || exit 1`, both commands stay as written. A bash feature that
+Quoting an argument, replacing `$RANDOM` and adding `-p` or `-f` can change what
+the script does, so each prints a warning with the line. `mkdir lock || exit 1`
+stays as written, because there the script needs the error. A bash feature that
 cannot be written in `sh`, such as an array, is an error: `purify` translates
 it or refuses it, and does not guess. The book lists
 [what it cannot check](https://paiml.github.io/bashrs/concepts/purification.html).
@@ -218,7 +217,7 @@ ShellCheck finds problems. `bashrs purify` also writes the changed script:
 |---------------|------------|-----------------|
 | `rm $dir/x` | Warns: not quoted | `rm -f "$dir"/x`, with a warning |
 | `[[ $x == v* ]]` run by `sh` | Warns: not in POSIX `sh` | A `case` that means the same |
-| `mkdir build` | -- | `mkdir -p build` |
+| `mkdir build` | -- | `mkdir -p build`, with a warning |
 | `x=$RANDOM` | -- | `x=0`, with a warning |
 
 ## Architecture
@@ -253,8 +252,8 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,253 pass |
-| `purify` corpus | of 214 scripts, 129 do the same, 85 are refused, 0 do something else |
+| Library tests | 17,255 pass |
+| `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 
 The second corpus does not compare what a script does with what the Rust

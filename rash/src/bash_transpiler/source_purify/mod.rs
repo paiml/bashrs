@@ -283,7 +283,7 @@ struct Editor {
     /// quotes or `rm -f`
     as_written: bool,
     looked_at: LookedAt,
-    /// Where the command starts that is read now
+    /// Where the command or the text in backquotes starts that is read now
     place: usize,
     /// How many functions deep the command is that is looked at, and how many
     /// commands in functions were looked at for one call
@@ -722,6 +722,11 @@ impl Editor {
                 Ok(())
             }
             Kind::Background { body } => {
+                let is_negated = matches!(body.kind, Kind::Pipeline { negated: true, .. });
+                if is_negated && !self.facts.is_sh {
+                    let what = "`!` before a command that ends with `&`, which bash ignores";
+                    return self.refuse_at(body.span, what);
+                }
                 self.kept_values_before_and(body)?;
                 self.node(body, Place::Process)
             }

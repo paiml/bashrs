@@ -327,7 +327,7 @@ ln -s /app/releases/v1.0.0 /app/current
 echo "export PATH=/app/bin:\$PATH" >> ~/.bashrc
 ```
 
-`mkdir` became `mkdir -p`, and `rm` became `rm -f`. `ln -s` and `>>` are unchanged, and still not safe to run twice. Where a script looks at the result, as in `mkdir lock || exit 1`, `purify` leaves `mkdir` and `rm` as they are too, because `-p` and `-f` would change the answer.
+`mkdir` became `mkdir -p`, and `rm` became `rm -f`. `ln -s` and `>>` are unchanged, and still not safe to run twice. `purify` also leaves `mkdir lock || exit 1` as it is, because `mkdir -p` would always succeed there. Each `-p` and `-f` that it adds prints a warning with the line.
 
 ### After Your Own Changes
 
