@@ -1,7 +1,8 @@
 //! Which commands have their result looked at, as in `mkdir lock || exit 1`.
 //!
 //! `mkdir -p` and `rm -f` succeed where `mkdir` and `rm` fail. That is what a second
-//! run needs, but a script that looks at the result would take another way.
+//! run needs, but a script that looks at the result would take another way. Not every
+//! way to look can be seen here, so each added option also gets a warning.
 
 use super::status::reads_status;
 use crate::bash_parser::shell_ast::*;
@@ -9,12 +10,12 @@ use crate::bash_parser::shell_parse::parse_script;
 use std::collections::{HashMap, HashSet};
 use std::slice::from_ref;
 
-/// Stands for a command that a value names, as in `"$@" || exit 1`
+/// Stands for a command that a value names, as in `"$@" || exit 1`: any function
 const ANY: &str = "";
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct LookedAt {
-    /// Where the simple commands start whose result the script looks at
+    /// Where the simple commands and the backquotes start whose result the script looks at
     places: HashSet<usize>,
     /// Words of such commands: each can be the name of a function
     names: HashSet<String>,
@@ -35,20 +36,28 @@ impl LookedAt {
         is_looked_at: bool,
         readers: &HashSet<String>,
     ) -> Self {
-        let mut results = Results {
-            readers,
-            is_elsewhere: false,
-            mentioned: HashSet::new(),
-            functions: Vec::new(),
-            by_name: HashMap::new(),
-            looked_at: Self {
-                places: HashSet::new(),
-                names: self.names.clone(),
-            },
+        let results = |by, at_exit| {
+            let mut results = Results {
+                readers,
+                is_elsewhere: false,
+                at_exit,
+                has_trap: false,
+                functions: Vec::new(),
+                by_name: HashMap::new(),
+                looked_at: Self {
+                    places: HashSet::new(),
+                    names: self.names.clone(),
+                },
+            };
+            results.list(program, by);
+            results
         };
         let by = if is_looked_at { By::Script } else { By::Nobody };
-        results.list(program, by);
-        results.follow_functions()
+        let first = results(by, By::Nobody);
+        if first.has_trap {
+            return results(By::Script, By::Script).follow_functions();
+        }
+        first.follow_functions()
     }
 
     pub(super) fn contains(&self, place: usize) -> bool {
@@ -69,8 +78,10 @@ struct Results<'a> {
     readers: &'a HashSet<String>,
     /// Inside a string or backquotes, where places count from another start
     is_elsewhere: bool,
-    /// Words that can name a function without calling it
-    mentioned: HashSet<String>,
+    /// Who looks at the last command of a shell of its own, such as `( )`
+    at_exit: By,
+    /// A `trap` uses the `$?` of the command that ran last
+    has_trap: bool,
     /// The commands that give each function its result
     functions: Vec<LookedAt>,
     by_name: HashMap<String, Vec<usize>>,
@@ -82,10 +93,11 @@ impl Results<'_> {
     fn follow_functions(mut self) -> LookedAt {
         let mut names: Vec<String> = self.looked_at.names.iter().cloned().collect();
         while let Some(name) = names.pop() {
-            if name == ANY {
-                names.extend(self.mentioned.drain());
-            }
-            for index in self.by_name.remove(&name).unwrap_or_default() {
+            let called = match name.as_str() {
+                ANY => self.by_name.drain().flat_map(|(_, all)| all).collect(),
+                name => self.by_name.remove(name).unwrap_or_default(),
+            };
+            for index in called {
                 let function = std::mem::take(&mut self.functions[index]);
                 self.looked_at.places.extend(function.places);
                 self.looked_at.names.extend(function.names.iter().cloned());
@@ -170,42 +182,51 @@ impl Results<'_> {
             }
             Kind::For { items, body, .. } => {
                 self.words(items.as_deref().unwrap_or_default());
-                self.list(body, by);
+                self.passes(body, by);
             }
-            Kind::Subshell { body } | Kind::Group { body } | Kind::ArithFor { body, .. } => {
-                self.list(body, by);
-            }
+            Kind::ArithFor { body, .. } => self.passes(body, by),
+            Kind::Group { body } => self.list(body, by),
+            Kind::Subshell { body } => self.list(body, self.own_shell(by)),
             Kind::Cond { words } => self.words(words),
             Kind::ArithCmd { inner } => self.parts(inner, By::Nobody),
             _ => {}
         }
     }
 
+    /// The body of a `for` loop. A pass can start with the `$?` of the pass before.
+    fn passes(&mut self, body: &[Node], by: By) {
+        let is_read = reads_status(body, self.readers);
+        self.list(body, if is_read { By::Script } else { by });
+    }
+
+    fn own_shell(&self, by: By) -> By {
+        match by {
+            By::Nobody => self.at_exit,
+            by => by,
+        }
+    }
+
     fn simple(&mut self, simple: &Simple, place: usize, by: By) {
-        let is_elsewhere = self.is_elsewhere;
+        self.look_at(place, by);
         if let Some(looked_at) = self.looked_at_by(by) {
-            if !is_elsewhere {
-                looked_at.places.insert(place);
-            }
             looked_at.names.extend(simple.argv.iter().flat_map(names));
-            let command = simple.argv.get(simple.exec_index);
-            if command.is_some_and(|word| word.value().is_none()) {
+            if runs_a_value(simple) {
                 looked_at.names.insert(ANY.to_string());
             }
         }
-        // `x=$(mkdir d)` has the result of the `mkdir`, `echo $(mkdir d)` has that of `echo`
-        let by_value = match simple.argv.is_empty() {
-            true => by,
-            false => By::Nobody,
-        };
+        // `x=$(mkdir d)` and `$(mkdir d)` have the result of the `mkdir`, `echo $(mkdir d)`
+        // has that of `echo`
+        let is_named = simple.argv.first().is_some_and(|w| w.value().is_some());
+        let by_value = if is_named { By::Nobody } else { by };
         for assignment in &simple.assignments {
             let elements = assignment.elements.iter().flatten();
             for word in assignment.value.iter().chain(elements) {
-                self.mentioned.extend(names(word));
                 self.parts(&word.parts, by_value);
             }
         }
-        self.words(&simple.argv);
+        for word in &simple.argv {
+            self.parts(&word.parts, by_value);
+        }
         self.redirects(&simple.redirects);
         self.strings(simple, by);
     }
@@ -217,12 +238,35 @@ impl Results<'_> {
             self.list(&embedded.nodes, by);
         }
         if let [command, action, _, ..] = simple.argv.as_slice() {
-            let code = action.value().filter(|_| command.text == "trap");
-            if let Some(Ok(nodes)) = code.map(|code| parse_script(&code)) {
-                self.list(&nodes, By::Nobody);
+            if command.text == "trap" {
+                self.trap(action);
             }
         }
         self.is_elsewhere = outer;
+    }
+
+    fn trap(&mut self, action: &Word) {
+        match action.value().map(|code| parse_script(&code)) {
+            Some(Ok(nodes)) => {
+                self.has_trap |= reads_status(&nodes, self.readers);
+                self.list(&nodes, By::Nobody);
+            }
+            // The text has a value in it, or is no code at all
+            _ => {
+                let mut names = names(action).into_iter();
+                let calls_reader = names.any(|name| self.readers.contains(&name));
+                self.has_trap |= calls_reader || action.text.contains("$?");
+            }
+        }
+    }
+
+    fn look_at(&mut self, place: usize, by: By) {
+        if self.is_elsewhere {
+            return;
+        }
+        if let Some(looked_at) = self.looked_at_by(by) {
+            looked_at.places.insert(place);
+        }
     }
 
     fn looked_at_by(&mut self, by: By) -> Option<&mut LookedAt> {
@@ -245,7 +289,6 @@ impl Results<'_> {
 
     fn words(&mut self, words: &[Word]) {
         for word in words {
-            self.mentioned.extend(names(word));
             self.parts(&word.parts, By::Nobody);
         }
     }
@@ -253,9 +296,18 @@ impl Results<'_> {
     fn parts(&mut self, parts: &[Part], by: By) {
         for part in parts {
             match part {
-                Part::CmdSubst { body, backtick, .. } => {
+                Part::CmdSubst {
+                    body,
+                    backtick,
+                    span,
+                    ..
+                } => {
+                    let by = self.own_shell(by);
                     let outer = self.is_elsewhere;
-                    self.is_elsewhere |= *backtick;
+                    if *backtick {
+                        self.look_at(span.start, by);
+                        self.is_elsewhere = true;
+                    }
                     self.list(body, by);
                     self.is_elsewhere = outer;
                 }
@@ -268,19 +320,18 @@ impl Results<'_> {
     }
 }
 
+/// Whether a value names the command, as in `"$@"` or `eval "$x"`.
+fn runs_a_value(simple: &Simple) -> bool {
+    let is_value = |word: &Word| word.value().is_none();
+    let runs_text = simple.argv.first().is_some_and(|w| w.text == "eval");
+    simple.argv.get(simple.exec_index).is_some_and(is_value)
+        || runs_text && simple.argv.iter().any(is_value)
+}
+
 /// What in this word can be the name of a function.
 fn names(word: &Word) -> Vec<String> {
     let literal = word.literal();
     let names = literal.split(|c: char| !(c.is_alphanumeric() || c == '_'));
     let names = names.filter(|name| !name.is_empty());
     names.map(str::to_string).collect()
-}
-
-/// Whether a folder with this name may be a lock.
-pub(super) fn may_be_lock(name: &str) -> bool {
-    let name = name
-        .to_lowercase()
-        .replace("block", "")
-        .replace("clock", "");
-    name.contains("lock")
 }

@@ -93,7 +93,9 @@ bashrs purify deploy-messy.sh -o deploy-purified.sh --report
 ```text
 deploy-messy.sh:5: warning: `$RANDOM` is now 0, so that every run gives the same result
 deploy-messy.sh:12: warning: `$SECONDS` is now 0, so that every run gives the same result
+deploy-messy.sh:15: warning: `rm` is now `rm -f`, which succeeds even if the file is missing. If the script needs the error, write `rm ... || exit 1`
 deploy-messy.sh:16: warning: `$RELEASE_TAG` is now quoted, so it is always one word
+deploy-messy.sh:16: warning: `mkdir` is now `mkdir -p`, which succeeds even if the folder exists. If the script needs the error, write `mkdir ... || exit 1`
 deploy-messy.sh:19: warning: `$RELEASE_TAG` is now quoted, so it is always one word
 deploy-messy.sh:22: warning: `$RELEASE_TAG` is now quoted, so it is always one word
 deploy-messy.sh:25: warning: `$LOG_FILE` is now always one word; if its value has a blank or a `*`, bash reports an ambiguous redirect

@@ -396,7 +396,9 @@ impl Editor {
 
     /// Backquotes become `$(...)`.
     fn backquoted(&mut self, command: &str, body: &[Node], is_cut: bool, span: Span) -> Res<()> {
+        let outer = std::mem::replace(&mut self.place, span.start);
         let mut code = self.in_subshell(|e| e.nested(command, span.start))?;
+        self.place = outer;
         if is_file_contents(body) {
             code = format!("cat {}", code.trim_start());
         }

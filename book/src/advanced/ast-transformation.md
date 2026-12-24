@@ -12,7 +12,7 @@ This page is for contributors. [What is Purification?](../concepts/purification.
 
 Nothing is printed from the tree. An earlier version did that, and lost everything the tree had no place for, such as redirects and quotes.
 
-An edit that can change what the script does also records a warning with the line number. [What is Purification?](../concepts/purification.md) lists the exceptions, such as `mkdir -p`.
+An edit that can change what the script does also records a warning with the line number. [What is Purification?](../concepts/purification.md) lists the cases that print none.
 
 ## Where Things Are
 

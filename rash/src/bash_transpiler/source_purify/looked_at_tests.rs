@@ -44,6 +44,31 @@ mkdir d; take() { mkdir d 2>/dev/null; }; x=d; eval "take $x" || echo busy
 mkdir d; run() { "$@"; }; run mkdir d 2>/dev/null || echo busy
 mkdir d; run() { if "$@"; then echo got; else echo busy; fi; }; take() { mkdir d 2>/dev/null; }; run take
 mkdir d; mkdir d 2>/dev/null & wait $! || echo busy
+mkdir d; $(mkdir d 2>/dev/null) || echo busy
+mkdir d; "$(mkdir d 2>/dev/null)" 2>/dev/null || echo busy
+mkdir d; $(mkdir d 2>/dev/null); echo $?
+mkdir d; if ! $(mkdir d 2>/dev/null); then echo busy; fi
+$(rm x 2>/dev/null) && echo removed
+mkdir d; $x$(mkdir d 2>/dev/null) || echo busy
+mkdir d; `mkdir d 2>/dev/null` || echo busy
+mkdir d; "`mkdir d 2>/dev/null`" 2>/dev/null || echo busy
+mkdir d; `mkdir d 2>/dev/null` && echo got
+mkdir d; `mkdir d 2>/dev/null`; echo $?
+mkdir d; echo `mkdir d 2>/dev/null` || echo busy
+mkdir d; echo "`mkdir d 2>/dev/null; echo end`" && echo got
+mkdir d; x=`echo a; eval 'mkdir d 2>/dev/null'` || echo busy
+mkdir d; for i in 1 2 3; do [ $? -eq 0 ] || { echo stopped; break; }; echo "$i"; mkdir d 2>/dev/null; done
+mkdir d; for i in 1 2; do echo "$?"; case $i in 1) mkdir d 2>/dev/null ;; esac; done
+mkdir d; cmd_up() { mkdir d 2>/dev/null; }; set -- up; "cmd_$1" || echo busy
+mkdir d; app_lock() { mkdir d 2>/dev/null; }; p=app; ${p}_lock || echo busy
+mkdir d; app_lock() { mkdir d 2>/dev/null; }; p=app; eval "${p}_lock" || echo busy
+mkdir d; app_lock() { mkdir d 2>/dev/null; }; p=app; run() { "$@"; }; run "${p}_lock" || echo busy
+trap 'echo "exit $?"' EXIT; mkdir d; mkdir d 2>/dev/null
+said() { echo "exit $?"; }; trap said EXIT; mkdir d; mkdir d 2>/dev/null
+said() { echo "$1 $?"; }; x=end; trap "said $x" EXIT; mkdir d; mkdir d 2>/dev/null
+trap 'exit $?' EXIT; true; rm x 2>/dev/null
+mkdir d; (trap 'echo "exit $?"' EXIT; echo a; mkdir d 2>/dev/null)
+mkdir d; x=$(trap 'echo "exit $?"' EXIT; mkdir d 2>/dev/null); echo "$x"
 mkdir d; while [ $? -eq 0 ]; do mkdir d 2>/dev/null; done; echo busy
 mkdir d; mkdir d 2>/dev/null; { echo $?; }
 mkdir d; show() { echo $?; }; mkdir d 2>/dev/null; show
@@ -111,6 +136,8 @@ fn purified(script: &str) -> (String, Vec<String>) {
     (last.expect("a line"), warnings.collect())
 }
 
+/// A script can notice the difference in ways that nobody can list, such as the text of
+/// the error. So each `-p` and each `-f` is named.
 #[test]
 fn test_1405_elsewhere_a_second_run_does_not_fail() {
     for (script, expected) in [
@@ -132,33 +159,37 @@ fn test_1405_elsewhere_a_second_run_does_not_fail() {
         ("a=`mkdir b; c`", "a=\"$(mkdir -p b; c)\""),
         ("mkdir a & wait", "mkdir -p a & wait"),
     ] {
-        assert_eq!(purified(script), (expected.to_string(), vec![]), "{script}");
+        let (code, warnings) = purified(script);
+        assert_eq!(code, expected);
+        // Two edits of one kind on a line share a warning
+        assert_eq!(warnings.len(), 1, "{script}: {warnings:?}");
+        assert!(warnings.iter().all(|w| w.contains("|| exit 1`")));
     }
 }
 
-/// Nobody can see that `set -e` is meant to end the script here.
 #[test]
-fn test_1405_a_folder_that_may_be_a_lock_gives_a_warning() {
+fn test_1405_no_warning_where_nothing_changes() {
     for script in [
-        "mkdir lock",
-        "mkdir \"$LOCKDIR\"",
-        "mkdir /tmp/app.lock",
-        "mkdir a my-lock",
+        "mkdir -p a",
+        "mkdir -m 700 -p a",
+        "rm -rf a",
+        "mkdir a || exit 1",
+        "if ! mkdir a; then exit 1; fi",
+        "rm a && echo b",
     ] {
-        let (_, warnings) = purified(script);
-        assert!(
-            warnings.iter().any(|w| w.contains("|| exit 1")),
-            "{script}: {warnings:?}"
-        );
+        assert_eq!(purified(script), (script.to_string(), vec![]), "{script}");
     }
-    for script in [
-        "mkdir blocks",
-        "mkdir clock",
-        "mkdir -p lock",
-        "mkdir lock || exit 1",
-        "rm lock",
-    ] {
-        let (_, warnings) = purified(script);
-        assert!(warnings.is_empty(), "{script}: {warnings:?}");
-    }
+}
+
+/// Reading the text of the error is not followed, so the warning has to say it.
+#[test]
+fn test_1405_a_script_that_reads_the_error_text_is_warned() {
+    let scripts = r#"
+mkdir d; err=$(mkdir d 2>&1; true); [ -n "$err" ] && echo busy
+mkdir d; mkdir d 2>&1 | grep -q d && echo busy
+mkdir d; mkdir d 2>log; [ -s log ] && echo busy
+case $(rm x 2>&1; true) in *x*) echo none ;; esac
+"#;
+    let others = others(&[("warned", scripts)]);
+    assert!(others.is_empty(), "{}", others.join("\n"));
 }

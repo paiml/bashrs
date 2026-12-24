@@ -2040,3 +2040,60 @@ scripts:
     rm build/a.o
     [[ -d logs ]] || mkdir logs
     echo build/* logs
+- id: found.folder_as_a_lock_in_a_substitution
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    mkdir app.lock
+    $(mkdir app.lock 2>/dev/null) || echo "busy"
+    `mkdir app.lock 2>/dev/null` || echo "still busy"
+    if ! $(rm missing.txt 2>/dev/null); then echo "nothing to remove"; fi
+- id: found.status_at_the_next_pass
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    for try in 1 2 3; do
+      if [ $? -ne 0 ]; then echo "failed before try $try"; break; fi
+      echo "try $try"
+      mkdir out 2>/dev/null
+    done
+- id: found.folder_as_a_lock_in_a_function_with_a_built_name
+  set: train
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    lock_up() { mkdir app.lock 2>/dev/null; }
+    lock_down() { rmdir app.lock 2>/dev/null; }
+    for step in up up down down; do
+      if "lock_$step"; then echo "$step: done"; else echo "$step: failed"; fi
+    done
+- id: found.status_in_an_exit_trap
+  set: heldout
+  expect: same
+  since: 8.1.0
+  from: 1405
+  script: |
+    #!/bin/bash
+    report() { echo "ended with $?"; }
+    trap report EXIT
+    mkdir out
+    echo "second time"
+    mkdir out 2>/dev/null
+- id: found.not_before_a_command_in_the_background
+  set: train
+  expect: refused
+  since: 8.1.0
+  names: 'line 2: `!` before a command that ends with `&`, which bash ignores'
+  from: 1409
+  script: |
+    #!/bin/bash
+    ! test -e missing.txt &
+    wait $! || echo "failed"
