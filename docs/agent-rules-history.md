@@ -1055,7 +1055,7 @@ cargo run -p bashrs -- showcase --serve
 ```bash
 make wasm-canary                    # Chrome only
 make wasm-canary-all                # Chrome, Firefox and WebKit
-make showcase-e2e BROWSER=firefox   # one browser: chrome, firefox or webkit
+make showcase-e2e SHOWCASE_ONLY=firefox   # one browser: chrome, firefox or webkit
 ```
 
 ### Anomaly Testing (CRITICAL)

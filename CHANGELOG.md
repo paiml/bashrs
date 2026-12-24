@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-24
+
+`bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
+
+Measured on the release build:
+
+- `bashrs corpus purify`: of @@WRITTEN@@ scripts written for it, @@SAME@@ do the same under `sh` as under `bash`, @@REFUSED@@ are refused and none do something else. All @@RANDOM@@ random scripts do the same.
+- `bashrs corpus run`: @@ENTRIES@@ entries, @@PASSED@@ passed, V2 score @@SCORE@@ in a checkout. Outside a checkout the same result prints as @@OUTSIDE@@, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
+- @@LIB@@ library tests pass. Line coverage is @@COVERAGE@@.
+- Mutation testing was not run.
+
 ### Added
 
 - **`bashrs showcase`, a browser page that purifies as you type** (#1361). It shows the changed lines with their reasons, the warnings and the refusals, and for each example the recorded output of `bash` and `sh`. `--serve` serves it to this computer only; without it the page is written to a folder. Scripts stay in the browser.

@@ -62,7 +62,7 @@ glob = "0.3"    # For .bashrsignore pattern matching (Issue #58)
 rustyline = { workspace = true, optional = true }  # REPL terminal line editing
 sysinfo = { version = "0.38", optional = true }  # For bench command - CPU/RAM/OS detection
 schemars = "1.2"  # For JSON schema generation (Issue #12)
-bashrs-oracle = { version = "8.0", path = "../bashrs-oracle", optional = true }  # ML-powered error classification
+bashrs-oracle = { version = "8.1", path = "../bashrs-oracle", optional = true }  # ML-powered error classification
 aprender = { package = "aprender-core", version = "=0.82.0", default-features = false, optional = true }  # BPE tokenizer for SSC C-TOK-001
 entrenar = { package = "aprender-train", version = "=0.82.0", optional = true }  # CodeBERT encoder for SSC CLF-RUN classifier
 aprender-update = { version = "=0.82.0", optional = true }  # Sovereign self-update check and `update` subcommand (#377, EPIC aprender#4232)
