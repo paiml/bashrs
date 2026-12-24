@@ -44,26 +44,29 @@ pub struct SscMetric {
 
 /// Generate the full SSC status report.
 pub fn generate_ssc_report() -> SscStatusReport {
-    use crate::corpus::baselines::corpus_baseline_entries_from;
-    use crate::corpus::registry::CorpusRegistry;
+    generate_ssc_report_from(&crate::corpus::registry::CorpusRegistry::load_full())
+}
 
-    // Load corpus once, share across ALL sections (avoids double load).
-    let registry = CorpusRegistry::load_full();
+/// The status report over a specific registry (contract `corpus-derived-generators-v1`,
+/// equation `once`).
+#[contract("corpus-derived-generators-v1", equation = "once")]
+fn generate_ssc_report_from(registry: &crate::corpus::registry::CorpusRegistry) -> SscStatusReport {
     let corpus_size = registry.entries.len();
 
-    // Compute baseline entries once (lints entire corpus). Shared by baselines + dataset.
-    // Uses _from variant to reuse the already-loaded registry.
-    let baseline_entries = corpus_baseline_entries_from(&registry);
+    // Lint and label the corpus once, for all sections that need it.
+    let corpus = crate::corpus::baselines::labelled_from(registry);
+    let baselines = baselines_section_from(&corpus);
+    let entries: Vec<(String, u8)> = corpus.into_iter().map(|e| (e.script, e.label)).collect();
 
     let sections = vec![
-        corpus_section_from(&registry),
+        corpus_section_from(registry),
         tokenizer_section(),
         label_section(),
-        baselines_section_from(&baseline_entries),
+        baselines,
         generalization_section(),
-        dataset_section_from(baseline_entries),
-        conversation_section_from(&registry),
-        data_pipeline_section_from(&registry),
+        dataset_section_from(entries.clone()),
+        conversation_section_from(registry),
+        data_pipeline_section_from(entries),
         shellsafetybench_section(),
         wasm_section(),
     ];
@@ -206,11 +209,8 @@ fn label_section() -> SscSection {
     }
 }
 
-fn baselines_section_from(owned: &[(String, u8)]) -> SscSection {
-    use crate::corpus::baselines::run_all_baselines;
-
-    let entries: Vec<(&str, u8)> = owned.iter().map(|(s, l)| (s.as_str(), *l)).collect();
-    let reports = run_all_baselines(&entries);
+fn baselines_section_from(corpus: &[crate::corpus::baselines::Labelled]) -> SscSection {
+    let reports = crate::corpus::baselines::baselines_of(corpus);
 
     let mut metrics: Vec<SscMetric> = Vec::new();
     for r in &reports {

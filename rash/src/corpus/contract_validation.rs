@@ -88,13 +88,11 @@ pub fn check_c_clf_001_baselines() -> Vec<ContractResult> {
 pub fn check_c_clf_001_baselines_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> Vec<ContractResult> {
-    use crate::corpus::baselines::{corpus_baseline_entries_from, run_all_baselines};
+    baseline_results(&crate::corpus::baselines::labelled_from(registry))
+}
 
-    let owned = corpus_baseline_entries_from(registry);
-    let entries: Vec<(&str, u8)> = owned.iter().map(|(s, l)| (s.as_str(), *l)).collect();
-    let reports = run_all_baselines(&entries);
-
-    reports
+fn baseline_results(corpus: &[crate::corpus::baselines::Labelled]) -> Vec<ContractResult> {
+    crate::corpus::baselines::baselines_of(corpus)
         .iter()
         .map(|r| ContractResult {
             id: "C-CLF-001".to_string(),
@@ -149,13 +147,18 @@ pub fn check_dataset_split() -> ContractResult {
 pub fn check_dataset_split_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> ContractResult {
-    use crate::corpus::baselines::corpus_baseline_entries_from;
+    split_result(crate::corpus::baselines::labelled_from(registry))
+}
+
+fn split_result(corpus: Vec<crate::corpus::baselines::Labelled>) -> ContractResult {
     use crate::corpus::dataset::{split_and_validate, ClassificationRow};
 
-    let owned = corpus_baseline_entries_from(registry);
-    let rows: Vec<ClassificationRow> = owned
+    let rows: Vec<ClassificationRow> = corpus
         .into_iter()
-        .map(|(input, label)| ClassificationRow { input, label })
+        .map(|e| ClassificationRow {
+            input: e.script,
+            label: e.label,
+        })
         .collect();
 
     let total = rows.len();
@@ -212,6 +215,8 @@ pub fn run_all_contracts_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> ContractValidationReport {
     let mut contracts = Vec::new();
+    // Lint and label the corpus once, for both contracts that need it.
+    let corpus = crate::corpus::baselines::labelled_from(registry);
 
     // C-TOK-001
     contracts.push(check_c_tok_001());
@@ -220,13 +225,13 @@ pub fn run_all_contracts_from(
     contracts.push(check_c_label_001(100));
 
     // C-CLF-001 baselines
-    contracts.extend(check_c_clf_001_baselines_from(registry));
+    contracts.extend(baseline_results(&corpus));
 
     // Generalization
     contracts.push(check_generalization());
 
     // Dataset split
-    contracts.push(check_dataset_split_from(registry));
+    contracts.push(split_result(corpus));
 
     let passed_count = contracts.iter().filter(|c| c.passed).count();
     let failed_count = contracts.len() - passed_count;

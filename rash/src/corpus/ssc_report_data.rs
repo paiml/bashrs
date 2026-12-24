@@ -3,12 +3,12 @@
 /// Contract `corpus-derived-generators-v1` equations `injection` and `share`:
 /// the SSC report loads the corpus once and passes it here instead of walking
 /// all 17,942 entries twice more through the no-arg generators.
-fn data_pipeline_section_from(registry: &crate::corpus::registry::CorpusRegistry) -> SscSection {
-    use crate::corpus::model_card::generate_model_card_from;
-    use crate::corpus::training_config::generate_training_config_from;
+fn data_pipeline_section_from(entries: Vec<(String, u8)>) -> SscSection {
+    use crate::corpus::model_card::model_card_from_entries;
+    use crate::corpus::training_config::training_config_from_entries;
 
-    let card = generate_model_card_from(registry);
-    let config = generate_training_config_from(registry);
+    let config = training_config_from_entries(&entries);
+    let card = model_card_from_entries(entries);
 
     let card_has_honesty = card.contains("synthetic data derived from rule-based linter");
     let card_has_yaml = card.starts_with("---");

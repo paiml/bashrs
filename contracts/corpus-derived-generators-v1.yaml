@@ -28,7 +28,7 @@ kernel_structure:
   phases:
   - name: inject
     description: >-
-      `generate_model_card_from(&registry)`, `data_pipeline_section_from(&registry)`,
+      `generate_model_card_from(&registry)`, `generate_ssc_report_from(&registry)`,
       `run_all_contracts_from(&registry)`, `check_c_clf_001_baselines_from(&registry)` and
       `check_dataset_split_from(&registry)` take the registry as a parameter and walk only it.
     invariant: The generator's output is a function of the registry it is given.
@@ -40,9 +40,10 @@ kernel_structure:
     invariant: entry_point() = entry_point_from(&load_full())
   - name: share
     description: >-
-      `generate_ssc_report` loads the registry once and passes it to every section,
-      including the data-pipeline section, instead of re-walking the corpus twice more.
-    invariant: One SSC report walks the corpus once.
+      `generate_ssc_report_from` and `run_all_contracts_from` lint and label the corpus once,
+      with `labelled_from(&registry)`, and pass the result to every section that needs it.
+      Until #1408 the status report did it four times and the contract report three times.
+    invariant: One report lints the corpus once.
 
 equations:
   injection:
@@ -63,6 +64,12 @@ equations:
     codomain: bool
     invariants:
     - Section headings, YAML front matter, honesty text and metric names do not depend on which entries are present
+  once:
+    formula: 'walks(generate_ssc_report_from(R)) = 1 and walks(run_all_contracts_from(R)) = 1'
+    domain: 'R: any CorpusRegistry; walks counts the calls of labelled_from'
+    codomain: bool
+    invariants:
+    - A section takes the labelled entries, never the registry, to get labels
   cost:
     formula: 'wall(unit tests of model_card, ssc_report, contract_validation, baselines) < 120 s'
     domain: 'the lib test binary'
@@ -74,7 +81,7 @@ proof_obligations:
 - type: invariant
   id: PO-001
   property: a generator given a registry reports that registry's counts
-  formal: 'generate_model_card_from(&R) contains "Total entries" with |R|; data_pipeline_section_from(&R).metrics has 4 entries'
+  formal: 'generate_model_card_from(&R) contains "Total entries" with |R|; data_pipeline_section_from(entries of R).metrics has 4 entries'
   applies_to: all
 - type: invariant
   id: PO-002
@@ -86,11 +93,16 @@ proof_obligations:
   property: report structure is independent of the registry contents
   formal: 'forall R != {}: headings(generate_model_card_from(&R)) = headings(generate_model_card_from(&load_full()))'
   applies_to: all
+- type: invariant
+  id: PO-004
+  property: a report lints the corpus once, and the shared result is that of linting again
+  formal: 'walks(report(R)) = 1; baselines_of(labelled_from(R)) = run_all_baselines(corpus_baseline_entries_from(R))'
+  applies_to: all
 
 invariants:
 - 'every corpus-derived generator has a _from(&CorpusRegistry) form'
 - 'each no-arg entry point is exactly _from(&CorpusRegistry::load_full())'
-- 'generate_ssc_report walks the corpus once and shares the registry with data_pipeline_section_from'
+- 'generate_ssc_report and run_all_contracts lint the corpus once and share the labelled entries'
 - 'unit tests in model_card, ssc_report, contract_validation and baselines use load_tier1() (30 entries)'
 - 'those four modules'' unit tests complete in < 120 s wall-clock'
 
@@ -112,13 +124,13 @@ falsification_tests:
 - id: F-CDG-002
   obligation: PO-001, PO-003
   rule: data-pipeline section from tier-1 has its four metrics
-  prediction: 'data_pipeline_section_from(&load_tier1()).metrics.len() = 4 with the four named metrics'
+  prediction: 'data_pipeline_section_from(corpus_baseline_entries_from(&load_tier1())).metrics.len() = 4 with the four named metrics'
   test: cargo test -p bashrs --lib test_data_pipeline_section_structure
   if_fails: 'Contract violation: the section shape depends on corpus contents, or the injected registry is ignored'
 - id: F-CDG-003
   obligation: PO-001, PO-003
   rule: baselines section from tier-1 entries has its metrics
-  prediction: 'baselines_section_from(&corpus_baseline_entries_from(&load_tier1())) has >= 5 metrics'
+  prediction: 'baselines_section_from(&labelled_from(&load_tier1())) has >= 5 metrics'
   test: cargo test -p bashrs --lib test_baselines_section_has_evaluation_metrics
   if_fails: 'Contract violation: baseline metrics are not produced for a small registry'
 - id: F-CDG-004
@@ -149,3 +161,15 @@ falsification_tests:
   procedure: cargo test -p bashrs --lib corpus::model_card corpus::ssc_report corpus::contract_validation corpus::baselines
   scope: 'The bound test scans the unit-test sources of the four modules for a call that walks the full corpus; it does not time a test run'
   if_fails: 'Contract violation: a test regressed to a no-arg entry point; the CI test job loses its margin against the 60-minute limit'
+- id: F-CDG-008
+  obligation: PO-004
+  rule: one report lints the corpus once
+  prediction: 'generate_ssc_report_from(&load_tier1()) and run_all_contracts_from(&load_tier1()) each call labelled_from exactly once'
+  test: cargo test -p bashrs --lib test_F_CDG_008_a_report_lints_the_corpus_once
+  if_fails: 'Contract violation: a section lints the corpus again; every further walk adds 15 s to the release build and a minute to a test build'
+- id: F-CDG-009
+  obligation: PO-004
+  rule: the shared labels give the same baselines as linting again
+  prediction: 'baselines_of(&labelled_from(R)) = run_all_baselines(entries of R), for tier-1 and one script that cannot be transpiled'
+  test: cargo test -p bashrs --lib test_1408_baselines_of_a_linted_corpus_are_the_same
+  if_fails: 'Contract violation: the linter baseline differs from what the linter reports'

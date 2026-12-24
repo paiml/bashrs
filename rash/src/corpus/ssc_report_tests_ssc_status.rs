@@ -45,10 +45,9 @@ fn test_report_serializable() {
 #[test]
 fn test_baselines_section_has_evaluation_metrics() {
     // F-CDG-003 (corpus-derived-generators-v1): tier-1 (30 entries), never the full corpus.
-    use crate::corpus::baselines::corpus_baseline_entries_from;
+    use crate::corpus::baselines::labelled_from;
     use crate::corpus::registry::CorpusRegistry;
-    let entries = corpus_baseline_entries_from(&CorpusRegistry::load_tier1());
-    let section = baselines_section_from(&entries);
+    let section = baselines_section_from(&labelled_from(&CorpusRegistry::load_tier1()));
     assert_eq!(section.name, "Baselines (C-CLF-001)");
     // Should have 3 baseline reports + 2 target metrics = 5
     assert!(
@@ -409,8 +408,9 @@ fn test_has_unsafe_keyword_false_negative_safe_code() {
 #[test]
 fn test_data_pipeline_section_structure() {
     // F-CDG-002 (corpus-derived-generators-v1): tier-1, never the full corpus.
-    let section =
-        data_pipeline_section_from(&crate::corpus::registry::CorpusRegistry::load_tier1());
+    use crate::corpus::baselines::corpus_baseline_entries_from;
+    let tier1 = crate::corpus::registry::CorpusRegistry::load_tier1();
+    let section = data_pipeline_section_from(corpus_baseline_entries_from(&tier1));
     assert_eq!(section.name, "Data Pipeline (S9)");
     assert_eq!(section.spec_ref, "S9");
     // Should have 4 metrics: model card YAML, honesty, class weights, training entries
@@ -526,4 +526,21 @@ fn test_generalization_section_structure() {
     let m = &section.metrics[0];
     assert_eq!(m.name, "Caught");
     assert!(m.value.contains('/'));
+}
+
+/// F-CDG-008: linting the corpus takes most of the time of a report, so a report does it
+/// once. The status report did it four times, the contract report three times (#1408).
+#[test]
+fn test_F_CDG_008_a_report_lints_the_corpus_once() {
+    use crate::corpus::baselines::CORPUS_WALKS;
+    use crate::corpus::registry::CorpusRegistry;
+    let tier1 = CorpusRegistry::load_tier1();
+    let walks = |report: &dyn Fn()| {
+        let before = CORPUS_WALKS.get();
+        report();
+        CORPUS_WALKS.get() - before
+    };
+    assert_eq!(walks(&|| drop(generate_ssc_report_from(&tier1))), 1);
+    let contracts = || drop(crate::corpus::contract_validation::run_all_contracts_from(&tier1));
+    assert_eq!(walks(&contracts), 1);
 }
