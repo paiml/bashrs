@@ -388,16 +388,16 @@ fn test_mock_executor_program_wildcard_matching() {
 /// "All checks passing" and "90/100" without a check, also for `--help`. `quality-gate` passed
 /// without a report to read.
 mod programs_next_to_bashrs {
-    use assert_cmd::{cargo_bin_cmd, Command};
+    use assert_cmd::Command;
     use predicates::prelude::*;
     use std::path::Path;
 
+    /// Cargo puts all programs of a package into one folder. `cargo_bin_cmd!` cannot name these
+    /// three: CI compiles through a `sh` script, and dash drops a variable with `-` in its name.
     fn command(name: &str, folder: &Path) -> Command {
-        let mut command = match name {
-            "quality-dashboard" => cargo_bin_cmd!("quality-dashboard"),
-            "quality-gate" => cargo_bin_cmd!("quality-gate"),
-            _ => cargo_bin_cmd!("rash-metrics"),
-        };
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let program = Path::new(env!("CARGO_BIN_EXE_bashrs")).with_file_name(file);
+        let mut command = Command::new(program);
         command.current_dir(folder);
         command
     }
@@ -441,27 +441,44 @@ mod programs_next_to_bashrs {
     }
 
     #[test]
-    fn test_1412_sources_without_rust_are_an_error() {
+    fn test_1412_sources_that_cannot_be_counted_are_an_error() {
         let folder = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(folder.path().join("rash/src")).unwrap();
-        for name in ["quality-dashboard", "rash-metrics"] {
+        let sources = folder.path().join("rash/src");
+        std::fs::create_dir_all(&sources).unwrap();
+        let expect = |name: &str, message: &str| {
             let failure = command(name, folder.path()).assert().code(2);
-            failure.stdout(predicate::str::is_empty()).stderr(
-                predicate::str::contains("of Rust in `rash/src`")
-                    .or(predicate::str::contains("no Rust file")),
-            );
+            let message = format!("{name}: {message}");
+            failure
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::starts_with(message));
             assert!(!folder.path().join("docs").exists(), "{name}");
-        }
+        };
+        expect(
+            "quality-dashboard",
+            "it counts the code of bashrs, and there is no Rust file",
+        );
+        expect(
+            "rash-metrics",
+            "it counts the code of bashrs, and there is no line of Rust",
+        );
+
+        std::fs::write(sources.join("lib.rs"), b"\xff\n").unwrap();
+        expect("quality-dashboard", "stream did not contain valid UTF-8");
+        expect("rash-metrics", "stream did not contain valid UTF-8");
     }
 
-    /// Two files with four lines of code, one comment, one blank line and one test
+    /// Two files with four lines of code, five of comments, one blank line and one test
     fn sources() -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();
         let text = "// a comment\n\n#[test]\nfn a() { let s = \"#[test]\";\n*s += 1; }\n";
         let modules = folder.path().join("rash/src/ast");
         std::fs::create_dir_all(&modules).unwrap();
         std::fs::write(modules.join("mod.rs"), text).unwrap();
-        std::fs::write(folder.path().join("rash/src/lib.rs"), "mod ast;\n").unwrap();
+        std::fs::write(
+            folder.path().join("rash/src/lib.rs"),
+            "/*\n * b\n *\n */\nmod ast;\n",
+        )
+        .unwrap();
         std::fs::write(folder.path().join("rash/src/notes.txt"), "no code\n").unwrap();
         folder
     }
@@ -477,7 +494,7 @@ mod programs_next_to_bashrs {
         let text = text.unwrap();
         let (head, counts) = text.split_once("\n\n- ").unwrap();
         assert!(head.starts_with("# RASH Quality Dashboard\n\nGenerated: 2"));
-        assert_eq!(counts, "Files: 2\n- Lines: 6\n- Tests: 1\n");
+        assert_eq!(counts, "Files: 2\n- Lines: 10\n- Tests: 1\n");
     }
 
     #[test]
@@ -493,11 +510,11 @@ mod programs_next_to_bashrs {
         let folder = sources();
         let success = command("rash-metrics", folder.path()).assert().success();
         for line in [
-            "- Total Lines: 6\n",
-            "- Code Lines: 4 (66.7%)\n",
-            "- Comment Lines: 1 (16.7%)\n",
-            "- Blank Lines: 1 (16.7%)\n",
-            "- Average File Size: 3 lines\n",
+            "- Total Lines: 10\n",
+            "- Code Lines: 4 (40.0%)\n",
+            "- Comment Lines: 5 (50.0%)\n",
+            "- Blank Lines: 1 (10.0%)\n",
+            "- Average File Size: 5 lines\n",
             "- ast: 5 lines (3 code)\n",
         ] {
             let output = success.get_output().stdout.clone();
