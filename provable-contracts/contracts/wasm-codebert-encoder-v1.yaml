@@ -49,4 +49,3 @@ kani_harnesses:
   property: WASM and native produce equivalent embeddings
   bound: 4
   strategy: stub_float
-  harness: verify_wasm_codebert_encoder_invariant

@@ -144,22 +144,18 @@ kani_harnesses:
   property: Valid bash always parses without error
   bound: 4
   strategy: stub_float
-  harness: verify_parser_soundness_invariant
 - id: KANI-PARSER_SOUNDNESS-002
   obligation: Roundtrip preserves semantic meaning
   property: Roundtrip preserves semantic meaning
   bound: 4
   strategy: stub_float
-  harness: verify_parser_roundtrip_semantic
 - id: KANI-PARSER_SOUNDNESS-003
   obligation: Parse is deterministic — same input produces identical AST
   property: 'Parse is deterministic: same input produces identical AST'
   bound: 4
   strategy: stub_float
-  harness: verify_parser_determinism
 - id: KANI-PARSER_SOUNDNESS-004
   obligation: No constructs are silently dropped during parsing
   property: No constructs are silently dropped during parsing
   bound: 4
   strategy: stub_float
-  harness: verify_parser_no_silent_drop

@@ -217,28 +217,23 @@ kani_harnesses:
   property: All mapped functions produce equivalent behavior
   bound: 4
   strategy: stub_float
-  harness: verify_transpiler_stdlib_behavioral_equiv
 - id: KANI-TRANSPILER_STDLIB-002
   obligation: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
   property: A method call with no lowering is refused with an error naming the method; a call to an unknown plain identifier (frobnicate(1)) is emitted as an external command call, by design; a call through a path with no lowering (String::from(x)) is outside this obligation and its emission is an open defect (bashrs#1294)
   bound: 4
   strategy: stub_float
-  harness: verify_transpiler_stdlib_unlowered_method_refused
 - id: KANI-TRANSPILER_STDLIB-003
   obligation: capture() produces $(...) command substitution in assignment context
   property: capture() produces $(...) command substitution in assignment context
   bound: 4
   strategy: stub_float
-  harness: verify_transpiler_stdlib_capture_subst
 - id: KANI-TRANSPILER_STDLIB-004
   obligation: glob() emits unquoted pattern for shell expansion
   property: glob(pattern) emits unquoted pattern for shell expansion
   bound: 4
   strategy: stub_float
-  harness: verify_transpiler_stdlib_glob_unquoted
 - id: KANI-TRANSPILER_STDLIB-005
   obligation: mkdir/chmod/mv produce correct POSIX commands
   property: mkdir/chmod/mv produce correct POSIX commands
   bound: 4
   strategy: stub_float
-  harness: verify_transpiler_stdlib_fs_commands

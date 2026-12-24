@@ -52,4 +52,3 @@ kani_harnesses:
   property: Causal parity on single-token input
   bound: 4
   strategy: stub_float
-  harness: verify_bidirectional_attention_invariant

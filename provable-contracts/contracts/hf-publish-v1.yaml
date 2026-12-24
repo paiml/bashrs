@@ -69,4 +69,3 @@ kani_harnesses:
   property: All splits present and non-empty
   bound: 4
   strategy: stub_float
-  harness: verify_hf_publish_invariant

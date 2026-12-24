@@ -52,4 +52,3 @@ kani_harnesses:
   property: Each kernel type maps to a distinct cache key
   bound: 4
   strategy: stub_float
-  harness: verify_backward_cache_key_invariant

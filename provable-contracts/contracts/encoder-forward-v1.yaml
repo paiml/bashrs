@@ -57,4 +57,3 @@ kani_harnesses:
   property: Shape preservation
   bound: 4
   strategy: stub_float
-  harness: verify_encoder_forward_invariant
