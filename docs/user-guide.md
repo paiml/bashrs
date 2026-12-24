@@ -81,7 +81,7 @@ nix-env -iA nixpkgs.bashrs
 ```bash
 git clone https://github.com/paiml/bashrs
 cd bashrs
-cargo build --release
+cargo build --release -p bashrs
 sudo cp target/release/bashrs /usr/local/bin/
 ```
 

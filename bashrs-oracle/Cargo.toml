@@ -2,10 +2,11 @@
 name = "bashrs-oracle"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ML-powered error classification oracle for bashrs using aprender (GPU-accelerated)"
+description = "Classifies shell errors for bashrs, by keywords or with a random forest from aprender"
 readme = "README.md"
 keywords = ["shell", "bash", "linter", "machine-learning", "error-classification"]
 categories = ["command-line-utilities", "development-tools"]

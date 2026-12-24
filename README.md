@@ -29,8 +29,8 @@ contract_count: 30
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License">
   </a>
-  <a href="https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html">
-    <img src="https://img.shields.io/badge/rust-1.82%2B-blue.svg" alt="Rust 1.82+">
+  <a href="https://blog.rust-lang.org/2025/10/30/Rust-1.91.0/">
+    <img src="https://img.shields.io/badge/rust-1.91%2B-blue.svg" alt="Rust 1.91+">
   </a>
 </p>
 
@@ -198,14 +198,13 @@ bashrs mutate script.sh --count 10
 - **Dockerfile/Makefile Transpilation** -- Transpile and lint
   Dockerfiles and Makefiles alongside shell scripts.
 - **Built-in Linter** -- 100+ lint rules with auto-fix, severity
-  levels, `.bashrsignore` support, and watch mode.
+  levels, and `.bashrsignore` support.
 - **Built-in Formatter** -- Changes only the layout of a script, with
   settings in a TOML file. A script it cannot read stays as it is.
 - **Deterministic Output** -- Same input always produces identical
   scripts. Verified across 18,814 corpus entries.
 - **MCP Server** -- Model Context Protocol server for AI-assisted shell
   generation (`rash-mcp`, registered as `io.github.paiml/rash`).
-- **LSP Server** -- Language Server Protocol for editor integration.
 - **Mutation Sites** -- `bashrs mutate` counts the places in a script that
   10 mutation operators would change. It does not run the changed scripts.
 
@@ -222,7 +221,7 @@ ShellCheck finds problems. `bashrs purify` also writes the changed script:
 
 ## Architecture
 
-bashrs is a workspace of five crates:
+bashrs is a workspace of six crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -230,7 +229,8 @@ bashrs is a workspace of five crates:
 | `bashrs-specs` | Formal verification specs and benchmarks |
 | `bashrs-oracle` | ML-powered error classification |
 | `bashrs-wasm` | Browser-compatible WASM build |
-| `rash-runtime` | Runtime support for transpiled scripts |
+| `bashrs-showcase` | The browser page that purifies as you type |
+| `bashrs-runtime` | Runtime support for transpiled scripts |
 
 The transpilation pipeline:
 
@@ -276,11 +276,12 @@ cargo test -p bashrs --test dockerfile_dcode_tests
 
 ### Performance
 
-| Operation | Time |
-|-----------|------|
-| Rust-to-Shell transpilation | 21.1 us |
-| Makefile parsing | 0.034--1.43 ms |
-| Memory usage | < 10 MB |
+Measured with the two example scripts above, in a release build:
+
+| Command | CPU time | Peak memory |
+|---------|----------|-------------|
+| `build`, `purify`, `format` | about 4 ms | about 10 MB |
+| `lint` | about 0.1 s | 25 MB |
 
 ## Sovereign AI Stack
 

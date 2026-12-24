@@ -156,7 +156,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Build bashrs
-      run: cargo build --release --bin bashrs
+      run: cargo build --release -p bashrs
     - name: Dogfood - Lint Makefile
       run: ./target/release/bashrs make lint Makefile
     - name: Dogfood - Lint Shell Scripts
@@ -299,7 +299,7 @@ THREADS=$${PROPTEST_THREADS:-$$(nproc)}
 
 ```bash
 # 1. Build bashrs
-cargo build --release
+cargo build --release -p bashrs
 
 # 2. Quick sanity check
 make dogfood-quick

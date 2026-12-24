@@ -31,14 +31,22 @@ fn test_install_page_names_real_assets() {
 #[test]
 fn test_install_page_states_workspace_msrv() {
     let page = install_page();
+    let declared = env!("CARGO_PKG_RUST_VERSION");
 
-    // Cargo.toml declares rust-version = "1.82"
+    // Every Rust version that the page names is the declared one (#1412)
+    let stated: Vec<&str> = page
+        .split("Rust ")
+        .skip(1)
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        .filter_map(|rest| rest.split(|c: char| c != '.' && !c.is_ascii_digit()).next())
+        .map(|version| version.trim_end_matches('.'))
+        .collect();
     assert!(
-        page.contains("Rust 1.82+"),
+        !stated.is_empty(),
         "install page must state the workspace MSRV"
     );
     assert!(
-        !page.contains("Rust 1.70+"),
-        "install page still states the old Rust 1.70+"
+        stated.iter().all(|version| *version == declared),
+        "install page states {stated:?}, and Cargo.toml declares {declared}"
     );
 }

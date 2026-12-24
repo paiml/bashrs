@@ -79,3 +79,31 @@ fn falsify_RDM_002_a_readme_without_its_frontmatter_is_refused() {
         "a README without frontmatter must be refused"
     );
 }
+
+/// The README and the install page said 1.82 while a dependency needed 1.91 (#1412).
+#[test]
+fn test_1412_the_stated_rust_version_is_the_declared_one() {
+    let read = |path: &str| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let manifest: toml::Value = toml::from_str(&read("Cargo.toml")).unwrap();
+    let version = manifest["workspace"]["package"]["rust-version"].as_str();
+    let version = version.expect("a rust-version");
+    for (path, text) in [
+        ("README.md", format!("alt=\"Rust {version}+\"")),
+        ("README.md", format!("badge/rust-{version}%2B-")),
+        (
+            "book/src/getting-started/installation.md",
+            format!("- Rust {version}+ "),
+        ),
+    ] {
+        assert!(read(path).contains(&text), "{path} does not say {text}");
+    }
+    // A crate is published with what it declares or inherits itself
+    for path in ["rash/Cargo.toml", "bashrs-oracle/Cargo.toml"] {
+        let crate_manifest: toml::Value = toml::from_str(&read(path)).unwrap();
+        let declared = &crate_manifest["package"]["rust-version"];
+        assert_eq!(declared["workspace"].as_bool(), Some(true), "{path}");
+    }
+}
