@@ -22,6 +22,7 @@ mod declarations;
 mod facts;
 mod handed_on;
 mod kept_values;
+mod looked_at;
 mod loops;
 mod operands;
 mod own_text;
@@ -67,6 +68,9 @@ mod handed_on_tests;
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod kept_values_tests;
 #[cfg(test)]
+#[allow(clippy::expect_used, non_snake_case)]
+mod looked_at_tests;
+#[cfg(test)]
 #[allow(clippy::unwrap_used, non_snake_case)]
 mod name_tests;
 
@@ -77,6 +81,7 @@ mod syntax_tests;
 use certain::Certain;
 use declarations::assigned_names;
 use facts::Facts;
+use looked_at::LookedAt;
 use params::is_all_arguments;
 
 /// Why a script was not purified.
@@ -277,6 +282,9 @@ struct Editor {
     /// The code cannot be edited: only what sh does in another way counts, not
     /// quotes or `rm -f`
     as_written: bool,
+    looked_at: LookedAt,
+    /// Where the command or the text in backquotes starts that is read now
+    place: usize,
     /// How many functions deep the command is that is looked at, and how many
     /// commands in functions were looked at for one call
     calls: (usize, usize),
@@ -324,6 +332,7 @@ impl Editor {
         facts.is_sh = is_sh;
         let mut editor = Self::over(source, first_line, Rc::new(facts), false);
         editor.certain.in_order = true;
+        editor.looked_at = LookedAt::of(&program, false, &editor.facts.status_readers);
         editor.refuse_noted(&bash_only)?;
         Ok((editor, program))
     }
@@ -353,6 +362,8 @@ impl Editor {
             in_quoted_substitution: false,
             is_subshell: false,
             as_written: false,
+            looked_at: LookedAt::default(),
+            place: 0,
             calls: (0, 0),
             runs_a_value: false,
         }
@@ -615,6 +626,7 @@ impl Editor {
 
     fn node(&mut self, node: &Node, place: Place) -> Res<()> {
         self.status_in_sh(node)?;
+        self.place = node.span.start;
         let outer = self.in_loop;
         self.in_loop = outer || node.is_loop();
         let Certain {
@@ -710,6 +722,11 @@ impl Editor {
                 Ok(())
             }
             Kind::Background { body } => {
+                let is_negated = matches!(body.kind, Kind::Pipeline { negated: true, .. });
+                if is_negated && !self.facts.is_sh {
+                    let what = "`!` before a command that ends with `&`, which bash ignores";
+                    return self.refuse_at(body.span, what);
+                }
                 self.kept_values_before_and(body)?;
                 self.node(body, Place::Process)
             }

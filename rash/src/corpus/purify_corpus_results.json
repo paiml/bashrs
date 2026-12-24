@@ -1,7 +1,7 @@
 {
   "written": {
-    "same": 122,
-    "refused": 85,
+    "same": 133,
+    "refused": 86,
     "wrong": 0,
     "unexpected": 0,
     "scripts": [
@@ -2005,6 +2005,153 @@
           "exit_code": 0,
           "files": {}
         }
+      },
+      {
+        "id": "found.folder_as_a_lock",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "already running\n",
+          "exit_code": 1,
+          "files": {
+            "//DIR/WORKDIR/app.lock": ""
+          }
+        }
+      },
+      {
+        "id": "found.folder_as_a_lock_in_a_loop",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "waiting 1\nwaiting 2\nwaiting 3\ngot the lock after 3 tries\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/app.lock": ""
+          }
+        }
+      },
+      {
+        "id": "found.folder_as_a_lock_in_a_function",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "first: got it\nsecond: busy\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/app.lock": ""
+          }
+        }
+      },
+      {
+        "id": "found.status_of_mkdir",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "mkdir gave 1\nnothing to remove\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/out": ""
+          }
+        }
+      },
+      {
+        "id": "found.answer_of_rm",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "removed old.log\nno older.log\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.folder_as_a_lock_in_eval",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "busy\n1\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/app.lock": ""
+          }
+        }
+      },
+      {
+        "id": "found.second_run_of_setup",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "build/* logs\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/build": "",
+            "//DIR/WORKDIR/logs": ""
+          }
+        }
+      },
+      {
+        "id": "found.folder_as_a_lock_in_a_substitution",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "busy\nstill busy\nnothing to remove\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/app.lock": ""
+          }
+        }
+      },
+      {
+        "id": "found.status_at_the_next_pass",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "try 1\ntry 2\nfailed before try 3\n",
+          "exit_code": 0,
+          "files": {
+            "//DIR/WORKDIR/out": ""
+          }
+        }
+      },
+      {
+        "id": "found.folder_as_a_lock_in_a_function_with_a_built_name",
+        "set": "train",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "up: done\nup: failed\ndown: done\ndown: failed\n",
+          "exit_code": 0,
+          "files": {}
+        }
+      },
+      {
+        "id": "found.status_in_an_exit_trap",
+        "set": "heldout",
+        "verdict": "same",
+        "as_expected": true,
+        "bash": {
+          "stdout": "second time\nended with 1\n",
+          "exit_code": 1,
+          "files": {
+            "//DIR/WORKDIR/out": ""
+          }
+        }
+      },
+      {
+        "id": "found.not_before_a_command_in_the_background",
+        "set": "train",
+        "verdict": "refused",
+        "detail": "No POSIX sh equivalent: line 2: `!` before a command that ends with `&`, which bash ignores",
+        "as_expected": true
       }
     ]
   },

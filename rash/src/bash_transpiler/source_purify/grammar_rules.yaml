@@ -18,6 +18,7 @@ rules:
 - {id: command.double_negation, status: refused, names: "a second `!`", scripts: ["! ! true"]}
 - {id: command.and_or, tree: and_or, status: translated, scripts: ["false && echo a || echo b"]}
 - {id: command.background, tree: background, status: translated, scripts: ["{ echo a; } & wait"]}
+- {id: command.negated_in_background, status: refused, names: "which bash ignores", scripts: ["! false & wait $! || echo failed", "! true | false & wait"]}
 - {id: command.subshell, tree: subshell, status: translated, scripts: ["x=1; (x=2; echo $x); echo $x"]}
 - {id: command.group, tree: group, status: translated, scripts: ["{ echo a; echo b; }"]}
 - {id: command.if, tree: if, status: translated, scripts: ["if false; then echo a; elif true; then echo b; else echo c; fi"]}

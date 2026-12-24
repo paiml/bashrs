@@ -16,7 +16,7 @@ name = "bashrs-showcase-page"
 path = "src/main.rs"
 
 [dependencies]
-bashrs = { path = "../rash", version = "8.0.0", default-features = false, features = ["minimal"] }
+bashrs = { path = "../rash", version = "8.1.0", default-features = false, features = ["minimal"] }
 presentar-core = { package = "aprender-present-core", version = "=0.82.0", default-features = false }
 presentar-widgets = { package = "aprender-present-widgets", version = "=0.82.0", default-features = false, features = ["input-widgets"] }
 aprender-contracts-macros = "=0.82.0"

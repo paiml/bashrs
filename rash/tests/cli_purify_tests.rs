@@ -498,7 +498,68 @@ fn test_1357_emit_guards_after_a_declaration() {
     }
 }
 
-/// A refused file is missing from the output, so the exit status says so
+/// The first `text` block after `heading` in the README.
+fn readme_block(heading: &str) -> String {
+    readme_fence(heading, "text")
+}
+
+/// The first fenced block of `language` after `heading` in the README.
+fn readme_fence(heading: &str, language: &str) -> String {
+    let readme = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../README.md"))
+        .expect("README.md is there");
+    let (_, rest) = readme.split_once(heading).expect("the heading is there");
+    let fence = format!("```{language}\n");
+    let (_, rest) = rest.split_once(&fence).expect("a block follows it");
+    let (block, _) = rest.split_once("```\n").expect("the block ends");
+    block.to_string()
+}
+
+/// The README shows a script and what `purify` makes of it.
+#[test]
+fn test_1363_readme_example_is_what_purify_writes() {
+    let before = create_temp_bash_script(&readme_block("**Before**"));
+    bashrs_cmd()
+        .arg("purify")
+        .arg(before.path())
+        .assert()
+        .success()
+        .stdout(readme_block("**After**"))
+        .stderr(predicate::str::contains(
+            ":7: warning: `$APP_DIR` is now quoted",
+        ));
+}
+
+/// The first example of the README builds, and its script does what it says.
+#[test]
+fn test_1363_readme_build_example_installs_a_file() {
+    let dir = TempDir::new().expect("a temporary directory");
+    let source = readme_fence("### Write Rust, Get Safe Shell", "rust");
+    fs::write(dir.path().join("install.rs"), source).expect("install.rs");
+    bashrs_cmd()
+        .current_dir(dir.path())
+        .args(["build", "install.rs", "-o", "install.sh"])
+        .assert()
+        .success();
+    let install = || {
+        Command::new("sh")
+            .current_dir(dir.path())
+            .arg("install.sh")
+            .env("PREFIX", dir.path().join("my apps"))
+            .env_remove("VERSION")
+            .assert()
+    };
+    install()
+        .code(1)
+        .stderr("There is no myapp in this folder\n");
+    fs::write(dir.path().join("myapp"), "hi").expect("myapp");
+    for _ in 0..2 {
+        install()
+            .success()
+            .stdout(predicate::str::contains("Installing MyApp 1.0.0 to "));
+    }
+    assert!(dir.path().join("my apps/bin/myapp").is_file());
+}
+
 /// Block number `n`, counted from 1, after a heading of a page of the book
 fn book_block(page: &str, heading: &str, n: usize) -> String {
     let path = format!("{}/../book/src/{page}", env!("CARGO_MANIFEST_DIR"));
@@ -589,6 +650,7 @@ fn test_1357_book_refusal_is_what_purify_says() {
     assert!(message.contains(shown), "{message}");
 }
 
+/// A refused file is missing from the output, so the exit status says so
 #[test]
 fn test_1357_recursive_fails_when_a_file_is_refused() {
     let dir = TempDir::new().expect("a temporary directory");

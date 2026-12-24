@@ -558,7 +558,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bashrs"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "anyhow",
  "aprender-contracts-macros",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "bashrs-oracle"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "anyhow",
  "aprender-contracts-macros",
@@ -631,14 +631,14 @@ dependencies = [
 
 [[package]]
 name = "bashrs-runtime"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "bashrs-showcase"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "aprender-contracts-macros",
  "aprender-present-core",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "bashrs-specs"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "aprender-contracts",
  "aprender-contracts-cli",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "bashrs-wasm"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "bashrs",
  "safetensors 0.8.0",

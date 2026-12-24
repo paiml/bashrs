@@ -703,7 +703,7 @@ sudo ./install.sh --prefix /usr/local
 - **Portable**: Supports Linux, macOS, BSD on x86_64, ARM64, ARMv7
 
 **Next Steps**:
-- [CI/CD Integration Example](./ci-cd-integration.md)
+- [CI/CD Integration Example](./cicd-pipeline.md)
 - [Configuration Management](./config-management.md)
 - [Deployment Script Example](./deployment-script.md)
 - [CLI Reference](../reference/cli.md)
