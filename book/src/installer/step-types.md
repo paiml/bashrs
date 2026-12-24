@@ -27,7 +27,7 @@ mkdir -p ~/.local/bin
 | `interpreter` | Shell interpreter | `sh` |
 | `content` | Script content | required |
 
-The step fails if the last command of the script fails. Start the script with `set -e` to stop at the first command that fails. A step gets no input, so a script that asks a question reads an empty answer.
+The step fails if the last command of the script fails. Start the script with `set -e` to stop at the first command that fails. A step gets no input, so a script that asks a question reads an empty answer. It ends when all programs that it started have closed their output, so redirect the output of a program that stays in the background.
 
 ## Package Installation (apt)
 

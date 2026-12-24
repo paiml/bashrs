@@ -415,7 +415,10 @@ fn installer_from_bash_command(input: &Path, output: Option<&Path>) -> Result<()
 
     println!();
     println!("Next steps:");
-    println!("  1. Review: {}/installer.toml", output_dir.display());
+    println!(
+        "  1. Check the script: bashrs lint {}/script.sh",
+        output_dir.display()
+    );
     println!(
         "  2. Validate: bashrs installer validate {}",
         output_dir.display()

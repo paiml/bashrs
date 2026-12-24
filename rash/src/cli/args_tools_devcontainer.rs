@@ -224,7 +224,9 @@ pub enum InstallerCommands {
         trace: String,
     },
 
-    /// Audit installer for security, quality, and best practices
+    /// Audit installer.toml for security, quality and best practices
+    ///
+    /// A script that a step runs from a file is not read. Use `bashrs lint` for it.
     Audit {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]
