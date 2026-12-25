@@ -461,4 +461,27 @@ fn leading_class(shares: &[f32]) -> Option<(usize, f32)> {
     shares.reduce(|best, next| if next.1 > best.1 { next } else { best })
 }
 
+/// Bounded, for each `f32` that is a number: `make verify-kani`
+#[cfg(kani)]
+mod kani_harnesses {
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_leading_class() {
+        let shares: [f32; 4] = kani::any();
+        kani::assume(shares.iter().all(|share| !share.is_nan()));
+        let count: usize = kani::any();
+        kani::assume(count <= shares.len());
+        let shares = &shares[..count];
+        let Some((class, confidence)) = super::leading_class(shares) else {
+            assert!(count == 0);
+            return;
+        };
+        assert!(shares[class] == confidence);
+        let other: usize = kani::any();
+        kani::assume(other < count);
+        assert!(shares[other] <= confidence);
+        assert!(other >= class || shares[other] < confidence);
+    }
+}
+
 include!("lib_cont.rs");

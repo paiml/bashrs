@@ -45,4 +45,4 @@ models:
     model_of: bashrs_oracle::leading_class, bashrs_oracle::Oracle::classify, bashrs_oracle::classifier::ErrorClassifier::confidence, bashrs::cli::commands::classify_commands::missing_file
     relation:
       kind: test_witnessed
-      evidence: F-ORC-001 to F-ORC-006 (contracts/oracle-classify-v1.yaml)
+      evidence: F-ORC-001 to F-ORC-007 (contracts/oracle-classify-v1.yaml)

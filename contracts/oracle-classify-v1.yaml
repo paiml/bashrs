@@ -57,7 +57,7 @@ proof_obligations:
     theorem: Oracle.leading_class_leads
     module: ProvableContracts.Theorems.Oracle.Classify
     status: proved
-    notes: A theorem about a Lean model with whole votes, not about the Rust code. F-ORC-001 and F-ORC-002 tie the two.
+    notes: A theorem about a Lean model with whole votes, not about the Rust code. F-ORC-001, F-ORC-002 and the Kani harness tie the two.
 - type: invariant
   id: PO-002
   property: With at least one tree the confidence is more than 0 and at most 1
@@ -120,6 +120,13 @@ proof_obligations:
     theorem: Oracle.leading_class_answers
     module: ProvableContracts.Theorems.Oracle.Classify
     status: proved
+kani_harnesses:
+- id: KANI-ORACLE_CLASSIFY-001
+  obligation: The answer is the class with the most votes, the first one of a tie, and the confidence is its own share
+  property: 'forall s in f32^n without NaN, n <= 4: leading_class(s) is None iff n == 0, else it leads s'
+  bound: 4
+  strategy: exhaustive
+  harness: verify_leading_class
 falsification_tests:
 - id: F-ORC-001
   obligation: PO-001
@@ -159,3 +166,9 @@ falsification_tests:
   prediction: 'for each choice of absent, existing and missing in the three places, the first missing one is found'
   test: cargo test -p bashrs --lib falsify_ORC_006_the_first_missing_model_file_is_found
   if_fails: 'Contract violation: the command answers without the model that the user asked for'
+- id: F-ORC-007
+  obligation: PO-007
+  rule: Without a class there is no answer, and one class is enough for one
+  prediction: 'leading_class of an empty list is None, and of one share it is that class'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_007_an_answer_needs_a_class
+  if_fails: 'Contract violation: an answer comes from nothing, or the only class is left out'

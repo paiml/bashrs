@@ -98,6 +98,13 @@ mod tests {
         }
     }
 
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_ORC_007_an_answer_needs_a_class() {
+        assert_eq!(leading_class(&[]), None);
+        assert_eq!(leading_class(&[0.0]), Some((0, 0.0)));
+    }
+
     /// The proof counts whole votes. The code compares shares in `f32`.
     #[test]
     #[allow(non_snake_case)]

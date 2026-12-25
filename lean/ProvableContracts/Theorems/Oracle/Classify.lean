@@ -11,7 +11,7 @@ SCOPE. A hand-written Lean MODEL of four rules of the inference code, not an ext
 NOT covered: how the forest is trained and how a tree votes (aprender), whether an answer is right, the features,
 and `f32`. The Rust compares `votes / trees` in `f32`; F-ORC-002 of `contracts/oracle-classify-v1.yaml` tests that
 this keeps the order of the votes for up to 4096 trees. That the Rust does what this model says is witnessed by
-tests only (F-ORC-001 to F-ORC-006).
+tests only (F-ORC-001 to F-ORC-007).
 -/
 
 namespace ProvableContracts.Oracle
