@@ -220,7 +220,11 @@ fn dockerfile_purify_command_impl(
         return Ok(());
     }
 
-    if options.fix {
+    if let Some(output_path) = options.output {
+        // Also with --fix, as in `make purify`: the input stays as it is (#1423)
+        fs::write(output_path, &purified).map_err(Error::Io)?;
+        info!("Purified Dockerfile written to {}", output_path.display());
+    } else if options.fix {
         // In-place modification
         if !options.no_backup {
             // #744: append to the whole name; with_extension("bak") maps Dockerfile.dev and
@@ -232,10 +236,6 @@ fn dockerfile_purify_command_impl(
         }
         fs::write(input, &purified).map_err(Error::Io)?;
         info!("Purified Dockerfile written to {}", input.display());
-    } else if let Some(output_path) = options.output {
-        // Write to output file
-        fs::write(output_path, &purified).map_err(Error::Io)?;
-        info!("Purified Dockerfile written to {}", output_path.display());
     } else {
         // Write to stdout
         println!("{}", purified);
@@ -412,6 +412,9 @@ pub(crate) fn dockerfile_lint_command(
 
     info!("Linting {} for Dockerfile issues", input.display());
 
+    crate::cli::logic::check_rule_filter(rules, |rule| {
+        (1..=6).any(|n| rule == format!("DOCKER{n:03}"))
+    })?;
     let source = fs::read_to_string(input).map_err(Error::Io)?;
     let result = lint_dockerfile(&source);
 

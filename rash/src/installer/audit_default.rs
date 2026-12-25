@@ -64,7 +64,8 @@ impl AuditContext {
 
     /// Audit an installer from a parsed InstallerSpec
     ///
-    /// This method works with the actual InstallerSpec from the spec module.
+    /// `path` is the path of `installer.toml`. The scripts that a step runs from files are read
+    /// from its folder.
     pub fn audit_parsed_spec(&self, spec: &super::spec::InstallerSpec, path: &Path) -> AuditReport {
         let start = std::time::Instant::now();
         let installer = &spec.installer;
@@ -72,7 +73,8 @@ impl AuditContext {
 
         // Security audits
         if self.check_security {
-            self.audit_security_parsed(spec, &mut report);
+            let folder = path.parent().unwrap_or(Path::new(""));
+            self.audit_security_parsed(spec, folder, &mut report);
         }
 
         // Quality audits
@@ -110,13 +112,18 @@ impl AuditContext {
     }
 
     /// Audit security configuration from parsed spec
-    fn audit_security_parsed(&self, spec: &super::spec::InstallerSpec, report: &mut AuditReport) {
+    fn audit_security_parsed(
+        &self,
+        spec: &super::spec::InstallerSpec,
+        folder: &Path,
+        report: &mut AuditReport,
+    ) {
         let security = &spec.installer.security;
         audit_sec001_signatures(security, report);
         audit_sec002_trust_model(security, report);
         audit_artifact_security(&spec.artifact, report);
         audit_sec006_privileges(spec, report);
-        audit_step_script_security(&spec.step, report);
+        audit_step_script_security(&spec.step, folder, report);
     }
 
     /// Audit quality configuration from parsed spec

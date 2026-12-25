@@ -187,11 +187,14 @@ fn comply_enforce_command(tier: u8, uninstall: bool) -> Result<()> {
     comply_enforce_command_with(Path::new(".git/hooks"), tier, uninstall)
 }
 
+/// Every tier runs all rules and blocks a commit on grade F. Tier 1 lists only the files that fail.
+///
+/// `--strict` stands here once: `check` refuses an option that is given twice, and up to 8.0.0 the
+/// hook of tier 3 gave it twice, so it stopped every commit and said nothing (#1423).
 fn comply_enforce_tier_args(tier: u8) -> Result<&'static str> {
     match tier {
-        1 => Ok("--failures-only"),
-        2 => Ok(""),
-        3 => Ok("--strict"),
+        1 => Ok("--failures-only --strict"),
+        2 | 3 => Ok("--strict"),
         _ => Err(Error::Validation(format!(
             "Invalid enforcement tier {tier}: expected 1, 2, or 3"
         ))),
@@ -216,7 +219,7 @@ fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> R
     if uninstall {
         if hook_path.exists() {
             let content = std::fs::read_to_string(&hook_path).unwrap_or_default();
-            if content.contains("bashrs comply") {
+            if is_comply_hook(&content) {
                 std::fs::remove_file(&hook_path)
                     .map_err(|e| Error::Internal(format!("Failed to remove hook: {e}")))?;
                 println!("Removed comply pre-commit hook");
@@ -231,7 +234,7 @@ fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> R
 
     if hook_path.exists() {
         let content = std::fs::read_to_string(&hook_path).unwrap_or_default();
-        if !content.contains("bashrs comply") {
+        if !is_comply_hook(&content) {
             return Err(Error::Validation(
                 "Pre-commit hook already exists (not a comply hook). Remove it first or use --uninstall.".into(),
             ));
@@ -241,10 +244,9 @@ fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> R
     let hook_content = format!(
         "#!/bin/sh\n\
         # bashrs comply enforcement hook (tier {tier})\n\
-        # Installed by: bashrs comply enforce --tier {tier}\n\
-        # Remove with: bashrs comply enforce --uninstall\n\n\
-        bashrs comply check {tier_args} --strict 2>/dev/null\n\
-        exit $?\n"
+        # Installed by: bashrs script comply enforce --tier {tier}\n\
+        # Remove with: bashrs script comply enforce --uninstall\n\n\
+        bashrs script comply check {tier_args}\n"
     );
 
     std::fs::write(&hook_path, hook_content)
@@ -260,8 +262,13 @@ fn comply_enforce_command_with(hooks_dir: &Path, tier: u8, uninstall: bool) -> R
 
     println!("Installed comply pre-commit hook (tier {tier})");
     println!("  Hook: {}", hook_path.display());
-    println!("  Remove: bashrs comply enforce --uninstall");
+    println!("  Remove: bashrs script comply enforce --uninstall");
     Ok(())
+}
+
+/// Did `comply enforce` write this hook? 8.0.0 and older wrote `bashrs comply check`.
+fn is_comply_hook(content: &str) -> bool {
+    content.contains("bashrs comply") || content.contains("bashrs script comply")
 }
 
 // ============================================================================
@@ -579,6 +586,7 @@ mod pmat257_cov_tests {
 
     #[test]
     fn test_PMAT257_cov_enforce_installs_hook_each_tier() {
+        use clap::Parser;
         for tier in [1u8, 2, 3] {
             let dir = tempfile::TempDir::new().expect("tempdir");
             let hooks_dir = dir.path().join(".git/hooks");
@@ -587,7 +595,9 @@ mod pmat257_cov_tests {
                 .unwrap_or_else(|e| panic!("installing tier {tier} hook must succeed: {e}"));
             let hook_path = hooks_dir.join("pre-commit");
             let content = std::fs::read_to_string(&hook_path).expect("hook must exist");
-            assert!(content.contains("bashrs comply check"));
+            let words = content.lines().last().expect("a command").split_whitespace();
+            crate::cli::args::Cli::try_parse_from(words)
+                .unwrap_or_else(|e| panic!("the hook of tier {tier} must be a command: {e}"));
         }
     }
 

@@ -67,6 +67,14 @@ pub(crate) fn make_build_command(input: &Path, output: &Path) -> Result<()> {
     let source = fs::read_to_string(input).map_err(Error::Io)?;
     let config = crate::models::Config::default();
 
+    let left_out = crate::emitter::makefile::left_out(&crate::services::parser::parse(&source)?);
+    if !left_out.is_empty() {
+        return Err(Error::Unsupported(format!(
+            "`make build` cannot put this into a Makefile: {}. It knows variables with a text, and \
+             either `target()` and `phony_target()`, or lines from `println!` and `exec()`",
+            left_out.join(", ")
+        )));
+    }
     let makefile_content = crate::transpile_makefile(&source, &config)?;
 
     fs::write(output, &makefile_content).map_err(Error::Io)?;
@@ -130,6 +138,10 @@ pub(crate) fn make_purify_command(
         purify::purify_makefile,
     };
 
+    crate::cli::no_effect::warn(&[(
+        "--property-tests` without `--with-tests",
+        property_tests && !with_tests,
+    )]);
     if with_tests && output.is_none() {
         return Err(Error::Validation(
             "--with-tests requires -o flag to specify output file".to_string(),
@@ -410,6 +422,13 @@ pub(crate) fn show_lint_results(
     Ok(())
 }
 
+/// `run_filtered_lint` keeps every rule whose code contains the filter.
+fn is_part_of_a_make_rule(filter: &str) -> bool {
+    let shell = ["SC2133", "SC2168", "SC2299"];
+    shell.iter().any(|code| code.contains(filter))
+        || (1..=20).any(|n| format!("MAKE{n:03}").contains(filter))
+}
+
 pub(crate) fn make_lint_command(
     input: &Path,
     format: LintFormat,
@@ -417,6 +436,8 @@ pub(crate) fn make_lint_command(
     output: Option<&Path>,
     rules: Option<&str>,
 ) -> Result<()> {
+    crate::cli::logic::check_rule_filter(rules, is_part_of_a_make_rule)?;
+
     // Read input file
     let source = fs::read_to_string(input).map_err(Error::Io)?;
 
@@ -540,7 +561,7 @@ fn main() {
             format: LintFormat::Human,
             fix: false,
             output: None,
-            rules: Some("NONEXISTENT".to_string()),
+            rules: Some("SC2299".to_string()),
         });
         assert!(result.is_ok());
     }
@@ -915,15 +936,9 @@ fn main() {
         let input = dir.path().join("Makefile");
         fs::write(&input, MKDIR_MAKEFILE).unwrap();
 
-        // Rule filter matches nothing -> empty diagnostics -> show_lint_results
+        // The file does not break this rule -> empty diagnostics -> show_lint_results
         // takes the Ok() path without hitting warning/error exit codes.
-        let result = make_lint_command(
-            &input,
-            LintFormat::Human,
-            false,
-            None,
-            Some("ZZZDOESNOTEXIST"),
-        );
+        let result = make_lint_command(&input, LintFormat::Human, false, None, Some("SC2299"));
         assert!(result.is_ok());
     }
 
@@ -974,13 +989,7 @@ fn main() {
 
         // fix=true but the rule filter drops the only (fixable) diagnostic,
         // so `make_lint_command` must fall through to `show_lint_results`.
-        let result = make_lint_command(
-            &input,
-            LintFormat::Human,
-            true,
-            None,
-            Some("ZZZDOESNOTEXIST"),
-        );
+        let result = make_lint_command(&input, LintFormat::Human, true, None, Some("SC2299"));
         assert!(result.is_ok());
     }
 }

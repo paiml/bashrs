@@ -9,7 +9,7 @@ pub enum Error {
     #[error("Parse error: {0}")]
     Parse(#[from] syn::Error),
 
-    #[error("AST validation error: {0}")]
+    #[error("Validation error: {0}")]
     Validation(String),
 
     #[error("IR generation error: {0}")]
@@ -65,7 +65,7 @@ mod tests {
     fn test_stage_errors_display_their_prefix() {
         assert_eq!(
             Error::Validation("m".into()).to_string(),
-            "AST validation error: m"
+            "Validation error: m"
         );
         assert_eq!(
             Error::ValidationError("r".into()).to_string(),

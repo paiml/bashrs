@@ -19,7 +19,7 @@
 /// - **Normal**: Execute bash commands directly (default)
 /// - **Purify**: Show purified, deterministic version of bash commands
 /// - **Lint**: Display linting results and safety warnings
-/// - **Debug**: Step-by-step execution with breakpoints
+/// - **Debug**: Not implemented yet, prints the command
 /// - **Explain**: Educational explanations of bash constructs
 ///
 /// # Examples
@@ -81,10 +81,9 @@ pub enum ReplMode {
     /// POSIX compliance, and best practices violations.
     Lint,
 
-    /// Debug mode - step-by-step execution with breakpoints.
+    /// Debug mode - not implemented yet.
     ///
-    /// In Debug mode, commands can be executed line-by-line with the ability
-    /// to inspect variables and control flow.
+    /// Prints the command and does not run it.
     Debug,
 
     /// Explain mode - educational explanations of bash constructs.
@@ -153,7 +152,7 @@ impl ReplMode {
             ReplMode::Normal => "Execute bash commands directly",
             ReplMode::Purify => "Show purified version of bash commands",
             ReplMode::Lint => "Show linting results for bash commands",
-            ReplMode::Debug => "Debug bash commands with step-by-step execution",
+            ReplMode::Debug => "Not implemented yet: prints the command and does not run it",
             ReplMode::Explain => "Explain bash constructs and syntax",
         }
     }
@@ -212,7 +211,7 @@ mod tests {
         let mode = ReplMode::parse("debug").unwrap();
         assert_eq!(mode, ReplMode::Debug);
         assert_eq!(mode.as_str(), "debug");
-        assert!(mode.description().contains("Debug"));
+        assert!(mode.description().contains("Not implemented yet"));
     }
 
     /// Test: REPL-003-004-005 - Explain mode

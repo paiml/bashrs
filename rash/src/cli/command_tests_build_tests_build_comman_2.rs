@@ -130,7 +130,7 @@ fn test_compile_command_different_runtimes() {
 }
 
 #[test]
-fn test_compile_command_container_formats() {
+fn test_1423_compile_refuses_a_container() {
     let temp_dir = TempDir::new().unwrap();
     let input_path = temp_dir.path().join("test.rs");
     fs::write(&input_path, "fn main() { }").unwrap();
@@ -148,9 +148,9 @@ fn test_compile_command_container_formats() {
             format,
             &config,
         );
-        // May succeed or fail depending on implementation state
-        // We're testing that it doesn't panic
-        let _ = result;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("`--container` is not implemented"), "{error}");
+        assert!(!output_path.exists());
     }
 }
 

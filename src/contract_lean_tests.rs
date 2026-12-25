@@ -1,4 +1,4 @@
-//! CE-9 (#1240): the Lean proofs of the purifier model and the discharge summary `pv proof-status` reads.
+//! CE-9 (#1240): the Lean proofs of the purifier model and of the oracle model (#1423), and the discharge summary `pv proof-status` reads.
 //!
 //! Contract: `.pmat-work/1240/contract.json`. The theorems are about a Lean MODEL of a subset of the purifier
 //! (`lean/ProvableContracts/Theorems/Purify/Model.lean`), not about the Rust code.
@@ -44,11 +44,21 @@ fn contracts() -> PathBuf {
 
 const CONTRACT: &str = "purification-pipeline-v1.yaml";
 
-/// The theorems the purification contract names: the capstone on the equation and one per obligation.
-const NAMED: [&str; 3] = [
+/// How the error oracle chooses its answer (#1423). A bug fix in training or inference has a proof.
+const ORACLE_CONTRACT: &str = "oracle-classify-v1.yaml";
+
+/// The theorems the contracts name: those of the purifier, and those of the oracle.
+const NAMED: [&str; 10] = [
     "ProvableContracts.Purify.purify_deterministic",
     "ProvableContracts.Purify.purify_idempotent",
     "ProvableContracts.Purify.purify_deterministic_and_idempotent",
+    "ProvableContracts.Oracle.leading_class_leads",
+    "ProvableContracts.Oracle.leading_class_answers",
+    "ProvableContracts.Oracle.confidence_is_a_share",
+    "ProvableContracts.Oracle.no_constant_confidence",
+    "ProvableContracts.Oracle.classify_answers_only_when_trained",
+    "ProvableContracts.Oracle.keyword_confidence_bounds",
+    "ProvableContracts.Oracle.missing_file_iff",
 ];
 
 /// Run `pv <args>` in-process and return its exit code.
@@ -89,7 +99,7 @@ fn contract_text() -> String {
     std::fs::read_to_string(contracts().join(CONTRACT)).unwrap()
 }
 
-/// A temporary `<dir>/lean` holding a copy of the Lean project, `<dir>/discharge-summary.json`, and `<dir>/contracts` holding the one contract.
+/// A temporary `<dir>/lean` holding a copy of the Lean project, `<dir>/discharge-summary.json`, and `<dir>/contracts` holding `contract` and the contract of the oracle.
 fn planted(contract: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let lean = dir.path().join("lean");
@@ -102,6 +112,11 @@ fn planted(contract: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let contracts = dir.path().join("contracts");
     std::fs::create_dir_all(&contracts).unwrap();
     std::fs::write(contracts.join(CONTRACT), contract).unwrap();
+    std::fs::copy(
+        self::contracts().join(ORACLE_CONTRACT),
+        contracts.join(ORACLE_CONTRACT),
+    )
+    .unwrap();
     (dir, lean, contracts)
 }
 
@@ -303,13 +318,14 @@ fn test_CE_009_lean_sources_hold_no_escape_token() {
     assert_eq!(
         theorem_modules,
         [
+            "ProvableContracts.Theorems.Oracle.Classify",
             "ProvableContracts.Theorems.Purify.Determinism",
             "ProvableContracts.Theorems.Purify.Idempotence",
             "ProvableContracts.Theorems.SelfPlay.LearnedRewrite",
             "ProvableContracts.Theorems.SelfPlay.Promotion",
             "ProvableContracts.Theorems.SelfPlay.Reward",
         ],
-        "the scan must see the five theorem modules, or it checks nothing"
+        "the scan must see the six theorem modules, or it checks nothing"
     );
     for kind in [
         "sorry",
@@ -391,8 +407,9 @@ fn test_CE_009_named_theorems_exist_and_are_in_summary() {
     let tree = tree(&lean);
     let (problems, claims) = claim_problems(&contracts(), &tree, &summary);
     assert_eq!(problems, Vec::<String>::new());
-    // 3 bound roots (equation capstone and two obligations) + 2 `lean:` blocks.
-    assert_eq!(claims, 5, "the contract must carry its Lean claims");
+    // Purifier: 3 bound roots (equation capstone and two obligations) + 2 `lean:` blocks.
+    // Oracle: 7 bound roots + 7 `lean:` blocks.
+    assert_eq!(claims, 19, "the contracts must carry their Lean claims");
     let derived = summary.derived();
     for name in NAMED {
         assert!(
@@ -465,6 +482,25 @@ fn test_CE_009_contract_naming_a_missing_theorem_fails() {
     }
 }
 
+/// Each theorem of the oracle is needed: without one of them in the Lean sources, the static arm of `pv` is red.
+#[test]
+fn test_1423_an_oracle_theorem_that_is_gone_fails() {
+    let module = "ProvableContracts/Theorems/Oracle/Classify.lean";
+    let names = NAMED
+        .iter()
+        .filter_map(|name| name.strip_prefix("ProvableContracts.Oracle."));
+    for name in names {
+        let (_dir, lean, contracts) = planted(&contract_text());
+        let text = std::fs::read_to_string(lean.join(module)).unwrap();
+        let gone = text.replace(&format!("theorem {name} "), "theorem renamed ");
+        assert_ne!(gone, text, "{name}");
+        std::fs::write(lean.join(module), gone).unwrap();
+        let mut args: Vec<OsString> = vec!["discharge".into(), "check".into(), lean.into()];
+        args.extend(["--contracts".into(), contracts.into(), "--no-lake".into()]);
+        assert_ne!(pv_strs(&args), 0, "{name}");
+    }
+}
+
 #[test]
 fn test_CE_009_theorem_missing_from_summary_fails() {
     let (_dir, lean, contracts) = planted(&contract_text());
@@ -496,7 +532,7 @@ fn test_CE_009_summary_is_fresh_against_lean_sources() {
     assert_eq!(freshness_problems(&lean), Vec::<String>::new());
     let s = load_summary(&lean).unwrap();
     assert!(s.is_green(), "the committed summary is not green: {s:?}");
-    assert_eq!(s.challenges_closed.as_deref(), Some("3/3"));
+    assert_eq!(s.challenges_closed.as_deref(), Some("10/10"));
     assert_eq!(s.toolchain.as_deref(), Some("leanprover/lean4:v4.29.0-rc4"));
 }
 
@@ -557,7 +593,7 @@ fn test_CE_009_planted_red_or_missing_summary_fails() {
 
     let mut open = load_summary(&lean).unwrap();
     open.leanchecker_exit = Some(0);
-    open.challenges_closed = Some("2/3".to_string());
+    open.challenges_closed = Some("9/10".to_string());
     std::fs::write(summary::summary_path(&lean), open.render()).unwrap();
     let problems = freshness_problems(&lean);
     assert!(

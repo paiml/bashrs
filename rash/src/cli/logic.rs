@@ -39,10 +39,10 @@ mod validate;
 
 // From logic_lint.rs
 pub use lint::{
-    build_ignored_rules, convert_lint_profile, determine_min_severity, diagnostic_matches_rules,
-    filter_diagnostics, filter_diagnostics_by_rules, parse_rule_codes, parse_rule_filter,
-    process_lint, process_purify_bash, severity_icon, FileType, LintDiagnostic, LintOptions,
-    LintProcessResult, PurificationStats, PurifyProcessResult, Transformation,
+    build_ignored_rules, check_rule_filter, convert_lint_profile, determine_min_severity,
+    diagnostic_matches_rules, filter_diagnostics, filter_diagnostics_by_rules, parse_rule_codes,
+    parse_rule_filter, process_lint, process_purify_bash, severity_icon, FileType, LintDiagnostic,
+    LintOptions, LintProcessResult, PurificationStats, PurifyProcessResult, Transformation,
 };
 
 // From logic_dockerfile.rs

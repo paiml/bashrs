@@ -306,7 +306,7 @@ fn test_PMAT154_classify_with_probe_and_model_flags() {
         .arg("--probe")
         .arg(&probe_path)
         .arg("--model")
-        .arg("/tmp/nonexistent")
+        .arg(dir.path())
         .arg(f.path())
         .assert()
         .success()

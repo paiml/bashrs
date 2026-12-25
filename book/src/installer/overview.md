@@ -8,7 +8,7 @@ conditions that have to hold before and after each one. The first step that fail
 | **Conditions** | A step runs only if its preconditions hold, and fails unless its postconditions hold |
 | **Validation** | `validate` and `run --dry-run` check the file without running a step |
 | **Dependency graph** | `graph` draws which step needs which |
-| **Audit** | `audit` looks for security and quality problems in `installer.toml`. Use `bashrs lint` for scripts that a step runs from a file |
+| **Audit** | `audit` looks for security and quality problems in `installer.toml`, and for `curl … \| sh` and `eval` in the script of each step and in the scripts next to it that a step names. It lists the files that a step starts as `bash FILE`, `. FILE` or `./FILE` and that it cannot read. Use `bashrs lint` for all other checks of a script |
 | **From bash** | `from-bash` makes a project with one step, which runs an unchanged copy of a bash script |
 
 **Not done yet:** downloading artifacts, checking signatures, locking versions, resuming, rolling

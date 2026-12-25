@@ -79,6 +79,95 @@ mod tests {
         assert!(result.suggested_fix.is_some());
     }
 
+    proptest::proptest! {
+        /// The property `Leads` of lean/ProvableContracts/Theorems/Oracle/Classify.lean
+        #[test]
+        #[allow(non_snake_case)]
+        fn falsify_ORC_001_the_answer_leads_the_votes(
+            votes in proptest::collection::vec(0_u16..=6, 0..12),
+        ) {
+            let trees = f32::from(votes.iter().sum::<u16>().max(1));
+            let shares: Vec<f32> = votes.iter().map(|count| f32::from(*count) / trees).collect();
+            let answer = leading_class(&shares);
+            proptest::prop_assert_eq!(answer.is_none(), votes.is_empty());
+            if let Some((class, confidence)) = answer {
+                proptest::prop_assert!((confidence * trees - f32::from(votes[class])).abs() < 1e-3);
+                proptest::prop_assert!(votes.iter().all(|count| *count <= votes[class]));
+                proptest::prop_assert!(votes[..class].iter().all(|count| *count < votes[class]));
+            }
+        }
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_ORC_007_an_answer_needs_a_class() {
+        assert_eq!(leading_class(&[]), None);
+        assert_eq!(leading_class(&[0.0]), Some((0, 0.0)));
+    }
+
+    /// The proof counts whole votes. The code compares shares in `f32`.
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_ORC_002_f32_keeps_the_order_of_the_votes() {
+        for trees in 1_u16..=4096 {
+            let share = |votes: u16| f32::from(votes) / f32::from(trees);
+            assert!((0..trees).all(|votes| share(votes) < share(votes + 1)), "{trees} trees");
+            assert!(share(trees) <= 1.0 && share(trees) >= 1.0, "{trees} trees");
+        }
+    }
+
+    /// #1423: it looked for words in the numbers of the features, and always had 0.5
+    #[test]
+    fn test_1423_an_untrained_oracle_reads_the_message() {
+        let oracle = Oracle::new();
+        let result = oracle
+            .classify_error(127, "bash: foo: command not found", None)
+            .expect("Classification should succeed");
+        assert_eq!(result.category, ErrorCategory::CommandNotFound);
+        assert!(result.confidence > 0.6);
+        let line = oracle.suggest_fix(127, "bash: foo: command not found", None);
+        assert!(line.contains(result.category.name()), "{line}");
+
+        let features = ErrorFeatures::extract(127, "bash: foo: command not found", None);
+        let error = oracle.classify(&features).expect_err("numbers need the forest");
+        assert!(error.to_string().contains("not trained"), "{error}");
+    }
+
+    /// #1423: the confidence of a trained oracle was always 0.85
+    #[test]
+    fn test_1423_the_confidence_is_the_share_of_the_trees() {
+        let corpus = Corpus::generate_synthetic(200);
+        let config = OracleConfig {
+            n_estimators: 10,
+            ..OracleConfig::default()
+        };
+        let mut oracle = Oracle::train_from_corpus(&corpus, config).expect("Training should work");
+        let folder = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = folder.path().join("model.apr");
+        oracle.save(&path).expect("Save should succeed");
+        let loaded = Oracle::load(&path).expect("Load should succeed");
+        let messages = [
+            "bash: foo: command not found",
+            "unexpected EOF while looking for matching",
+            "Permission denied",
+            "xyz",
+            "",
+        ];
+        for message in messages {
+            let features = ErrorFeatures::extract(1, message, None);
+            let result = oracle.classify(&features).expect("Classification should work");
+            let row = Matrix::from_vec(1, ErrorFeatures::SIZE, features.as_slice().to_vec());
+            let predicted = oracle.classifier.predict(&row.expect("one row"));
+            assert_eq!(result.category, ErrorCategory::from_label_index(predicted[0]));
+            let trees = result.confidence * 10.0;
+            assert!(trees >= 1.0 && (trees - trees.round()).abs() < 1e-4, "{trees}");
+            let again = loaded.classify(&features).expect("Classification should work");
+            assert_eq!((again.category, again.confidence), (result.category, result.confidence));
+        }
+        oracle.is_trained = false;
+        assert!(oracle.classify(&ErrorFeatures::extract(1, "", None)).is_err());
+    }
+
     #[test]
     fn test_save_and_load() {
         let corpus = Corpus::generate_synthetic(100);

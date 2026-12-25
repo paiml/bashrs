@@ -52,7 +52,7 @@ bashrs [normal]>
 | Command | Description |
 |---------|-------------|
 | `:load <file>` | Load a bash script and extract functions |
-| `:source <file>` | Source a bash script (load and add to session) |
+| `:source <file>` | Same as `:load`. The functions are listed, but a command cannot call them |
 | `:functions` | List all loaded functions |
 | `:reload` | Reload the last loaded script |
 
@@ -68,7 +68,7 @@ Available modes:
   normal  - Execute bash commands directly
   purify  - Show purified version of bash commands
   lint    - Show linting results for bash commands
-  debug   - Debug bash commands with step-by-step execution
+  debug   - Not implemented yet: prints the command and does not run it
   explain - Explain bash constructs and syntax
 
 Usage: :mode <mode_name>
@@ -589,11 +589,11 @@ Available functions (3 total):
   3 check_dependencies
 ```
 
-#### Sourcing a Script (Load and Execute)
+#### Sourcing a Script
 ```bash
-# Source adds functions to your session
+# Lists the functions. A command cannot call them: each command runs in a shell of its own
 bashrs [normal]> :source examples/lib.sh
-✓ Sourced: examples/lib.sh (2 functions)
+✓ Sourced: examples/lib.sh (2 functions, for :functions only: a command cannot call them)
 
 bashrs [normal]> :functions
 Available functions (2 total):
@@ -666,7 +666,8 @@ No script to reload. Use :load <file> first.
 
 **Notes**:
 - `:load` parses the script and extracts function names
-- `:source` is similar to bash `source`/`.` command
+- `:source` does the same as `:load`. It does not run the script, unlike `source` in bash
+- Each command runs in a shell of its own, so `cd`, `export` and a function are gone when it ends. `x=1` is kept
 - Functions are tracked in REPL state across mode switches
 - `:reload` reloads the most recently loaded script
 - Scripts must have valid bash syntax to load successfully
@@ -886,13 +887,6 @@ bashrs [normal]> # Press ↑ to recall previous commands
 
 ## REPL Configuration
 
-Configure REPL behavior with command-line flags:
-
-```bash
-# Enable debug mode
-$ bashrs repl --debug
-```
-
 The REPL runs each command with your permissions. It has no sandbox and no limits, so
 use a container for a script that you do not trust.
 
@@ -900,7 +894,7 @@ use a container for a script that you do not trust.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--debug` | false | Enable debug mode |
+| `--debug` | | No effect yet, prints a warning |
 | `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
 | `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
 

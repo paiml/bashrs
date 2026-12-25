@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 /// Configuration options for transpilation.
 ///
-/// Controls the target shell dialect, verification level, optimization,
-/// and other transpilation behaviors.
+/// `optimize` and `validation_level` change what [`transpile`](crate::transpile) does. The other
+/// fields have no effect on it yet: every script is POSIX sh.
 ///
 /// # Examples
 ///
@@ -21,24 +21,23 @@ use serde::{Deserialize, Serialize};
 ///
 /// ```rust
 /// use bashrs::Config;
-/// use bashrs::models::{ShellDialect, VerificationLevel};
+/// use bashrs::validation::ValidationLevel;
 ///
 /// let config = Config {
-///     target: ShellDialect::Bash,
-///     verify: VerificationLevel::Paranoid,
+///     validation_level: Some(ValidationLevel::Strict),
 ///     optimize: false,
 ///     ..Config::default()
 /// };
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Target shell dialect for generated scripts
+    /// Has no effect yet: every script is POSIX sh
     pub target: ShellDialect,
 
-    /// Level of verification to apply during transpilation
+    /// Has no effect yet, except that `bashrs build --emit-proof` writes it down
     pub verify: VerificationLevel,
 
-    /// Whether to emit formal verification proofs
+    /// Read by `bashrs build` only: write a record of the build. It proves nothing
     pub emit_proof: bool,
 
     /// Enable IR optimization passes
@@ -47,7 +46,7 @@ pub struct Config {
     /// ShellCheck validation level
     pub validation_level: Option<ValidationLevel>,
 
-    /// Enable strict POSIX mode (no extensions)
+    /// Has no effect yet
     pub strict_mode: bool,
 }
 
@@ -66,16 +65,14 @@ impl Default for Config {
 
 /// Target shell dialect for generated scripts.
 ///
-/// Determines which shell-specific features are available and
-/// how the output is optimized.
+/// Has no effect yet: `bashrs` writes POSIX sh, which runs in all of these shells.
 ///
 /// # Examples
 ///
 /// ```rust
 /// use bashrs::models::ShellDialect;
 ///
-/// let dialect = ShellDialect::Posix; // Maximum compatibility
-/// let dialect = ShellDialect::Bash;  // Bash-specific optimizations
+/// let dialect = ShellDialect::Posix;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellDialect {
@@ -92,31 +89,28 @@ pub enum ShellDialect {
     Ash,
 }
 
-/// Level of verification applied during transpilation.
+/// Level of verification.
 ///
-/// Higher levels perform more safety checks but may be more strict
-/// about accepting code patterns.
+/// Has no effect on the script yet. [`ValidationLevel`] sets how much of it is checked.
 ///
 /// # Examples
 ///
 /// ```rust
 /// use bashrs::models::VerificationLevel;
 ///
-/// let level = VerificationLevel::Basic;   // Fast, essential checks
-/// let level = VerificationLevel::Strict;  // Recommended for production
-/// let level = VerificationLevel::Paranoid; // Maximum safety
+/// let level = VerificationLevel::Strict;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerificationLevel {
-    /// No verification (not recommended)
+    /// None
     None,
 
-    /// Basic safety checks only
+    /// Basic
     Basic,
 
-    /// Strict verification (recommended)
+    /// Strict, the default
     Strict,
 
-    /// Maximum verification (slowest)
+    /// Paranoid
     Paranoid,
 }

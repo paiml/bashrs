@@ -88,13 +88,15 @@ pub enum CommandsExt {
         detailed: bool,
     },
 
-    /// Execute playbook-driven state machine tests (NEW in v6.46.0 - Probar Integration)
+    /// Print the version, the machine and the first state of a playbook file
+    ///
+    /// The YAML, the states and the steps are not checked yet, and no step can be run.
     Playbook {
         /// Playbook YAML file
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Run the playbook (default: validate only)
+        /// Refused without --dry-run: no step can be run yet
         #[arg(long)]
         run: bool,
 
@@ -102,22 +104,24 @@ pub enum CommandsExt {
         #[arg(long, value_enum, default_value = "human")]
         format: PlaybookFormat,
 
-        /// Verbose output showing state transitions
+        /// Print the first state once more
         #[arg(long)]
         verbose: bool,
 
-        /// Dry run (show what would be executed)
+        /// Print what is printed without it, marked as a dry run
         #[arg(long)]
         dry_run: bool,
     },
 
-    /// Mutation testing for shell scripts (NEW in v6.46.0 - Probar Integration)
+    /// Count the places in a script that a mutation test could change
+    ///
+    /// No mutant is written or run, so there is no kill rate.
     Mutate {
         /// Shell script to mutate
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Mutation configuration file
+        /// Has no effect yet
         #[arg(long)]
         config: Option<PathBuf>,
 
@@ -125,26 +129,28 @@ pub enum CommandsExt {
         #[arg(long, value_enum, default_value = "human")]
         format: MutateFormat,
 
-        /// Number of mutants to generate
+        /// The most places to count
         #[arg(long, default_value = "10")]
         count: usize,
 
-        /// Show surviving mutants (test quality issues)
+        /// List the places; only for the human format
         #[arg(long)]
         show_survivors: bool,
 
-        /// Output directory for mutant files
+        /// Refused: no mutant files are written
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Deterministic simulation replay (NEW in v6.46.0 - Probar Integration)
+    /// Scan a script for patterns that differ from run to run: $RANDOM, $$, $PPID, date, mktemp
+    ///
+    /// The script is not run.
     Simulate {
-        /// Shell script to simulate
+        /// Shell script to scan
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Random seed for deterministic replay
+        /// Has no effect: the script is not run
         #[arg(long, default_value = "42")]
         seed: u64,
 
@@ -152,7 +158,7 @@ pub enum CommandsExt {
         #[arg(long)]
         verify: bool,
 
-        /// Mock external commands
+        /// Has no effect: the script is not run
         #[arg(long)]
         mock_externals: bool,
 
@@ -160,7 +166,7 @@ pub enum CommandsExt {
         #[arg(long, value_enum, default_value = "human")]
         format: SimulateFormat,
 
-        /// Record execution trace
+        /// Print the steps of the scan
         #[arg(long)]
         trace: bool,
     },

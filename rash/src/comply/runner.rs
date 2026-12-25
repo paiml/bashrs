@@ -331,11 +331,11 @@ pub fn format_json(score: &ProjectScore) -> String {
             .flat_map(|r| r.violations.iter().map(|v| v.to_string()))
             .collect();
         artifacts.push(format!(
-            r#"    {{"name":"{}","score":{:.1},"grade":"{}","violations":{}}}"#,
-            a.artifact_name,
+            r#"    {{"name":{},"score":{:.1},"grade":"{}","violations":{}}}"#,
+            serde_json::Value::from(a.artifact_name.as_str()),
             a.score,
             a.grade,
-            serde_json_array(&violations)
+            serde_json::json!(violations)
         ));
     }
 
@@ -354,19 +354,12 @@ pub fn format_json(score: &ProjectScore) -> String {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}...", &s[..max - 3])
+        let kept: String = s.chars().take(max - 3).collect();
+        format!("{kept}...")
     }
-}
-
-fn serde_json_array(items: &[String]) -> String {
-    let quoted: Vec<String> = items
-        .iter()
-        .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
-        .collect();
-    format!("[{}]", quoted.join(","))
 }
 
 /// Parsed suppression directives from `# comply:disable=COMPLY-001,COMPLY-002`

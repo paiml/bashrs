@@ -50,11 +50,7 @@ impl MakefileConverter {
     /// Emit a single raw output statement (exec/println/print) into the output buffer
     fn emit_raw_output_stmt(&self, stmt: &Stmt, output: &mut String) {
         if let Stmt::Expr(Expr::FunctionCall { name, args }) = stmt {
-            let is_output = matches!(
-                name.as_str(),
-                "exec" | "rash_println" | "println" | "rash_print" | "print"
-            );
-            if is_output {
+            if is_output(name) {
                 if let Some(first_arg) = args.first() {
                     let resolved = self.resolve_concat_expr(first_arg);
                     if !resolved.is_empty() {

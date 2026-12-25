@@ -515,7 +515,7 @@ let upper = string_to_upper(trimmed);
 ### Documentation
 
 - **API Docs**: https://docs.rs/bashrs
-- **User Guide**: [docs/user-guide.md](user-guide.md)
+- **User Guide**: https://paiml.github.io/bashrs/
 - **STDLIB Spec**: [docs/specifications/STDLIB.md](specifications/STDLIB.md)
 - **Examples**: [examples/](../examples/)
 

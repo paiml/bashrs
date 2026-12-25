@@ -35,7 +35,9 @@ impl ModeCommandResult {
                 output.push_str("  normal  - Execute bash commands directly\n");
                 output.push_str("  purify  - Show purified version of bash commands\n");
                 output.push_str("  lint    - Show linting results for bash commands\n");
-                output.push_str("  debug   - Debug bash commands with step-by-step execution\n");
+                output.push_str(
+                    "  debug   - Not implemented yet: prints the command and does not run it\n",
+                );
                 output.push_str("  explain - Explain bash constructs and syntax\n\n");
                 output.push_str("Usage: :mode <mode_name>");
                 output

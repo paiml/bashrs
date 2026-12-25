@@ -158,6 +158,12 @@ pub(crate) fn analyze_lint(source: &str, fmt: &ClassifyFormat) -> LintSignals {
     }
 }
 
+/// The first file that is given and does not exist
+#[contract("oracle-classify-v1", equation = "missing_file")]
+fn missing_file<'a>(given: &[Option<&'a Path>]) -> Option<&'a Path> {
+    given.iter().flatten().copied().find(|file| !file.exists())
+}
+
 /// Run the classify command on a script file.
 #[allow(unused_variables)]
 pub(crate) fn classify_command(
@@ -169,6 +175,12 @@ pub(crate) fn classify_command(
     mlp_probe_path: Option<&Path>,
     model_path: Option<&Path>,
 ) -> Result<()> {
+    if let Some(missing) = missing_file(&[probe_path, mlp_probe_path, model_path]) {
+        return Err(Error::Validation(format!(
+            "{} does not exist",
+            missing.display()
+        )));
+    }
     let source = std::fs::read_to_string(input)
         .map_err(|e| Error::Validation(format!("Cannot read {}: {e}", input.display())))?;
 
@@ -184,7 +196,11 @@ pub(crate) fn classify_command(
             eprintln!("  Note: --probe/--mlp-probe requires --model for Stage 1 ML classification");
             None
         }
-        _ => None,
+        (None, None, Some(_)) => {
+            eprintln!("  Note: --model has no effect without --probe or --mlp-probe");
+            None
+        }
+        (None, None, None) => None,
     };
 
     if multi_label {

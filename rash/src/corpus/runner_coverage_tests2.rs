@@ -45,7 +45,7 @@ fn test_RUNNER_COV2_002_run_single_bash_failure() {
     assert!(!result.transpiled);
     assert!(result.error.is_some());
     assert!(result.error_category.is_some());
-    assert!(result.error_confidence.is_some());
+    assert_eq!(result.error_confidence.is_some(), cfg!(feature = "oracle"));
     assert_eq!(result.score(), 0.0);
 }
 

@@ -117,7 +117,7 @@ pub(crate) fn installer_run_command(
         use_sudo: false,
         environment: std::collections::HashMap::new(),
         working_dir: Some(path.display().to_string()),
-        timeout_secs: 300,
+        timeout_secs: 0,
     };
     let executor = StepExecutor::with_config(executor_config);
 

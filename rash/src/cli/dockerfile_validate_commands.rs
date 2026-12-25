@@ -8,6 +8,25 @@ use tracing::info;
 // dockerfile_full_validate_command
 // ---------------------------------------------------------------------------
 
+/// What the checks found (#1423).
+struct Findings {
+    errors: usize,
+    warnings: usize,
+    within_size: bool,
+}
+
+impl Findings {
+    /// Errors, and a size over the limit, fail the validation. With `--strict`, warnings do too.
+    fn passed(&self, strict: bool) -> bool {
+        self.errors == 0 && self.within_size && (!strict || self.warnings == 0)
+    }
+}
+
+fn count(result: &crate::linter::LintResult, severity: crate::linter::Severity) -> usize {
+    let found = result.diagnostics.iter();
+    found.filter(|d| d.severity == severity).count()
+}
+
 pub(crate) fn dockerfile_full_validate_command(
     input: &Path,
     profile: Option<LintProfileArg>,
@@ -21,7 +40,14 @@ pub(crate) fn dockerfile_full_validate_command(
     use crate::linter::rules::LintProfile;
 
     info!("Full validation of {}", input.display());
-    crate::cli::no_effect::warn(&[("--graded", graded)]);
+    crate::cli::no_effect::warn(&[
+        ("--graded", graded),
+        ("--runtime", runtime),
+        (
+            "--profile dev-container",
+            matches!(profile, Some(LintProfileArg::DevContainer)),
+        ),
+    ]);
 
     let source = fs::read_to_string(input).map_err(Error::Io)?;
 
@@ -36,36 +62,35 @@ pub(crate) fn dockerfile_full_validate_command(
         _ => PlatformProfile::Standard,
     };
 
-    match format {
+    let found = match format {
         ReportFormat::Human => dockerfile_full_validate_human(
             &source,
             lint_profile,
             platform_profile,
             size_check,
-            runtime,
             strict,
         ),
-        ReportFormat::Json => {
-            dockerfile_full_validate_json(
-                input,
-                &source,
-                lint_profile,
-                platform_profile,
-                size_check,
-            );
-            Ok(())
-        }
-        ReportFormat::Markdown => {
-            dockerfile_full_validate_markdown(
-                input,
-                &source,
-                lint_profile,
-                platform_profile,
-                size_check,
-            );
-            Ok(())
-        }
+        ReportFormat::Json => dockerfile_full_validate_json(
+            input,
+            &source,
+            lint_profile,
+            platform_profile,
+            size_check,
+            strict,
+        ),
+        ReportFormat::Markdown => dockerfile_full_validate_markdown(
+            input,
+            &source,
+            lint_profile,
+            platform_profile,
+            size_check,
+            strict,
+        ),
+    };
+    if strict && !found.passed(strict) {
+        return Err(Error::Validation("Full validation failed".to_string()));
     }
+    Ok(())
 }
 
 fn dockerfile_full_validate_human(
@@ -73,55 +98,35 @@ fn dockerfile_full_validate_human(
     lint_profile: crate::linter::rules::LintProfile,
     platform_profile: crate::linter::docker_profiler::PlatformProfile,
     size_check: bool,
-    runtime: bool,
     strict: bool,
-) -> Result<()> {
+) -> Findings {
     println!("Full Dockerfile Validation");
     println!("==========================\n");
 
-    let mut all_passed = true;
-
-    let lint_passed = dockerfile_validate_lint_step(source, lint_profile);
-    if !lint_passed {
-        all_passed = false;
-    }
-
-    if size_check {
-        let size_passed = dockerfile_validate_size_step(source, platform_profile);
-        if !size_passed {
-            all_passed = false;
-        }
-    }
-
-    if runtime {
-        dockerfile_validate_runtime_step();
-    }
-
-    dockerfile_validate_summary(all_passed, lint_profile, strict)
+    let (errors, warnings) = dockerfile_validate_lint_step(source, lint_profile);
+    let found = Findings {
+        errors,
+        warnings,
+        within_size: !size_check || dockerfile_validate_size_step(source, platform_profile),
+    };
+    dockerfile_validate_summary(&found, lint_profile, strict);
+    found
 }
 
 fn dockerfile_validate_lint_step(
     source: &str,
     lint_profile: crate::linter::rules::LintProfile,
-) -> bool {
+) -> (usize, usize) {
     use crate::linter::rules::lint_dockerfile_with_profile;
 
     println!("1. Linting Dockerfile...");
     let lint_result = lint_dockerfile_with_profile(source, lint_profile);
-    let error_count = lint_result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == crate::linter::Severity::Error)
-        .count();
-    let warning_count = lint_result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == crate::linter::Severity::Warning)
-        .count();
+    let error_count = count(&lint_result, crate::linter::Severity::Error);
+    let warning_count = count(&lint_result, crate::linter::Severity::Warning);
 
     if error_count == 0 && warning_count == 0 {
         println!("   \u{2713} No lint issues found\n");
-        return true;
+        return (0, 0);
     }
 
     println!("   {} errors, {} warnings\n", error_count, warning_count);
@@ -137,7 +142,7 @@ fn dockerfile_validate_lint_step(
         );
     }
     println!();
-    error_count == 0
+    (error_count, warning_count)
 }
 
 fn dockerfile_validate_size_step(
@@ -172,35 +177,25 @@ fn dockerfile_validate_size_step(
     passed
 }
 
-fn dockerfile_validate_runtime_step() {
-    use crate::linter::docker_profiler::is_docker_available;
-
-    println!("3. Runtime validation...");
-    if is_docker_available() {
-        println!("   Requires docker build - skipping in static analysis mode\n");
-    } else {
-        println!("   \u{26a0} Docker not available - skipping runtime checks\n");
-    }
-}
-
 fn dockerfile_validate_summary(
-    all_passed: bool,
+    found: &Findings,
     lint_profile: crate::linter::rules::LintProfile,
     strict: bool,
-) -> Result<()> {
+) {
     println!("Validation Result:");
-    if all_passed {
+    if !found.passed(strict) {
+        println!("\u{2717} Validation failed - see issues above");
+    } else if found.warnings > 0 {
+        println!(
+            "\u{26a0} No errors, {} warning(s): `--strict` fails on them",
+            found.warnings
+        );
+    } else {
         println!("\u{2713} All checks passed");
         if lint_profile == crate::linter::rules::LintProfile::Coursera {
             println!("\u{2713} Ready for Coursera Labs upload");
         }
-    } else {
-        println!("\u{2717} Validation failed - see issues above");
-        if strict {
-            return Err(Error::Validation("Full validation failed".to_string()));
-        }
     }
-    Ok(())
 }
 
 fn dockerfile_full_validate_json(
@@ -209,30 +204,28 @@ fn dockerfile_full_validate_json(
     lint_profile: crate::linter::rules::LintProfile,
     platform_profile: crate::linter::docker_profiler::PlatformProfile,
     size_check: bool,
-) {
+    strict: bool,
+) -> Findings {
     use crate::linter::docker_profiler::estimate_size;
     use crate::linter::rules::lint_dockerfile_with_profile;
 
     let lint_result = lint_dockerfile_with_profile(source, lint_profile);
     let estimate = estimate_size(source);
-    let lint_errors = lint_result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == crate::linter::Severity::Error)
-        .count();
     let within_limit = estimate.total_estimated < platform_profile.max_size_bytes();
     // #799: same verdict as the human and markdown reports. A size failure counts only
     // when the size check was asked for.
-    let passed = lint_errors == 0 && (!size_check || within_limit);
+    let found = Findings {
+        errors: count(&lint_result, crate::linter::Severity::Error),
+        warnings: count(&lint_result, crate::linter::Severity::Warning),
+        within_size: !size_check || within_limit,
+    };
 
     let json = serde_json::json!({
         "file": input.display().to_string(),
         "profile": format!("{:?}", lint_profile),
         "lint": {
-            "errors": lint_result.diagnostics.iter()
-                .filter(|d| d.severity == crate::linter::Severity::Error).count(),
-            "warnings": lint_result.diagnostics.iter()
-                .filter(|d| d.severity == crate::linter::Severity::Warning).count(),
+            "errors": found.errors,
+            "warnings": found.warnings,
             "diagnostics": lint_result.diagnostics.iter().map(|d| {
                 serde_json::json!({
                     "code": d.code,
@@ -249,12 +242,13 @@ fn dockerfile_full_validate_json(
             "within_limit": within_limit,
             "bloat_patterns": estimate.bloat_patterns.len()
         },
-        "passed": passed
+        "passed": found.passed(strict)
     });
     println!(
         "{}",
         serde_json::to_string_pretty(&json).unwrap_or_default()
     );
+    found
 }
 
 fn dockerfile_full_validate_markdown(
@@ -263,7 +257,8 @@ fn dockerfile_full_validate_markdown(
     lint_profile: crate::linter::rules::LintProfile,
     platform_profile: crate::linter::docker_profiler::PlatformProfile,
     size_check: bool,
-) {
+    strict: bool,
+) -> Findings {
     use crate::linter::docker_profiler::estimate_size;
     use crate::linter::rules::lint_dockerfile_with_profile;
 
@@ -271,27 +266,19 @@ fn dockerfile_full_validate_markdown(
     println!("**File**: {}\n", input.display());
 
     let lint_result = lint_dockerfile_with_profile(source, lint_profile);
-    let error_count = lint_result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == crate::linter::Severity::Error)
-        .count();
+    let mut found = Findings {
+        errors: count(&lint_result, crate::linter::Severity::Error),
+        warnings: count(&lint_result, crate::linter::Severity::Warning),
+        within_size: true,
+    };
 
     println!("## Lint Results\n");
-    println!("- **Errors**: {}", error_count);
-    println!(
-        "- **Warnings**: {}\n",
-        lint_result
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == crate::linter::Severity::Warning)
-            .count()
-    );
+    println!("- **Errors**: {}", found.errors);
+    println!("- **Warnings**: {}\n", found.warnings);
 
-    let mut size_ok = true;
     if size_check {
         let estimate = estimate_size(source);
-        size_ok = estimate.total_estimated < platform_profile.max_size_bytes();
+        found.within_size = estimate.total_estimated < platform_profile.max_size_bytes();
         println!("## Size Analysis\n");
         println!(
             "- **Estimated size**: {:.2}GB\n",
@@ -300,9 +287,10 @@ fn dockerfile_full_validate_markdown(
     }
 
     println!("## Result\n");
-    if error_count == 0 && size_ok {
+    if found.passed(strict) {
         println!("\u{2713} **PASSED**");
     } else {
         println!("\u{2717} **FAILED**");
     }
+    found
 }

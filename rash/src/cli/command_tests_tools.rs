@@ -196,15 +196,11 @@ fn test_make_lint_command_json_format() {
     fs::write(&makefile, ".PHONY: all\nall:\n\t@echo test\n").unwrap();
 
     // Note: show_lint_results calls process::exit on warnings/errors
-    // so we test with a rule filter that produces no matches
-    let result = make_lint_command(
-        &makefile,
-        LintFormat::Human,
-        false,
-        None,
-        Some("NONEXISTENT"),
-    );
-    let _ = result;
+    // so we test with a rule that the file does not break
+    let result = make_lint_command(&makefile, LintFormat::Json, false, None, Some("SC2299"));
+    assert!(result.is_ok(), "{result:?}");
+    let unknown = make_lint_command(&makefile, LintFormat::Json, false, None, Some("NOPE"));
+    assert!(unknown.is_err());
 }
 
 #[test]

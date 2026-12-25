@@ -55,6 +55,10 @@ pub(crate) struct PurifyCommandOptions<'a> {
 }
 
 pub(crate) fn purify_command(opts: PurifyCommandOptions<'_>) -> Result<()> {
+    crate::cli::no_effect::warn(&[(
+        "--property-tests` without `--with-tests",
+        opts.property_tests && !opts.with_tests,
+    )]);
     // --recursive: walk directory and purify all .sh files
     if opts.recursive {
         return purify_recursive(opts.input, &opts);

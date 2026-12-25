@@ -9,7 +9,7 @@ The bashrs REPL transforms how you work with shell scripts:
 1. **Learn by Doing**: Experiment with bash constructs and see immediate transformations
 2. **Rapid Development**: Test script snippets without creating files
 3. **Quality Assurance**: Get real-time linting and purification feedback
-4. **Interactive Debugging**: Step through scripts and understand their behavior
+4. **Reading Scripts**: Load a script, list its functions, and have constructs explained
 
 ## Core Philosophy
 
@@ -41,7 +41,7 @@ The REPL supports 5 distinct modes, each optimized for a specific task:
 | **normal** | Direct execution | Testing commands, learning bash |
 | **purify** | Automatic purification | Fixing idempotency issues |
 | **lint** | Automatic linting | Finding security problems |
-| **debug** | Step-by-step execution | Understanding complex scripts |
+| **debug** | Not implemented yet: prints the command | - |
 | **explain** | Interactive explanations | Learning bash constructs |
 
 Switch modes with `:mode <name>` and let the REPL automatically process your commands.
@@ -81,9 +81,8 @@ bashrs [lint]> :mode explain
 bashrs [explain]> ${var:-default}
 📖 Parameter Expansion: Use Default Value...
 
-# Debug: Step-by-step execution (future)
+# Debug: not implemented yet, prints the command and does not run it
 bashrs [explain]> :mode debug
-bashrs [debug]> # Step through complex scripts
 ```
 
 ### ⌨️ Tab Completion
@@ -344,9 +343,9 @@ rm -rf "$TEMP_DIR" && mkdir -p "$TEMP_DIR"
 # Step 5: Copy purified code back to your editor
 ```
 
-### Workflow 4: Interactive Debugging
+### Workflow 4: Read a Complex Script
 
-Understand complex scripts step by step:
+Look at a script one piece at a time:
 
 ```bash
 # Step 1: Load a complex script
@@ -483,13 +482,6 @@ bashrs [normal]>
 
 ## Configuration Options
 
-Customize REPL behavior with command-line flags:
-
-```bash
-# Enable debug mode for verbose output
-$ bashrs repl --debug
-```
-
 The REPL runs each command with your permissions. It has no sandbox and no limits, so
 use a container for a script that you do not trust.
 
@@ -497,7 +489,7 @@ use a container for a script that you do not trust.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--debug` | false | Enable debug mode with verbose output |
+| `--debug` | | No effect yet, prints a warning |
 | `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
 | `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
 

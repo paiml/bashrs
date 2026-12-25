@@ -181,8 +181,10 @@ impl ErrorClassifier {
         ErrorCategory::Unknown
     }
 
-    /// Calculate confidence based on keyword matches.
+    /// A rule of thumb, not a measured probability: 0.6, and up to 0.35 more for the share of the
+    /// known words of the category that are in the message. 0.5 for [`ErrorCategory::Unknown`].
     #[must_use]
+    #[contract("oracle-classify-v1", equation = "keyword_confidence")]
     pub fn confidence(&self, message: &str, category: ErrorCategory) -> f32 {
         let message_lower = message.to_lowercase();
         let mut matches = 0;
@@ -208,6 +210,50 @@ impl ErrorClassifier {
         let base = 0.6;
         let match_bonus = (matches as f32 / total_keywords as f32) * 0.35;
         (base + match_bonus).min(0.95)
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod contract_tests {
+    use super::*;
+
+    /// A message with some known words can hold more of them by chance, so the words are counted in
+    /// the message. More of them must give more, and all of them 0.95.
+    #[test]
+    fn falsify_ORC_005_each_known_word_gives_more_confidence() {
+        let classifier = ErrorClassifier::new();
+        assert!(!classifier.keyword_map.is_empty());
+        for (words, category) in &classifier.keyword_map {
+            let first = classifier
+                .keyword_map
+                .iter()
+                .find(|(_, other)| other == category);
+            if first.is_none_or(|(first, _)| first != words) {
+                continue;
+            }
+            let mut before = classifier.confidence("", *category);
+            assert!((before - 0.6).abs() < 1e-6, "{category:?}: {before}");
+            let mut found_before = 0;
+            for used in 1..=words.len() {
+                let message = words[..used].join(" + ").to_uppercase();
+                let known = words
+                    .iter()
+                    .filter(|word| message.to_lowercase().contains(&word.to_lowercase()));
+                let found = known.count();
+                let now = classifier.confidence(&message, *category);
+                assert_eq!(
+                    now > before,
+                    found > found_before,
+                    "{category:?}: {message}"
+                );
+                assert!((0.6..=0.95).contains(&now), "{category:?}: {now}");
+                (before, found_before) = (now, found);
+            }
+            assert!((before - 0.95).abs() < 1e-6, "{category:?}: {before}");
+        }
+        let unknown = classifier.confidence("syntax error", ErrorCategory::Unknown);
+        assert!((unknown - 0.5).abs() < 1e-6, "{unknown}");
     }
 }
 

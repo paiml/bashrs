@@ -457,7 +457,7 @@ name = "Install"
 action = "script"
 
 [step.script]
-content = "tar xf myapp.tar.gz && ./install.sh"
+content = "tar xf myapp.tar.gz -C /opt/myapp"
 "#,
             );
             let sec_findings: Vec<_> = report

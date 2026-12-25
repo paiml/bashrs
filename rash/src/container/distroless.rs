@@ -7,8 +7,10 @@ pub enum ContainerFormat {
     Docker,
 }
 
+/// Describes a container image that holds only a program
 pub struct DistrolessBuilder {
     scratch: bool,
+    #[allow(dead_code)]
     static_binary: Vec<u8>,
     format: ContainerFormat,
 }
@@ -27,20 +29,18 @@ impl DistrolessBuilder {
         self
     }
 
+    /// The text of a Dockerfile that copies a static program named `rash` into an empty image.
+    ///
+    /// # Errors
+    /// An OCI image cannot be built yet. Up to 8.0.0 this returned an archive that no container
+    /// engine could load (#1423).
     pub fn build(&self) -> Result<Vec<u8>> {
         match self.format {
-            ContainerFormat::OCI => self.build_oci(),
+            ContainerFormat::OCI => Err(Error::Unsupported(
+                "an OCI image cannot be built yet".to_string(),
+            )),
             ContainerFormat::Docker => self.build_docker(),
         }
-    }
-
-    fn build_oci(&self) -> Result<Vec<u8>> {
-        // Create OCI image structure
-        let config = self.create_oci_config()?;
-        let layer = self.create_binary_layer()?;
-
-        // For now, return a simple tar archive
-        self.create_tar_archive(config, layer)
     }
 
     fn build_docker(&self) -> Result<Vec<u8>> {
@@ -63,72 +63,6 @@ ENTRYPOINT ["/usr/local/bin/rash"]
         };
 
         Ok(dockerfile.into_bytes())
-    }
-
-    fn create_oci_config(&self) -> Result<Vec<u8>> {
-        let config = serde_json::json!({
-            "architecture": "amd64",
-            "os": "linux",
-            "config": {
-                "Entrypoint": ["/rash"],
-                "Env": ["PATH=/"],
-                "WorkingDir": "/",
-                "User": "65534:65534"
-            },
-            "rootfs": {
-                "type": "layers",
-                "diff_ids": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
-            }
-        });
-
-        serde_json::to_vec(&config)
-            .map_err(|e| Error::Internal(format!("Failed to serialize config: {e}")))
-    }
-
-    fn create_binary_layer(&self) -> Result<Vec<u8>> {
-        // Compress binary with zstd
-        zstd::encode_all(&self.static_binary[..], 19)
-            .map_err(|e| Error::Internal(format!("Failed to compress layer: {e}")))
-    }
-
-    fn create_tar_archive(&self, config: Vec<u8>, layer: Vec<u8>) -> Result<Vec<u8>> {
-        use tar::{Builder, Header};
-
-        let mut ar = Builder::new(Vec::new());
-
-        // Add config.json
-        let mut header = Header::new_gnu();
-        header.set_path("config.json")?;
-        header.set_size(config.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        ar.append(&header, &config[..])?;
-
-        // Add layer
-        let mut header = Header::new_gnu();
-        header.set_path("layer.tar.zst")?;
-        header.set_size(layer.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        ar.append(&header, &layer[..])?;
-
-        // Add manifest.json
-        let manifest = serde_json::json!([{
-            "Config": "config.json",
-            "Layers": ["layer.tar.zst"],
-            "RepoTags": ["rash:latest"]
-        }]);
-        let manifest_bytes = serde_json::to_vec(&manifest)?;
-
-        let mut header = Header::new_gnu();
-        header.set_path("manifest.json")?;
-        header.set_size(manifest_bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        ar.append(&header, &manifest_bytes[..])?;
-
-        ar.into_inner()
-            .map_err(|e| Error::Internal(format!("Failed to create tar: {e}")))
     }
 }
 
@@ -169,6 +103,17 @@ mod tests {
         assert!(content.contains("FROM scratch"));
         assert!(content.contains("USER 65534:65534"));
         assert!(content.contains("ENTRYPOINT"));
+    }
+
+    /// #1423: the archive had a layer that was no tar file, and a checksum of zeros
+    #[test]
+    fn test_1423_an_oci_image_is_refused() {
+        let error = DistrolessBuilder::new(vec![1, 2, 3]).build().unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("an OCI image cannot be built yet"));
+        let docker = DistrolessBuilder::new(vec![]).with_format(ContainerFormat::Docker);
+        assert!(docker.build().unwrap().starts_with(b"FROM scratch\n"));
     }
 
     #[test]

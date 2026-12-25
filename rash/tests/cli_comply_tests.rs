@@ -424,3 +424,39 @@ fn test_COMPLY_CLI_ALIAS_001_old_name_prints_new_name() {
         .stderr(predicate::str::contains("bashrs script comply"))
         .stdout(predicate::str::contains("bashrs script comply").not());
 }
+
+/// #1423: the hook of tier 3 stopped every commit, because it gave `--strict` twice.
+#[cfg(unix)]
+#[test]
+fn test_1423_comply_enforce_hook_passes_good_and_stops_bad_scripts() {
+    let program = assert_cmd::cargo::cargo_bin!("bashrs");
+    let path = format!(
+        "{}:{}",
+        program.parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for tier in ["1", "2", "3"] {
+        for (project, exit_status) in [(create_test_project(), 0), (create_violation_project(), 1)]
+        {
+            fs::create_dir_all(project.path().join(".git/hooks")).unwrap();
+            bashrs_cmd()
+                .current_dir(project.path())
+                .args(["script", "comply", "enforce", "--tier", tier])
+                .assert()
+                .success();
+            Command::new("sh")
+                .current_dir(project.path())
+                .env("PATH", &path)
+                .arg(".git/hooks/pre-commit")
+                .assert()
+                .code(exit_status)
+                .stdout(predicate::str::contains("Grade:"));
+            bashrs_cmd()
+                .current_dir(project.path())
+                .args(["script", "comply", "enforce", "--uninstall"])
+                .assert()
+                .success();
+            assert!(!project.path().join(".git/hooks/pre-commit").exists());
+        }
+    }
+}

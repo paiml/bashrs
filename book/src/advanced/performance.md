@@ -615,10 +615,10 @@ fn test_optimizer_disabled_preserves_arithmetic() { ... }   // ✅
 **Usage**:
 ```bash
 # Enabled by default
-$ bashrs compile script.sh       # Optimized
+$ bashrs build script.rs                 # Optimized
 
 # Explicitly disable for debugging
-$ bashrs compile --no-optimize script.sh
+$ bashrs build script.rs --no-optimize
 ```
 
 ## Real-World bashrs Optimizations

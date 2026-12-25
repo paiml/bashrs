@@ -13,9 +13,9 @@
 //! use bashrs::build_rs::auto_transpile;
 //!
 //! fn main() {
-//!     // Automatically transpile all files in hooks/ directory
-//!     auto_transpile("hooks", ".git/hooks", 0o755)
-//!         .expect("Failed to transpile git hooks");
+//!     // Writes target/scripts/install.sh for scripts/install.rs, and so on
+//!     auto_transpile("scripts", "target/scripts", 0o755)
+//!         .expect("Failed to transpile the scripts");
 //! }
 //! ```
 //!
@@ -69,18 +69,9 @@ use std::path::{Path, PathBuf};
 ///
 /// # Examples
 ///
-/// ## Git hooks transpilation
+/// The name of each script ends in `.sh`. Git does not run a hook with such a name: use
+/// [`Transpiler`] for a git hook.
 ///
-/// ```rust,no_run
-/// // build.rs
-/// use bashrs::build_rs::auto_transpile;
-///
-/// // Transpile all hooks/*.rs to .git/hooks/*
-/// auto_transpile("hooks", ".git/hooks", 0o755)
-///     .expect("Failed to transpile git hooks");
-/// ```
-///
-/// ## Custom installer scripts
 ///
 /// ```rust,no_run
 /// // build.rs

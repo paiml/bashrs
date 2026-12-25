@@ -270,6 +270,12 @@ pub fn execute_command(cli: Cli) -> Result<()> {
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|e| Error::Internal(format!("Failed to initialize logging: {e}")))?;
 
+    super::no_effect::warn(&[
+        ("--target", cli.target != ShellDialect::Posix),
+        ("--verify", cli.verify != VerificationLevel::Strict),
+        ("bashrs --strict <COMMAND>", cli.strict),
+    ]);
+
     dispatch_command(
         cli.command,
         cli.target,

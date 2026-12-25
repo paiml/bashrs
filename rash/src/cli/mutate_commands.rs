@@ -25,6 +25,17 @@ pub(crate) fn mutate_command(
         )));
     }
 
+    if let Some(config) = config {
+        fs::metadata(config).map_err(|e| {
+            Error::Validation(format!("cannot read --config {}: {e}", config.display()))
+        })?;
+    }
+    let is_human = matches!(format, MutateFormat::Human);
+    crate::cli::no_effect::warn(&[
+        ("--config", config.is_some()),
+        ("--show-survivors", show_survivors && !is_human),
+    ]);
+
     let content = fs::read_to_string(input)?;
     let (mutants_generated, mutant_locations) = mutate_find_mutations(&content, count);
 

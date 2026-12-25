@@ -68,13 +68,14 @@ pub(crate) fn check_exact_match(actual: &str, expected: &str) -> bool {
 
 /// Classify a transpilation error into a category using keyword matching.
 /// When the `oracle` feature is enabled, uses the ML-powered classifier.
-/// Returns (category_name, confidence).
+/// Returns (category_name, confidence); the short list of words has no confidence.
 pub(crate) fn classify_error(error_msg: &str) -> (Option<String>, Option<f32>) {
     #[cfg(feature = "oracle")]
     {
         let classifier = bashrs_oracle::ErrorClassifier::new();
         let category = classifier.classify_by_keywords(error_msg);
-        (Some(category.name().to_string()), Some(0.85))
+        let confidence = classifier.confidence(error_msg, category);
+        (Some(category.name().to_string()), Some(confidence))
     }
     #[cfg(not(feature = "oracle"))]
     {
@@ -90,7 +91,7 @@ pub(crate) fn classify_error(error_msg: &str) -> (Option<String>, Option<f32>) {
             } else {
                 "unknown"
             };
-        (Some(category.to_string()), Some(0.5))
+        (Some(category.to_string()), None)
     }
 }
 

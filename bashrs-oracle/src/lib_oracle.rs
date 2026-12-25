@@ -108,85 +108,68 @@ impl Oracle {
     }
 
     /// Classify an error and return category with confidence.
+    ///
+    /// # Errors
+    /// Returns an error if the oracle is not trained: the features are numbers, and only the forest
+    /// can read them. [`Oracle::classify_error`] works without training.
+    #[contract("oracle-classify-v1", equation = "trained_only")]
     pub fn classify(&self, features: &ErrorFeatures) -> Result<ClassificationResult> {
         if !self.is_trained {
-            // Fallback to keyword-based classification
-            let kw_classifier = ErrorClassifier::new();
-            let category = kw_classifier.classify_by_keywords(
-                &features
-                    .features
-                    .iter()
-                    .map(|f| f.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-            return Ok(ClassificationResult {
-                category,
-                confidence: 0.5,
-                suggested_fix: Some(category.fix_suggestion().to_string()),
-                related_patterns: vec![],
-            });
+            return Err(OracleError::Classification(
+                "the oracle is not trained".to_string(),
+            ));
         }
 
         let feature_matrix = Matrix::from_vec(1, ErrorFeatures::SIZE, features.as_slice().to_vec())
             .map_err(|e| {
                 OracleError::Classification(format!("Failed to create feature matrix: {e}"))
             })?;
-        let predictions = self.classifier.predict(&feature_matrix);
 
-        let pred_idx = predictions
-            .as_slice()
-            .first()
-            .copied()
+        // One row with a number for each class: the share of the trees that vote for it.
+        let shares = self.classifier.predict_proba(&feature_matrix);
+        let (class, confidence) = leading_class(shares.as_slice())
             .ok_or_else(|| OracleError::Classification("No prediction produced".to_string()))?;
-        let category = ErrorCategory::from_label_index(pred_idx);
+        let category = ErrorCategory::from_label_index(class);
 
-        let suggested_fix = self
-            .fix_templates
-            .get(&category)
-            .and_then(|fixes| fixes.first().cloned());
-
-        let related = self
-            .fix_templates
-            .get(&category)
-            .map(|fixes| fixes.iter().skip(1).cloned().collect())
-            .unwrap_or_default();
-
+        let fixes = self.fix_templates.get(&category);
         Ok(ClassificationResult {
             category,
-            confidence: 0.85, // Extracting from tree probabilities is not implemented yet; PMAT-249 tracks the gap.
-            suggested_fix,
-            related_patterns: related,
+            confidence,
+            suggested_fix: fixes.and_then(|fixes| fixes.first().cloned()),
+            related_patterns: fixes.map_or_else(Vec::new, |fixes| {
+                fixes.iter().skip(1).cloned().collect()
+            }),
         })
     }
 
     /// Classify an error from raw inputs.
+    ///
+    /// Without training, this looks for known words in `stderr`, as [`ErrorClassifier`] does.
+    ///
+    /// # Errors
+    /// Returns an error if the forest gives no prediction.
     pub fn classify_error(
         &self,
         exit_code: i32,
         stderr: &str,
         command: Option<&str>,
     ) -> Result<ClassificationResult> {
-        let features = ErrorFeatures::extract(exit_code, stderr, command);
-        self.classify(&features)
+        if self.is_trained {
+            return self.classify(&ErrorFeatures::extract(exit_code, stderr, command));
+        }
+        let keywords = ErrorClassifier::new();
+        let category = keywords.classify_by_keywords(stderr);
+        Ok(ClassificationResult {
+            category,
+            confidence: keywords.confidence(stderr, category),
+            suggested_fix: Some(category.fix_suggestion().to_string()),
+            related_patterns: vec![],
+        })
     }
 
     /// Get fix suggestion for an error.
     #[must_use]
     pub fn suggest_fix(&self, exit_code: i32, stderr: &str, command: Option<&str>) -> String {
-        // If not trained, use keyword classifier directly on the stderr message
-        if !self.is_trained {
-            let kw_classifier = ErrorClassifier::new();
-            let category = kw_classifier.classify_by_keywords(stderr);
-            let confidence = kw_classifier.confidence(stderr, category);
-            return format!(
-                "[{:.0}% confident] {}: {}",
-                confidence * 100.0,
-                category.name(),
-                category.fix_suggestion()
-            );
-        }
-
         match self.classify_error(exit_code, stderr, command) {
             Ok(result) => {
                 format!(
@@ -469,5 +452,36 @@ impl Oracle {
 
 
 
+
+/// The class with the largest share, and this share as the confidence. Of equal shares the first
+/// class wins, as in `RandomForestClassifier::predict`. `None` if there is no class.
+#[contract("oracle-classify-v1", equation = "leading_class")]
+fn leading_class(shares: &[f32]) -> Option<(usize, f32)> {
+    let shares = shares.iter().copied().enumerate();
+    shares.reduce(|best, next| if next.1 > best.1 { next } else { best })
+}
+
+/// Bounded, for each `f32` that is a number: `make verify-kani`
+#[cfg(kani)]
+mod kani_harnesses {
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_leading_class() {
+        let shares: [f32; 4] = kani::any();
+        kani::assume(shares.iter().all(|share| !share.is_nan()));
+        let count: usize = kani::any();
+        kani::assume(count <= shares.len());
+        let shares = &shares[..count];
+        let Some((class, confidence)) = super::leading_class(shares) else {
+            assert!(count == 0);
+            return;
+        };
+        assert!(shares[class] == confidence);
+        let other: usize = kani::any();
+        kani::assume(other < count);
+        assert!(shares[other] <= confidence);
+        assert!(other >= class || shares[other] < confidence);
+    }
+}
 
 include!("lib_cont.rs");

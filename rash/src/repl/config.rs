@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// Configuration for the bashrs REPL (Read-Eval-Print Loop).
 ///
-/// `ReplConfig` controls the history and the debug mode of the interactive shell.
+/// `ReplConfig` controls the history of the interactive shell.
 ///
 /// **It protects nothing.** The REPL runs each command with `bash` and the permissions of the
 /// user. `max_memory`, `timeout`, `max_depth` and `sandboxed` are stored, and nothing enforces
@@ -59,10 +59,7 @@ pub struct ReplConfig {
     /// Recursion depth (default: 100). Not enforced.
     pub max_depth: usize,
 
-    /// Enable debug mode (default: false).
-    ///
-    /// When enabled, prints detailed execution traces and intermediate results
-    /// for troubleshooting and development.
+    /// Has no effect yet (default: false).
     pub debug: bool,
 
     /// Whether this is [`ReplConfig::sandboxed`] (default: false). It restricts nothing.
@@ -181,13 +178,7 @@ impl ReplConfig {
         }
     }
 
-    /// Enables debug mode for detailed execution traces.
-    ///
-    /// When debug mode is enabled, the REPL will print:
-    /// - Detailed execution traces
-    /// - Intermediate parsing results
-    /// - Variable assignments and state changes
-    /// - Timing information for operations
+    /// Sets `debug`, which has no effect yet.
     ///
     /// # Examples
     ///

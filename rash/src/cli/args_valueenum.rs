@@ -156,7 +156,7 @@ pub enum AuditOutputFormat {
     Human,
     /// JSON format
     Json,
-    /// SARIF format (for GitHub Code Scanning)
+    /// Refused: not implemented yet
     Sarif,
 }
 
@@ -193,7 +193,7 @@ pub enum LintProfileArg {
     Standard,
     /// Coursera Labs image validation (single port, 10GB limit, HEALTHCHECK required)
     Coursera,
-    /// Dev Container validation (devcontainer.json + Dockerfile compatibility)
+    /// Same as standard: there are no rules for it yet
     DevContainer,
 }
 

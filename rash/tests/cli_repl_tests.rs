@@ -87,7 +87,8 @@ fn test_REPL_003_002_repl_debug_mode() {
         .write_stdin("quit\n")
         .assert()
         .success()
-        .stdout(predicate::str::contains("bashrs REPL"));
+        .stdout(predicate::str::contains("bashrs REPL"))
+        .stderr(predicate::str::contains("`--debug` has no effect"));
 }
 
 /// Test: REPL-003-002-007 - REPL with custom configuration
