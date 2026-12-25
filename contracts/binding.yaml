@@ -649,6 +649,12 @@ bindings:
   function: classify
   module_path: bashrs_oracle::lib_oracle
 - contract: oracle-classify-v1.yaml
+  equation: model_answers
+  status: implemented
+  file: bashrs-oracle/src/lib_oracle.rs
+  function: load
+  module_path: bashrs_oracle::lib_oracle
+- contract: oracle-classify-v1.yaml
   equation: keyword_confidence
   status: implemented
   file: bashrs-oracle/src/classifier.rs

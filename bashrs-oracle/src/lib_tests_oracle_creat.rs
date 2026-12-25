@@ -89,20 +89,13 @@ mod tests {
             let trees = f32::from(votes.iter().sum::<u16>().max(1));
             let shares: Vec<f32> = votes.iter().map(|count| f32::from(*count) / trees).collect();
             let answer = leading_class(&shares);
-            proptest::prop_assert_eq!(answer.is_none(), votes.is_empty());
+            proptest::prop_assert_eq!(answer.is_none(), votes.iter().all(|count| *count == 0));
             if let Some((class, confidence)) = answer {
                 proptest::prop_assert!((confidence * trees - f32::from(votes[class])).abs() < 1e-3);
                 proptest::prop_assert!(votes.iter().all(|count| *count <= votes[class]));
                 proptest::prop_assert!(votes[..class].iter().all(|count| *count < votes[class]));
             }
         }
-    }
-
-    #[test]
-    #[allow(non_snake_case)]
-    fn falsify_ORC_007_an_answer_needs_a_class() {
-        assert_eq!(leading_class(&[]), None);
-        assert_eq!(leading_class(&[0.0]), Some((0, 0.0)));
     }
 
     /// The proof counts whole votes. The code compares shares in `f32`.
