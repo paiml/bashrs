@@ -21,15 +21,12 @@ pub(crate) fn dockerfile_profile_command(
     full: bool,
     format: ReportFormat,
 ) -> Result<()> {
-    use crate::linter::docker_profiler::{estimate_size, is_docker_available, PlatformProfile};
+    use crate::linter::docker_profiler::{estimate_size, PlatformProfile};
 
     info!("Profiling {} for runtime performance", input.display());
 
-    if !is_docker_available() {
-        // Notices go to stderr so stdout holds only the report (JSON/SARIF stay parseable).
-        eprintln!("\u{26a0}\u{fe0f}  Docker daemon not available");
-        eprintln!("Runtime profiling requires Docker. Falling back to static analysis.\n");
-    }
+    // Notices go to stderr so stdout holds only the report (JSON/SARIF stay parseable).
+    eprintln!("note: no image is built or run. The numbers are estimates from the Dockerfile.\n");
 
     let source = fs::read_to_string(input).map_err(Error::Io)?;
 
@@ -102,7 +99,7 @@ fn docker_profile_human(
 
     if startup || full {
         println!("Startup Analysis:");
-        println!("  Requires Docker daemon for actual measurement");
+        println!("  Not measured: bashrs starts no container");
         if platform == PlatformProfile::Coursera {
             println!("  Coursera limit: 60 seconds");
             println!("  Recommendation: Target <30s startup time");
@@ -112,7 +109,7 @@ fn docker_profile_human(
 
     if memory || full {
         println!("Memory Analysis:");
-        println!("  Requires Docker daemon for actual measurement");
+        println!("  Not measured: bashrs starts no container");
         if platform == PlatformProfile::Coursera {
             println!("  Coursera limit: 4GB");
         }
@@ -121,7 +118,7 @@ fn docker_profile_human(
 
     if cpu || full {
         println!("CPU Analysis:");
-        println!("  Requires Docker daemon for actual measurement");
+        println!("  Not measured: bashrs starts no container");
         if platform == PlatformProfile::Coursera {
             println!("  Coursera limit: 2 CPUs");
         }
@@ -281,8 +278,6 @@ pub(crate) fn dockerfile_size_check_command(
     verbose: bool,
     layers: bool,
     detect_bloat: bool,
-    verify: bool,
-    docker_verify: bool,
     profile: Option<LintProfileArg>,
     strict: bool,
     max_size: Option<&str>,
@@ -303,32 +298,45 @@ pub(crate) fn dockerfile_size_check_command(
         _ => PlatformProfile::Standard,
     };
 
-    let custom_limit = parse_size_limit(max_size)?;
+    let limit = parse_size_limit(max_size)?.unwrap_or(platform.max_size_bytes());
 
     match format {
         ReportFormat::Human => size_check_human_output(
             &estimate,
-            &platform,
             SizeCheckOptions {
-                custom_limit,
+                limit,
                 verbose,
                 layers,
                 detect_bloat,
-                verify,
-                docker_verify,
                 compression_analysis,
                 strict,
             },
         ),
         ReportFormat::Json => {
             println!("{}", format_size_estimate_json(&estimate));
-            Ok(())
+            size_limit_result(&estimate, limit, strict)
         }
         ReportFormat::Markdown => {
             size_check_markdown_output(input, &estimate);
-            Ok(())
+            size_limit_result(&estimate, limit, strict)
         }
     }
+}
+
+/// With `--strict` a size over the limit is an error, in every format.
+fn size_limit_result(
+    estimate: &crate::linter::docker_profiler::SizeEstimate,
+    limit: u64,
+    strict: bool,
+) -> Result<()> {
+    if strict && estimate.total_estimated > limit {
+        return Err(Error::Validation(format!(
+            "Image size ({:.2}GB) exceeds limit ({:.2}GB)",
+            estimate.total_estimated as f64 / 1_000_000_000.0,
+            limit as f64 / 1_000_000_000.0
+        )));
+    }
+    Ok(())
 }
 
 /// Parses `--max-size`. No value means no custom limit. A value that is not a number
@@ -362,32 +370,27 @@ fn size_limit_error(raw: &str) -> Error {
 }
 
 struct SizeCheckOptions {
-    custom_limit: Option<u64>,
+    limit: u64,
     verbose: bool,
     layers: bool,
     detect_bloat: bool,
-    verify: bool,
-    docker_verify: bool,
     compression_analysis: bool,
     strict: bool,
 }
 
 fn size_check_human_output(
     estimate: &crate::linter::docker_profiler::SizeEstimate,
-    platform: &crate::linter::docker_profiler::PlatformProfile,
     opts: SizeCheckOptions,
 ) -> Result<()> {
     let SizeCheckOptions {
-        custom_limit,
+        limit,
         verbose,
         layers,
         detect_bloat,
-        verify,
-        docker_verify,
         compression_analysis,
         strict,
     } = opts;
-    use crate::linter::docker_profiler::{format_size_estimate, is_docker_available};
+    use crate::linter::docker_profiler::format_size_estimate;
 
     println!("{}", format_size_estimate(estimate, verbose || layers));
 
@@ -404,11 +407,6 @@ fn size_check_human_output(
         }
     }
 
-    if (verify || docker_verify) && is_docker_available() {
-        println!("Docker Verification:");
-        println!("  Requires docker build to verify actual size\n");
-    }
-
     if compression_analysis {
         println!("Compression Opportunities:");
         println!("  - Use multi-stage builds to reduce final image size");
@@ -416,16 +414,14 @@ fn size_check_human_output(
         println!("  - Use .dockerignore to exclude unnecessary files\n");
     }
 
-    size_check_limit_check(estimate, platform, custom_limit, strict)
+    size_check_limit_check(estimate, limit, strict)
 }
 
 fn size_check_limit_check(
     estimate: &crate::linter::docker_profiler::SizeEstimate,
-    platform: &crate::linter::docker_profiler::PlatformProfile,
-    custom_limit: Option<u64>,
+    effective_limit: u64,
     strict: bool,
 ) -> Result<()> {
-    let effective_limit = custom_limit.unwrap_or(platform.max_size_bytes());
     if effective_limit == u64::MAX {
         return Ok(());
     }
@@ -439,12 +435,7 @@ fn size_check_limit_check(
             "  \u{2717} EXCEEDS LIMIT: {:.2}GB > {:.2}GB",
             estimated_gb, limit_gb
         );
-        if strict {
-            return Err(Error::Validation(format!(
-                "Image size ({:.2}GB) exceeds limit ({:.2}GB)",
-                estimated_gb, limit_gb
-            )));
-        }
+        size_limit_result(estimate, effective_limit, strict)?;
     } else {
         let percentage = (estimate.total_estimated as f64 / effective_limit as f64) * 100.0;
         println!(

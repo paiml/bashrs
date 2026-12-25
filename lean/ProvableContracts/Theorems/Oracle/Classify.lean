@@ -1,17 +1,18 @@
 /-!
-# What the error oracle answers (paiml/bashrs#1423)
+# What the error oracle answers (paiml/bashrs#1423, #1430)
 
-SCOPE. A hand-written Lean MODEL of four rules of the inference code, not an extraction of the Rust:
+SCOPE. A hand-written Lean MODEL of five rules of the inference code, not an extraction of the Rust:
 * `bashrs_oracle::leading_class`: of the votes of the trees, the class with the most, the first one of a tie,
-  and as confidence the votes of that same class;
+  and as confidence the votes of that same class; no answer without a vote;
 * `Oracle::classify`: an oracle without training gives no answer;
+* `Oracle::load`: a model is read only if it answers for one set of features;
 * `ErrorClassifier::confidence`: the rule of thumb of the keyword classifier;
 * `bashrs::cli::commands::classify_commands::missing_file`: a model file that is given and does not exist is found.
 
 NOT covered: how the forest is trained and how a tree votes (aprender), whether an answer is right, the features,
 and `f32`. The Rust compares `votes / trees` in `f32`; F-ORC-002 of `contracts/oracle-classify-v1.yaml` tests that
 this keeps the order of the votes for up to 4096 trees. That the Rust does what this model says is witnessed by
-tests only (F-ORC-001 to F-ORC-007).
+tests only (F-ORC-001 to F-ORC-008).
 -/
 
 namespace ProvableContracts.Oracle
@@ -25,11 +26,11 @@ def number (first : Nat) : List Nat → List (Nat × Nat)
   | [] => []
   | votes :: rest => (first, votes) :: number (first + 1) rest
 
-/-- The class with the most votes, and its votes. Without a class there is no answer. -/
+/-- The class with the most votes, and its votes. Without a vote there is no answer. -/
 def leadingClass (votes : List Nat) : Option (Nat × Nat) :=
   match number 0 votes with
   | [] => none
-  | first :: rest => some (rest.foldl better first)
+  | first :: rest => (some (rest.foldl better first)).filter (fun best => 0 < best.2)
 
 /-- `answer` names a class and the votes of that class, no class has more, and each class before it has fewer. -/
 def Leads (votes : List Nat) (answer : Nat × Nat) : Prop :=
@@ -93,27 +94,31 @@ private theorem leads_fold (rest : List Nat) : ∀ (votes : List Nat) (best : Na
     have next := ih (votes ++ [new]) _ (leads_step h new)
     simpa [number] using next
 
+private theorem best_leads (new : Nat) (rest : List Nat) :
+    Leads (new :: rest) ((number 1 rest).foldl better (0, new)) := by
+  have start : Leads [new] (0, new) := by
+    refine ⟨by simp, ?_, ?_⟩
+    · intro other count at_other
+      rcases last_or_before (votes := []) at_other with old | ⟨_, same⟩
+      · simp at old
+      · exact Nat.le_of_eq same
+    · intro other count before _
+      exact absurd before (Nat.not_lt_zero other)
+  simpa using leads_fold rest [new] (0, new) start
+
+private theorem of_leading {new : Nat} {rest : List Nat} {answer : Nat × Nat}
+    (h : leadingClass (new :: rest) = some answer) :
+    (number 1 rest).foldl better (0, new) = answer ∧ 0 < answer.2 := by
+  simp only [leadingClass, number, Nat.zero_add, Option.filter_eq_some_iff, Option.some.injEq,
+    decide_eq_true_eq] at h
+  exact h
+
 /-- The answer is the class with the most votes, the first one of a tie, and the confidence is its own votes. -/
 theorem leading_class_leads (votes : List Nat) (answer : Nat × Nat)
     (h : leadingClass votes = some answer) : Leads votes answer := by
   cases votes with
   | nil => simp [leadingClass, number] at h
-  | cons new rest =>
-    have start : Leads [new] (0, new) := by
-      refine ⟨by simp, ?_, ?_⟩
-      · intro other count at_other
-        rcases last_or_before (votes := []) at_other with old | ⟨_, same⟩
-        · simp at old
-        · exact Nat.le_of_eq same
-      · intro other count before _
-        exact absurd before (Nat.not_lt_zero other)
-    have all := leads_fold rest [new] (0, new) start
-    simp [leadingClass, number] at h
-    simpa [h] using all
-
-/-- There is an answer exactly if there is a class. -/
-theorem leading_class_answers (votes : List Nat) : (leadingClass votes).isSome = true ↔ votes ≠ [] := by
-  cases votes <;> simp [leadingClass, number]
+  | cons new rest => exact (of_leading h).1 ▸ best_leads new rest
 
 private theorem le_sum {votes : List Nat} {count : Nat} (h : count ∈ votes) : count ≤ votes.sum := by
   induction votes with
@@ -134,19 +139,35 @@ private theorem sum_zero {votes : List Nat} (h : ∀ count ∈ votes, count = 0)
     have := ih (fun count mem => h count (List.mem_cons_of_mem new mem))
     omega
 
+private theorem votes_of_leads {votes : List Nat} {answer : Nat × Nat} (leads : Leads votes answer) :
+    0 < answer.2 ↔ 0 < votes.sum := by
+  obtain ⟨own, most, _⟩ := leads
+  constructor
+  · intro some_vote
+    exact Nat.lt_of_lt_of_le some_vote (le_sum (List.mem_of_getElem? own))
+  · intro trees
+    apply Nat.pos_of_ne_zero
+    intro zero
+    have none_voted : votes.sum = 0 := sum_zero (fun count mem => by
+      obtain ⟨other, at_other⟩ := List.getElem?_of_mem mem
+      have := most other count at_other
+      omega)
+    omega
+
+/-- There is an answer exactly if a tree has voted. -/
+theorem leading_class_answers (votes : List Nat) : (leadingClass votes).isSome = true ↔ 0 < votes.sum := by
+  cases votes with
+  | nil => simp [leadingClass, number]
+  | cons new rest =>
+    rw [← votes_of_leads (best_leads new rest)]
+    simp [leadingClass, number, Option.isSome_filter]
+
 /-- With `votes.sum` trees the confidence is a share of them: more than 0 and at most all. -/
 theorem confidence_is_a_share (votes : List Nat) (answer : Nat × Nat)
-    (h : leadingClass votes = some answer) (trees : 0 < votes.sum) :
-    0 < answer.2 ∧ answer.2 ≤ votes.sum := by
-  obtain ⟨own, most, _⟩ := leading_class_leads votes answer h
-  refine ⟨?_, le_sum (List.mem_of_getElem? own)⟩
-  apply Nat.pos_of_ne_zero
-  intro zero
-  have none_voted : votes.sum = 0 := sum_zero (fun count mem => by
-    obtain ⟨other, at_other⟩ := List.getElem?_of_mem mem
-    have := most other count at_other
-    omega)
-  omega
+    (h : leadingClass votes = some answer) : 0 < answer.2 ∧ answer.2 ≤ votes.sum := by
+  have leads := leading_class_leads votes answer h
+  have trees : 0 < votes.sum := (leading_class_answers votes).mp (by simp [h])
+  exact ⟨(votes_of_leads leads).mpr trees, le_sum (List.mem_of_getElem? leads.1)⟩
 
 /-- No constant share `part / whole` is the confidence of every answer: for each one there are trees whose answer has
 another share, `answer.2 / votes.sum`. The constant before the fix was 0.85, so 85 / 100. -/
@@ -168,15 +189,48 @@ def classify (trained : Bool) (votes : List Nat) : Option (Nat × Nat) :=
   if trained then leadingClass votes else none
 
 /-- Each answer is from a trained oracle, and it leads. An oracle without training gives an error, and a trained one
-gives an answer if there is a class. -/
+gives an answer if a tree has voted. -/
 theorem classify_answers_only_when_trained (trained : Bool) (votes : List Nat) :
     (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧
-    classify false votes = none ∧ ((classify true votes).isSome = true ↔ votes ≠ []) := by
+    classify false votes = none ∧ ((classify true votes).isSome = true ↔ 0 < votes.sum) := by
   refine ⟨?_, by simp [classify], by simpa [classify] using leading_class_answers votes⟩
   intro answer h
   cases trained
   · simp [classify] at h
   · exact ⟨rfl, leading_class_leads votes answer (by simpa [classify] using h)⟩
+
+/-- For each class, the number of trees that name it. A tree is a function from the features to a class. -/
+def votesOf {Features : Type} (classes : Nat) (forest : List (Features → Nat)) (features : Features) : List Nat :=
+  (List.range classes).map (fun c => (forest.filter (fun tree => tree features == c)).length)
+
+/-- `Oracle::load`: it tries the model with one set of features, and refuses a model that gives no answer. -/
+def loads {Features : Type} (classes : Nat) (forest : List (Features → Nat)) (tried : Features) : Bool :=
+  (leadingClass (votesOf classes forest tried)).isSome
+
+private theorem a_tree_votes {Features : Type} (classes : Nat) (forest : List (Features → Nat))
+    (known : ∀ tree ∈ forest, ∀ features, tree features < classes) (features : Features) :
+    0 < (votesOf classes forest features).sum ↔ forest ≠ [] := by
+  constructor
+  · intro trees none
+    have : (votesOf classes forest features).sum = 0 := sum_zero (by simp [votesOf, none])
+    omega
+  · intro some_tree
+    obtain ⟨tree, mem⟩ := List.exists_mem_of_ne_nil forest some_tree
+    have own : (forest.filter (fun other => other features == tree features)).length ∈
+        votesOf classes forest features :=
+      List.mem_map.mpr ⟨tree features, List.mem_range.mpr (known tree mem features), rfl⟩
+    refine Nat.lt_of_lt_of_le ?_ (le_sum own)
+    exact List.length_pos_of_mem (List.mem_filter.mpr ⟨mem, by simp⟩)
+
+/-- One try is enough: a model that is read answers for all features, and a model that is refused for none. -/
+theorem a_model_that_loads_answers {Features : Type} (classes : Nat) (forest : List (Features → Nat))
+    (known : ∀ tree ∈ forest, ∀ features, tree features < classes) (tried features : Features) :
+    (loads classes forest tried = true ↔ (classify true (votesOf classes forest features)).isSome = true) ∧
+    (loads classes forest tried = true ↔ forest ≠ []) := by
+  have tried_votes := a_tree_votes classes forest known tried
+  have votes := a_tree_votes classes forest known features
+  simp only [loads, classify, if_true, leading_class_answers]
+  exact ⟨by rw [tried_votes, votes], tried_votes⟩
 
 /-- `ErrorClassifier::confidence` in hundredths, times the number of known words: 0.6 + 0.35 * matched / known. -/
 def keywordConfidence (matched known : Nat) : Nat := 60 * known + 35 * matched

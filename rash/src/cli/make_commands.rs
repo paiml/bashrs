@@ -133,6 +133,7 @@ pub(crate) fn make_purify_command(
     skip_consolidation: bool,
 ) -> Result<()> {
     use crate::make_parser::{
+        changed_texts, generate_purified_makefile,
         generators::{generate_purified_makefile_with_options, MakefileGeneratorOptions},
         parser::parse_makefile,
         purify::purify_makefile,
@@ -151,6 +152,29 @@ pub(crate) fn make_purify_command(
     let source = fs::read_to_string(input).map_err(Error::Io)?;
     let ast = parse_makefile(&source)
         .map_err(|e| Error::Validation(format!("Failed to parse Makefile: {}", e)))?;
+    let generator_options = MakefileGeneratorOptions {
+        preserve_formatting,
+        max_line_length,
+        skip_blank_line_removal,
+        skip_consolidation,
+    };
+    make_purify_check(
+        input,
+        &source,
+        &generate_purified_makefile(&ast),
+        "carry this line over",
+    )?;
+    let carried = generate_purified_makefile_with_options(&ast, &generator_options);
+    make_purify_check(input, &source, &carried, "split this line without a change")?;
+    for line in changed_texts(&source, &carried) {
+        eprintln!(
+            "warning: {}:{}: a quoted text in this command goes on in the next line, \
+             and has other blanks there now: `{}`",
+            input.display(),
+            line.number,
+            line.text
+        );
+    }
     let purify_result = purify_makefile(&ast);
 
     if report {
@@ -160,13 +184,15 @@ pub(crate) fn make_purify_command(
         print_purify_report(&purify_result, format, makefile_on_stdout);
     }
 
-    let generator_options = MakefileGeneratorOptions {
-        preserve_formatting,
-        max_line_length,
-        skip_blank_line_removal,
-        skip_consolidation,
-    };
     let purified = generate_purified_makefile_with_options(&purify_result.ast, &generator_options);
+    // The changes of purify make some lines longer, so the splits can be other ones now.
+    let unsplit = generate_purified_makefile(&purify_result.ast);
+    make_purify_check(
+        input,
+        &unsplit,
+        &purified,
+        "split this line without a change",
+    )?;
 
     make_purify_write_output(input, output, fix, &purified)?;
 
@@ -177,6 +203,18 @@ pub(crate) fn make_purify_command(
     }
 
     Ok(())
+}
+
+/// Refuses the Makefile if a line of `source` is not in `written`.
+fn make_purify_check(input: &Path, source: &str, written: &str, what: &str) -> Result<()> {
+    crate::make_parser::first_lost_line(source, written).map_or(Ok(()), |line| {
+        Err(Error::Validation(format!(
+            "{}:{}: `make purify` cannot {what}: `{}`. Nothing was written",
+            input.display(),
+            line.number,
+            line.text
+        )))
+    })
 }
 
 fn make_purify_write_output(

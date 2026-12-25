@@ -111,13 +111,15 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             format,
         } => {
             info!("Checking size of {}", input.display());
+            crate::cli::no_effect::warn(&[
+                ("--verify", verify),
+                ("--docker-verify", docker_verify),
+            ]);
             super::dockerfile_profile_commands::dockerfile_size_check_command(
                 &input,
                 verbose,
                 layers,
                 detect_bloat,
-                verify,
-                docker_verify,
                 profile,
                 strict,
                 max_size.as_deref(),
@@ -418,20 +420,11 @@ pub(crate) fn dockerfile_lint_command(
     let source = fs::read_to_string(input).map_err(Error::Io)?;
     let result = lint_dockerfile(&source);
 
-    let filtered_diagnostics: Vec<_> = if let Some(rule_filter) = rules {
-        let allowed_rules: std::collections::HashSet<&str> = rule_filter
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        result
-            .diagnostics
-            .into_iter()
-            .filter(|d| allowed_rules.contains(d.code.as_str()))
-            .collect()
-    } else {
-        result.diagnostics
-    };
+    let allowed_rules = crate::cli::logic::parse_rule_filter(rules.unwrap_or_default());
+    let mut filtered_diagnostics = result.diagnostics;
+    if !allowed_rules.is_empty() {
+        filtered_diagnostics.retain(|d| allowed_rules.contains(&d.code.as_str()));
+    }
 
     match format {
         LintFormat::Human => print_dockerfile_lint_human(&filtered_diagnostics),

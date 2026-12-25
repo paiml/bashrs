@@ -190,6 +190,12 @@ bindings:
   function: verify
   module_path: bashrs::verifier
 - contract: purification-pipeline-v1.yaml
+  equation: makefile_lines
+  status: implemented
+  file: rash/src/make_parser/lost_lines.rs
+  function: first_lost_line
+  module_path: bashrs::make_parser::lost_lines
+- contract: purification-pipeline-v1.yaml
   equation: purification
   status: implemented
   file: rash/src/bash_transpiler/source_purify/mod.rs
@@ -647,6 +653,12 @@ bindings:
   status: implemented
   file: bashrs-oracle/src/lib_oracle.rs
   function: classify
+  module_path: bashrs_oracle::lib_oracle
+- contract: oracle-classify-v1.yaml
+  equation: model_answers
+  status: implemented
+  file: bashrs-oracle/src/lib_oracle.rs
+  function: load
   module_path: bashrs_oracle::lib_oracle
 - contract: oracle-classify-v1.yaml
   equation: keyword_confidence

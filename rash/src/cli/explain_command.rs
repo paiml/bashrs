@@ -317,8 +317,8 @@ fn assess_risk(categories: &[CategoryExplanation], no_diagnostics: bool) -> (Str
 
 fn build_summary(categories: &[CategoryExplanation], total: usize) -> String {
     if total == 0 {
-        return "This script passes all safety checks. No security vulnerabilities, \
-                non-deterministic patterns, or idempotency issues were detected."
+        return "This script passes all safety checks: no lint rule for security, \
+                determinism or idempotency reports it."
             .to_string();
     }
 
@@ -367,7 +367,11 @@ fn build_recommendations(
     }
 
     if categories.is_empty() {
-        recs.push("No issues found. This script is ready for deployment.".to_string());
+        recs.push(
+            "No lint rule reports a problem. That does not show that the script works: check its \
+             syntax with `bash -n`, and test it."
+                .to_string(),
+        );
     } else {
         recs.push(
             "Run `bashrs safety-check` for a machine-readable safety classification.".to_string(),

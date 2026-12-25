@@ -1,0 +1,235 @@
+use super::*;
+use crate::make_parser::generators::{
+    generate_purified_makefile_with_options, MakefileGeneratorOptions,
+};
+use crate::make_parser::{generate_purified_makefile, parse_makefile};
+use proptest::prelude::*;
+
+fn written(source: &str) -> String {
+    generate_purified_makefile(&parse_makefile(source).expect("a Makefile"))
+}
+
+fn lost(source: &str) -> Option<usize> {
+    first_lost_line(source, &written(source)).map(|line| line.number)
+}
+
+/// Each source has everything that the parser knows. Blanks, comments and the place of `.PHONY` do not count.
+#[test]
+fn test_1430_lines_that_are_carried_over() {
+    let kept = [
+        "",
+        "# only a comment\n",
+        "V := a\nW=b\nX ?= c  d\nY += e\nZ != date\n",
+        "all: V := x\nall:\n\t@echo $(V)\n",
+        "a b :  c   d\n\techo 1\n\n\techo 2\n",
+        "a:b\nb:\n\t# in the recipe\n\ttrue\n",
+        ".PHONY: a b\na: b\n\ttrue\nb:\n\ttrue\n",
+        "%.o: %.c\n\t$(CC) -c $< -o $@\n",
+        "-include a.mk b.mk\nsinclude c.mk\ninclude d.mk\n",
+        "ifeq ($(A), 1)\nV := a\nelse\nV := b\nendif\n",
+        "ifdef A\n  V := a\nendif\nifndef B\nB := 1\nendif\n",
+        "V := a \\\n     b\nall: a \\\n  b\n\techo a; \\\n\techo b && \\\n\t  echo c\n",
+        "all: ; @echo one line\n",
+        "V := $(shell a:b=c)\n",
+        "all:\n\techo 'a: b' \"c = d\"\n",
+    ];
+    for source in kept {
+        let written = written(source);
+        assert_eq!(
+            first_lost_line(source, &written),
+            None,
+            "{source}\n---\n{written}"
+        );
+    }
+}
+
+/// #1430: each of these was left out or changed, and `make purify` said nothing.
+#[test]
+fn test_1430_lines_that_are_lost_are_named() {
+    let lost_lines = [
+        ("V := 1\nexport V\nall:\n\ttrue\n", 2),
+        ("unexport V\n", 1),
+        ("vpath %.c src\nall:\n\ttrue\n", 1),
+        ("all:\n\ttrue\nclean::\n\ttrue\n", 3),
+        ("define HELP\nfirst\n\tsecond\nendef\n", 1),
+        ("$(error stop)\n", 1),
+        (
+            "ifeq ($(A),1)\nV := 1\nelse ifeq ($(A),2)\nV := 2\nendif\n",
+            3,
+        ),
+        ("all:\n\techo 1\n# between\n\techo 2\n", 4),
+        ("all:\n\techo 1\nifdef A\n\techo 2\nendif\n\techo 3\n", 4),
+        ("V ::= 1\n", 1),
+        ("ifdef A\nifdef B\nV := 1\nendif\nendif\n", 2),
+        ("all:\n\techo 1\n\n\n\techo 2\n", 5),
+        ("all: ; echo \"a  b\"\n", 1),
+        // The shell runs the second line. In one line it is a part of the comment.
+        ("all:\n\t@# one \\\n\techo 2\n", 2),
+        ("all:\n\techo 1 # one \\\n\techo 2\n", 2),
+        // One word for the shell, and two words after the split is gone.
+        ("all:\n\techo a\\\n\tb\n", 2),
+        // Not a split: the blank comes after the backslash, or the backslash is escaped.
+        ("V := a\\ \nW := b\n", 1),
+        ("V := a\\\\\nW := b\n", 1),
+    ];
+    for (source, line) in lost_lines {
+        assert_eq!(
+            lost(source),
+            Some(line),
+            "{source}\n---\n{}",
+            written(source)
+        );
+    }
+}
+
+#[test]
+fn test_1430_more_lines_or_less_phony_targets_are_a_difference() {
+    let line = |number: usize, text: &str| {
+        Some(LostLine {
+            number,
+            text: text.to_string(),
+        })
+    };
+    assert_eq!(first_lost_line("a:\n", "a:\nb:\n"), line(1, "a:"));
+    assert_eq!(
+        first_lost_line("a:\n.PHONY: a b\n", ".PHONY: b\na:\n"),
+        line(2, ".PHONY: a b")
+    );
+    assert_eq!(first_lost_line("a:\n.PHONY: a\n", ".PHONY: a\na:\n"), None);
+    assert_eq!(first_lost_line("a:\n\tb\n", "a:\nb\n"), line(2, "b"));
+}
+
+#[test]
+fn test_1430_quoted_texts_with_other_blanks_are_found() {
+    let changed = |source: &str, skip_consolidation: bool| -> Vec<usize> {
+        let ast = parse_makefile(source).expect("a Makefile");
+        let options = split_options(None, skip_consolidation);
+        let written = generate_purified_makefile_with_options(&ast, &options);
+        assert_eq!(
+            first_lost_line(source, &written),
+            None,
+            "{source}\n---\n{written}"
+        );
+        let lines = changed_texts(source, &written);
+        lines.into_iter().map(|line| line.number).collect()
+    };
+    // Each source, and the lines whose texts change in one line and with the splits.
+    let sources: [(&str, &[usize], &[usize]); 10] = [
+        ("a:\n\techo \"b \\\n\t  c\"; \\\n\techo d\n", &[2], &[]),
+        ("a:\n\techo \"b \\\n\tc\" d   \\\n\t  e\n", &[], &[]),
+        ("a:\n\techo \"b   \\\n\tc\"\n", &[2], &[2]),
+        ("a:\n\tawk '{ \\\n\t print \\\n\t}' f\n\techo\n", &[2], &[]),
+        ("a:\n\techo\n\tawk '{ \\\n\t}' f\n", &[3], &[3]),
+        ("a:\n\techo \"it's\" \\\n\t b \\' \\\n\t c\n", &[], &[]),
+        ("a:\n\techo \"$$(b \"c \\\n\t d\")\"\n", &[2], &[]),
+        (
+            "a:\n\techo \"$$(b \\\n\t c `d \\\n\t e` ')' \\\n\t f)\"\n",
+            &[],
+            &[],
+        ),
+        ("a:\n\t@# it's\n\techo b \\\n\t  c # it's\n", &[], &[]),
+        ("V := \"b \\\n  c\"\n# it's \\\n a\n", &[], &[]),
+    ];
+    for (source, in_one_line, with_splits) in sources {
+        assert_eq!(changed(source, false), in_one_line, "{source}");
+        assert_eq!(changed(source, true), with_splits, "{source}");
+    }
+}
+
+fn split_options(
+    max_line_length: Option<usize>,
+    skip_consolidation: bool,
+) -> MakefileGeneratorOptions {
+    MakefileGeneratorOptions {
+        max_line_length,
+        skip_consolidation,
+        ..MakefileGeneratorOptions::default()
+    }
+}
+
+/// The breaks of the first line were put into every line of the recipe.
+#[test]
+fn test_1430_a_split_stays_in_its_own_line() {
+    let source = "a:\n\tone \\\n\t  two\n\techo three four five\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let kept = generate_purified_makefile_with_options(&ast, &split_options(None, true));
+    assert_eq!(kept.trim_end(), source.trim_end());
+}
+
+/// Long rules were written without a blank between the words, and quoted texts were split.
+#[test]
+fn test_1430_a_long_line_is_split_between_words() {
+    let source =
+        "all: one two three four\n\techo 'five  six seven' eight $(call f,nine ten) eleven\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(16), false));
+    assert_eq!(first_lost_line(source, &short), None, "{short}");
+    assert!(short.contains("all: one two \\\n three four\n"), "{short}");
+    assert!(short.contains(" 'five  six seven' \\\n"), "{short}");
+    assert!(short.contains(" $(call f,nine ten) \\\n"), "{short}");
+}
+
+/// Pieces of a Makefile that the parser knows, each with a number in it so that no two are the same.
+fn piece() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "V# := a  b\n",
+        "V# = c\n",
+        "V# ?= $(shell echo a:b)\n",
+        "# comment #\n",
+        "\n",
+        "t#: u#  w#\n",
+        "t#:\n\techo # 'a  b'\n",
+        "t#:\n\t@~ a#  b\n\techo # ~ c  d ~ e  f\n\techo a#\\ b  \"c ~ d\"\n",
+        "t#: u#\n\techo #; \\\n\t  echo b\n\n\techo c#\n",
+        "%.o#: %.c#\n\tcc #\n",
+        "-include f#.mk\n",
+        "ifdef A#\nV# := a\nelse\nV# := b\nendif\n",
+        "ifeq ($(A#), 1)\nt#:\n\techo #\nendif\n",
+        ".PHONY: t#\n",
+    ])
+}
+
+fn makefile() -> impl Strategy<Value = String> {
+    prop::collection::vec(piece(), 1..12).prop_map(|pieces| {
+        let numbered = pieces.iter().enumerate();
+        numbered
+            .map(|(number, piece)| match *piece {
+                "# comment #\n" => piece.to_string(),
+                // `~` stands for a `#` in the Makefile.
+                _ => piece.replace('#', &number.to_string()).replace('~', "#"),
+            })
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// F-PURIFY-030: nothing is lost in a Makefile of known pieces, and each line that is taken away is missed.
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_PURIFY_030_a_lost_line_is_found(source in makefile(), at in any::<prop::sample::Index>()) {
+        let written = written(&source);
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+
+        let lines: Vec<&str> = written.lines().collect();
+        let counts = |line: &&str| !line.trim().is_empty() && !line.starts_with(['#', '.']);
+        let places: Vec<usize> = (0..lines.len()).filter(|i| counts(&lines[*i])).collect();
+        if !places.is_empty() {
+            let gone = places[at.index(places.len())];
+            let mut less = lines.clone();
+            less.remove(gone);
+            prop_assert!(first_lost_line(&source, &less.join("\n")).is_some(), "{}", lines[gone]);
+        }
+    }
+
+    /// A line that is split at any length, or keeps its splits, is the same line for the shell.
+    #[test]
+    fn prop_1430_a_split_changes_nothing(source in makefile(), length in 1_usize..60, keep in any::<bool>()) {
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let options = split_options(Some(length), keep);
+        let written = generate_purified_makefile_with_options(&ast, &options);
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+        prop_assert_eq!(changed_texts(&source, &written), vec![], "{}", written);
+    }
+}

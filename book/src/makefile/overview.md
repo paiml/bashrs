@@ -1,6 +1,6 @@
 # Makefile Purification with Rash
 
-Rash provides **Makefile purification** - automatically detecting and fixing non-deterministic patterns in GNU Makefiles to ensure reproducible, deterministic builds.
+Rash provides **Makefile purification** - finding non-deterministic patterns in GNU Makefiles and fixing the lists of files among them.
 
 ## Why Purify Makefiles?
 
@@ -28,7 +28,7 @@ build/defaults.h: generate-defaults
 
 ### The Solution
 
-Rash automatically transforms Makefiles to be **deterministic** and **safe for parallel builds**:
+`bashrs make purify` sorts these lists, and its report names targets that write to the same file:
 
 ```makefile
 # ✅ Deterministic - sorted file order
@@ -37,73 +37,40 @@ HEADERS := $(sort $(wildcard include/*.h))
 
 # ✅ Deterministic - sorted find output
 ALL_FILES := $(sort $(shell find . -name '*.c'))
-
-# ✅ Parallel-safe - targets write different files
-build/config.h: generate-config
-	./gen-config > build/config.h
-
-build/defaults.h: generate-defaults
-	./gen-defaults > build/defaults.h  # ✅ No race
 ```
-
-**Result**: Reproducible builds, reliable parallel execution, consistent behavior across machines.
 
 ## Features
 
-Rash Makefile purification provides:
+`bashrs make purify` puts `$(wildcard …)` and `$(shell find …)` into `$(sort …)`. For other problems it leaves the Makefile as it is, and `--report` names what a person has to decide.
 
-### 1. **Wildcard Sorting** (MAKE001)
+For this Makefile
 
-```bash
-$ rash lint Makefile
-MAKE001: Non-deterministic wildcard expansion
-  --> Makefile:10
-   |
-10 | SOURCES := $(wildcard src/*.c)
-   |            ^^^^^^^^^^^^^^^^^^^ filesystem order is non-deterministic
-   |
-   = help: Wrap with $(sort ...) for determinism
-   = fix: SOURCES := $(sort $(wildcard src/*.c))
+```makefile
+SOURCES := $(wildcard src/*.c)
+ALL_FILES := $(shell find . -name "*.c")
+BUILD_ID := $(shell date +%s)
+
+app: $(SOURCES)
+	gcc -o app $(SOURCES)
 ```
 
-### 2. **Shell Command Sorting** (MAKE002)
+`bashrs make purify --report Makefile -o Makefile.purified` prints:
 
-```bash
-$ rash lint Makefile
-MAKE002: Non-deterministic shell command
-  --> Makefile:15
-   |
-15 | FILES := $(shell find . -name '*.c')
-   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^ find output order varies
-   |
-   = help: Wrap with $(sort ...) for determinism
-   = fix: FILES := $(sort $(shell find . -name '*.c'))
+```text
+Makefile Purification Report
+============================
+Transformations Applied: 5
+Issues Fixed: 2
+Manual Fixes Needed: 3
+
+1: ✅ Wrapped $(wildcard in variable 'SOURCES' with $(sort ...)
+2: ✅ Wrapped $(shell find in variable 'ALL_FILES' with $(sort ...)
+3: ⚠️  Manual fix needed for variable 'BUILD_ID': NO_TIMESTAMPS
+4: ⚠️  Non-deterministic timestamp in 'BUILD_ID': $(shell date +%s) - consider using SOURCE_DATE_EPOCH
+5: 💡 Suggestion: Use SOURCE_DATE_EPOCH for reproducible timestamps in 'BUILD_ID'
 ```
 
-### 3. **Parallel Build Safety** (MAKE010-MAKE017)
-
-- **MAKE010**: Detect shared file write races
-- **MAKE011**: Recommend .NOTPARALLEL for unsafe patterns
-- **MAKE012**: Detect missing dependencies
-- **MAKE013**: Suggest order-only prerequisites
-- **MAKE014**: Detect directory creation races
-- **MAKE015**: Handle recursive make calls
-- **MAKE016**: Detect output file conflicts
-- **MAKE017**: Timestamp reproducibility
-
-### 4. **Auto-Fix**
-
-```bash
-# Automatically fix all issues
-$ rash lint --fix Makefile
-
-Fixed 3 issues:
-  ✅ MAKE001: Wrapped wildcard with sort (line 10)
-  ✅ MAKE001: Wrapped wildcard with sort (line 11)
-  ✅ MAKE002: Wrapped shell find with sort (line 15)
-
-Makefile is now deterministic and reproducible!
-```
+`bashrs make lint` checks a Makefile with the rules MAKE001 to MAKE020 and some shell rules, and changes nothing. `bashrs explain MAKE001` describes a rule.
 
 ## Quick Start
 
@@ -111,13 +78,13 @@ Makefile is now deterministic and reproducible!
 
 ```bash
 # Check for issues
-$ rash lint Makefile
+$ bashrs make lint Makefile
 
-# Auto-fix all issues
-$ rash lint --fix Makefile
+# Write the purified Makefile to another file
+$ bashrs make purify Makefile -o Makefile.purified
 
-# Output purified Makefile
-$ rash purify Makefile > Makefile.purified
+# Change the Makefile itself; the old one is kept as Makefile.bak
+$ bashrs make purify Makefile --fix
 ```
 
 ### Example: Before and After
@@ -140,7 +107,7 @@ build/myapp: $(OBJECTS)
 	$(CC) $(CFLAGS) -o $@ $(OBJECTS)
 ```
 
-**After** (`rash lint --fix Makefile`):
+**After** (`bashrs make purify Makefile`; comments and blank lines changed here by hand):
 ```makefile
 # Compiler settings
 CC := gcc
@@ -179,7 +146,7 @@ Ensure the same source code always produces the same binary:
 
 ```bash
 # Purify Makefile
-$ rash lint --fix Makefile
+$ bashrs make purify --fix Makefile
 
 # Build on machine A
 $ make clean && make
@@ -194,23 +161,23 @@ abc123...  # ✅ Identical
 
 ### 2. Parallel Build Safety
 
-Detect and fix race conditions in parallel builds:
+Find targets that write to the same file:
 
-```bash
-$ rash lint Makefile
-MAKE010: Parallel build race detected
-  --> Makefile:25
-   |
-25 | build/config.h: generate-config
-26 |     ./gen-config > build/config.h
-   |
-30 | build/defaults.h: generate-defaults
-31 |     ./gen-defaults > build/config.h
-   |                      ^^^^^^^^^^^^^^^^ multiple targets write same file
-   |
-   = warning: Running make -j may produce corrupted output
-   = fix: Ensure each target writes unique output files
+```makefile
+build/config.h: generate-config
+	./gen-config > build/config.h
+
+build/defaults.h: generate-defaults
+	./gen-defaults > build/config.h
 ```
+
+`bashrs make purify --report` prints, among others:
+
+```text
+1: ⚠️  Race condition detected: targets ["build/config.h", "build/defaults.h"] write to same file 'build/config.h'
+```
+
+The Makefile stays as it is, because only you know the right file.
 
 ### 3. CI/CD Reliability
 
@@ -219,22 +186,19 @@ Eliminate flaky builds in continuous integration:
 ```yaml
 # .github/workflows/build.yml
 - name: Lint Makefile
-  run: rash lint Makefile
+  run: bashrs make lint Makefile
 
 - name: Build (parallel)
   run: make -j$(nproc)
-  # ✅ No races, deterministic output
 ```
 
 ### 4. Cross-Platform Consistency
 
-Same build results on Linux, macOS, BSD:
+`$(wildcard …)` and `find` can return files in another order on another machine. Sorted lists are the same:
 
 ```bash
 # purify Makefile to use sorted wildcards
-$ rash lint --fix Makefile
-
-# Build on any platform - identical results
+$ bashrs make purify --fix Makefile
 ```
 
 ## How It Works
@@ -245,6 +209,27 @@ Rash Makefile purification follows these steps:
 2. **Analyze** for non-deterministic patterns
 3. **Transform** AST to fix issues
 4. **Generate** purified Makefile
+
+### What is refused
+
+The parser knows a part of the language of make. After the first step, `make purify` writes the Makefile once without a change and compares it with the original, line by line. If a line is missing or different, it stops, names the line, and writes no file:
+
+```text
+Makefile:2: `make purify` cannot carry this line over: `export V`. Nothing was written
+```
+
+These forms are refused in 8.1.0:
+
+- `export V`, `unexport V` and `vpath` (`export V := x` is carried over)
+- `define … endef`, and `$(eval …)` or `$(error …)` on a line of its own
+- rules with two colons (`clean::`)
+- `else ifeq (…)`, and conditions inside a condition
+- in a recipe: a comment line without a tab, a condition, or more than one blank line between two commands
+- a recipe on the line of its rule with more than one blank between words
+
+Comments and blank lines outside of recipes are not compared.
+
+A recipe line that a backslash splits becomes one line. If the split is in a quoted text, the text can have other blanks after that, and a warning names the line. With `--skip-consolidation` the first command of a recipe stays split.
 
 ```text
 ┌─────────────┐
@@ -259,7 +244,7 @@ Rash Makefile purification follows these steps:
        │
        ▼
 ┌─────────────┐
-│   Analyze   │  ← Semantic analysis (297 tests)
+│   Analyze   │  ← Semantic analysis
 │   Issues    │    - Wildcards, shell commands
 │             │    - Parallel safety, timestamps
 └──────┬──────┘
@@ -281,27 +266,8 @@ Rash Makefile purification follows these steps:
 
 ## Quality Assurance
 
-Rash Makefile support has **NASA-level testing**:
-
-- **297 unit tests** covering all transformations
-- **Property-based testing** with 100+ random Makefiles
-- **EXTREME TDD** methodology (RED-GREEN-REFACTOR)
-- **Zero tolerance** for regressions
-
-```rust
-#[test]
-fn test_MAKE001_wildcard_basic() {
-    let makefile = "SOURCES := $(wildcard *.c)";
-    let result = purify_makefile(makefile).unwrap();
-
-    assert_eq!(
-        result,
-        "SOURCES := $(sort $(wildcard *.c))"
-    );
-}
-```
-
-**Test Coverage**: 100% of purification logic tested
+- Unit tests for each transformation
+- 500 random Makefiles, built from the forms that the parser knows: none loses a line, and each line that is taken away is found
 
 ## Next Steps
 
@@ -316,11 +282,10 @@ fn test_MAKE001_wildcard_basic() {
 
 ---
 
-**Pro Tip**: Use `rash lint --fix` as a pre-commit hook to ensure all Makefiles remain deterministic:
+**Tip**: this pre-commit hook purifies the Makefile, and stops the commit if it is refused:
 
 ```bash
+#!/bin/sh
 # .git/hooks/pre-commit
-#!/bin/bash
-rash lint --fix Makefile
-git add Makefile
+bashrs make purify --fix Makefile && git add Makefile
 ```

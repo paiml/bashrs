@@ -48,7 +48,7 @@ const CONTRACT: &str = "purification-pipeline-v1.yaml";
 const ORACLE_CONTRACT: &str = "oracle-classify-v1.yaml";
 
 /// The theorems the contracts name: those of the purifier, and those of the oracle.
-const NAMED: [&str; 10] = [
+const NAMED: [&str; 11] = [
     "ProvableContracts.Purify.purify_deterministic",
     "ProvableContracts.Purify.purify_idempotent",
     "ProvableContracts.Purify.purify_deterministic_and_idempotent",
@@ -57,6 +57,7 @@ const NAMED: [&str; 10] = [
     "ProvableContracts.Oracle.confidence_is_a_share",
     "ProvableContracts.Oracle.no_constant_confidence",
     "ProvableContracts.Oracle.classify_answers_only_when_trained",
+    "ProvableContracts.Oracle.a_model_that_loads_answers",
     "ProvableContracts.Oracle.keyword_confidence_bounds",
     "ProvableContracts.Oracle.missing_file_iff",
 ];
@@ -409,7 +410,7 @@ fn test_CE_009_named_theorems_exist_and_are_in_summary() {
     assert_eq!(problems, Vec::<String>::new());
     // Purifier: 3 bound roots (equation capstone and two obligations) + 2 `lean:` blocks.
     // Oracle: 7 bound roots + 7 `lean:` blocks.
-    assert_eq!(claims, 19, "the contracts must carry their Lean claims");
+    assert_eq!(claims, 21, "the contracts must carry their Lean claims");
     let derived = summary.derived();
     for name in NAMED {
         assert!(
@@ -532,7 +533,7 @@ fn test_CE_009_summary_is_fresh_against_lean_sources() {
     assert_eq!(freshness_problems(&lean), Vec::<String>::new());
     let s = load_summary(&lean).unwrap();
     assert!(s.is_green(), "the committed summary is not green: {s:?}");
-    assert_eq!(s.challenges_closed.as_deref(), Some("10/10"));
+    assert_eq!(s.challenges_closed.as_deref(), Some("11/11"));
     assert_eq!(s.toolchain.as_deref(), Some("leanprover/lean4:v4.29.0-rc4"));
 }
 

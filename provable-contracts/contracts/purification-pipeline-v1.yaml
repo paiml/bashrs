@@ -35,6 +35,13 @@ equations:
     - Apart from read -p and the options of ulimit, which dash and busybox have, shellcheck -s sh finds no feature in the output that POSIX sh lacks (SC3xxx)
     - $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0
     - Operations made idempotent with -p/-f flags
+  makefile_lines:
+    formula: "make_purify(m) == Ok(_) implies lines(write(parse(m))) == lines(m); else it is Err with the number of the first line that differs"
+    domain: "m: the text of a Makefile; lines: without comments, blank lines and the place of .PHONY, and with split lines joined"
+    codomain: "Option<LostLine>"
+    invariants:
+    - A Makefile with a line that the parser does not know is refused, and no file is written
+    - A text that a recipe splits between quotes becomes one line; a warning names it if the shell gets other blanks
 proof_obligations:
 - type: invariant
   id: PO-001
@@ -66,6 +73,12 @@ proof_obligations:
     module: ProvableContracts.Theorems.Purify.Idempotence
     status: proved
     notes: Theorems about the Lean MODEL of a subset of the purifier (mkdir -p / rm -f flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code. bashrs purify now uses source_purify, with the same rewrites; the model follows the older library code. Mirrors Purifier::purify, purify_statement, purify_command_stmt, make_command_idempotent, make_mkdir_idempotent, make_rm_idempotent (rash/src/bash_transpiler/purification/) and purify_expression, purify_variable_expr. Relation to the Rust is test-witnessed only.
+- type: invariant
+  id: PO-004
+  property: A Makefile that is accepted has all of its lines before purify changes any
+  formal: "make_purify(m) == Ok(_) => lines(write(parse(m))) == lines(m)"
+  tolerance: 0.0
+  applies_to: all
 invariants:
 - 'Purified output is deterministic: same input produces identical output'
 - $RANDOM, $SECONDS, $BASHPID and $PPID are replaced by 0; dates and $$ are kept
@@ -238,6 +251,13 @@ falsification_tests:
   prediction: mkdir of a folder that exists and rm of a missing file give the same output with bash (original) and sh (purified) in a condition, before && and ||, before a command that uses $?, and as the last command of a function, a string for eval or a $( ) whose result is looked at
   test: cargo test -p bashrs --lib falsify_PURIFY_029_a_result_that_the_script_looks_at_is_the_same
   if_fails: 'Contract violation: mkdir lock || exit 1 becomes mkdir -p lock || exit 1, which always succeeds'
+- id: F-PURIFY-030
+  obligation: PO-004
+  rule: Make reads the same lines from a Makefile that make purify accepts, or the first other line is named
+  prediction: for 500 random Makefiles of known pieces nothing is lost, and without any one of the written lines there is a lost line
+  test: cargo test -p bashrs --lib falsify_PURIFY_030_a_lost_line_is_found
+  scope: "Compares lines, not what make does. The forms that are refused are in lost_lines_tests.rs. The rules that purify adds or changes on purpose, such as sort around wildcard, come after this check"
+  if_fails: "Contract violation: make purify leaves a line of the Makefile out, and says nothing"
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
   obligation: Text written between double quotes reads back unchanged

@@ -80,6 +80,8 @@ pub(crate) fn audit_command(
     audit_check_lint(&mut results, strict);
     audit_run_tests(&source, &mut results);
     audit_check_score(&source, min_grade, &mut results);
+    // The last one, so that its reason is the one that is shown.
+    audit_check_parse(&source, &mut results);
 
     // Output results
     match format {
@@ -96,6 +98,17 @@ pub(crate) fn audit_command(
     }
 
     Ok(())
+}
+
+/// The script is read as a whole, as `bashrs parse` reads it.
+pub(crate) fn audit_check_parse(source: &str, results: &mut AuditResults) {
+    if let Err(error) = crate::bash_parser::shell_parse::parse_script(source) {
+        let reason = format!("line {}: {}", error.line, error.reason);
+        results.parse_success = false;
+        results.overall_pass = false;
+        results.failure_reason = Some(format!("bashrs cannot read the script, {reason}"));
+        results.parse_error = Some(reason);
+    }
 }
 
 pub(crate) fn audit_check_lint(results: &mut AuditResults, strict: bool) {
@@ -190,7 +203,7 @@ pub(crate) fn print_human_audit_results(results: &AuditResults, detailed: bool, 
     if results.parse_success {
         println!("{GREEN}✓{RESET} Parse:    Valid bash syntax");
     } else {
-        println!("{BRIGHT_RED}✗{RESET} Parse:    Syntax error");
+        println!("{BRIGHT_RED}✗{RESET} Parse:    bashrs cannot read the script");
         if let Some(err) = &results.parse_error {
             println!("           {DIM}{err}{RESET}");
         }

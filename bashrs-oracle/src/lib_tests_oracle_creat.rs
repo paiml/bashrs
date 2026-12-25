@@ -89,7 +89,7 @@ mod tests {
             let trees = f32::from(votes.iter().sum::<u16>().max(1));
             let shares: Vec<f32> = votes.iter().map(|count| f32::from(*count) / trees).collect();
             let answer = leading_class(&shares);
-            proptest::prop_assert_eq!(answer.is_none(), votes.is_empty());
+            proptest::prop_assert_eq!(answer.is_none(), votes.iter().all(|count| *count == 0));
             if let Some((class, confidence)) = answer {
                 proptest::prop_assert!((confidence * trees - f32::from(votes[class])).abs() < 1e-3);
                 proptest::prop_assert!(votes.iter().all(|count| *count <= votes[class]));
@@ -100,9 +100,40 @@ mod tests {
 
     #[test]
     #[allow(non_snake_case)]
-    fn falsify_ORC_007_an_answer_needs_a_class() {
+    fn falsify_ORC_007_an_answer_needs_a_vote() {
         assert_eq!(leading_class(&[]), None);
-        assert_eq!(leading_class(&[0.0]), Some((0, 0.0)));
+        assert_eq!(leading_class(&[0.0, 0.0]), None);
+        assert_eq!(leading_class(&[f32::NAN, f32::NAN]), None);
+        assert_eq!(leading_class(&[0.0, 0.1]), Some((1, 0.1)));
+    }
+
+    /// #1430: it was read as a trained model, and each answer was the first class with the confidence NaN
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_ORC_008_a_model_that_loads_answers() {
+        let folder = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = folder.path().join("model.apr");
+        let error = Oracle::new().save(&path).expect_err("nothing to save");
+        assert!(error.to_string().contains("not trained"), "{error}");
+        assert!(!path.exists());
+
+        // The file that 8.0.0 wrote.
+        let empty = RandomForestClassifier::new(10);
+        format::save(&empty, ModelType::RandomForest, &path, SaveOptions::default())
+            .expect("a model without trees can be written");
+        let error = Oracle::load(&path).err().expect("a model without trees");
+        assert!(error.to_string().contains("has no trees"), "{error}");
+        assert!(vote(&empty, &[1.0; ErrorFeatures::SIZE]).expect("one row").is_none());
+
+        let config = OracleConfig { n_estimators: 3, ..OracleConfig::default() };
+        let corpus = Corpus::generate_synthetic(60);
+        let oracle = Oracle::train_from_corpus(&corpus, config).expect("Training should work");
+        oracle.save(&path).expect("Save should succeed");
+        let loaded = Oracle::load(&path).expect("Load should succeed");
+        for number in [f32::MIN, -1.0, 0.0, 0.5, 1.0, 200.0, f32::MAX] {
+            let answer = vote(&loaded.classifier, &[number; ErrorFeatures::SIZE]);
+            assert!(answer.expect("one row").is_some(), "{number}");
+        }
     }
 
     /// The proof counts whole votes. The code compares shares in `f32`.

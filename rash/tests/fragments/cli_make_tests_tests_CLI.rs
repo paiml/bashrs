@@ -77,7 +77,7 @@ fn test_CLI_MAKE_006_parse_nonexistent_file() {
 fn test_CLI_MAKE_006_purify_invalid_makefile() {
     ensure_fixtures_dir();
     let makefile = "tests/fixtures/cli_purify_invalid.mk";
-    // Note: Parser is lenient and returns empty AST rather than failing
+    // The parser skips such a line. `make purify` has to notice that it is gone (#1430).
     fs::write(makefile, "completely invalid !!!! $$$$ not a makefile").unwrap();
 
     bashrs_cmd()
@@ -85,7 +85,9 @@ fn test_CLI_MAKE_006_purify_invalid_makefile() {
         .arg("purify")
         .arg(makefile)
         .assert()
-        .success();
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("cli_purify_invalid.mk:1:"));
 
     cleanup(makefile);
 }
