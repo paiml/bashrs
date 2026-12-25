@@ -129,9 +129,8 @@ impl Oracle {
             category,
             confidence,
             suggested_fix: fixes.and_then(|fixes| fixes.first().cloned()),
-            related_patterns: fixes.map_or_else(Vec::new, |fixes| {
-                fixes.iter().skip(1).cloned().collect()
-            }),
+            related_patterns: fixes
+                .map_or_else(Vec::new, |fixes| fixes.iter().skip(1).cloned().collect()),
         })
     }
 
@@ -452,12 +451,6 @@ impl Oracle {
     }
 }
 
-
-
-
-
-
-
 /// The class with the largest share, and this share as the confidence. Of equal shares the first
 /// class wins, as in `RandomForestClassifier::predict`. `None` if no tree has voted: without trees
 /// each share is `0 / 0`, which is not a number and not above 0.
@@ -497,7 +490,7 @@ mod kani_harnesses {
             return;
         };
         assert!(confidence > 0.0);
-        kani::assume(numbers);
+        assert!(numbers);
         assert!(shares[class] == confidence);
         let other: usize = kani::any();
         kani::assume(other < count);

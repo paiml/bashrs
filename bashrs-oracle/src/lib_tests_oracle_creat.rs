@@ -106,6 +106,7 @@ mod tests {
         assert_eq!(leading_class(&[f32::NAN, f32::NAN]), None);
         assert_eq!(leading_class(&[f32::NAN, 0.5]), None);
         assert_eq!(leading_class(&[0.5, f32::NAN]), None);
+        assert_eq!(leading_class(&[-0.1, -0.0]), None);
         assert_eq!(leading_class(&[0.0, 0.1]), Some((1, 0.1)));
     }
 
@@ -121,13 +122,23 @@ mod tests {
 
         // The file that 8.0.0 wrote.
         let empty = RandomForestClassifier::new(10);
-        format::save(&empty, ModelType::RandomForest, &path, SaveOptions::default())
-            .expect("a model without trees can be written");
+        format::save(
+            &empty,
+            ModelType::RandomForest,
+            &path,
+            SaveOptions::default(),
+        )
+        .expect("a model without trees can be written");
         let error = Oracle::load(&path).err().expect("a model without trees");
         assert!(error.to_string().contains("has no trees"), "{error}");
-        assert!(vote(&empty, &[1.0; ErrorFeatures::SIZE]).expect("one row").is_none());
+        assert!(vote(&empty, &[1.0; ErrorFeatures::SIZE])
+            .expect("one row")
+            .is_none());
 
-        let config = OracleConfig { n_estimators: 3, ..OracleConfig::default() };
+        let config = OracleConfig {
+            n_estimators: 3,
+            ..OracleConfig::default()
+        };
         let corpus = Corpus::generate_synthetic(60);
         let oracle = Oracle::train_from_corpus(&corpus, config).expect("Training should work");
         oracle.save(&path).expect("Save should succeed");
@@ -144,7 +155,10 @@ mod tests {
     fn falsify_ORC_002_f32_keeps_the_order_of_the_votes() {
         for trees in 1_u16..=4096 {
             let share = |votes: u16| f32::from(votes) / f32::from(trees);
-            assert!((0..trees).all(|votes| share(votes) < share(votes + 1)), "{trees} trees");
+            assert!(
+                (0..trees).all(|votes| share(votes) < share(votes + 1)),
+                "{trees} trees"
+            );
             assert!(share(trees) <= 1.0 && share(trees) >= 1.0, "{trees} trees");
         }
     }
@@ -162,7 +176,9 @@ mod tests {
         assert!(line.contains(result.category.name()), "{line}");
 
         let features = ErrorFeatures::extract(127, "bash: foo: command not found", None);
-        let error = oracle.classify(&features).expect_err("numbers need the forest");
+        let error = oracle
+            .classify(&features)
+            .expect_err("numbers need the forest");
         assert!(error.to_string().contains("not trained"), "{error}");
     }
 
@@ -188,17 +204,32 @@ mod tests {
         ];
         for message in messages {
             let features = ErrorFeatures::extract(1, message, None);
-            let result = oracle.classify(&features).expect("Classification should work");
+            let result = oracle
+                .classify(&features)
+                .expect("Classification should work");
             let row = Matrix::from_vec(1, ErrorFeatures::SIZE, features.as_slice().to_vec());
             let predicted = oracle.classifier.predict(&row.expect("one row"));
-            assert_eq!(result.category, ErrorCategory::from_label_index(predicted[0]));
+            assert_eq!(
+                result.category,
+                ErrorCategory::from_label_index(predicted[0])
+            );
             let trees = result.confidence * 10.0;
-            assert!(trees >= 1.0 && (trees - trees.round()).abs() < 1e-4, "{trees}");
-            let again = loaded.classify(&features).expect("Classification should work");
-            assert_eq!((again.category, again.confidence), (result.category, result.confidence));
+            assert!(
+                trees >= 1.0 && (trees - trees.round()).abs() < 1e-4,
+                "{trees}"
+            );
+            let again = loaded
+                .classify(&features)
+                .expect("Classification should work");
+            assert_eq!(
+                (again.category, again.confidence),
+                (result.category, result.confidence)
+            );
         }
         oracle.is_trained = false;
-        assert!(oracle.classify(&ErrorFeatures::extract(1, "", None)).is_err());
+        assert!(oracle
+            .classify(&ErrorFeatures::extract(1, "", None))
+            .is_err());
     }
 
     #[test]
