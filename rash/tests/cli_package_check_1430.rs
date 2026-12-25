@@ -70,7 +70,7 @@ fn test_1430_make_purify_splits_no_text() {
     bashrs(folder.path(), &arguments)
         .success()
         .stdout(predicate::str::contains(
-            "\techo one two \\n\t three four \\n\t # a  comment that is longer than 20\n",
+            "\techo one two three \\\n\t four \\\n\t # a  comment that is longer than 20\n",
         ));
 }
 

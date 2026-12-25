@@ -559,9 +559,11 @@ fn test_1423_a_filter_with_an_unknown_rule_is_refused() {
         assert!(!out.contains("No "), "{out}");
         assert!(err.contains("does not run: NOPE"), "{err}");
         // A filter without a name hides nothing (#758).
+        let (all, findings, _) = run_1423(&dir, &[command, "lint", file]);
+        assert!(findings.contains(known), "{findings}");
         for none in ["", " , "] {
-            let (_, out, _) = run_1423(&dir, &[command, "lint", file, "--rules", none]);
-            assert!(out.contains(known), "{out}");
+            let (status, out, _) = run_1423(&dir, &[command, "lint", file, "--rules", none]);
+            assert_eq!((status, &out), (all, &findings));
         }
     }
 }
