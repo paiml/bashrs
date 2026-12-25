@@ -19,9 +19,7 @@ pub(crate) fn format_command(
     let mut all_formatted = true;
 
     for input_path in inputs {
-        fs::metadata(input_path).map_err(|e| {
-            Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
-        })?;
+        format_check_readable(input_path)?;
         let (config, config_path) = format_load_config(input_path)?;
         let config_dir = config_path
             .parent()
@@ -60,6 +58,18 @@ pub(crate) fn format_command(
     Ok(())
 }
 
+fn format_check_readable(input_path: &Path) -> Result<()> {
+    let meta = fs::metadata(input_path)
+        .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
+    if meta.is_dir() {
+        return Err(Error::Internal(format!(
+            "Failed to read {}: Is a directory",
+            input_path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn format_source_with_config(
     input_path: &Path,
     source: &str,
@@ -84,57 +94,65 @@ fn format_should_ignore(
         return false;
     }
     let canon_dir = fs::canonicalize(config_dir).ok();
-    let mut relativized = false;
-    if let Ok(cwd) = std::env::current_dir() {
-        let lex_in = normalize_lexical(&cwd.join(input_path));
-        if let Some(rel) =
-            relative_preserving_inner_symlinks(&lex_in, &cwd, config_dir, canon_dir.as_deref())
-        {
-            relativized = true;
-            if config.should_ignore(&rel.to_string_lossy()) {
-                return true;
-            }
-        }
+    let lex_rel = std::env::current_dir().ok().and_then(|cwd| {
+        let resolved_in = resolve_parent_dirs(&cwd.join(input_path));
+        relative_preserving_inner_symlinks(&resolved_in, &cwd, config_dir, canon_dir.as_deref())
+    });
+    let canon_rel = canon_dir.as_deref().and_then(|dir| {
+        fs::canonicalize(input_path)
+            .ok()
+            .and_then(|p| p.strip_prefix(dir).ok().map(Path::to_path_buf))
+    });
+    if lex_rel.is_some() || canon_rel.is_some() {
+        return [lex_rel, canon_rel]
+            .into_iter()
+            .flatten()
+            .any(|rel| config.should_ignore(&rel.to_string_lossy()));
     }
-    if let (Ok(canon_input), Some(canon_dir)) = (fs::canonicalize(input_path), canon_dir) {
-        if let Ok(rel) = canon_input.strip_prefix(&canon_dir) {
-            relativized = true;
-            if config.should_ignore(&rel.to_string_lossy()) {
-                return true;
-            }
-        }
-    }
-    !relativized && config.should_ignore(&input_path.to_string_lossy())
+    input_path
+        .file_name()
+        .is_some_and(|name| config.should_ignore_basename(&name.to_string_lossy()))
 }
 
 fn relative_preserving_inner_symlinks(
-    lex_in: &Path,
+    resolved_in: &Path,
     cwd: &Path,
     config_dir: &Path,
     canon_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    let lex_dir = normalize_lexical(&cwd.join(config_dir));
-    if let Ok(rel) = lex_in.strip_prefix(&lex_dir) {
-        return Some(rel.to_path_buf());
+    if let Some(canon_dir) = canon_dir {
+        return resolved_in.ancestors().skip(1).find_map(|ancestor| {
+            let matches = fs::canonicalize(ancestor).ok().as_deref() == Some(canon_dir);
+            matches
+                .then(|| {
+                    resolved_in
+                        .strip_prefix(ancestor)
+                        .ok()
+                        .map(Path::to_path_buf)
+                })
+                .flatten()
+        });
     }
-    let canon_dir = canon_dir?;
-    for ancestor in lex_in.ancestors().skip(1) {
-        if fs::canonicalize(ancestor).ok().as_deref() == Some(canon_dir) {
-            if let Ok(rel) = lex_in.strip_prefix(ancestor) {
-                return Some(rel.to_path_buf());
-            }
-        }
-    }
-    None
+    let resolved_dir = resolve_parent_dirs(&cwd.join(config_dir));
+    resolved_in
+        .strip_prefix(&resolved_dir)
+        .ok()
+        .map(Path::to_path_buf)
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
+fn resolve_parent_dirs(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
+                if out
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    out = fs::canonicalize(&out).unwrap_or(out);
+                }
                 out.pop();
             }
             other => out.push(other.as_os_str()),

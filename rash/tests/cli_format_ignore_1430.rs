@@ -200,4 +200,47 @@ fn test_1430_format_ignores_absolute_parent_and_symlinks_and_fails_missing() {
             .failure()
             .stderr(predicate::str::contains("Failed to read"));
     }
+
+    // Directories must fail with "Is a directory" even when matching ignore_patterns
+    let dir_root = folder_with(&[(".bashrs-fmt.toml", "ignore_patterns = [\"*\"]\n")]);
+    bashrs(dir_root.path(), &["format", "."])
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"));
+
+    // Outside-project absolute path under an ancestor named `test` must not match `**/test/**`
+    let sibling_proj = ancestor_root.path().join("test/otherproj/src");
+    fs::create_dir_all(&sibling_proj).unwrap();
+    let sibling_sh = sibling_proj.join("main.sh");
+    fs::write(&sibling_sh, messy).unwrap();
+    let abs_sibling = sibling_sh.to_string_lossy().into_owned();
+    bashrs(&proj_in_test, &["format", &abs_sibling]).success();
+    assert_ne!(fs::read_to_string(&sibling_sh).unwrap(), messy);
+
+    // Symlink/.. traversal and self-symlink inside project
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_root = folder_with(&[(".bashrs-fmt.toml", "ignore_patterns = [\"vendor/**\"]\n")]);
+        fs::create_dir_all(sym_root.path().join("src/sub")).unwrap();
+        fs::create_dir_all(sym_root.path().join("vendor")).unwrap();
+        let src_main = sym_root.path().join("src/main.sh");
+        fs::write(&src_main, messy).unwrap();
+        symlink("../src/sub", sym_root.path().join("vendor/sub")).unwrap();
+        // vendor/sub/../main.sh resolves to src/main.sh -> must be formatted, not ignored
+        bashrs(sym_root.path(), &["format", "vendor/sub/../main.sh"]).success();
+        assert_ne!(fs::read_to_string(&src_main).unwrap(), messy);
+
+        // self_link -> . with vendor -> external dir: self_link/vendor/ext.sh must be ignored
+        let ext2 = folder_with(&[("ext.sh", messy)]);
+        fs::remove_dir_all(sym_root.path().join("vendor")).unwrap();
+        symlink(ext2.path(), sym_root.path().join("vendor")).unwrap();
+        symlink(".", sym_root.path().join("self_link")).unwrap();
+        bashrs(sym_root.path(), &["format", "self_link/vendor/ext.sh"])
+            .success()
+            .stderr(predicate::str::contains("is left as it is"));
+        assert_eq!(
+            fs::read_to_string(ext2.path().join("ext.sh")).unwrap(),
+            messy
+        );
+    }
 }

@@ -206,6 +206,13 @@ impl FormatterConfig {
         })
     }
 
+    /// Match only basename patterns (patterns without path separators) against a file name.
+    pub(crate) fn should_ignore_basename(&self, name: &str) -> bool {
+        self.ignore_patterns.iter().any(|p| {
+            !p.contains(['/', '\\']) && glob::Pattern::new(p).is_ok_and(|g| g.matches(name))
+        })
+    }
+
     fn normalize_ignore_pattern(pattern: &str) -> String {
         pattern
             .replace('\\', "/")
