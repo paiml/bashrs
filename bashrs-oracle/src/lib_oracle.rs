@@ -120,15 +120,8 @@ impl Oracle {
             ));
         }
 
-        let feature_matrix = Matrix::from_vec(1, ErrorFeatures::SIZE, features.as_slice().to_vec())
-            .map_err(|e| {
-                OracleError::Classification(format!("Failed to create feature matrix: {e}"))
-            })?;
-
-        // One row with a number for each class: the share of the trees that vote for it.
-        let shares = self.classifier.predict_proba(&feature_matrix);
-        let (class, confidence) = leading_class(shares.as_slice())
-            .ok_or_else(|| OracleError::Classification("No prediction produced".to_string()))?;
+        let (class, confidence) = vote(&self.classifier, features.as_slice())?
+            .ok_or_else(|| OracleError::Classification("no tree of the model votes".to_string()))?;
         let category = ErrorCategory::from_label_index(class);
 
         let fixes = self.fix_templates.get(&category);
@@ -221,8 +214,13 @@ impl Oracle {
     /// Save the oracle model to a file (with zstd compression).
     ///
     /// # Errors
-    /// Returns error if saving fails.
+    /// Returns error if the oracle is not trained or if saving fails.
     pub fn save(&self, path: &Path) -> Result<()> {
+        if !self.is_trained {
+            return Err(OracleError::Model(
+                "the oracle is not trained, there is no model to save".to_string(),
+            ));
+        }
         let options = SaveOptions::default()
             .with_name("bashrs-oracle")
             .with_description("RandomForest error classification model for bashrs shell linter")
@@ -237,10 +235,17 @@ impl Oracle {
     /// Load an oracle model from a file.
     ///
     /// # Errors
-    /// Returns error if loading fails.
+    /// Returns error if loading fails, or if the model cannot answer because it has no trees.
     pub fn load(path: &Path) -> Result<Self> {
         let classifier: RandomForestClassifier = format::load(path, ModelType::RandomForest)
             .map_err(|e| OracleError::Model(e.to_string()))?;
+        // Each tree votes for all features, so one try shows whether the model answers at all.
+        if vote(&classifier, &[0.0; ErrorFeatures::SIZE])?.is_none() {
+            return Err(OracleError::Model(format!(
+                "{} has no trees: it was saved without training",
+                path.display()
+            )));
+        }
 
         let config = OracleConfig::default();
         Ok(Self {
@@ -454,11 +459,26 @@ impl Oracle {
 
 
 /// The class with the largest share, and this share as the confidence. Of equal shares the first
-/// class wins, as in `RandomForestClassifier::predict`. `None` if there is no class.
+/// class wins, as in `RandomForestClassifier::predict`. `None` if no tree has voted: without trees
+/// each share is `0 / 0`, which is not a number and not above 0.
 #[contract("oracle-classify-v1", equation = "leading_class")]
 fn leading_class(shares: &[f32]) -> Option<(usize, f32)> {
+    if shares.iter().any(|s| s.is_nan()) {
+        return None;
+    }
     let shares = shares.iter().copied().enumerate();
-    shares.reduce(|best, next| if next.1 > best.1 { next } else { best })
+    shares
+        .reduce(|best, next| if next.1 > best.1 { next } else { best })
+        .filter(|best| best.1 > 0.0)
+}
+
+/// What the trees of `forest` say for one row of features.
+fn vote(forest: &RandomForestClassifier, features: &[f32]) -> Result<Option<(usize, f32)>> {
+    let row = Matrix::from_vec(1, ErrorFeatures::SIZE, features.to_vec()).map_err(|e| {
+        OracleError::Classification(format!("Failed to create feature matrix: {e}"))
+    })?;
+    // One row with a number for each class: the share of the trees that vote for it.
+    Ok(leading_class(forest.predict_proba(&row).as_slice()))
 }
 
 /// Bounded, for each `f32` that is a number: `make verify-kani`
@@ -468,14 +488,16 @@ mod kani_harnesses {
     #[kani::unwind(6)]
     fn verify_leading_class() {
         let shares: [f32; 4] = kani::any();
-        kani::assume(shares.iter().all(|share| !share.is_nan()));
         let count: usize = kani::any();
         kani::assume(count <= shares.len());
         let shares = &shares[..count];
+        let numbers = shares.iter().all(|share| !share.is_nan());
         let Some((class, confidence)) = super::leading_class(shares) else {
-            assert!(count == 0);
+            assert!(!numbers || shares.iter().all(|share| *share <= 0.0));
             return;
         };
+        assert!(confidence > 0.0);
+        kani::assume(numbers);
         assert!(shares[class] == confidence);
         let other: usize = kani::any();
         kani::assume(other < count);
