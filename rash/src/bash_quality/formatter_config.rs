@@ -190,12 +190,35 @@ impl FormatterConfig {
     /// assert!(!config.should_ignore("src/main.sh"));
     /// ```
     pub fn should_ignore(&self, path: &str) -> bool {
-        for pattern in &self.ignore_patterns {
-            if path.contains(pattern.trim_start_matches("**/").trim_end_matches("/**")) {
-                return true;
-            }
-        }
-        false
+        let normalized = path.replace('\\', "/");
+        let path = normalized.trim_start_matches("./");
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let options = glob::MatchOptions {
+            require_literal_separator: true,
+            ..glob::MatchOptions::new()
+        };
+        self.ignore_patterns.iter().any(|pattern| {
+            let has_sep = pattern.contains('/') || pattern.contains('\\');
+            // Without a `/` the pattern is for the name of the file, wherever it is.
+            let subject = if has_sep { path } else { name };
+            glob::Pattern::new(&Self::normalize_ignore_pattern(pattern))
+                .is_ok_and(|pattern| pattern.matches_with(subject, options))
+        })
+    }
+
+    fn normalize_ignore_pattern(pattern: &str) -> String {
+        pattern
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string()
+    }
+
+    /// The first of the `ignore_patterns` that is not a pattern, with the reason.
+    pub(crate) fn invalid_ignore_pattern(&self) -> Option<String> {
+        self.ignore_patterns.iter().find_map(|pattern| {
+            let error = glob::Pattern::new(&Self::normalize_ignore_pattern(pattern)).err()?;
+            Some(format!("ignore_patterns: `{pattern}`: {error}"))
+        })
     }
 
     /// Merge with another configuration, preferring non-default values
@@ -472,5 +495,29 @@ mod tests {
         let cloned = config.clone();
         assert_eq!(cloned.indent_width, 4);
         assert_eq!(cloned.ignore_patterns, vec!["test".to_string()]);
+    }
+
+    #[test]
+    fn test_should_ignore_normalizes_backslashes() {
+        let config = FormatterConfig {
+            ignore_patterns: vec![r"vendor\**".to_string(), "*.bats".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(config.invalid_ignore_pattern(), None);
+        assert!(config.should_ignore(r"vendor\x.sh"));
+        assert!(config.should_ignore(r"sub\link.bats"));
+        assert!(!config.should_ignore(r"src\main.sh"));
+    }
+
+    #[test]
+    fn test_should_ignore_literal_separator_and_dot_slash_anchor() {
+        let config = FormatterConfig {
+            ignore_patterns: vec!["scripts/*.sh".to_string(), "./*.sh".to_string()],
+            ..Default::default()
+        };
+        assert!(config.should_ignore("scripts/a.sh"));
+        assert!(!config.should_ignore("scripts/nested/a.sh"));
+        assert!(config.should_ignore("root.sh"));
+        assert!(!config.should_ignore("src/root.sh"));
     }
 }

@@ -19,7 +19,26 @@ pub(crate) fn format_command(
     let mut all_formatted = true;
 
     for input_path in inputs {
-        let (source, formatted) = format_read_and_format(input_path)?;
+        fs::metadata(input_path).map_err(|e| {
+            Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
+        })?;
+        let (config, config_path) = format_load_config(input_path)?;
+        let config_dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if format_should_ignore(&config, input_path, config_dir) {
+            eprintln!(
+                "note: {} is left as it is: `ignore_patterns` in {}",
+                input_path.display(),
+                config_path.display()
+            );
+            continue;
+        }
+        let source = fs::read_to_string(input_path).map_err(|e| {
+            Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
+        })?;
+        let formatted = format_source_with_config(input_path, &source, config)?;
 
         if check {
             if !format_check_file(input_path, &source, &formatted) {
@@ -41,28 +60,94 @@ pub(crate) fn format_command(
     Ok(())
 }
 
-pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, String)> {
+fn format_source_with_config(
+    input_path: &Path,
+    source: &str,
+    config: crate::bash_quality::FormatterConfig,
+) -> Result<String> {
     use crate::bash_quality::Formatter;
 
-    let config = format_load_config(input_path)?;
     let mut formatter = Formatter::with_config(config);
-
-    let source = fs::read_to_string(input_path)
-        .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
-    let formatted = formatter
-        .format_source(&source)
+    formatter
+        .format_source(source)
         .map_err(|e| Error::CommandFailed {
             message: format!("Failed to format {}: {}", input_path.display(), e),
-        })?;
+        })
+}
 
-    Ok((source, formatted))
+fn format_should_ignore(
+    config: &crate::bash_quality::FormatterConfig,
+    input_path: &Path,
+    config_dir: &Path,
+) -> bool {
+    if config.ignore_patterns.is_empty() {
+        return false;
+    }
+    let canon_dir = fs::canonicalize(config_dir).ok();
+    let mut relativized = false;
+    if let Ok(cwd) = std::env::current_dir() {
+        let lex_in = normalize_lexical(&cwd.join(input_path));
+        if let Some(rel) =
+            relative_preserving_inner_symlinks(&lex_in, &cwd, config_dir, canon_dir.as_deref())
+        {
+            relativized = true;
+            if config.should_ignore(&rel.to_string_lossy()) {
+                return true;
+            }
+        }
+    }
+    if let (Ok(canon_input), Some(canon_dir)) = (fs::canonicalize(input_path), canon_dir) {
+        if let Ok(rel) = canon_input.strip_prefix(&canon_dir) {
+            relativized = true;
+            if config.should_ignore(&rel.to_string_lossy()) {
+                return true;
+            }
+        }
+    }
+    !relativized && config.should_ignore(&input_path.to_string_lossy())
+}
+
+fn relative_preserving_inner_symlinks(
+    lex_in: &Path,
+    cwd: &Path,
+    config_dir: &Path,
+    canon_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let lex_dir = normalize_lexical(&cwd.join(config_dir));
+    if let Ok(rel) = lex_in.strip_prefix(&lex_dir) {
+        return Some(rel.to_path_buf());
+    }
+    let canon_dir = canon_dir?;
+    for ancestor in lex_in.ancestors().skip(1) {
+        if fs::canonicalize(ancestor).ok().as_deref() == Some(canon_dir) {
+            if let Ok(rel) = lex_in.strip_prefix(ancestor) {
+                return Some(rel.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Issue #778: a config file that exists but does not load is an error that names the file.
 /// A missing file still means the default settings.
-pub(crate) fn format_load_config(
+fn format_load_config(
     input_path: &Path,
-) -> Result<crate::bash_quality::FormatterConfig> {
+) -> Result<(crate::bash_quality::FormatterConfig, PathBuf)> {
     use crate::bash_quality::FormatterConfig;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -76,11 +161,20 @@ pub(crate) fn format_load_config(
             let config = FormatterConfig::from_file(&path).map_err(|e| {
                 Error::Internal(format!("Invalid config {}: {}", path.display(), e))
             })?;
+            if let Some(reason) = config.invalid_ignore_pattern() {
+                return Err(Error::Internal(format!(
+                    "Invalid config {}: {reason}",
+                    path.display()
+                )));
+            }
             format_note_unused_settings(&path);
-            return Ok(config);
+            return Ok((config, path));
         }
     }
-    Ok(FormatterConfig::default())
+    Ok((
+        FormatterConfig::default(),
+        PathBuf::from(".bashrs-fmt.toml"),
+    ))
 }
 
 /// `format` changes the layout only (#1358), so say which settings do nothing.
