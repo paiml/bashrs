@@ -39,6 +39,7 @@ pub mod generators;
 pub mod lexer;
 mod lost_lines_heredoc;
 mod lost_lines_parse;
+mod lost_lines_recipe;
 mod lost_lines_shell;
 pub mod parser;
 pub mod purify;
