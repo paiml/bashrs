@@ -15,7 +15,7 @@ Measured on the release build:
 
 - `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,246 library tests pass.
+- 17,247 library tests pass.
 - Mutation testing was not run.
 
 ### Added
@@ -55,7 +55,7 @@ Measured on the release build:
 - **`gate` does not pass what it did not check** (#1423). A gate with a wrong name was skipped, and the tier passed; now it is an error. The `satd` gate passed always, and so did the `complexity` gate, because `pmat` was not told to fail. A gate that is switched off, whose program is missing, or that is not implemented (`satd`) is now listed as not checked.
 - **`--rules` with a rule that the command does not run is an error** (#1423), in `dockerfile lint` and `make lint`. The report said that the file has no issues.
 - **The hook of `comply enforce --tier 3` works** (#1423). It gave an option twice, so it stopped every commit without a message. The hooks now call `bashrs script comply`, and show error messages.
-- **`installer audit` finds more downloads that a shell runs** (#1423): `curl … | sh`, `|bash`, `| sudo -u root bash`, `sh -c "$(curl …)"`, `bash <(curl …)`, and all of them with `wget`. It knew only `curl` with `| bash`. It no longer reports `eval` for a word such as `medieval`.
+- **`installer audit` finds more downloads that a shell runs** (#1423): `curl … | sh`, `|bash`, `| sudo -u root bash`, `sh -c "$(curl …)"`, `eval "$(curl …)"`, `bash <(curl …)`, and all of them with `wget`. It knew only `curl` with `| bash`. It no longer reports `eval` for a word such as `retrieval`, or in a comment.
 - **`installer audit` reads the scripts next to `installer.toml` that a step names** (#1424). A script with `curl … | bash` got grade A after `installer from-bash`. Files that a step starts as `bash FILE`, `. FILE` or `./FILE` and that cannot be read, such as `$HOME/.cargo/env`, are listed in a warning, SEC009.
 - **`installer run` accepts `showcase/rust-dev-installer`** (#1424). The file used parts that bashrs refuses since this release.
 - **Reports are valid for every file name** (#1423): the JSON of `simulate`, `comply check` and `comply status`, and the HTML of `coverage`. A long name with letters outside ASCII no longer stops `comply check` with a crash.

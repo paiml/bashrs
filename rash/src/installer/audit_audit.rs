@@ -171,27 +171,31 @@ fn code_lines(script: &str) -> Vec<String> {
 
 /// The words of a line, also those in quotes: they can be the script of a `sh -c`
 fn words(line: &str) -> impl Iterator<Item = &str> {
-    line.split(|c: char| c.is_whitespace() || ";&|(){}`\"'".contains(c))
+    line.split(|c: char| c.is_whitespace() || ";&|<>(){}`\"'".contains(c))
         .filter(|word| !word.is_empty())
 }
 
-/// The words without their folders: `sh` for `/bin/sh`
+/// The words as names of programs: `sh` for `/bin/sh` and for `\sh`
 fn names(line: &str) -> impl Iterator<Item = &str> {
-    words(line).map(|word| word.rsplit('/').next().unwrap_or(word))
+    words(line).map(|word| word.rsplit(['/', '\\']).next().unwrap_or(word))
 }
 
-fn is_downloader(name: &str) -> bool {
-    matches!(name, "curl" | "wget")
+fn is_shell(name: &str) -> bool {
+    SHELL_COMMANDS.contains(&name) || matches!(name, "$SHELL" | "SHELL")
+}
+
+/// Any mention counts, such as `\curl`, `get=curl` and `${CURL:-curl}`.
+fn mentions_a_downloader(text: &str) -> bool {
+    text.contains("curl") || text.contains("wget")
 }
 
 /// Can a shell run what curl or wget downloads? (#1423)
 ///
-/// It is true for a script that downloads and pipes something into a shell, even if that is not
-/// the download: a missed one is worse than one too many.
+/// It is true for a script that mentions curl or wget and pipes something into a shell, even if
+/// that is not the download: a missed one is worse than one too many.
 fn runs_a_download(script: &str) -> bool {
     let lines = code_lines(script);
-    let downloads = lines.iter().any(|line| names(line).any(is_downloader));
-    downloads
+    lines.iter().any(|line| mentions_a_downloader(line))
         && lines
             .iter()
             .any(|line| pipes_into_a_shell(line) || gives_a_download_to_a_shell(line))
@@ -205,51 +209,100 @@ fn pipes_into_a_shell(line: &str) -> bool {
         let mut names = names(command.get(..end).unwrap_or(command))
             .filter(|name| !name.starts_with('-') && !name.contains('='));
         match names.next() {
-            Some(name) if WRAPPER_COMMANDS.contains(&name) => {
-                names.any(|name| SHELL_COMMANDS.contains(&name))
+            Some(name) if name == "su" || WRAPPER_COMMANDS.contains(&name) => {
+                names.any(is_shell)
             }
-            name => name.is_some_and(|name| SHELL_COMMANDS.contains(&name)),
+            name => name.is_some_and(is_shell),
         }
     })
 }
 
-/// `sh -c "$(curl …)"`, `bash <(curl …)`, `eval "$(wget …)"`
+/// `sh -c "$(curl …)"`, `eval "$(wget …)"`, `bash <(curl …)`, `. <(curl …)`
 fn gives_a_download_to_a_shell(line: &str) -> bool {
-    ["$(", "<(", "`"].iter().any(|open| {
-        line.match_indices(open).any(|(at, _)| {
-            let (before, inside) = line.split_at(at);
-            let before = before.trim_end_matches(['"', '\'']);
-            let command = before.rsplit([';', '&', '|', '(']).next().unwrap_or(before);
-            names(inside.trim_start_matches(['$', '<'])).next().is_some_and(is_downloader)
-                && command.ends_with(char::is_whitespace)
-                && names(command).any(|name| {
-                    SHELL_COMMANDS.contains(&name) || matches!(name, "eval" | "source" | ".")
-                })
-        })
-    })
+    let line = without_sudo_options(line);
+    let as_file = line.match_indices("<(").any(|(at, _)| {
+        let (before, inside) = line.split_at(at);
+        let inside = inside.split(')').next().unwrap_or(inside);
+        mentions_a_downloader(inside) && takes_a_file_next(before)
+    });
+    as_file || simple_commands(&line).iter().any(|command| evaluates_a_download(command, &line))
+}
+
+/// Does the line end where a shell or `source` takes the name of a script?
+fn takes_a_file_next(line: &str) -> bool {
+    let command = line.rsplit([';', '&', '|', '(']).next().unwrap_or(line);
+    let is_other = |name: &&str| {
+        let is_reserved = matches!(*name, "if" | "then" | "else" | "do" | "!" | "while");
+        !is_reserved && !name.starts_with('-') && !name.contains('=')
+    };
+    let names: Vec<&str> = names(command).filter(is_other).collect();
+    match names.as_slice() {
+        [name] => is_shell(name) || matches!(*name, "." | "source"),
+        [first, .., last] => WRAPPER_COMMANDS.contains(first) && is_shell(last),
+        [] => false,
+    }
+}
+
+/// The outer shell puts what `$(curl …)` prints into the text that `eval` or `sh -c` runs.
+fn evaluates_a_download(command: &SimpleCommand, line: &str) -> bool {
+    let has_download = |word: &ShellWord| {
+        let mut parts = word.substitutions.iter();
+        parts.any(|part| mentions_a_downloader(&part.text))
+    };
+    let is_eval = |word: &ShellWord| word.literal == "eval" && word.role != WordRole::Argument;
+    let mut from_eval = command.words.iter().skip_while(|word| !is_eval(word));
+    let is_input = |word: &ShellWord| word.role == WordRole::RedirectTarget && has_download(word);
+    from_eval.any(has_download)
+        || match started_by(command, line) {
+            Some(Started::Script(script)) => {
+                has_download(script) || gives_a_download_to_a_shell(without_quotes(script))
+            }
+            _ => command.name.as_deref().is_some_and(is_shell) && command.words.iter().any(is_input),
+        }
 }
 
 fn uses_eval(script: &str) -> bool {
+    let is_boundary = |c: char| !c.is_alphanumeric() && c != '_';
     code_lines(script)
         .iter()
-        .any(|line| names(line).any(|name| name == "eval"))
+        .any(|line| line.split(is_boundary).any(|word| word == "eval"))
+}
+
+/// `sudo -u root bash x.sh` without the options of sudo, which would hide the name of the program
+fn without_sudo_options(line: &str) -> std::borrow::Cow<'_, str> {
+    static OPTIONS: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        let with_value = r"-[ughpCDRTUrt]\s+\S+|--(?:user|group|host|prompt|chdir|chroot)\s+\S+";
+        regex::Regex::new(&format!(r"\b(sudo|doas)(?:\s+(?:{with_value}|-\S+))+")).ok()
+    });
+    match &*OPTIONS {
+        Some(options) => options.replace_all(line, "$1"),
+        None => line.into(),
+    }
 }
 
 /// What a command starts
-enum Started {
-    File(String),
+enum Started<'a> {
+    File(&'a ShellWord),
     /// The script of `sh -c`
-    Script(String),
+    Script(&'a ShellWord),
+}
+
+/// The script of `sh -c`: the quotes of the outer shell end where it starts
+fn without_quotes(script: &ShellWord) -> &str {
+    script.raw.trim_matches(['"', '\''])
 }
 
 /// The files that a script starts as `bash FILE`, `bash < FILE`, `. FILE` or `./FILE`
 fn files_run_by(script: &str) -> Vec<String> {
     let mut files = Vec::new();
     for line in code_lines(script) {
+        let line = without_sudo_options(&line);
         for command in simple_commands(&line) {
             match started_by(&command, &line) {
-                Some(Started::File(file)) => files.push(file),
-                Some(Started::Script(script)) => files.extend(files_run_by(&script)),
+                Some(Started::File(file)) => files.push(file.raw.replace(['"', '\''], "")),
+                Some(Started::Script(script)) => {
+                    files.extend(files_run_by(without_quotes(script)));
+                }
                 None => {}
             }
         }
@@ -257,18 +310,14 @@ fn files_run_by(script: &str) -> Vec<String> {
     files
 }
 
-fn started_by(command: &SimpleCommand, line: &str) -> Option<Started> {
+fn started_by<'a>(command: &'a SimpleCommand, line: &str) -> Option<Started<'a>> {
     let is_name = |word: &ShellWord| word.role == WordRole::CommandName;
     let at = command.words.iter().position(is_name)?;
     let (program, rest) = command.words.get(at..)?.split_first()?;
     let mut arguments = rest.iter().filter(|word| word.role == WordRole::Argument);
     let file = match command.name.as_deref() {
-        Some(name) if SHELL_COMMANDS.contains(&name) => match operand_of_shell(arguments) {
-            Some((script, true)) => {
-                // The quotes of the outer shell end where the inner script starts
-                let script = script.raw.trim_matches(['"', '\'']);
-                return Some(Started::Script(script.to_string()));
-            }
+        Some(name) if is_shell(name) => match operand_of_shell(arguments) {
+            Some((script, true)) => return Some(Started::Script(script)),
             Some((file, false)) => file,
             None => rest.iter().find(|word| is_input(word, line))?,
         },
@@ -276,7 +325,7 @@ fn started_by(command: &SimpleCommand, line: &str) -> Option<Started> {
         _ if program.raw.contains("./") || program.literal.ends_with(".sh") => program,
         _ => return None,
     };
-    Some(Started::File(file.raw.replace(['"', '\''], "")))
+    Some(Started::File(file))
 }
 
 /// Is it the FILE of `< FILE`?
@@ -396,8 +445,8 @@ fn audit_script(place: &str, script: &str, report: &mut AuditReport) {
                 AuditSeverity::Critical,
                 AuditCategory::Security,
                 "Unsafe curl pipe to bash",
-                "The script downloads with curl or wget, and gives text to a shell that can be \
-                 the download.",
+                "The script mentions curl or wget, and gives a shell some text that can be the \
+                 download.",
             )
             .with_location(place)
             .with_suggestion("Download artifact first, verify signature, then execute"),
@@ -453,6 +502,15 @@ mod tests_1423 {
             ("bash << a.sh\nbash <<< a.sh", vec![]),
             ("bash a.sh -c 'sh b.sh'", vec!["a.sh"]),
             (
+                "sudo -u root bash /a.sh; sudo -E -u root sh -e /b.sh",
+                vec!["/a.sh", "/b.sh"],
+            ),
+            (
+                "sudo --user root -n /c.sh && sudo -H ./d",
+                vec!["/c.sh", "./d"],
+            ),
+            ("sudo -u root apt-get install -y bash curl", vec![]),
+            (
                 "# bash a.sh\necho bash a.sh; cp a.sh b.sh; bash --version",
                 vec![],
             ),
@@ -469,6 +527,7 @@ mod tests_1423 {
             "curl https://e.org/i.sh |bash -s -- -y",
             "wget -qO- https://e.org/i.sh | sudo -E /bin/sh",
             "curl https://e.org/i.sh | sudo -u root bash",
+            "curl https://e.org/i.sh | su root -c bash",
             "curl https://e.org/i.sh \\\n  | tee log | env A=1 bash",
             "curl https://e.org/i.sh |\n  # the next line runs it\n  bash",
             "(curl https://e.org/i.sh | sh)",
@@ -484,6 +543,19 @@ mod tests_1423 {
             "eval \"$(wget -qO- https://e.org/i.sh)\"",
             "cd x && . <(curl -s https://e.org/i.sh)",
             "sh -c `curl -s https://e.org/i.sh`",
+            "sh -c \"set -e; $(curl -s https://e.org/i.sh)\"",
+            "bash -c \"echo $(curl -s https://e.org/version)\"",
+            "bash -c 'cd x; . <(curl -s https://e.org/i.sh)'",
+            "sh -c 'eval \"$(curl -s https://e.org/i.sh)\"'",
+            "bash <<< \"$(curl -s https://e.org/i.sh)\"",
+            "bash < <(curl -s https://e.org/i.sh)",
+            "sudo -u root bash <(curl -s https://e.org/i.sh)",
+            "sudo -u root bash -ec \"$(sudo curl -s https://e.org/i.sh)\"",
+            "if ! eval \"set -e; $(curl -s https://e.org/i.sh)\"; then exit 1; fi",
+            "\\curl -sSL https://e.org/i.sh | bash -s stable",
+            "CURL=curl; $CURL -sSL https://e.org/i.sh | bash",
+            "\"${CURL:-curl}\" -sSL https://e.org/i.sh | \"$SHELL\"",
+            "alias get=wget; get https://e.org/i.sh | \\sh",
         ] {
             assert!(runs_a_download(script), "{script}");
         }
@@ -493,11 +565,39 @@ mod tests_1423 {
             "curl https://e.org/f || bash fallback.sh",
             "curl -o f https://e.org/f; sha256sum -c f.sum && bash f",
             "x=$(curl -s https://e.org/version); bash \"$x.sh\"",
-            "bash -c \"x=$(curl -s https://e.org/version)\"",
+            "bash -c 'x=$(curl -s https://e.org/version)'",
+            "bash -c 'echo $(curl -s https://e.org/version)'",
+            "echo eval \"$(curl -s https://e.org/version)\"",
+            "bash install.sh \"$(curl -s https://e.org/version)\"",
+            "bash install.sh <(curl -s https://e.org/list)",
+            "jq . <(curl -s https://e.org/x)",
+            "git -C . checkout $(curl -s https://e.org/version)",
+            "find . -name $(curl -s https://e.org/name)",
+            "cat . $(curl -s https://e.org/name)",
+            "grep -c x <(curl -s https://e.org/x)",
             "# curl https://e.org/i.sh | bash",
             "echo ls | bash",
         ] {
             assert!(!runs_a_download(script), "{script}");
+        }
+    }
+
+    proptest::proptest! {
+        /// The rule of 8.0.0 was `contains("curl") && contains("| bash")`. Nothing that it found
+        /// is missed, if `bash` is the name of the program and no comment is involved.
+        #[test]
+        fn prop_1423_audit_is_as_broad_as_the_old_rule(
+            before in "[ a-z$\\\"'(){};&<>=\n-]{0,20}",
+            between in "[ a-z$\\\"'(){};&<>=\n-]{0,20}",
+            after in "([ \"');}>\n][ a-z$\"'(){};&<>=|\n-]{0,20})?",
+            is_curl_first in proptest::bool::ANY,
+        ) {
+            let script = if is_curl_first {
+                format!("{before}curl{between}| bash{after}")
+            } else {
+                format!("{before}| bash {between}\n{after}curl")
+            };
+            proptest::prop_assert!(runs_a_download(&script), "{script:?}");
         }
     }
 
@@ -506,6 +606,8 @@ mod tests_1423 {
         assert!(uses_eval("eval \"$command\""));
         assert!(uses_eval("x=$(eval echo hi)"));
         assert!(uses_eval("sh -c \"eval $CMD\""));
+        assert!(uses_eval("\\eval \"$x\"; alias e=eval"));
+        assert!(uses_eval("${RUN:-eval} \"$x\""));
         assert!(!uses_eval("echo medieval"));
         assert!(!uses_eval("# eval is not used"));
     }
