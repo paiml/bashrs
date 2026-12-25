@@ -231,7 +231,7 @@ pub enum MakeCommands {
         #[arg(long)]
         preserve_formatting: bool,
 
-        /// Split longer lines between words, but not in a quoted text (default: unlimited)
+        /// Split longer lines between words, but not in a quoted text or with .ONESHELL (default: unlimited)
         #[arg(long)]
         max_line_length: Option<usize>,
 

@@ -37,11 +37,12 @@ equations:
     - Operations made idempotent with -p/-f flags
   makefile_lines:
     formula: "make_purify(m) == Ok(_) implies lines(write(parse(m))) == lines(m); else it is Err with the number of the first line that differs"
-    domain: "m: the text of a Makefile; lines: without comments, blank lines and the place of .PHONY, and with split lines joined"
+    domain: "m: the text of a Makefile; lines: without comments, blank lines and the place of .PHONY, and with split lines joined; the blanks at the ends of a command and at the end of a value count"
     codomain: "Option<LostLine>"
     invariants:
     - A Makefile with a line that the parser does not know is refused, and no file is written
     - A text that a recipe splits between quotes becomes one line; a warning names it if the shell gets other blanks
+    - A here-document with .ONESHELL, and a recipe for a SHELL that is no shell, count as such a text
 proof_obligations:
 - type: invariant
   id: PO-001

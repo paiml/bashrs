@@ -60,6 +60,8 @@ fn test_1430_lines_that_are_lost_are_named() {
         ("all:\n\techo 1\n# between\n\techo 2\n", 4),
         ("all:\n\techo 1\nifdef A\n\techo 2\nendif\n\techo 3\n", 4),
         ("V ::= 1\n", 1),
+        ("a:\n\techo b\\ \n\techo c\n", 2),
+        ("a: ; echo 'b  c'\n", 1),
         ("a\\:b: c\n", 1),
         ("\techo \"a: b\"\nall:\n", 1),
         ("all:\n\techo 1\nV := 1\n\techo a: b\n", 4),
@@ -172,11 +174,98 @@ fn test_1430_a_long_line_is_split_between_words() {
     assert!(short.contains(" $(call f,nine ten) \\\n"), "{short}");
 }
 
+/// The parser took the blanks at both ends of a command and at the end of a value away.
+#[test]
+fn test_1430_the_blanks_at_the_ends_stay() {
+    let sources = [
+        ".ONESHELL:\nSHELL := /usr/bin/python3\nall:\n\tfor i in range(2):\n\t    print(i)  \n\t\n\tprint(3)\n",
+        "all:\n\t  echo a\n\t\techo b \n\techo c\n",
+        "V := a  \nW = b # c \nall:\n\ttrue\n",
+    ];
+    for source in sources {
+        assert_eq!(
+            written(source).trim_end_matches('\n'),
+            source.trim_end_matches('\n')
+        );
+    }
+    for (source, less) in [
+        ("a:\n\t  b\n", "a:\n\tb\n"),
+        ("a:\n\tb\\ \n", "a:\n\tb\\\n"),
+        ("a:\n\t\n", "a:\n"),
+        ("V := a  \n", "V := a\n"),
+        ("a: ; @echo\n", "a: ; \\\n @echo\n"),
+    ] {
+        assert!(first_lost_line(source, less).is_some(), "{source}");
+    }
+}
+
+/// In these a split is a part of the text, or the text is not on a line that starts with a tab.
+#[test]
+fn test_1430_splits_that_the_shell_can_see_are_found() {
+    let sources: [(&str, &[usize]); 10] = [
+        (".ONESHELL:\na:\n\tcat <<EOF\n\tb \\\n\t  c\n\tEOF\n", &[4]),
+        (
+            ".ONESHELL:\na:\n\tx='b\n\tc \\\n\t  d'\n\techo e \\\n\t  f\n",
+            &[4],
+        ),
+        ("a:\n\tcat <<EOF\n\tb \\\n\t  c\n", &[]),
+        (
+            ".ONESHELL:\na:\n\tcat <<EOF\n\tEOF\nb: ; echo b \\\n  c\n",
+            &[],
+        ),
+        (
+            "SHELL := /usr/bin/python3\na:\n\tprint(1, \\\n\t  2)\n",
+            &[3],
+        ),
+        (
+            "a: export SHELL = perl\na:\n\tprint \"b\", \\\n\t  \"c\"\n",
+            &[3],
+        ),
+        (
+            "SHELL := $(shell which bash) -e\na:\n\techo b \\\n\t  c\n",
+            &[],
+        ),
+        ("a:\n\techo $$'it\\'s \\\n\t  b' \\\n\t  c\n", &[2]),
+        ("a: ; echo \"b  \\\n  c\"\n", &[1]),
+        ("a: b \\\n  c ; echo b \\\n  c\n", &[]),
+    ];
+    for (source, changed) in sources {
+        let written = written(source);
+        assert_eq!(first_lost_line(source, &written), None, "{written}");
+        let lines = changed_texts(source, &written);
+        let lines: Vec<usize> = lines.into_iter().map(|line| line.number).collect();
+        assert_eq!(lines, changed, "{source}");
+    }
+}
+
+/// `--max-line-length` leaves a recipe alone if one shell reads all of it, or a program that is no shell.
+#[test]
+fn test_1430_a_script_is_not_split() {
+    for setting in [
+        ".ONESHELL:",
+        "SHELL := /usr/bin/python3",
+        "a: SHELL := perl",
+    ] {
+        let source = format!("a:\n\tone two three four\n{setting}\nb: one two three four\n");
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let short = generate_purified_makefile_with_options(&ast, &split_options(Some(9), false));
+        assert!(short.contains("\tone two three four\n"), "{short}");
+        assert!(
+            short.contains("b: one \\\n two \\\n three \\\n four\n"),
+            "{short}"
+        );
+    }
+}
+
 /// Pieces of a Makefile that the parser knows, each with a number in it so that no two are the same.
 fn piece() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
         "V# := a  b\n",
         "V# = c\n",
+        "V# = c  \n",
+        ".ONESHELL:\n",
+        "t#:\n\t@cat <<EOF\n\t  a#  b\n\tEOF\n",
+        "t#: ; echo # 'a b'\n",
         "V# ?= $(shell echo a:b)\n",
         "# comment #\n",
         "\n",

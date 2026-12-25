@@ -22,7 +22,7 @@
 //! - Conditional block support
 
 use super::ast::*;
-use super::lost_lines::is_whole;
+use super::lost_lines::{is_whole, recipes_are_scripts};
 
 /// Options for controlling Makefile generation
 ///
@@ -123,20 +123,17 @@ pub fn generate_purified_makefile_with_options(
             output.push('\n'); // Add blank line before item
         }
 
-        // Apply line length limits
-        let formatted_output = if let Some(max_len) = options.max_line_length {
-            apply_line_length_limit(&item_output, max_len)
-        } else {
-            item_output
-        };
-
-        output.push_str(&formatted_output);
+        output.push_str(&item_output);
         output.push('\n');
 
         prev_was_comment = matches!(item, MakeItem::Comment { .. });
     }
 
-    output
+    // At the end, because `SHELL` and `.ONESHELL` count for all recipes
+    match options.max_line_length {
+        Some(max_length) => apply_line_length_limit(&output, max_length) + "\n",
+        None => output,
+    }
 }
 
 /// Determine if a blank line should be preserved before this item
@@ -166,8 +163,9 @@ fn should_preserve_blank_line(
 ///
 /// Breaks long lines at reasonable boundaries (spaces, semicolons).
 fn apply_line_length_limit(text: &str, max_length: usize) -> String {
+    let whole_recipes = recipes_are_scripts(text);
     let lines = text.lines().map(|line| {
-        if line.len() <= max_length {
+        if line.len() <= max_length || (whole_recipes && line.starts_with('\t')) {
             line.to_string()
         } else {
             break_line(line, max_length)
@@ -342,18 +340,22 @@ fn generate_target(
 fn words_outside_quotes(line: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let mut start = 0;
-    for (at, _) in line.match_indices(' ') {
+    // Not at the blanks at the ends of the line.
+    let first = line.len() - line.trim_start().len();
+    let last = line.trim_end().len();
+    let blanks = line.match_indices(' ').map(|(at, _)| at);
+    for at in blanks.filter(|at| (first..last).contains(at)) {
         let word = line.get(start..at).unwrap_or_default();
         let next = line.get(at + 1..).unwrap_or_default();
         let more_blanks =
             word.ends_with(char::is_whitespace) || next.starts_with(char::is_whitespace);
-        if !more_blanks && !word.ends_with('\\') && is_whole(word) {
+        // Make finds the `@` of `all: ; @echo` only next to the `;`.
+        if !more_blanks && !word.ends_with(['\\', ';']) && is_whole(word) {
             words.push(word);
             start = at + 1;
         }
     }
     words.push(line.get(start..).unwrap_or_default());
-    words.retain(|word| !word.is_empty());
     words
 }
 

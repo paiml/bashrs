@@ -150,6 +150,10 @@ pub(crate) fn make_purify_command(
     }
 
     let source = fs::read_to_string(input).map_err(Error::Io)?;
+    if source.contains("\r\n") {
+        let input = input.display();
+        eprintln!("warning: {input}: the lines end in CR LF, and in LF now");
+    }
     let ast = parse_makefile(&source)
         .map_err(|e| Error::Validation(format!("Failed to parse Makefile: {}", e)))?;
     let generator_options = MakefileGeneratorOptions {
@@ -168,8 +172,8 @@ pub(crate) fn make_purify_command(
     make_purify_check(input, &source, &carried, "split this line without a change")?;
     for line in changed_texts(&source, &carried) {
         eprintln!(
-            "warning: {}:{}: a quoted text in this command goes on in the next line, \
-             and has other blanks there now: `{}`",
+            "warning: {}:{}: a text in this command goes on in the next line, \
+             and the shell gets other blanks or no end of a line there now: `{}`",
             input.display(),
             line.number,
             line.text

@@ -18,8 +18,9 @@ pub struct LostLine {
 
 /// The first line of `source` that `written` does not have at the same place.
 ///
-/// Comments, blank lines, blanks between words, the place of `.PHONY`, and lines that a backslash splits do not count.
-/// `None` means that make reads the same rules, recipes, variables and conditions from both.
+/// Comments of make, blank lines, blanks between the words of a rule, the place of `.PHONY`, and the place where a
+/// backslash splits a line do not count. `None` means that make reads the same rules, recipes, variables and conditions
+/// from both, except for the texts that [`changed_texts`] names. Files that the Makefile includes are not read.
 #[must_use]
 #[contract("purification-pipeline-v1", equation = "makefile_lines")]
 pub fn first_lost_line(source: &str, written: &str) -> Option<LostLine> {
@@ -44,11 +45,12 @@ pub fn first_lost_line(source: &str, written: &str) -> Option<LostLine> {
         .map(Line::lost)
 }
 
-/// The recipe lines for which the shell gets a quoted text with other blanks from `written` than from `source`.
+/// The commands for which the shell gets another text from `written` than from `source`, because a backslash splits a
+/// text in only one of them.
 ///
-/// In a text that a backslash splits, the shell sees all blanks at the place of the split, and between single quotes
-/// the backslash and the end of the line too. Written as one line, the text has one blank there. Both texts must have
-/// the same lines, see [`first_lost_line`].
+/// In quotes, the shell sees all blanks at the place of the split, and between single quotes the backslash and the end
+/// of the line too. Written as one line, the text has one blank there. The same is true for a here-document with
+/// `.ONESHELL`, and for a `SHELL` that is no shell. Both Makefiles must have the same lines, see [`first_lost_line`].
 #[must_use]
 pub fn changed_texts(source: &str, written: &str) -> Vec<LostLine> {
     let written = Makefile::read(written);
@@ -57,6 +59,13 @@ pub fn changed_texts(source: &str, written: &str) -> Vec<LostLine> {
         .filter(|(line, other)| line.for_the_shell != other.for_the_shell)
         .map(|(line, _)| line.lost())
         .collect()
+}
+
+/// Does the Makefile give a whole recipe to one shell, or to a program that is no shell? There each blank and each end
+/// of a line can count.
+pub(super) fn recipes_are_scripts(source: &str) -> bool {
+    let shell = Shell::of(&joined_lines(source));
+    shell.one_script || shell.other_language
 }
 
 /// The lines of a Makefile without comments and blank lines, and its `.PHONY` lines apart.
@@ -70,33 +79,48 @@ struct Line {
     number: usize,
     /// The line up to the first split.
     text: String,
-    /// The same text for two lines that make and the shell read in the same way, apart from blanks in quotes.
+    /// The same text for two lines that make and the shell read in the same way, apart from splits in a text.
     meaning: String,
-    /// The same text for two lines of a recipe if the shell gets the same command.
+    /// The same text for two commands if the shell gets the same from them. Empty for a line without a command.
     for_the_shell: String,
 }
 
 impl Line {
-    /// `None` for a blank line and for a comment of make.
-    fn read(number: usize, text: &str, recipe: bool) -> Option<Self> {
-        let one_line = without_splits(text, false);
-        let trimmed = one_line.trim();
-        if trimmed.is_empty() || (!recipe && trimmed.starts_with('#')) {
+    /// A line of a recipe, without the tab.
+    fn of_a_recipe(number: usize, command: &str, shell: &Shell) -> Self {
+        Self {
+            number,
+            text: up_to_a_split(command),
+            meaning: format!("\t{}", shell.joined(command, false)),
+            for_the_shell: shell.joined(command, true),
+        }
+    }
+
+    /// A line outside of a recipe. `None` for a blank line and for a comment.
+    fn of_make(number: usize, text: &str, shell: &Shell) -> Option<Self> {
+        let one_line = as_make_joins(text);
+        let line = one_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
             return None;
         }
-        let first = text.split(SPLIT).next().unwrap_or_default();
-        let (meaning, for_the_shell) = if recipe {
-            let exact = without_splits(text, true);
-            (format!("\t{trimmed}"), exact.trim().to_string())
-        } else if text.starts_with('\t') && !is_condition(trimmed) && !is_variable(trimmed) {
-            // An error for make. Without the tab it can be a rule.
-            (format!("\t{}", meaning_of(trimmed)), String::new())
-        } else {
-            (meaning_of(trimmed), String::new())
+        let (mut meaning, for_the_shell) = match recipe_on_the_line(text) {
+            Some((rule, command)) => {
+                let rule = meaning_of(as_make_joins(rule).trim_start());
+                // The blanks after the `;` do not count, but a split there does: make finds no `@` after it.
+                let command = command.trim_start();
+                let shell = shell.of_a_new_recipe();
+                let meaning = format!("{rule};{}", shell.joined(command, false));
+                (meaning, shell.joined(command, true))
+            }
+            None => (meaning_of(line), String::new()),
         };
+        if text.starts_with('\t') && !is_condition(line) && !is_variable(line) {
+            // An error for make. Without the tab it can be a rule.
+            meaning.insert(0, '\t');
+        }
         Some(Self {
             number,
-            text: first.trim().to_string(),
+            text: up_to_a_split(text),
             meaning,
             for_the_shell,
         })
@@ -119,18 +143,27 @@ impl Line {
 
 impl Makefile {
     fn read(source: &str) -> Self {
+        let joined = joined_lines(source);
         let mut makefile = Self::default();
+        let mut shell = Shell::of(&joined);
         // A line that starts with a tab belongs to a recipe only after a rule.
         let mut after_a_rule = false;
-        for (number, text) in joined_lines(source) {
-            let recipe = after_a_rule && text.starts_with('\t');
-            let Some(line) = Line::read(number, &text, recipe) else {
+        for (number, text) in &joined {
+            if let Some(command) = text.strip_prefix('\t').filter(|_| after_a_rule) {
+                let line = Line::of_a_recipe(*number, command, &shell);
+                shell.read(&line);
+                makefile.lines.push(line);
+                continue;
+            }
+            let Some(line) = Line::of_make(*number, text, &shell) else {
                 continue;
             };
-            if !recipe && !is_condition(&line.meaning) {
-                after_a_rule = is_rule(&line.meaning);
+            if !is_condition(&line.meaning) {
+                after_a_rule = is_rule(&line.meaning) || recipe_on_the_line(text).is_some();
+                shell = shell.of_a_new_recipe();
+                shell.read(&line);
             }
-            if !recipe && line.meaning.starts_with(".PHONY:") {
+            if line.meaning.starts_with(".PHONY:") {
                 makefile.phony.push(line);
             } else {
                 makefile.lines.push(line);
@@ -140,11 +173,16 @@ impl Makefile {
     }
 }
 
-/// The place in a recipe line where a backslash and the end of a line were.
+fn up_to_a_split(text: &str) -> String {
+    let first = text.split(SPLIT).next().unwrap_or_default();
+    first.trim().to_string()
+}
+
+/// The place in a line where a backslash and the end of a line were.
 const SPLIT: char = '\0';
 
-/// Each line with its number. A line that ends in a backslash is joined with the next one. If it starts with a tab, a
-/// [`SPLIT`] stays at the place, because the shell reads more than make there.
+/// Each line with its number. A line that ends in a backslash is joined with the next one, with a [`SPLIT`] between
+/// them, because the shell reads more than make there.
 fn joined_lines(source: &str) -> Vec<(usize, String)> {
     let mut joined = Vec::new();
     let mut lines = source.lines().enumerate().peekable();
@@ -153,12 +191,9 @@ fn joined_lines(source: &str) -> Vec<(usize, String)> {
         while goes_on(&text) && lines.peek().is_some() {
             let next = lines.next().map_or("", |(_, next)| next);
             text.pop();
-            text = if first.starts_with('\t') {
-                // Make takes one tab away.
-                format!("{text}{SPLIT}{}", next.strip_prefix('\t').unwrap_or(next))
-            } else {
-                format!("{} {}", text.trim_end(), next.trim_start())
-            };
+            text.push(SPLIT);
+            // Make takes one tab away.
+            text.push_str(next.strip_prefix('\t').unwrap_or(next));
         }
         joined.push((index + 1, text));
     }
@@ -171,22 +206,103 @@ fn goes_on(text: &str) -> bool {
     backslashes % 2 == 1
 }
 
-/// The line without the places of the splits. One blank stands for a split, or none in the middle of a word. With
-/// `exact` a quoted text is what the shell gets.
-fn without_splits(line: &str, exact: bool) -> String {
+/// Outside of a recipe, make reads a split and the blanks around it as one blank.
+fn as_make_joins(line: &str) -> String {
     let mut parts = line.split(SPLIT);
     let mut text = parts.next().unwrap_or_default().to_string();
     for rest in parts {
-        text = match state_at_the_end(&text) {
-            // The comment ends here, and the next line is a command.
-            State::Comment => format!("{text}\n{rest}"),
-            State::Quoted('\'') if exact => format!("{text}\\\n{rest}"),
-            State::Quoted(_) if exact => format!("{text}{rest}"),
-            _ if one_word(&text, rest) => format!("{text}{rest}"),
-            _ => format!("{} {}", text.trim_end(), rest.trim_start()),
-        };
+        text = format!("{} {}", text.trim_end(), rest.trim_start());
     }
     text
+}
+
+/// `rule` and `command` of the line `rule ; command`.
+fn recipe_on_the_line(text: &str) -> Option<(&str, &str)> {
+    let (rule, command) = text.split_once(';')?;
+    is_rule(&as_make_joins(rule)).then_some((rule, command))
+}
+
+/// The program that reads the recipes.
+#[derive(Default)]
+struct Shell {
+    /// `.ONESHELL`: one shell reads all lines of a recipe.
+    one_script: bool,
+    /// `SHELL` is python or the like.
+    other_language: bool,
+    /// What the shell read before in the same script.
+    before: String,
+}
+
+impl Shell {
+    fn of(lines: &[(usize, String)]) -> Self {
+        let mut shell = Self::default();
+        let of_make = lines.iter().filter(|(_, text)| !text.starts_with('\t'));
+        for (_, text) in of_make {
+            let text = &as_make_joins(text);
+            let targets = split_at_operator(text).map_or("", |(targets, _, _)| targets);
+            shell.one_script |= targets.split_whitespace().any(|name| name == ".ONESHELL");
+            shell.other_language |= shell_set_in(text).is_some_and(|program| !is_a_shell(program));
+        }
+        shell
+    }
+
+    fn of_a_new_recipe(&self) -> Self {
+        Self {
+            before: String::new(),
+            ..*self
+        }
+    }
+
+    fn read(&mut self, line: &Line) {
+        if self.one_script && !line.for_the_shell.is_empty() {
+            self.before.push_str(&line.for_the_shell);
+            self.before.push('\n');
+        }
+    }
+
+    fn state_after(&self, text: &str) -> State {
+        if self.other_language || self.before.contains("<<") {
+            // In a text of another program or in a here-document.
+            return State::Quoted('\'');
+        }
+        state_at_the_end(&format!("{}{text}", self.before))
+    }
+
+    /// The command without the places of the splits. One blank stands for a split, or none in the middle of a word.
+    /// With `exact` a quoted text is what the shell gets.
+    fn joined(&self, command: &str, exact: bool) -> String {
+        let mut parts = command.split(SPLIT);
+        let mut text = parts.next().unwrap_or_default().to_string();
+        for rest in parts {
+            text = match self.state_after(&text) {
+                // The comment ends here, and the next line is a command.
+                State::Comment => format!("{text}\n{rest}"),
+                State::Quoted('\'' | '$') if exact => format!("{text}\\\n{rest}"),
+                State::Quoted(_) if exact => format!("{text}{rest}"),
+                _ if one_word(&text, rest) => format!("{text}{rest}"),
+                _ => format!("{} {}", text.trim_end(), rest.trim_start()),
+            };
+        }
+        text
+    }
+}
+
+/// The value of `SHELL := …`, also after `all:` or `export`.
+fn shell_set_in(line: &str) -> Option<&str> {
+    match split_at_operator(line)? {
+        (name, operator, value) if operator.ends_with('=') => {
+            (name.split_whitespace().last() == Some("SHELL")).then_some(value)
+        }
+        (_, _, rest) => shell_set_in(rest),
+    }
+}
+
+/// `/bin/bash`, `zsh -e`, `/usr/bin/env dash`, `$(shell which bash)` and so on.
+fn is_a_shell(program: &str) -> bool {
+    let program = program.to_ascii_lowercase();
+    program
+        .split_whitespace()
+        .any(|word| word.trim_end_matches(')').ends_with("sh"))
 }
 
 /// `foo\` and `bar` are the word `foobar`. After `;` and the like a blank makes no difference.
@@ -205,6 +321,7 @@ enum State {
     Command,
     /// In `$(…)` or between backquotes, but not in quotes there.
     Nested,
+    /// In `'…'`, in `"…"`, or in `$'…'` of bash, which is `Quoted('$')`.
     Quoted(char),
     Comment,
 }
@@ -237,15 +354,16 @@ fn state_at_the_end(text: &str) -> State {
 }
 
 fn is_quote(open: Option<&char>) -> bool {
-    matches!(open, Some('"' | '\''))
+    matches!(open, Some('"' | '\'' | '$'))
 }
 
 fn open_or_close(open: &mut Vec<char>, before: char, c: char) {
     match (open.last(), c) {
-        (Some('\''), '\'') | (Some('"'), '"') | (Some('`'), '`') | (Some('('), ')') => {
+        (Some('\'' | '$'), '\'') | (Some('"'), '"') | (Some('`'), '`') | (Some('('), ')') => {
             open.pop();
         }
-        (Some('\''), _) | (Some('"'), '\'') => {}
+        (Some('\'' | '$'), _) | (Some('"'), '\'') => {}
+        (_, '\'') if before == '$' => open.push('$'),
         (_, '"' | '\'' | '`') => open.push(c),
         (_, '(') if before == '$' => open.push(c),
         (Some('('), '(') => open.push(c),
@@ -274,7 +392,8 @@ fn is_rule(line: &str) -> bool {
     matches!(split_at_operator(line), Some((_, ":" | "::", rest)) if !is_variable(rest))
 }
 
-/// The line with one blank between words and none around an operator. The value of a variable stays as it is.
+/// The line with one blank between words and none around an operator. The value of a variable stays as it is, with the
+/// blanks at its end.
 fn meaning_of(line: &str) -> String {
     if is_condition(line) {
         return words(line).replace(" ,", ",").replace(", ", ",");
@@ -284,15 +403,15 @@ fn meaning_of(line: &str) -> String {
     }
     match split_at_operator(line) {
         Some((name, operator, value)) if operator.ends_with('=') => {
-            format!("{}{operator}{}", words(name), value.trim())
+            format!("{}{operator}{}", words(name), value.trim_start())
         }
         Some((targets, colon, rest)) if split_at_operator(rest).is_some() => {
             // With a blank, because `a: :` is not `a::`.
-            format!("{}{colon} {}", words(targets), meaning_of(rest.trim()))
-        }
-        // A recipe on the line of the rule.
-        Some((targets, colon, rest)) if rest.contains(';') => {
-            format!("{}{colon}{}", words(targets), rest.trim())
+            format!(
+                "{}{colon} {}",
+                words(targets),
+                meaning_of(rest.trim_start())
+            )
         }
         Some((targets, colon, rest)) => format!("{}{colon}{}", words(targets), words(rest)),
         None => words(line),
