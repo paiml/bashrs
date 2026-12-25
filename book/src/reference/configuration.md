@@ -40,7 +40,7 @@ These are the defaults. A setting that you leave out keeps its default.
 | `space_before_brace` | Write `f() {` instead of `f(){` |
 | `preserve_blank_lines` | Keep blank lines |
 | `max_blank_lines` | Most blank lines in a row |
-| `ignore_patterns` | Files that `format` leaves as they are, for example `["vendor/**", "*.bats"]`. A pattern without a `/` is for the name of the file |
+| `ignore_patterns` | Files that `format` leaves as they are, for example `["vendor/**", "*.bats"]`. Paths are resolved (following symlinks) relative to the folder of `.bashrs-fmt.toml`; a pattern without a `/` matches the resolved file name anywhere |
 
 `quote_variables` and `use_double_brackets` are accepted, but have no effect. `format` only changes the layout. To quote variables, use `bashrs purify`.
 
