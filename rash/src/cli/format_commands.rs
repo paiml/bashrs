@@ -19,7 +19,28 @@ pub(crate) fn format_command(
     let mut all_formatted = true;
 
     for input_path in inputs {
-        let (source, formatted) = format_read_and_format(input_path)?;
+        format_check_input_file(input_path)?;
+        let (config, config_path) = format_load_config(input_path)?;
+        let config_dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if format_should_ignore(&config, input_path, config_dir) {
+            eprintln!(
+                "note: {} is left as it is: `ignore_patterns` in {}",
+                input_path.display(),
+                config_path.display()
+            );
+            continue;
+        }
+        let source = fs::read_to_string(input_path).map_err(|e| {
+            Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
+        })?;
+        let formatted = crate::bash_quality::Formatter::with_config(config)
+            .format_source(&source)
+            .map_err(|e| Error::CommandFailed {
+                message: format!("Failed to format {}: {}", input_path.display(), e),
+            })?;
 
         if check {
             if !format_check_file(input_path, &source, &formatted) {
@@ -41,28 +62,47 @@ pub(crate) fn format_command(
     Ok(())
 }
 
-pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, String)> {
-    use crate::bash_quality::Formatter;
-
-    let config = format_load_config(input_path)?;
-    let mut formatter = Formatter::with_config(config);
-
-    let source = fs::read_to_string(input_path)
+fn format_check_input_file(input_path: &Path) -> Result<()> {
+    let meta = fs::metadata(input_path)
         .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
-    let formatted = formatter
-        .format_source(&source)
-        .map_err(|e| Error::CommandFailed {
-            message: format!("Failed to format {}: {}", input_path.display(), e),
-        })?;
+    if meta.is_dir() {
+        return Err(Error::Internal(format!(
+            "Failed to read {}: Is a directory",
+            input_path.display()
+        )));
+    }
+    Ok(())
+}
 
-    Ok((source, formatted))
+fn format_should_ignore(
+    config: &crate::bash_quality::FormatterConfig,
+    input_path: &Path,
+    config_dir: &Path,
+) -> bool {
+    if config.ignore_patterns.is_empty() {
+        return false;
+    }
+    let Ok(canon_in) = fs::canonicalize(input_path) else {
+        return input_path
+            .file_name()
+            .is_some_and(|n| config.should_ignore_basename(&n.to_string_lossy()));
+    };
+    if let Some(rel) = fs::canonicalize(config_dir)
+        .ok()
+        .and_then(|dir| canon_in.strip_prefix(dir).ok())
+    {
+        return config.should_ignore(&rel.to_string_lossy());
+    }
+    canon_in
+        .file_name()
+        .is_some_and(|n| config.should_ignore_basename(&n.to_string_lossy()))
 }
 
 /// Issue #778: a config file that exists but does not load is an error that names the file.
 /// A missing file still means the default settings.
-pub(crate) fn format_load_config(
+fn format_load_config(
     input_path: &Path,
-) -> Result<crate::bash_quality::FormatterConfig> {
+) -> Result<(crate::bash_quality::FormatterConfig, PathBuf)> {
     use crate::bash_quality::FormatterConfig;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -76,11 +116,20 @@ pub(crate) fn format_load_config(
             let config = FormatterConfig::from_file(&path).map_err(|e| {
                 Error::Internal(format!("Invalid config {}: {}", path.display(), e))
             })?;
+            if let Some(reason) = config.invalid_ignore_pattern() {
+                return Err(Error::Internal(format!(
+                    "Invalid config {}: {reason}",
+                    path.display()
+                )));
+            }
             format_note_unused_settings(&path);
-            return Ok(config);
+            return Ok((config, path));
         }
     }
-    Ok(FormatterConfig::default())
+    Ok((
+        FormatterConfig::default(),
+        PathBuf::from(".bashrs-fmt.toml"),
+    ))
 }
 
 /// `format` changes the layout only (#1358), so say which settings do nothing.
