@@ -88,6 +88,9 @@ impl Line {
         let (meaning, for_the_shell) = if recipe {
             let exact = without_splits(text, true);
             (format!("\t{trimmed}"), exact.trim().to_string())
+        } else if text.starts_with('\t') && !is_condition(trimmed) && !is_variable(trimmed) {
+            // An error for make. Without the tab it can be a rule.
+            (format!("\t{}", meaning_of(trimmed)), String::new())
         } else {
             (meaning_of(trimmed), String::new())
         };
@@ -263,9 +266,12 @@ fn is_condition(line: &str) -> bool {
     )
 }
 
+fn is_variable(line: &str) -> bool {
+    matches!(split_at_operator(line), Some((_, operator, _)) if operator.ends_with('='))
+}
+
 fn is_rule(line: &str) -> bool {
-    matches!(split_at_operator(line), Some((_, ":" | "::", rest))
-        if !matches!(split_at_operator(rest), Some((_, operator, _)) if operator.ends_with('=')))
+    matches!(split_at_operator(line), Some((_, ":" | "::", rest)) if !is_variable(rest))
 }
 
 /// The line with one blank between words and none around an operator. The value of a variable stays as it is.
@@ -297,12 +303,15 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The first `=`, `:=`, `?=`, `+=`, `!=`, `:` and so on that is not in `$(…)` or `${…}`.
+/// The first `=`, `:=`, `?=`, `+=`, `!=`, `:` and so on that is not in `$(…)` or `${…}` and not after a backslash.
 fn split_at_operator(line: &str) -> Option<(&str, &str, &str)> {
     const OPERATORS: [&str; 9] = [":::=", "::=", ":=", "?=", "+=", "!=", "=", "::", ":"];
     let mut depth = 0_usize;
+    let mut escaped = false;
     for (at, c) in line.char_indices() {
         match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
             '(' | '{' => depth += 1,
             ')' | '}' => depth = depth.saturating_sub(1),
             _ if depth == 0 => {

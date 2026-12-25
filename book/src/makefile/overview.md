@@ -218,13 +218,13 @@ The parser knows a part of the language of make. After the first step, `make pur
 Makefile:2: `make purify` cannot carry this line over: `export V`. Nothing was written
 ```
 
-These forms are refused in 8.1.0:
+Among others, these forms are refused in 8.1.0:
 
 - `export V`, `unexport V` and `vpath` (`export V := x` is carried over)
-- `define … endef`, and `$(eval …)` or `$(error …)` on a line of its own
-- rules with two colons (`clean::`)
-- `else ifeq (…)`, and conditions inside a condition
-- in a recipe: a comment line without a tab, a condition, or more than one blank line between two commands
+- `undefine V`, `V ::= x`, `define … endef`, and `$(eval $(call …))` or `$(error …)` on a line of its own
+- rules with two colons (`clean::`), and targets with a colon in the name (`a\:b`)
+- `ifeq "a" "b"`, `else ifeq (…)`, a comment after `else`, and conditions inside a condition
+- in a recipe: a comment line without a tab, a condition, a comment that ends in a backslash, or more than one blank line between two commands
 - a recipe on the line of its rule with more than one blank between words
 
 Comments and blank lines outside of recipes are not compared.
@@ -268,6 +268,7 @@ A recipe line that a backslash splits becomes one line. If the split is in a quo
 
 - Unit tests for each transformation
 - 500 random Makefiles, built from the forms that the parser knows: none loses a line, and each line that is taken away is found
+- the same with lines split at random lengths
 
 ## Next Steps
 
