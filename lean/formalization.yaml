@@ -1,10 +1,17 @@
-# Formalization record for the purifier model (CE-9, bashrs#1240). `pv discharge check --validate-formalization`
+# Formalization record for the purifier model (CE-9, bashrs#1240) and the oracle model (bashrs#1423). `pv discharge check --validate-formalization`
 # measures the factual fields: every `main_results` entry must be a theorem discharge-summary.json lists,
 # `status.axioms` must be the pinned kernel set, and `sorry_count` must equal the escape scan's count.
 main_results:
   - ProvableContracts.Purify.purify_deterministic
   - ProvableContracts.Purify.purify_idempotent
   - ProvableContracts.Purify.purify_deterministic_and_idempotent
+  - ProvableContracts.Oracle.leading_class_leads
+  - ProvableContracts.Oracle.leading_class_answers
+  - ProvableContracts.Oracle.confidence_is_a_share
+  - ProvableContracts.Oracle.no_constant_confidence
+  - ProvableContracts.Oracle.classify_answers_only_when_trained
+  - ProvableContracts.Oracle.keyword_confidence_bounds
+  - ProvableContracts.Oracle.missing_file_iff
 status:
   axioms: [propext, Classical.choice, Quot.sound]
 capstones: []
@@ -16,6 +23,8 @@ automation:
 scope: >-
   The theorems are about a hand-written Lean MODEL of a subset of the bashrs purifier (command AST with
   mkdir/rm flag normalisation and removal of RANDOM, SECONDS, BASHPID, PPID), not about the Rust code.
+  The Oracle theorems are about a model of how the error oracle chooses a class and its confidence, with whole
+  votes in place of f32 shares, not about the training of the forest.
   NOT covered: that the Rust purifier implements the model (the relation is test_witnessed only), the
   expression forms, pipelines, loops, redirects and parameter expansions the model leaves out, and the shell
   semantics of the output.
@@ -32,3 +41,8 @@ models:
     relation:
       kind: test_witnessed
       evidence: F-PURIFY-003 and F-PURIFY-004 (contracts/purification-pipeline-v1.yaml), tests that mkdir gains -p and rm gains -f
+  - module: ProvableContracts/Theorems/Oracle/Classify.lean
+    model_of: bashrs_oracle::leading_class, bashrs_oracle::Oracle::classify, bashrs_oracle::classifier::ErrorClassifier::confidence, bashrs::cli::commands::classify_commands::missing_file
+    relation:
+      kind: test_witnessed
+      evidence: F-ORC-001 to F-ORC-006 (contracts/oracle-classify-v1.yaml)

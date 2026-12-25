@@ -112,6 +112,7 @@ impl Oracle {
     /// # Errors
     /// Returns an error if the oracle is not trained: the features are numbers, and only the forest
     /// can read them. [`Oracle::classify_error`] works without training.
+    #[contract("oracle-classify-v1", equation = "trained_only")]
     pub fn classify(&self, features: &ErrorFeatures) -> Result<ClassificationResult> {
         if !self.is_trained {
             return Err(OracleError::Classification(
@@ -124,15 +125,9 @@ impl Oracle {
                 OracleError::Classification(format!("Failed to create feature matrix: {e}"))
             })?;
 
-        // One row with a number for each class: the share of the trees that vote for it. Of equal
-        // shares, the first class wins, as in `RandomForestClassifier::predict`.
+        // One row with a number for each class: the share of the trees that vote for it.
         let shares = self.classifier.predict_proba(&feature_matrix);
-        let (class, confidence) = shares
-            .as_slice()
-            .iter()
-            .copied()
-            .enumerate()
-            .reduce(|best, next| if next.1 > best.1 { next } else { best })
+        let (class, confidence) = leading_class(shares.as_slice())
             .ok_or_else(|| OracleError::Classification("No prediction produced".to_string()))?;
         let category = ErrorCategory::from_label_index(class);
 
@@ -457,5 +452,13 @@ impl Oracle {
 
 
 
+
+/// The class with the largest share, and this share as the confidence. Of equal shares the first
+/// class wins, as in `RandomForestClassifier::predict`. `None` if there is no class.
+#[contract("oracle-classify-v1", equation = "leading_class")]
+fn leading_class(shares: &[f32]) -> Option<(usize, f32)> {
+    let shares = shares.iter().copied().enumerate();
+    shares.reduce(|best, next| if next.1 > best.1 { next } else { best })
+}
 
 include!("lib_cont.rs");

@@ -158,6 +158,12 @@ pub(crate) fn analyze_lint(source: &str, fmt: &ClassifyFormat) -> LintSignals {
     }
 }
 
+/// The first file that is given and does not exist
+#[contract("oracle-classify-v1", equation = "missing_file")]
+fn missing_file<'a>(given: &[Option<&'a Path>]) -> Option<&'a Path> {
+    given.iter().flatten().copied().find(|file| !file.exists())
+}
+
 /// Run the classify command on a script file.
 #[allow(unused_variables)]
 pub(crate) fn classify_command(
@@ -169,8 +175,7 @@ pub(crate) fn classify_command(
     mlp_probe_path: Option<&Path>,
     model_path: Option<&Path>,
 ) -> Result<()> {
-    let files = [probe_path, mlp_probe_path, model_path];
-    if let Some(missing) = files.iter().flatten().find(|path| !path.exists()) {
+    if let Some(missing) = missing_file(&[probe_path, mlp_probe_path, model_path]) {
         return Err(Error::Validation(format!(
             "{} does not exist",
             missing.display()

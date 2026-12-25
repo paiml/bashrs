@@ -5,3 +5,4 @@ import ProvableContracts.Theorems.Purify.Idempotence
 import ProvableContracts.Theorems.SelfPlay.Reward
 import ProvableContracts.Theorems.SelfPlay.Promotion
 import ProvableContracts.Theorems.SelfPlay.LearnedRewrite
+import ProvableContracts.Theorems.Oracle.Classify

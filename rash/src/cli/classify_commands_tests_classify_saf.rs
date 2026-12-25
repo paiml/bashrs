@@ -310,3 +310,27 @@ fn test_lint_signals_dockerfile() {
     // and analyze_lint returned without panicking.
     let _ = signals.diagnostic_count;
 }
+
+#[test]
+#[allow(non_snake_case)]
+fn falsify_ORC_006_the_first_missing_model_file_is_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let here = folder.path().join("model");
+    std::fs::write(&here, "").unwrap();
+    let gone = ["a", "b", "c"].map(|name| folder.path().join(name));
+    for choice in 0..27 {
+        // For each of the three places: 0 is not given, 1 exists, 2 is missing
+        let place = |at: usize| choice / [1, 3, 9][at] % 3;
+        let given = [0, 1, 2].map(|at| match place(at) {
+            0 => None,
+            1 => Some(here.as_path()),
+            _ => Some(gone[at].as_path()),
+        });
+        let first = (0..3).find(|at| place(*at) == 2);
+        assert_eq!(
+            missing_file(&given),
+            first.map(|at| gone[at].as_path()),
+            "{given:?}"
+        );
+    }
+}

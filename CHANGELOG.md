@@ -15,7 +15,7 @@ Measured on the release build:
 
 - `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,250 library tests pass.
+- 17,251 library tests pass.
 - Mutation testing was not run.
 
 ### Added

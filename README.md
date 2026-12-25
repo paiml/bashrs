@@ -2,7 +2,7 @@
 schema_version: "1.0"
 kind: cli
 entrypoints: [rash/src/bin/bashrs.rs]
-contract_count: 30
+contract_count: 31
 ---
 
 <p align="center">
@@ -250,7 +250,7 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,250 pass |
+| Library tests | 17,251 pass |
 | `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 
@@ -323,7 +323,7 @@ each to be refused.
 
 ## Contracts
 
-bashrs carries <!-- CONTRACT_COUNT_START -->20<!-- CONTRACT_COUNT_END -->
+bashrs carries <!-- CONTRACT_COUNT_START -->21<!-- CONTRACT_COUNT_END -->
 contract files under [`contracts/`](contracts/). `pv-readme --write` renders
 that number by walking the directory for regular `*.yaml` files; the 10
 symlinked contracts from `provable-contracts` are not followed. The

@@ -636,3 +636,27 @@ bindings:
   file: rash/src/gate_allowlist.rs
   function: check_contract
   module_path: bashrs::gate_allowlist
+- contract: oracle-classify-v1.yaml
+  equation: leading_class
+  status: implemented
+  file: bashrs-oracle/src/lib_oracle.rs
+  function: leading_class
+  module_path: bashrs_oracle::lib_oracle
+- contract: oracle-classify-v1.yaml
+  equation: trained_only
+  status: implemented
+  file: bashrs-oracle/src/lib_oracle.rs
+  function: classify
+  module_path: bashrs_oracle::lib_oracle
+- contract: oracle-classify-v1.yaml
+  equation: keyword_confidence
+  status: implemented
+  file: bashrs-oracle/src/classifier.rs
+  function: confidence
+  module_path: bashrs_oracle::classifier
+- contract: oracle-classify-v1.yaml
+  equation: missing_file
+  status: implemented
+  file: rash/src/cli/classify_commands.rs
+  function: missing_file
+  module_path: bashrs::cli::classify_commands

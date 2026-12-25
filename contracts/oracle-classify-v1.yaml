@@ -1,0 +1,161 @@
+metadata:
+  version: 1.0.0
+  verification_level: L3
+  description: 'What the error oracle answers (GH-1423): the class with the most votes of the trees and the share of
+    these votes, nothing from an oracle that is not trained, and no classification with a model file that does not
+    exist. How the forest is trained, and whether an answer is right, is not part of this contract.'
+  verification_command: cargo test -p bashrs-oracle --lib ORC_
+  references:
+  - 'GH-1423: the confidence was always 0.85, an oracle without training looked for words in numbers, and a missing
+    model file was ignored'
+  - 'lean/ProvableContracts/Theorems/Oracle/Classify.lean: the model and the proofs'
+equations:
+  leading_class:
+    formula: 'leading_class(s) == Some((c, s[c])) with s[c] >= s[j] for all j and s[c] > s[j] for all j < c; None if s
+      is empty'
+    domain: 's: for each class the share of the trees that vote for it, votes / trees in f32, with 1 to 4096 trees'
+    codomain: 'Option<(class, confidence)>'
+    function: bashrs_oracle::leading_class
+    lean_theorem: ProvableContracts.Oracle.leading_class_leads
+    invariants:
+    - The confidence is the share of the class that is returned
+    - Of equal shares the first class wins, as in RandomForestClassifier::predict
+  trained_only:
+    formula: 'classify(oracle, features) == Ok(r) implies oracle.is_trained and (r.category, r.confidence) is
+      leading_class of the shares of its forest'
+    domain: 'oracle: with or without training; features: any ErrorFeatures'
+    codomain: 'Result<ClassificationResult>'
+    function: bashrs_oracle::Oracle::classify
+    lean_theorem: ProvableContracts.Oracle.classify_answers_only_when_trained
+    invariants:
+    - An oracle that is not trained gives an error, not a guess
+  keyword_confidence:
+    formula: 'confidence(message, category) == 0.6 + 0.35 * matched / known for a category with known words, else 0.5'
+    domain: 'matched: the known words of the category that are in the message; known: all of them; matched <= known'
+    codomain: '[0.5, 0.95]'
+    function: bashrs_oracle::classifier::ErrorClassifier::confidence
+    lean_theorem: ProvableContracts.Oracle.keyword_confidence_bounds
+    invariants:
+    - It is a rule of thumb. More of the known words give more confidence, and it is never above 0.95
+  missing_file:
+    formula: 'missing_file(given) == None iff each file that is given exists; Some(f) implies f is given and does not
+      exist'
+    domain: 'given: the values of --probe, --mlp-probe and --model, each of them optional'
+    codomain: 'Option<path>'
+    function: bashrs::cli::commands::classify_commands::missing_file
+    lean_theorem: ProvableContracts.Oracle.missing_file_iff
+    invariants:
+    - The command stops with an error that names the file, before it classifies
+proof_obligations:
+- type: invariant
+  id: PO-001
+  property: The answer is the class with the most votes, the first one of a tie, and the confidence is its own share
+  formal: 'leading_class(s) == Some((c, p)) => p == s[c] and forall j: s[j] <= p and (j < c => s[j] < p)'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.leading_class_leads
+  lean:
+    theorem: Oracle.leading_class_leads
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+    notes: A theorem about a Lean model with whole votes, not about the Rust code. F-ORC-001 and F-ORC-002 tie the two.
+- type: invariant
+  id: PO-002
+  property: With at least one tree the confidence is more than 0 and at most 1
+  formal: 'trees > 0 and leading_class(votes / trees) == Some((c, p)) => 0 < p <= 1'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.confidence_is_a_share
+  lean:
+    theorem: Oracle.confidence_is_a_share
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+    notes: In the model the confidence is the number of votes, between 1 and the number of trees.
+- type: invariant
+  id: PO-003
+  property: No constant is the confidence of every answer, as 0.85 was
+  formal: 'forall k: exists votes: leading_class(votes) == Some((c, p)) and p != k'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.no_constant_confidence
+  lean:
+    theorem: Oracle.no_constant_confidence
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+- type: invariant
+  id: PO-004
+  property: Only a trained oracle answers, with the leading class
+  formal: 'classify(o, x) == Ok(r) => o.is_trained and r leads; not o.is_trained => classify(o, x) is Err'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.classify_answers_only_when_trained
+  lean:
+    theorem: Oracle.classify_answers_only_when_trained
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+- type: invariant
+  id: PO-005
+  property: A category with known words has a confidence from 0.6 to 0.95, and more matched words give more
+  formal: '0 <= m <= t and t > 0 => 0.6 <= 0.6 + 0.35 * m / t <= 0.95, and it grows with m'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.keyword_confidence_bounds
+  lean:
+    theorem: Oracle.keyword_confidence_bounds
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+    notes: The model counts in hundredths, times the number of known words, so that all numbers are whole.
+- type: invariant
+  id: PO-006
+  property: The command goes on exactly if each model file that is given exists
+  formal: 'missing_file(g) == None <=> forall f in g: exists(f)'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.missing_file_iff
+  lean:
+    theorem: Oracle.missing_file_iff
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+- type: invariant
+  id: PO-007
+  property: There is an answer exactly if there is a class
+  formal: 'leading_class(s) == None <=> s is empty'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.leading_class_answers
+  lean:
+    theorem: Oracle.leading_class_answers
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+falsification_tests:
+- id: F-ORC-001
+  obligation: PO-001
+  rule: The answer leads the votes
+  prediction: 'for random votes, no class has more than the answer, no earlier class has as many, and confidence * trees
+    is the number of its votes'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_001_the_answer_leads_the_votes
+  if_fails: 'Contract violation: the oracle names a class that did not win, or the share of another one'
+- id: F-ORC-002
+  obligation: PO-002
+  rule: f32 keeps the order of the votes, which the model takes for granted
+  prediction: 'v / t < (v + 1) / t in f32 for each t from 1 to 4096 and each v below t, and t / t == 1'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_002_f32_keeps_the_order_of_the_votes
+  if_fails: 'Contract violation: two different numbers of votes look like a tie, and the proof says nothing about the code'
+- id: F-ORC-003
+  obligation: PO-004
+  rule: An oracle without training gives an error for features
+  prediction: 'classify of Oracle::new() is an error with the text "not trained"'
+  test: cargo test -p bashrs-oracle --lib test_1423_an_untrained_oracle_reads_the_message
+  if_fails: 'Contract violation: numbers are read as words again, and each answer is a guess'
+- id: F-ORC-004
+  obligation: PO-003
+  rule: A trained oracle answers what its forest predicts, with the share of the trees
+  prediction: 'for five messages the category is that of RandomForestClassifier::predict, and confidence * 10 trees is
+    a whole number from 1 on, also after save and load'
+  test: cargo test -p bashrs-oracle --lib test_1423_the_confidence_is_the_share_of_the_trees
+  if_fails: 'Contract violation: the confidence is a constant or belongs to another class'
+- id: F-ORC-005
+  obligation: PO-005
+  rule: The confidence of the keyword classifier grows with the known words
+  prediction: 'for each category with known words: 0.6 without one, more with each word that is added, and 0.95 with all'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_005_each_known_word_gives_more_confidence
+  if_fails: 'Contract violation: the rule of thumb is not the one that the documentation describes'
+- id: F-ORC-006
+  obligation: PO-006
+  rule: A model file that does not exist is named, in any place
+  prediction: 'for each choice of absent, existing and missing in the three places, the first missing one is found'
+  test: cargo test -p bashrs --lib falsify_ORC_006_the_first_missing_model_file_is_found
+  if_fails: 'Contract violation: the command answers without the model that the user asked for'
