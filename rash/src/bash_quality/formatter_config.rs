@@ -503,28 +503,4 @@ mod tests {
         assert_eq!(cloned.indent_width, 4);
         assert_eq!(cloned.ignore_patterns, vec!["test".to_string()]);
     }
-
-    #[test]
-    fn test_should_ignore_normalizes_backslashes() {
-        let config = FormatterConfig {
-            ignore_patterns: vec![r"vendor\**".to_string(), "*.bats".to_string()],
-            ..Default::default()
-        };
-        assert_eq!(config.invalid_ignore_pattern(), None);
-        assert!(config.should_ignore(r"vendor\x.sh"));
-        assert!(config.should_ignore(r"sub\link.bats"));
-        assert!(!config.should_ignore(r"src\main.sh"));
-    }
-
-    #[test]
-    fn test_should_ignore_literal_separator_and_dot_slash_anchor() {
-        let config = FormatterConfig {
-            ignore_patterns: vec!["scripts/*.sh".to_string(), "./*.sh".to_string()],
-            ..Default::default()
-        };
-        assert!(config.should_ignore("scripts/a.sh"));
-        assert!(!config.should_ignore("scripts/nested/a.sh"));
-        assert!(config.should_ignore("root.sh"));
-        assert!(!config.should_ignore("src/root.sh"));
-    }
 }

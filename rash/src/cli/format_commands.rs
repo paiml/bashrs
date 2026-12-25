@@ -1,6 +1,8 @@
 use crate::models::{Error, Result};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn format_command(
     inputs: &[PathBuf],
@@ -36,7 +38,11 @@ pub(crate) fn format_command(
         let source = fs::read_to_string(input_path).map_err(|e| {
             Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
         })?;
-        let formatted = format_source_with_config(input_path, &source, config)?;
+        let formatted = crate::bash_quality::Formatter::with_config(config)
+            .format_source(&source)
+            .map_err(|e| Error::CommandFailed {
+                message: format!("Failed to format {}: {}", input_path.display(), e),
+            })?;
 
         if check {
             if !format_check_file(input_path, &source, &formatted) {
@@ -70,21 +76,6 @@ fn format_check_readable(input_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn format_source_with_config(
-    input_path: &Path,
-    source: &str,
-    config: crate::bash_quality::FormatterConfig,
-) -> Result<String> {
-    use crate::bash_quality::Formatter;
-
-    let mut formatter = Formatter::with_config(config);
-    formatter
-        .format_source(source)
-        .map_err(|e| Error::CommandFailed {
-            message: format!("Failed to format {}: {}", input_path.display(), e),
-        })
-}
-
 fn format_should_ignore(
     config: &crate::bash_quality::FormatterConfig,
     input_path: &Path,
@@ -93,72 +84,110 @@ fn format_should_ignore(
     if config.ignore_patterns.is_empty() {
         return false;
     }
+    let Ok(canon_in) = fs::canonicalize(input_path) else {
+        return input_path
+            .file_name()
+            .is_some_and(|n| config.should_ignore_basename(&n.to_string_lossy()));
+    };
     let canon_dir = fs::canonicalize(config_dir).ok();
-    let lex_rel = std::env::current_dir().ok().and_then(|cwd| {
-        let resolved_in = resolve_parent_dirs(&cwd.join(input_path));
-        relative_preserving_inner_symlinks(&resolved_in, &cwd, config_dir, canon_dir.as_deref())
-    });
-    let canon_rel = canon_dir.as_deref().and_then(|dir| {
-        fs::canonicalize(input_path)
-            .ok()
-            .and_then(|p| p.strip_prefix(dir).ok().map(Path::to_path_buf))
-    });
-    if lex_rel.is_some() || canon_rel.is_some() {
-        return [lex_rel, canon_rel]
-            .into_iter()
-            .flatten()
-            .any(|rel| config.should_ignore(&rel.to_string_lossy()));
-    }
-    input_path
-        .file_name()
-        .is_some_and(|name| config.should_ignore_basename(&name.to_string_lossy()))
+    let candidates = match std::env::current_dir() {
+        Ok(cwd) => {
+            IgnoreWalk::default().run(&cwd.join(input_path), &canon_in, canon_dir.as_deref())
+        }
+        Err(_) => vec![canon_in],
+    };
+    candidates.iter().any(|path| {
+        if let Some(rel) = canon_dir.as_deref().and_then(|d| path.strip_prefix(d).ok()) {
+            config.should_ignore(&rel.to_string_lossy())
+        } else {
+            path.file_name()
+                .is_some_and(|n| config.should_ignore_basename(&n.to_string_lossy()))
+        }
+    })
 }
 
-fn relative_preserving_inner_symlinks(
-    resolved_in: &Path,
-    cwd: &Path,
-    config_dir: &Path,
-    canon_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(canon_dir) = canon_dir {
-        return resolved_in.ancestors().skip(1).find_map(|ancestor| {
-            let matches = fs::canonicalize(ancestor).ok().as_deref() == Some(canon_dir);
-            matches
-                .then(|| {
-                    resolved_in
-                        .strip_prefix(ancestor)
-                        .ok()
-                        .map(Path::to_path_buf)
-                })
-                .flatten()
-        });
-    }
-    let resolved_dir = resolve_parent_dirs(&cwd.join(config_dir));
-    resolved_in
-        .strip_prefix(&resolved_dir)
-        .ok()
-        .map(Path::to_path_buf)
+enum PathStep {
+    Push(OsString),
+    Parent,
+    Normal(OsString),
 }
 
-fn resolve_parent_dirs(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.file_type().is_symlink())
-                {
-                    out = fs::canonicalize(&out).unwrap_or(out);
-                }
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
+#[derive(Default)]
+struct IgnoreWalk {
+    pending: VecDeque<PathStep>,
+    out: PathBuf,
+    candidates: Vec<PathBuf>,
+    hops: u8,
+}
+
+impl IgnoreWalk {
+    fn push_front(&mut self, path: &Path) {
+        for comp in path.components().collect::<Vec<_>>().into_iter().rev() {
+            let step = match comp {
+                Component::CurDir => continue,
+                Component::RootDir => PathStep::Push(std::path::MAIN_SEPARATOR_STR.into()),
+                Component::Prefix(p) => PathStep::Push(p.as_os_str().to_os_string()),
+                Component::ParentDir => PathStep::Parent,
+                Component::Normal(n) => PathStep::Normal(n.to_os_string()),
+            };
+            self.pending.push_front(step);
         }
     }
-    out
+
+    fn run(mut self, abs_input: &Path, canon_in: &Path, canon_dir: Option<&Path>) -> Vec<PathBuf> {
+        self.push_front(abs_input);
+        while let Some(step) = self.pending.pop_front() {
+            match step {
+                PathStep::Push(p) => self.out.push(p),
+                PathStep::Parent => {
+                    self.out.pop();
+                }
+                PathStep::Normal(name) => self.step_normal(&name, canon_in, canon_dir),
+            }
+        }
+        self.candidates.push(canon_in.to_path_buf());
+        self.candidates
+    }
+
+    fn step_normal(&mut self, name: &OsStr, canon_in: &Path, canon_dir: Option<&Path>) {
+        let next = self.out.join(name);
+        let is_link = next
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink());
+        let Some(target) = is_link.then(|| fs::canonicalize(&next).ok()).flatten() else {
+            self.out = next;
+            return;
+        };
+        if let Ok(tail) = canon_in.strip_prefix(&target) {
+            self.candidates.push(next.join(tail));
+            if self.hops < 40 && self.expand_link(&next) {
+                return;
+            }
+        } else if canon_dir.is_some_and(|d| next.starts_with(d))
+            && !self.pending.iter().any(|s| matches!(s, PathStep::Parent))
+        {
+            let tail = self.pending.iter().fold(next, |mut p, s| {
+                if let PathStep::Normal(n) = s {
+                    p.push(n);
+                }
+                p
+            });
+            self.candidates.push(tail);
+        }
+        self.out = target;
+    }
+
+    fn expand_link(&mut self, link: &Path) -> bool {
+        let Ok(raw) = fs::read_link(link) else {
+            return false;
+        };
+        self.hops += 1;
+        if raw.is_absolute() {
+            self.out.clear();
+        }
+        self.push_front(&raw);
+        true
+    }
 }
 
 /// Issue #778: a config file that exists but does not load is an error that names the file.

@@ -232,9 +232,46 @@ fn test_1430_format_ignores_absolute_parent_and_symlinks_and_fails_missing() {
 
         // self_link -> . with vendor -> external dir: self_link/vendor/ext.sh must be ignored
         let ext2 = folder_with(&[("ext.sh", messy)]);
+        fs::create_dir_all(ext2.path().join("sub")).unwrap();
+        symlink("sub", ext2.path().join("link")).unwrap();
+        symlink(ext2.path().join("sub"), ext2.path().join("link_abs")).unwrap();
         fs::remove_dir_all(sym_root.path().join("vendor")).unwrap();
         symlink(ext2.path(), sym_root.path().join("vendor")).unwrap();
         symlink(".", sym_root.path().join("self_link")).unwrap();
+        symlink("vendor/ext.sh", sym_root.path().join("chained.sh")).unwrap();
+        for arg in [
+            "self_link/vendor/ext.sh",
+            "vendor/link/../ext.sh",
+            "vendor/link_abs/../ext.sh",
+            "chained.sh",
+        ] {
+            bashrs(sym_root.path(), &["format", arg])
+                .success()
+                .stderr(predicate::str::contains("is left as it is"));
+            assert_eq!(
+                fs::read_to_string(ext2.path().join("ext.sh")).unwrap(),
+                messy
+            );
+        }
+
+        // Intermediate symlink in escaped target: link -> vendor/a/sub (vendor/a -> ../src)
+        // link/../main.sh resolves to src/main.sh -> must be formatted, NOT falsely ignored
+        let esc_root = folder_with(&[(".bashrs-fmt.toml", "ignore_patterns = [\"vendor/**\"]\n")]);
+        fs::create_dir_all(esc_root.path().join("src/sub")).unwrap();
+        fs::create_dir_all(esc_root.path().join("vendor")).unwrap();
+        let esc_main = esc_root.path().join("src/main.sh");
+        fs::write(&esc_main, messy).unwrap();
+        symlink("../src", esc_root.path().join("vendor/a")).unwrap();
+        symlink("vendor/a/sub", esc_root.path().join("link")).unwrap();
+        bashrs(esc_root.path(), &["format", "link/../main.sh"]).success();
+        assert_ne!(fs::read_to_string(&esc_main).unwrap(), messy);
+
+        // Pattern matching self_link/** itself must also ignore self_link/vendor/ext.sh
+        fs::write(
+            sym_root.path().join(".bashrs-fmt.toml"),
+            "ignore_patterns = [\"self_link/**\", \"*.bats\"]\n",
+        )
+        .unwrap();
         bashrs(sym_root.path(), &["format", "self_link/vendor/ext.sh"])
             .success()
             .stderr(predicate::str::contains("is left as it is"));
@@ -242,5 +279,41 @@ fn test_1430_format_ignores_absolute_parent_and_symlinks_and_fails_missing() {
             fs::read_to_string(ext2.path().join("ext.sh")).unwrap(),
             messy
         );
+
+        // External symlink `/other/link.bats -> /proj/real.sh` must be ignored by `*.bats`
+        let proj_real = sym_root.path().join("real.sh");
+        fs::write(&proj_real, messy).unwrap();
+        let other_dir = TempDir::new().unwrap();
+        let ext_bats = other_dir.path().join("link.bats");
+        symlink(&proj_real, &ext_bats).unwrap();
+        let ext_bats_s = ext_bats.to_string_lossy().into_owned();
+        bashrs(sym_root.path(), &["format", &ext_bats_s])
+            .success()
+            .stderr(predicate::str::contains("is left as it is"));
+        assert_eq!(fs::read_to_string(&proj_real).unwrap(), messy);
     }
+
+    // --check on an existing ignored messy file exits 0 without modifying it
+    bashrs(sub_root.path(), &["format", "--check", "sub/skip.sh"]).success();
+}
+
+#[test]
+fn test_1430_should_ignore_backslashes_and_literal_separator() {
+    use bashrs::bash_quality::FormatterConfig;
+    let bs = FormatterConfig {
+        ignore_patterns: vec![r"vendor\**".to_string(), "*.bats".to_string()],
+        ..Default::default()
+    };
+    assert!(bs.should_ignore(r"vendor\x.sh"));
+    assert!(bs.should_ignore(r"sub\link.bats"));
+    assert!(!bs.should_ignore(r"src\main.sh"));
+
+    let sep = FormatterConfig {
+        ignore_patterns: vec!["scripts/*.sh".to_string(), "./*.sh".to_string()],
+        ..Default::default()
+    };
+    assert!(sep.should_ignore("scripts/a.sh"));
+    assert!(!sep.should_ignore("scripts/nested/a.sh"));
+    assert!(sep.should_ignore("root.sh"));
+    assert!(!sep.should_ignore("src/root.sh"));
 }
