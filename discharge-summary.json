@@ -1,5 +1,5 @@
 {
-  "tree_sha": "fa7c05c9b59555214048037154a0898e4ca670aa",
+  "tree_sha": "a4405cdb238ec4338933954ea2a3f1842a6eef2f",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": null,
   "build_exit": 0,
@@ -16,7 +16,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Oracle/Classify.lean",
-      "blake3": "cb87b8de1106ef60afcea9a7d93af04238b553d0fc6810b89869f811b6c8b0ff",
+      "blake3": "a472fbdfe88dd827a1a6b25c63ab56496fdfa171a01141c579d452b5a47c2ca7",
       "theorems": [
         "ProvableContracts.Oracle.leading_class_leads",
         "ProvableContracts.Oracle.leading_class_answers",
