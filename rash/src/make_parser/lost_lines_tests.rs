@@ -306,6 +306,18 @@ fn test_1430_comment_continuation_after_heredoc_or_other_shell_is_lost() {
             3,
         ),
         (
+            "SHELL := /usr/bin/python3\nall:\n\ts = \"a`b\" # note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
+            "SHELL := /usr/bin/python3\nall:\n\ts = \"$${foo\" # note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
+            "SHELL := /usr/bin/python3\nall:\n\ts = \"$$(foo\" # note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
             "a:\n\tl='f {x}'; b=$${l#*{}; echo \"$${b%\\}*}\" # show \\\n\techo done\n",
             2,
         ),
@@ -355,6 +367,8 @@ fn test_1430_function_call_blanks_are_not_collapsed() {
     for source in [
         "$(info size:  a   b)\nall:\n\ttrue\n",
         "$(shell printf 'k:  v' > f)\nall:\n\ttrue\n",
+        "$(info size:  a   b) # note: check\nall:\n\ttrue\n",
+        "$(info size:  a   b) # k=v\nall:\n\ttrue\n",
     ] {
         assert_eq!(lost(source), Some(1), "{source}\n---\n{}", written(source));
     }

@@ -315,7 +315,7 @@ impl Shell {
         }
         if self.other_language {
             // A `#` comment still ends at the newline in python, perl, and similar programs.
-            if scan_state(text, false) == State::Comment {
+            if ends_in_non_shell_comment(text) {
                 return State::Comment;
             }
             return State::Quoted('\'');
@@ -400,11 +400,33 @@ enum State {
     Comment,
 }
 
-fn state_at_the_end(text: &str) -> State {
-    scan_state(text, true)
+/// Does a non-sh recipe line (python, perl, ruby, …) end inside a `#` comment outside `'…'`/`"…"`,
+/// ignoring shell-only constructs like `` ` ``, `$(`, and `${`?
+fn ends_in_non_shell_comment(text: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut comment = false;
+    for c in text.trim_start_matches(['\t', ' ', '@', '-', '+']).chars() {
+        if comment {
+            comment = c != '\n';
+        } else if escaped {
+            escaped = false;
+        } else if let Some(q) = quote {
+            if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else if c == '#' {
+            comment = true;
+        }
+    }
+    comment
 }
 
-fn scan_state(text: &str, need_word_boundary: bool) -> State {
+fn state_at_the_end(text: &str) -> State {
     // The quotes and parentheses that are open.
     let mut open: Vec<char> = Vec::new();
     let mut comment = false;
@@ -417,9 +439,8 @@ fn scan_state(text: &str, need_word_boundary: bool) -> State {
         } else if escaped {
             escaped = false;
         } else {
-            escaped = c == '\\' && (!need_word_boundary || open.last() != Some(&'\''));
-            comment =
-                c == '#' && (!need_word_boundary || ends_a_word(before)) && !is_quote(open.last());
+            escaped = c == '\\' && open.last() != Some(&'\'');
+            comment = c == '#' && ends_a_word(before) && !is_quote(open.last());
             open_or_close(&mut open, before, c);
         }
         before = c;
@@ -639,6 +660,7 @@ fn split_at_operator(line: &str) -> Option<(&str, &str, &str)> {
             '\\' => escaped = true,
             '(' | '{' => depth += 1,
             ')' | '}' => depth = depth.saturating_sub(1),
+            '#' if depth == 0 => break,
             _ if depth == 0 => {
                 let rest = line.get(at..).unwrap_or_default();
                 if let Some(operator) = OPERATORS.iter().find(|o| rest.starts_with(**o)) {
