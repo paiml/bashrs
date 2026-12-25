@@ -15,7 +15,7 @@ Measured on the release build:
 
 - `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,262 library tests pass.
+- 17,263 library tests pass.
 - Mutation testing was not run.
 
 ### Added
@@ -45,7 +45,7 @@ Measured on the release build:
 ### Fixed
 
 - **`make purify` refuses a Makefile that it would damage** (#1430). It left out lines that it does not know, such as `export V`, `vpath`, `define`, `clean::`, `else ifneq (…)`, and recipe lines after a comment or a condition. It also dropped the indentation of commands, which breaks a python recipe with `.ONESHELL`, and the blanks at the end of a value. It said nothing about any of this. It now compares all lines before it writes a file, and names the first one that it cannot carry over. Of 84 Makefiles from our own projects 26 are refused, and for the other 58 GNU make reads the same rules, recipes and variables from both files, except for one list that `purify` sorts.
-- **`make purify` splits long lines in the right place** (#1430). `--max-line-length` wrote the words of a long rule without blanks and split quoted texts, and `--skip-consolidation` and `--preserve-formatting` put the splits of the first recipe line into the others. A recipe with `.ONESHELL`, or with a `SHELL` that is no shell, is not split. Where the source splits a quoted text and the shell gets other blanks from the one line, a warning names the line. Another warning says that CR LF becomes LF.
+- **`make purify` splits long lines in the right place** (#1430). `--max-line-length` wrote the words of a long rule without blanks and split quoted texts, and `--skip-consolidation` and `--preserve-formatting` put the splits of the first recipe line into the others. A recipe with `.ONESHELL`, or with a `SHELL` such as python, perl or fish, is not split. Where the source splits a quoted text and the shell gets other blanks from the one line, a warning names the line. Another warning says that CR LF becomes LF.
 - **`audit` reads the script** (#1430). It printed "Valid bash syntax" for every file. A script that bashrs cannot read now fails the audit, with the line and the reason. That includes the few valid scripts that bashrs cannot read: 3 of 398 from this computer, all for the same option of `env`. A few invalid scripts still pass, such as `[[ a == ]]`, because the parser of bashrs reads them. `explain` no longer says that a script is "ready for deployment".
 - **`dockerfile size-check --strict` fails in every format** (#1430) if the image is over the limit. With `--format json` or `markdown` it always passed. `--verify` and `--docker-verify` print a warning that they have no effect, and `dockerfile profile` says that it builds and runs nothing.
 - **`comply report` gives no grade for a folder without artifacts** (#1430). It wrote `A+` and 100/100, also for a folder that does not exist. It now stops, as `comply check` does.

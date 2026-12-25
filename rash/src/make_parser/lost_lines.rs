@@ -114,7 +114,7 @@ impl Line {
             }
             None => (meaning_of(line), String::new()),
         };
-        if text.starts_with('\t') && !is_condition(line) && !is_variable(line) {
+        if text.starts_with('\t') && !is_condition(line) && !sets_one_variable(line) {
             // An error for make. Without the tab it can be a rule.
             meaning.insert(0, '\t');
         }
@@ -217,7 +217,7 @@ fn as_make_joins(line: &str) -> String {
 }
 
 /// `rule` and `command` of the line `rule ; command`.
-fn recipe_on_the_line(text: &str) -> Option<(&str, &str)> {
+pub(super) fn recipe_on_the_line(text: &str) -> Option<(&str, &str)> {
     let (rule, command) = text.split_once(';')?;
     is_rule(&as_make_joins(rule)).then_some((rule, command))
 }
@@ -297,12 +297,16 @@ fn shell_set_in(line: &str) -> Option<&str> {
     }
 }
 
-/// `/bin/bash`, `zsh -e`, `/usr/bin/env dash`, `$(shell which bash)` and so on.
+/// `/bin/bash`, `zsh -e`, `/usr/bin/env dash`, `$(shell which bash)` and so on. Not fish and pwsh, which read a
+/// backslash at the end of a line in another way.
 fn is_a_shell(program: &str) -> bool {
-    let program = program.to_ascii_lowercase();
-    program
-        .split_whitespace()
-        .any(|word| word.trim_end_matches(')').ends_with("sh"))
+    const SHELLS: [&str; 8] = ["sh", "ash", "bash", "dash", "ksh", "mksh", "yash", "zsh"];
+    let program = program.split('#').next().unwrap_or_default();
+    let mut names = program.split_whitespace().map(|word| {
+        let name = word.rsplit('/').next().unwrap_or_default();
+        name.trim_start_matches("$(").trim_end_matches(')')
+    });
+    names.any(|name| SHELLS.contains(&name.to_ascii_lowercase().as_str()))
 }
 
 /// `foo\` and `bar` are the word `foobar`. After `;` and the like a blank makes no difference.
@@ -386,6 +390,17 @@ fn is_condition(line: &str) -> bool {
 
 fn is_variable(line: &str) -> bool {
     matches!(split_at_operator(line), Some((_, operator, _)) if operator.ends_with('='))
+}
+
+/// `V = x`, `export override V := x`. Not `V W = x`, which is an error for make if the line starts with a tab.
+fn sets_one_variable(line: &str) -> bool {
+    let Some((name, operator, _)) = split_at_operator(line) else {
+        return false;
+    };
+    let mut names = name
+        .split_whitespace()
+        .skip_while(|word| ["export", "unexport", "override", "private"].contains(word));
+    operator.ends_with('=') && names.next().is_some() && names.next().is_none()
 }
 
 fn is_rule(line: &str) -> bool {

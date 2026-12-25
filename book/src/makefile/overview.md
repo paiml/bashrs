@@ -232,7 +232,7 @@ Comments and blank lines outside of recipes are not compared, and files that the
 
 A recipe line that a backslash splits becomes one line. If the split is in a quoted text, the shell can get other blanks after that, and a warning names the line. The same is true for a here-document with `.ONESHELL`, and for a `SHELL` such as python. With `--skip-consolidation` the first command of a recipe stays split.
 
-`--max-line-length` splits a line only at a single blank between two words. A quoted text, a comment, `$(…)`, and each recipe of a Makefile with `.ONESHELL` or with a `SHELL` that is no shell stay as they are, also if they are longer.
+`--max-line-length` splits a line only at a single blank between two words. A quoted text, a comment, `$(…)`, and each recipe of a Makefile with `.ONESHELL` or with a `SHELL` other than `sh`, `bash`, `dash`, `ksh`, `zsh` and the like stay as they are, also if they are longer.
 
 ```text
 ┌─────────────┐

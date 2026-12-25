@@ -64,6 +64,8 @@ fn test_1430_lines_that_are_lost_are_named() {
         ("a: ; echo 'b  c'\n", 1),
         ("a\\:b: c\n", 1),
         ("\techo \"a: b\"\nall:\n", 1),
+        ("\tV W = x\nall:\n", 1),
+        ("\t@echo \"a \\\nd = e:f\n", 1),
         ("all:\n\techo 1\nV := 1\n\techo a: b\n", 4),
         ("ifdef A\nifdef B\nV := 1\nendif\nendif\n", 2),
         ("all:\n\techo 1\n\n\n\techo 2\n", 5),
@@ -202,7 +204,7 @@ fn test_1430_the_blanks_at_the_ends_stay() {
 /// In these a split is a part of the text, or the text is not on a line that starts with a tab.
 #[test]
 fn test_1430_splits_that_the_shell_can_see_are_found() {
-    let sources: [(&str, &[usize]); 10] = [
+    let sources: [(&str, &[usize]); 11] = [
         (".ONESHELL:\na:\n\tcat <<EOF\n\tb \\\n\t  c\n\tEOF\n", &[4]),
         (
             ".ONESHELL:\na:\n\tx='b\n\tc \\\n\t  d'\n\techo e \\\n\t  f\n",
@@ -228,6 +230,7 @@ fn test_1430_splits_that_the_shell_can_see_are_found() {
         ("a:\n\techo $$'it\\'s \\\n\t  b' \\\n\t  c\n", &[2]),
         ("a: ; echo \"b  \\\n  c\"\n", &[1]),
         ("a: b \\\n  c ; echo b \\\n  c\n", &[]),
+        ("\tV = x\n\texport W := x  y\na:\n\techo\n", &[]),
     ];
     for (source, changed) in sources {
         let written = written(source);
@@ -245,11 +248,17 @@ fn test_1430_a_script_is_not_split() {
         ".ONESHELL:",
         "SHELL := /usr/bin/python3",
         "a: SHELL := perl",
+        "SHELL = /usr/bin/perl # instead of bash",
+        "SHELL = pwsh",
     ] {
-        let source = format!("a:\n\tone two three four\n{setting}\nb: one two three four\n");
+        let source = format!(
+            "a:\n\tone two three four\n{setting}\nb: one two three four\nc: ; one two three\n"
+        );
         let ast = parse_makefile(&source).expect("a Makefile");
         let short = generate_purified_makefile_with_options(&ast, &split_options(Some(9), false));
         assert!(short.contains("\tone two three four\n"), "{short}");
+        assert!(short.contains("c: ; one two three\n"), "{short}");
+        assert_eq!(changed_texts(&source, &short), vec![], "{short}");
         assert!(
             short.contains("b: one \\\n two \\\n three \\\n four\n"),
             "{short}"
@@ -294,6 +303,22 @@ fn makefile() -> impl Strategy<Value = String> {
     })
 }
 
+/// Commands without a split, for a program that is no shell.
+fn script() -> impl Strategy<Value = String> {
+    let piece = prop::sample::select(vec![
+        "t#:\n\tprint(a, b, c, 'd e', #)\n",
+        "t#: ; print(a, b, c, 'd e', #)\n",
+        "t#: u# w#\n\tif a:\n\t    print(a, b)  # c d\n",
+        "V# := a  b\n",
+    ]);
+    prop::collection::vec(piece, 1..6).prop_map(|pieces| {
+        let numbered = pieces.iter().enumerate();
+        numbered
+            .map(|(number, piece)| piece.replace('#', &number.to_string()))
+            .collect()
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(500))]
 
@@ -323,5 +348,27 @@ proptest! {
         let written = generate_purified_makefile_with_options(&ast, &options);
         prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
         prop_assert_eq!(changed_texts(&source, &written), vec![], "{}", written);
+    }
+
+    /// `--max-line-length` splits no command of a script, wherever the Makefile sets the program.
+    #[test]
+    fn prop_1430_no_split_in_a_script(
+        source in script(),
+        setting in prop::sample::select(vec![
+            ".ONESHELL:\n",
+            "SHELL := /usr/bin/perl # no bash\n",
+            "SHELL = pwsh\n",
+            "t: export SHELL := /usr/bin/env python3 -B\n",
+            "ifdef A\nSHELL := fish\nendif\n",
+        ]),
+        first in any::<bool>(),
+        length in 1_usize..60,
+    ) {
+        let source = if first { format!("{setting}{source}") } else { format!("{source}{setting}") };
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let written = generate_purified_makefile_with_options(&ast, &split_options(Some(length), false));
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+        prop_assert_eq!(changed_texts(&source, &written), vec![], "{}", written);
+        prop_assert!(!written.contains("print(a, \\"), "{}", written);
     }
 }

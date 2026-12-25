@@ -22,7 +22,7 @@
 //! - Conditional block support
 
 use super::ast::*;
-use super::lost_lines::{is_whole, recipes_are_scripts};
+use super::lost_lines::{is_whole, recipe_on_the_line, recipes_are_scripts};
 
 /// Options for controlling Makefile generation
 ///
@@ -164,8 +164,9 @@ fn should_preserve_blank_line(
 /// Breaks long lines at reasonable boundaries (spaces, semicolons).
 fn apply_line_length_limit(text: &str, max_length: usize) -> String {
     let whole_recipes = recipes_are_scripts(text);
+    let is_a_command = |line: &str| line.starts_with('\t') || recipe_on_the_line(line).is_some();
     let lines = text.lines().map(|line| {
-        if line.len() <= max_length || (whole_recipes && line.starts_with('\t')) {
+        if line.len() <= max_length || (whole_recipes && is_a_command(line)) {
             line.to_string()
         } else {
             break_line(line, max_length)
