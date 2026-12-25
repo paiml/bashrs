@@ -209,7 +209,7 @@ fn file_run_by(command: &SimpleCommand) -> Option<String> {
         _ if program.raw.contains("./") || program.literal.ends_with(".sh") => program,
         _ => return None,
     };
-    Some(file.raw.replace('"', "").replace('\'', ""))
+    Some(file.raw.replace(['"', '\''], ""))
 }
 
 /// The script in the arguments of a shell. There is none after `-c` and `-s`.
@@ -281,7 +281,7 @@ fn audit_step_script_security(
                 AuditSeverity::Warning,
                 AuditCategory::Security,
                 "Scripts that were not read",
-                format!("The steps run `{files}`, and this report says nothing about it."),
+                format!("The steps run scripts that this report does not cover: `{files}`."),
             )
             .with_suggestion("Check each of them with bashrs lint"),
         );
