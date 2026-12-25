@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 //! Found by trying the packages of 8.1.0 before the release (paiml/bashrs#1430): commands that said
-//! that all is well, and lost lines or had not looked.
+//! that all is well when they had not looked.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -50,13 +50,32 @@ fn test_1430_audit_reads_the_script() {
 
 #[test]
 fn test_1430_explain_does_not_say_that_a_script_works() {
-    let folder = folder_with(&[("a.sh", "#!/bin/sh\necho hello\n")]);
+    let folder = folder_with(&[
+        ("a.sh", "#!/bin/sh\necho hello\n"),
+        (
+            "Makefile",
+            ".SUFFIXES:\n.DELETE_ON_ERROR:\n.PHONY: all\nall:\n\t@echo ok\n",
+        ),
+        (
+            "Dockerfile",
+            "FROM ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000\nUSER nobody\nCMD [\"echo\", \"ok\"]\n",
+        ),
+    ]);
     bashrs(folder.path(), &["explain", "a.sh"])
         .success()
         .stdout(predicate::str::contains("ready for deployment").not())
         .stdout(predicate::str::contains(
             "does not show that the script works",
-        ));
+        ))
+        .stdout(predicate::str::contains("bash -n"));
+    bashrs(folder.path(), &["explain", "Makefile"])
+        .success()
+        .stdout(predicate::str::contains("bash -n").not())
+        .stdout(predicate::str::contains("make -n"));
+    bashrs(folder.path(), &["explain", "Dockerfile"])
+        .success()
+        .stdout(predicate::str::contains("bash -n").not())
+        .stdout(predicate::str::contains("build and test the image"));
 }
 
 #[test]
@@ -142,6 +161,52 @@ fn test_1430_format_leaves_ignored_files() {
         .failure()
         .stderr(predicate::str::contains("ignore_patterns: `a[`"));
     assert_eq!(read("a.sh"), messy);
+}
+
+#[test]
+fn test_1430_format_ignores_absolute_and_parent_paths_and_fails_missing() {
+    let messy = "#!/bin/sh\nif true; then\necho a\nfi\n";
+    let folder = folder_with(&[
+        ("a.sh", messy),
+        (
+            ".bashrs-fmt.toml",
+            "ignore_patterns = [\"vendor/**\", \"*.bats\"]\nquote_variables = true\n",
+        ),
+    ]);
+    fs::create_dir_all(folder.path().join("vendor")).unwrap();
+    let vendor_file = folder.path().join("vendor/x.sh");
+    fs::write(&vendor_file, messy).unwrap();
+
+    // Absolute path to ignored file is left untouched
+    let abs = vendor_file.to_string_lossy().into_owned();
+    bashrs(folder.path(), &["format", &abs])
+        .success()
+        .stderr(predicate::str::contains("is left as it is"));
+    assert_eq!(fs::read_to_string(&vendor_file).unwrap(), messy);
+
+    // ../<dirname>/vendor/x.sh path to ignored file is left untouched
+    let dir_name = folder.path().file_name().unwrap().to_string_lossy();
+    let dotdot = format!("../{dir_name}/vendor/x.sh");
+    bashrs(folder.path(), &["format", &dotdot])
+        .success()
+        .stderr(predicate::str::contains("is left as it is"));
+    assert_eq!(fs::read_to_string(&vendor_file).unwrap(), messy);
+
+    // Unused-setting note is printed once per formatted file, not twice
+    bashrs(folder.path(), &["format", "a.sh"])
+        .success()
+        .stderr(predicate::str::contains("`quote_variables` has no effect").count(1));
+
+    // Nonexistent file matching ignore_patterns still fails (both normal and --check)
+    for args in [
+        &["format", "nothere.bats"][..],
+        &["format", "--check", "nothere.bats"][..],
+        &["format", "vendor/nothere.sh"][..],
+    ] {
+        bashrs(folder.path(), args)
+            .failure()
+            .stderr(predicate::str::contains("Failed to read"));
+    }
 }
 
 /// The README shows this command as the one that lists the places.

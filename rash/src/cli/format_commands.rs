@@ -19,14 +19,18 @@ pub(crate) fn format_command(
     let mut all_formatted = true;
 
     for input_path in inputs {
-        if format_load_config(input_path)?.should_ignore(&input_path.to_string_lossy()) {
+        let source = fs::read_to_string(input_path).map_err(|e| {
+            Error::Internal(format!("Failed to read {}: {}", input_path.display(), e))
+        })?;
+        let (config, config_dir) = format_load_config(input_path)?;
+        if config.should_ignore(&format_ignore_subject(input_path, &config_dir)) {
             eprintln!(
                 "note: {} is left as it is: `ignore_patterns` in .bashrs-fmt.toml",
                 input_path.display()
             );
             continue;
         }
-        let (source, formatted) = format_read_and_format(input_path)?;
+        let formatted = format_source_with_config(input_path, &source, config)?;
 
         if check {
             if !format_check_file(input_path, &source, &formatted) {
@@ -48,28 +52,37 @@ pub(crate) fn format_command(
     Ok(())
 }
 
-pub(crate) fn format_read_and_format(input_path: &Path) -> Result<(String, String)> {
+fn format_source_with_config(
+    input_path: &Path,
+    source: &str,
+    config: crate::bash_quality::FormatterConfig,
+) -> Result<String> {
     use crate::bash_quality::Formatter;
 
-    let config = format_load_config(input_path)?;
     let mut formatter = Formatter::with_config(config);
-
-    let source = fs::read_to_string(input_path)
-        .map_err(|e| Error::Internal(format!("Failed to read {}: {}", input_path.display(), e)))?;
-    let formatted = formatter
-        .format_source(&source)
+    formatter
+        .format_source(source)
         .map_err(|e| Error::CommandFailed {
             message: format!("Failed to format {}: {}", input_path.display(), e),
-        })?;
+        })
+}
 
-    Ok((source, formatted))
+fn format_ignore_subject(input_path: &Path, config_dir: &Path) -> String {
+    if let (Ok(canon_input), Ok(canon_dir)) =
+        (fs::canonicalize(input_path), fs::canonicalize(config_dir))
+    {
+        if let Ok(rel) = canon_input.strip_prefix(&canon_dir) {
+            return rel.to_string_lossy().into_owned();
+        }
+    }
+    input_path.to_string_lossy().into_owned()
 }
 
 /// Issue #778: a config file that exists but does not load is an error that names the file.
 /// A missing file still means the default settings.
-pub(crate) fn format_load_config(
+fn format_load_config(
     input_path: &Path,
-) -> Result<crate::bash_quality::FormatterConfig> {
+) -> Result<(crate::bash_quality::FormatterConfig, PathBuf)> {
     use crate::bash_quality::FormatterConfig;
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -90,10 +103,15 @@ pub(crate) fn format_load_config(
                 )));
             }
             format_note_unused_settings(&path);
-            return Ok(config);
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            return Ok((config, dir));
         }
     }
-    Ok(FormatterConfig::default())
+    Ok((FormatterConfig::default(), PathBuf::from(".")))
 }
 
 /// `format` changes the layout only (#1358), so say which settings do nothing.
