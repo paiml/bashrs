@@ -48,14 +48,13 @@ These options come before the command. They apply to `bashrs build`, `bashrs com
 
 | Option | Values | Default |
 |---|---|---|
-| `--target` | `posix`, `bash`, `dash`, `ash` | `posix` |
-| `--verify` | `none`, `basic`, `strict`, `paranoid` | `strict` |
 | `--validation` | `none`, `minimal`, `strict`, `paranoid` | `minimal` |
-| `--strict` | Fail on warnings | off |
 
 ```bash
-bashrs --target dash --verify paranoid build install.rs -o install.sh
+bashrs --validation strict build install.rs -o install.sh
 ```
+
+`--target`, `--verify` and `--strict` are accepted before the command too, but have no effect yet: every script is POSIX sh.
 
 `bashrs <command> --help` lists the options of each command.
 

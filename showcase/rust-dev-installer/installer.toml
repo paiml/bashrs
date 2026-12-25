@@ -16,29 +16,6 @@ version = "1.0.0"
 description = "Complete Rust development environment setup"
 author = "bashrs team"
 
-[installer.requirements]
-os = ["ubuntu >= 20.04", "debian >= 11"]
-arch = ["x86_64", "aarch64"]
-privileges = "user"
-network = true
-
-[installer.security]
-trust_model = "keyring"
-require_signatures = false
-
-[installer.hermetic]
-enabled = true
-source_date_epoch = "2025-01-01T00:00:00Z"
-
-# Artifacts to download
-[[artifact]]
-id = "rustup-init"
-url = "https://sh.rustup.rs"
-description = "Rustup installer script"
-# Note: rustup.rs serves a dynamic script, so we verify via TLS and content checks
-# In production, you would pin to a specific version with a hash
-sha256 = "DYNAMIC_SCRIPT"  # Placeholder - actual script content varies
-
 # Step 1: Install system dependencies
 [[step]]
 id = "install-deps"
@@ -48,12 +25,6 @@ packages = ["build-essential", "pkg-config", "libssl-dev", "curl"]
 
 [step.postconditions]
 command_succeeds = "pkg-config --exists openssl"
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "10m"
 
 # Step 2: Download and install rustup
 [[step]]
@@ -79,14 +50,7 @@ fi
 """
 
 [step.postconditions]
-file_exists = "$HOME/.cargo/bin/rustup"
-command_succeeds = "rustup --version"
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "5m"
+command_succeeds = '. "$HOME/.cargo/env" && rustup --version'
 
 # Step 3: Install Rust stable toolchain
 [[step]]
@@ -105,20 +69,7 @@ rustup component add clippy rustfmt
 """
 
 [step.postconditions]
-command_succeeds = "rustc --version"
-
-[step.verification]
-commands = [
-    { cmd = "cargo --version", expect = "cargo" },
-    { cmd = "rustfmt --version", expect = "rustfmt" },
-    { cmd = "cargo clippy --version", expect = "clippy" }
-]
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "15m"
+command_succeeds = '. "$HOME/.cargo/env" && rustc --version && rustfmt --version && cargo clippy --version'
 
 # Step 4: Install Rust nightly toolchain (optional)
 [[step]]
@@ -136,13 +87,7 @@ rustup component add --toolchain nightly clippy rustfmt miri
 """
 
 [step.postconditions]
-command_succeeds = "rustup run nightly rustc --version"
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "10m"
+command_succeeds = '. "$HOME/.cargo/env" && rustup run nightly rustc --version'
 
 # Step 5: Install cargo tools
 [[step]]
@@ -168,20 +113,7 @@ echo "Cargo tools installed successfully"
 """
 
 [step.postconditions]
-command_succeeds = "cargo nextest --version"
-
-[step.verification]
-commands = [
-    { cmd = "cargo watch --version", expect = "watch" },
-    { cmd = "cargo nextest --version", expect = "nextest" },
-    { cmd = "cargo audit --version", expect = "audit" }
-]
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "20m"
+command_succeeds = '. "$HOME/.cargo/env" && cargo watch --version && cargo nextest --version && cargo audit --version'
 
 # Step 6: Install sccache for faster builds
 [[step]]
@@ -208,14 +140,7 @@ echo "sccache installed and configured"
 """
 
 [step.postconditions]
-command_succeeds = "sccache --version"
-file_exists = "$HOME/.cargo/env"
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "10m"
+command_succeeds = '. "$HOME/.cargo/env" && sccache --version'
 
 # Step 7: Configure shell environment
 [[step]]
@@ -257,16 +182,9 @@ fi
 echo "Shell environment configured"
 """
 
-[step.verification]
-commands = [
-    { cmd = "grep -q cargo \"$HOME/.bashrc\" 2>/dev/null || grep -q cargo \"$HOME/.zshrc\" 2>/dev/null && echo configured || echo skipped", expect = "" }
-]
-
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "2m"
+# The step skips a file that does not exist, so there is nothing to check if both are missing
+[step.postconditions]
+command_succeeds = 'for f in "$HOME/.bashrc" "$HOME/.zshrc"; do [ ! -f "$f" ] || grep -q .cargo/env "$f" || exit 1; done'
 
 # Step 8: Verify installation
 [[step]]
@@ -296,14 +214,6 @@ echo ""
 echo "Installation complete!"
 """
 
-[step.verification]
-commands = [
-    { cmd = "rustc --version", expect = "rustc" },
-    { cmd = "cargo --version", expect = "cargo" }
-]
+[step.postconditions]
+command_succeeds = '. "$HOME/.cargo/env" && rustc --version && cargo --version'
 
-[step.checkpoint]
-enabled = true
-
-[step.timing]
-timeout = "2m"

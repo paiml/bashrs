@@ -51,7 +51,7 @@ Available modes:
   normal  - Execute bash commands directly
   purify  - Show purified version of bash commands
   lint    - Show linting results
-  debug   - Step-by-step execution
+  debug   - Not implemented yet
   explain - Explain bash constructs
 ```
 
@@ -91,7 +91,7 @@ Available modes:
   normal  - Execute bash commands directly
   purify  - Show purified version of bash commands
   lint    - Show linting results for bash commands
-  debug   - Debug bash commands with step-by-step execution
+  debug   - Not implemented yet: prints the command and does not run it
   explain - Explain bash constructs and syntax
 
 Usage: :mode <mode_name>
@@ -115,7 +115,7 @@ bashrs [lint]>
 - `normal` - Execute bash commands directly
 - `purify` - Show purified version
 - `lint` - Show linting results
-- `debug` - Step-by-step execution
+- `debug` - Not implemented yet: prints the command and does not run it
 - `explain` - Explain bash constructs
 
 **Examples**:
@@ -367,18 +367,8 @@ $ bashrs repl [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--debug` | false | Enable debug mode for verbose output |
-| `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
+| `--debug`, `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
 | `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
-
-### Examples
-
-**Enable debug mode**:
-```bash
-$ bashrs repl --debug
-bashrs REPL v6.7.0 (debug mode enabled)
-...
-```
 
 The REPL runs each command with your permissions. It has no sandbox and no limits, so
 use a container for a script that you do not trust.

@@ -46,6 +46,17 @@ pub(crate) fn score_command(
     let filename = input.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let is_dockerfile = dockerfile || is_dockerfile_name(filename);
 
+    crate::cli::no_effect::warn(&[
+        (
+            "--runtime` without `--dockerfile",
+            runtime && !is_dockerfile,
+        ),
+        (
+            "--profile` without `--dockerfile",
+            profile.is_some() && !is_dockerfile,
+        ),
+    ]);
+
     if is_dockerfile {
         // Use Dockerfile-specific scoring with optional runtime analysis
         use crate::bash_quality::dockerfile_scoring::score_dockerfile;

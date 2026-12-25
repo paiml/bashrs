@@ -226,7 +226,8 @@ pub enum InstallerCommands {
 
     /// Audit installer.toml for security, quality and best practices
     ///
-    /// A script that a step runs from a file is not read. Use `bashrs lint` for it.
+    /// It reads the scripts that a step runs from the same folder, and names those that it
+    /// cannot read. Use `bashrs lint` for all other checks of a script.
     Audit {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]

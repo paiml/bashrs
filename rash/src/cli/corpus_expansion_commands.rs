@@ -17,14 +17,14 @@ pub(crate) fn corpus_publish_benchmark(
     use crate::cli::color::*;
     use crate::corpus::benchmark_publish;
 
-    eprintln!("{BOLD}Publishing ShellSafetyBench v{version} to HuggingFace...{RESET}");
+    eprintln!("{BOLD}Writing the folder of ShellSafetyBench v{version}...{RESET}");
     eprintln!("  Input splits: {}", input.display());
     eprintln!("  Output dir:   {}", output.display());
 
     let summary = benchmark_publish::publish_benchmark(&input, &output, &version)?;
 
     eprintln!(
-        "\n{GREEN}\u{2713}{RESET} {BOLD}ShellSafetyBench v{version} published to {}{RESET}",
+        "\n{GREEN}\u{2713}{RESET} {BOLD}ShellSafetyBench v{version} written to {}{RESET}",
         output.display()
     );
     eprintln!("  README.md          \u{2014} Dataset card with HF YAML front matter");

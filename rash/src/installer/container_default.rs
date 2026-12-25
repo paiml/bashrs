@@ -371,7 +371,7 @@ impl ContainerTestMatrix {
             json.push_str("    {\n");
             json.push_str(&format!(
                 "      \"image\": \"{}\",\n",
-                result.platform.image
+                escape_json(&result.platform.image)
             ));
             json.push_str(&format!(
                 "      \"arch\": \"{}\",\n",

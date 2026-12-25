@@ -90,7 +90,7 @@ bashrs lint script.sh --ignore-file /etc/bashrs/global-ignore
 
 bashrs searches for `.bashrsignore` in the following order:
 
-1. Custom path (if `--ignore-file` specified)
+1. Custom path, if `--ignore-file` is given. No other file is read then, and a path that does not exist is an error
 2. Same directory as the input file
 3. Parent directories (walking up to root)
 4. Current working directory

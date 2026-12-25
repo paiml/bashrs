@@ -14,7 +14,7 @@ fn build_command(input: &Path, output: &Path, config: Config) -> Result<()> {
     if config.emit_proof {
         let proof_path = output.with_extension("proof");
         generate_proof(&source, &proof_path, &config)?;
-        info!("Proof generated at {}", proof_path.display());
+        info!("Record of the build written to {}", proof_path.display());
     }
 
     Ok(())
@@ -53,8 +53,30 @@ fn check_command(input: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What `bashrs init` writes to `src/main.rs`. `bashrs build` makes a shell script of it.
+const EXAMPLE_INSTALLER: &str = r#"// An example installer. This makes a shell script of it:
+//   bashrs build src/main.rs -o install.sh
+fn main() {
+    let version = env_var_or("VERSION", "0.1.0");
+    let prefix = env_var_or("PREFIX", "/usr/local");
+    let bin = format!("{}/bin", prefix);
+
+    println!("Installing PROJECT {} to {}", version, bin);
+
+    if fs_exists("PROJECT") {
+        mkdir(bin);
+        cp("PROJECT", bin);
+        println!("Installed");
+    } else {
+        eprintln!("There is no PROJECT in this folder");
+        exit(1);
+    }
+}
+"#;
+
 fn init_command(path: &Path, name: Option<&str>) -> Result<()> {
-    // #796: never replace an existing project file. Checked before any write.
+    // #796: never replace an existing project file. Checked before any write. Older versions also
+    // wrote `.rash.toml`, which nothing reads (#1423): it still marks a project.
     for existing in ["Cargo.toml", "src/main.rs", ".rash.toml"] {
         if path.join(existing).exists() {
             return Err(Error::Validation(format!(
@@ -83,7 +105,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# No dependencies needed - Rash transpiles to pure shell
 
 [[bin]]
 name = "install"
@@ -97,110 +118,12 @@ path = "src/main.rs"
     let src_dir = path.join("src");
     fs::create_dir_all(&src_dir).map_err(Error::Io)?;
 
-    // Create main.rs with example installer
-    let main_rs = r#"/// Example installer script for Rash
-/// This will be transpiled to POSIX-compliant shell script
-use std::env;
-use std::fs;
-use std::path::Path;
-use std::process::{Command, exit};
-
-const VERSION: &str = "0.1.0";
-const BINARY_NAME: &str = "myapp";
-
-fn main() {
-    println!("{} installer v{}", BINARY_NAME, VERSION);
-    println!("=======================");
-    
-    // Parse arguments
-    let args: Vec<String> = env::args().collect();
-    if args.contains(&"--help".to_string()) {
-        print_help();
-        return;
-    }
-    
-    // Determine installation directory
-    let prefix = env::var("PREFIX").unwrap_or_else(|_| "/usr/local".to_string());
-    let bin_dir = format!("{}/bin", prefix);
-    
-    println!("Installing to: {}", bin_dir);
-    
-    // Create directory
-    if let Err(e) = fs::create_dir_all(&bin_dir) {
-        eprintln!("Failed to create directory: {}", e);
-        exit(1);
-    }
-    
-    // Download binary (example URL)
-    let url = format!(
-        "https://github.com/example/{}/releases/download/v{}/{}-{}.tar.gz",
-        BINARY_NAME, VERSION, BINARY_NAME, detect_platform()
-    );
-    
-    println!("Downloading from: {}", url);
-
-    // Installation logic would go here:
-    // - Download binary
-    // - Verify checksum
-    // - Extract and install
-    // - Set permissions
-
-    println!("\n✓ {} installed successfully!", BINARY_NAME);
-    println!("\nTo get started, run:");
-    println!("  {} --help", BINARY_NAME);
-}
-
-fn print_help() {
-    println!("Usage: install.sh [OPTIONS]");
-    println!("\nOptions:");
-    println!("  --help       Show this help message");
-    println!("  --prefix DIR Install to DIR (default: /usr/local)");
-}
-
-fn detect_platform() -> &'static str {
-    // Simplified platform detection
-    if cfg!(target_os = "linux") {
-        if cfg!(target_arch = "x86_64") {
-            "linux-amd64"
-        } else {
-            "linux-arm64"
-        }
-    } else if cfg!(target_os = "macos") {
-        "darwin-amd64"
-    } else {
-        panic!("Unsupported platform");
-    }
-}"#;
-
+    let main_rs = EXAMPLE_INSTALLER.replace("PROJECT", project_name);
     fs::write(src_dir.join("main.rs"), main_rs).map_err(Error::Io)?;
-
-    // Create .rash.toml
-    let rash_toml = r##"# Rash configuration file
-[transpiler]
-target = "posix"          # Target shell dialect
-strict_mode = true        # Fail on warnings
-preserve_comments = false # Strip comments for smaller output
-
-[validation]
-level = "strict"          # ShellCheck compliance level
-rules = ["all"]           # Can disable specific: ["-SC2034"]
-external_check = false    # Run actual shellcheck binary
-
-[output]
-shebang = "#!/bin/sh"     # POSIX shebang
-set_flags = "euf"         # set -euf (no pipefail in POSIX)
-optimize_size = true      # Minimize output script size
-
-[style]
-indent = "    "           # 4 spaces
-max_line_length = 100     # Wrap long commands
-"##;
-
-    fs::write(path.join(".rash.toml"), rash_toml).map_err(Error::Io)?;
 
     info!("✓ Initialized Rash project '{}'", project_name);
     info!("  Run 'cd {}' to enter the project", path.display());
-    info!("  Run 'rash build src/main.rs' to build");
+    info!("  Run 'bashrs build src/main.rs -o install.sh' to build");
 
     Ok(())
 }
@@ -237,33 +160,18 @@ fn verify_command(
     }
 }
 
+/// Writes which source, made with which settings, gave the script. Nothing is proven, so the list of
+/// proven properties is empty (#809, #1423).
 fn generate_proof(source: &str, proof_path: &Path, config: &Config) -> Result<()> {
-    // #809: with verification off, the proof claims no verified property.
-    let properties = if matches!(config.verify, crate::models::VerificationLevel::None) {
-        "[]"
-    } else {
-        r#"["no-injection", "deterministic"]"#
-    };
-    // For now, just create a simple proof file
-    let proof = format!(
-        r#"{{
-    "version": "1.0",
-    "source_hash": "{}",
-    "verification_level": "{:?}",
-    "target": "{:?}",
-    "timestamp": "{}",
-    "properties": {}
-}}"#,
-        blake3::hash(source.as_bytes()),
-        config.verify,
-        config.target,
-        crate::clock::utc_rfc3339(),
-        properties
-    );
-
-    fs::write(proof_path, proof).map_err(Error::Io)?;
-
-    Ok(())
+    let record = serde_json::json!({
+        "version": "1.0",
+        "source_hash": blake3::hash(source.as_bytes()).to_string(),
+        "verification_level": format!("{:?}", config.verify),
+        "target": format!("{:?}", config.target),
+        "timestamp": crate::clock::utc_rfc3339(),
+        "properties": [],
+    });
+    fs::write(proof_path, format!("{record:#}\n")).map_err(Error::Io)
 }
 
 fn inspect_command(
@@ -384,8 +292,24 @@ fn handle_compile(
     container_format: ContainerFormatArg,
     config: &Config,
 ) -> Result<()> {
-    use crate::compiler::{create_self_extracting_script, BinaryCompiler, RuntimeType};
-    use crate::container::{ContainerFormat, DistrolessBuilder};
+    use crate::compiler::create_self_extracting_script;
+
+    // #1423: the image that this wrote never ran the script
+    if container {
+        return Err(Error::Unsupported(
+            "`--container` is not implemented: leave it out to get a self-extracting script, and \
+             copy that into an image that has sh, base64 and gzip"
+                .to_string(),
+        ));
+    }
+    let _ = self_extracting; // the only kind of output
+    crate::cli::no_effect::warn(&[
+        ("--runtime", !matches!(runtime, CompileRuntime::Dash)),
+        (
+            "--container-format",
+            !matches!(container_format, ContainerFormatArg::Oci),
+        ),
+    ]);
 
     info!(
         "Compiling {} to {}",
@@ -397,44 +321,11 @@ fn handle_compile(
     let source = fs::read_to_string(rust_source).map_err(Error::Io)?;
     let shell_code = transpile(&source, config)?;
 
-    if self_extracting {
-        // Create self-extracting script
-        let output_str = output
-            .to_str()
-            .ok_or_else(|| Error::Validation("Output path contains invalid UTF-8".to_string()))?;
-        create_self_extracting_script(&shell_code, output_str)?;
-        info!("Created self-extracting script at {}", output.display());
-    } else if container {
-        // Create container image
-        let runtime_type = match runtime {
-            CompileRuntime::Dash => RuntimeType::Dash,
-            CompileRuntime::Busybox => RuntimeType::Busybox,
-            CompileRuntime::Minimal => RuntimeType::Minimal,
-        };
-
-        let compiler = BinaryCompiler::new(runtime_type);
-        let binary = compiler.compile(&shell_code)?;
-
-        let format = match container_format {
-            ContainerFormatArg::Oci => ContainerFormat::OCI,
-            ContainerFormatArg::Docker => ContainerFormat::Docker,
-        };
-
-        let builder = DistrolessBuilder::new(binary).with_format(format);
-        let container_data = builder.build()?;
-
-        fs::write(output, container_data).map_err(Error::Io)?;
-        info!("Created container image at {}", output.display());
-    } else {
-        // Create standalone binary (not fully implemented)
-        warn!(
-            "Binary compilation not yet fully implemented, creating self-extracting script instead"
-        );
-        let output_str = output
-            .to_str()
-            .ok_or_else(|| Error::Validation("Output path contains invalid UTF-8".to_string()))?;
-        create_self_extracting_script(&shell_code, output_str)?;
-    }
+    let output_str = output
+        .to_str()
+        .ok_or_else(|| Error::Validation("Output path contains invalid UTF-8".to_string()))?;
+    create_self_extracting_script(&shell_code, output_str)?;
+    info!("Created self-extracting script at {}", output.display());
 
     Ok(())
 }
@@ -457,6 +348,7 @@ fn handle_repl_command(
         ));
     }
     crate::cli::no_effect::warn(&[
+        ("--debug", debug),
         ("--max-memory", max_memory.is_some()),
         ("--timeout", timeout.is_some()),
         ("--max-depth", max_depth.is_some()),

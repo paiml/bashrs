@@ -101,15 +101,14 @@ buffer_size=1048640
 
 ```bash
 # Optimization is ON by default
-bashrs compile script.sh       # Optimized
-bashrs transpile script.rs     # Optimized
+bashrs build script.rs   # Optimized
 ```
 
 ### Disable Optimization
 
 ```bash
 # Explicitly disable optimization
-bashrs compile --no-optimize script.sh
+bashrs build script.rs --no-optimize
 
 # Or via Config:
 Config {

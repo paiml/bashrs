@@ -114,7 +114,7 @@ bashrs build <INPUT> [OPTIONS]
 ### Options
 
 - `-o, --output <FILE>` - Output shell script file (default: `install.sh`)
-- `--emit-proof` - Generate formal verification proof file
+- `--emit-proof` - Write a record of the build next to the script. It proves nothing
 - `--no-optimize` - Disable code optimizations
 
 ### Examples
@@ -124,7 +124,7 @@ Basic transpilation:
 bashrs build src/main.rs -o install.sh
 ```
 
-With verification proof:
+With a record of the build:
 ```bash
 bashrs build src/install.rs -o install.sh --emit-proof
 ```
@@ -138,9 +138,8 @@ bashrs build src/deploy.rs --no-optimize -o deploy.sh
 
 The build command produces:
 - **Shell script**: POSIX-compliant shell script at specified output path
-- **Verification proof** (with `--emit-proof`): `.proof` file with formal verification evidence
+- **Record of the build** (with `--emit-proof`): a `.proof` file with the hash of the source, the settings and the time. Its list of proven properties is empty
 - **Determinism**: Same Rust input always produces identical shell output
-- **Safety**: No injection vectors in generated scripts
 
 ---
 
@@ -178,54 +177,34 @@ for f in src/*.rs; do bashrs check "$f"; done
 
 ---
 
-## `bashrs init` - Initialize New Rash Project
+## `bashrs init` - Start a New Project
 
-Scaffolds a new Rash project with Cargo.toml and basic structure.
+Writes a small project with an example installer.
 
 ### Usage
 
 ```bash
-bashrs init [PATH] [OPTIONS]
+bashrs init <PATH> [--name <NAME>]
 ```
 
-### Arguments
+- `<PATH>` - Folder of the project. It is created if it does not exist
+- `--name <NAME>` - Project name (default: the name of the folder)
 
-- `[PATH]` - Project directory (default: current directory `.`)
+It writes `Cargo.toml` and `src/main.rs`, and refuses to replace either.
 
-### Options
+### Example
 
-- `--name <NAME>` - Project name (defaults to directory name)
-
-### Examples
-
-Initialize in current directory:
 ```bash
-bashrs init
+bashrs init my-installer
+cd my-installer
+bashrs build src/main.rs -o install.sh
 ```
-
-Create new project:
-```bash
-bashrs init my-installer --name my-app
-```
-
-Initialize with custom name:
-```bash
-mkdir bootstrap && cd bootstrap
-bashrs init --name deployment-tool
-```
-
-### Created Files
-
-- `Cargo.toml` - Configured for Rash with proper dependencies
-- `src/` - Source directory
-- `src/main.rs` - Example Rust source file
-- `.gitignore` - Standard Rust gitignore
 
 ---
 
-## `bashrs verify` - Verify Shell Script Against Rust Source
+## `bashrs verify` - Compare a Script with Its Rust Source
 
-Ensures generated shell script matches original Rust source behavior.
+Transpiles the Rust source again and compares the result with the script. Nothing is run.
 
 ### Usage
 
@@ -233,37 +212,20 @@ Ensures generated shell script matches original Rust source behavior.
 bashrs verify <RUST_SOURCE> <SHELL_SCRIPT>
 ```
 
-### Arguments
+### Example
 
-- `<RUST_SOURCE>` - Original Rust source file
-- `<SHELL_SCRIPT>` - Generated shell script to verify
-
-### Examples
-
-Verify generated script:
 ```bash
 bashrs build src/install.rs -o install.sh
 bashrs verify src/install.rs install.sh
 ```
 
-Verify with strict mode:
-```bash
-bashrs verify src/deploy.rs deploy.sh --strict
-```
-
-### Output
-
-Verification report showing:
-- **Behavioral equivalence**: Whether outputs match
-- **Determinism check**: Whether script is deterministic
-- **Safety validation**: Security issues detected
-- **Discrepancies**: Any differences found with line numbers
+The exit status is 0 if they match, and 1 with the message "Script mismatch" if they do not. Comments and empty lines do not count.
 
 ---
 
 ## `bashrs inspect` - Generate Formal Verification Report
 
-Generates detailed verification inspection report from AST.
+Turns a small tree of commands into shell code, and compares both in a model of the shell. Nothing is run.
 
 ### Usage
 
@@ -273,50 +235,47 @@ bashrs inspect <INPUT> [OPTIONS]
 
 ### Arguments
 
-- `<INPUT>` - AST file (JSON) or inline AST specification
+- `<INPUT>` - `echo-example`, `bootstrap-example`, or the AST itself as JSON text
 
 ### Options
 
 - `--format <FORMAT>` - Output format: `markdown`, `json`, `html` (default: `markdown`)
 - `-o, --output <FILE>` - Output file (defaults to stdout)
-- `--detailed` - Include detailed trace information
+- `--detailed` - Has no effect yet
 
 ### Examples
 
-Inspect AST:
+Inspect an example that is built in:
 ```bash
-bashrs build src/install.rs --emit-proof
-bashrs inspect ast.json --format html -o report.html
+bashrs inspect echo-example --format html -o report.html
 ```
 
-Detailed markdown report:
+Inspect an AST of your own:
 ```bash
-bashrs inspect ast.json --detailed -o inspection.md
+bashrs inspect "$(cat ast.json)" -o inspection.md
 ```
 
 JSON output for automation:
 ```bash
-bashrs inspect ast.json --format json -o report.json
+bashrs inspect echo-example --format json -o report.json
 ```
 
 ### Output Sections
 
-- **AST Analysis**: Abstract syntax tree structure
-- **Verification Traces**: Detailed execution paths
-- **Safety Checks**: Security validation results
-- **Determinism Proof**: Mathematical proof of determinism
-- **Transformation Log**: All applied transformations
+- **Input AST**: the commands that are inspected
+- **Generated POSIX Code**: the shell code for them
+- **Verification Result**: whether a model of the shell reaches the same state for both, from one starting state
 
 ---
 
-## `bashrs compile` - Compile to Standalone Binary
+## `bashrs compile` - Write a Self-Extracting Script
 
-Compiles Rust source to standalone executable or container image.
+Turns a Rust source file into one shell script that unpacks and runs the program.
 
 ### Usage
 
 ```bash
-bashrs compile <RUST_SOURCE> [OPTIONS]
+bashrs compile <RUST_SOURCE> --output <FILE>
 ```
 
 ### Arguments
@@ -325,48 +284,20 @@ bashrs compile <RUST_SOURCE> [OPTIONS]
 
 ### Options
 
-- `-o, --output <FILE>` - Output binary path (required)
-- `--runtime <RUNTIME>` - Runtime: `dash`, `busybox`, `minimal` (default: `dash`)
-- `--self-extracting` - Create self-extracting script instead of binary
-- `--container` - Build distroless container
-- `--container-format <FORMAT>` - Container format: `oci`, `docker` (default: `oci`)
+- `-o, --output <FILE>` - Where to write the script (required)
+- `--self-extracting` - Has no effect: the output is always a self-extracting script
+- `--runtime <RUNTIME>`, `--container-format <FORMAT>` - Have no effect yet
+- `--container` - Refused: a container image cannot be built yet
 
-### Examples
+### Example
 
-Compile to binary with dash runtime:
 ```bash
-bashrs compile src/install.rs -o my-installer --runtime dash
+bashrs compile src/bootstrap.rs -o bootstrap.sh
+sh bootstrap.sh some arguments
 ```
 
-Self-extracting script:
-```bash
-bashrs compile src/bootstrap.rs -o bootstrap.sh --self-extracting
-```
-
-OCI container image:
-```bash
-bashrs compile src/deploy.rs -o deploy-image --container --container-format oci
-```
-
-Minimal binary (smallest size):
-```bash
-bashrs compile src/tool.rs -o tool --runtime minimal
-```
-
-### Runtime Options
-
-| Runtime | Size | Features | Use Case |
-|---------|------|----------|----------|
-| `dash` | ~180KB | Full POSIX | Production deployments |
-| `busybox` | ~900KB | Extended utilities | Full-featured installers |
-| `minimal` | ~50KB | Core only | Minimal footprint |
-
-### Container Features
-
-- **Distroless base**: Minimal attack surface
-- **OCI/Docker compatible**: Works with all container runtimes
-- **Single-file deployment**: No dependencies
-- **Deterministic builds**: Same source = same binary
+The script needs `sh`, `base64`, and `zstd` or `gzip` where it runs. The program gets the
+arguments and the input of the script.
 
 ---
 
@@ -854,7 +785,7 @@ bashrs repl [OPTIONS]
 
 ### Options
 
-- `--debug` - Enable debug mode
+- `--debug` - No effect yet, prints a warning
 - `--sandboxed` - Refused: the REPL has no sandbox, and this option never restricted a command
 - `--max-memory <MB>`, `--timeout <SECS>`, `--max-depth <DEPTH>` - No effect, print a warning
 
@@ -865,11 +796,6 @@ Start REPL:
 bashrs repl
 ```
 
-Debug mode:
-```bash
-bashrs repl --debug
-```
-
 ### REPL Features
 
 **Interactive Commands**:
@@ -877,7 +803,6 @@ bashrs repl --debug
 - Purify scripts and see transformations
 - Lint for issues with real-time feedback
 - Explain bash constructs
-- Debug execution flow
 - View variable state
 - Command completion
 - Syntax highlighting
@@ -1280,25 +1205,19 @@ have an effect, because they change what a script does. Use `bashrs purify` to q
 
 ## Global Options
 
-All commands accept these global options:
+These options come before the command:
 
 ### Verification Level
 ```bash
 --verify <LEVEL>
 ```
-- `none` - No verification
-- `basic` - Basic checks
-- `strict` - Strict validation (default)
-- `paranoid` - Maximum validation
+Has no effect yet, except that `build --emit-proof` writes it down. The levels are `none`, `basic`, `strict` (default) and `paranoid`.
 
 ### Target Shell Dialect
 ```bash
 --target <DIALECT>
 ```
-- `posix` - POSIX sh (default)
-- `bash` - GNU Bash
-- `dash` - Debian Almquist Shell
-- `ash` - Almquist Shell
+Has no effect yet: every script is POSIX sh, which also runs in `bash`, `dash` and `ash`.
 
 ### Validation Level
 ```bash
@@ -1310,19 +1229,14 @@ All commands accept these global options:
 - `paranoid` - Maximum validation
 
 ### Other Global Options
-- `--strict` - Fail on warnings
+- `--strict` - Has no effect yet. `purify`, `audit`, `format` and others have a `--strict` of their own, which comes after the command
 - `-v, --verbose` - Enable verbose debug output
 
 ### Examples
 
-Paranoid verification:
+Strict validation of a script made from Rust:
 ```bash
-bashrs build src/install.rs --verify paranoid --target posix
-```
-
-Minimal validation:
-```bash
-bashrs lint script.sh --validation minimal
+bashrs --validation strict build src/install.rs -o install.sh
 ```
 
 ---
@@ -1386,7 +1300,7 @@ bashrs config purify ~/.bashrc --fix
 ### Workflow 5: Interactive Development
 ```bash
 # Start REPL
-bashrs repl --debug
+bashrs repl
 
 # Inside REPL:
 # > x=5
@@ -1425,244 +1339,46 @@ See [Configuration](./configuration.md#environment-variables).
 
 ---
 
-## `cargo xtask` - Build System Integration
+## Building from Rust Code
 
-bashrs provides `cargo xtask` integration for build automation, inspired by the [xtask pattern](https://github.com/matklad/cargo-xtask).
+The `bashrs` library can turn a Rust file into a shell script from a build script or from a tool of your own. Add it to `[build-dependencies]` or `[dependencies]`.
 
-The `xtask` subdirectory contains a custom build tool that integrates bashrs transpilation into your Cargo workflow.
-
-### Available Tasks
-
-#### `cargo xtask transpile` - Transpile Rust to Shell
-
-Transpiles Rust code to shell scripts using bashrs Transpiler builder API.
-
-**Usage:**
-```bash
-cargo xtask transpile [OPTIONS]
-```
-
-**Options:**
-- `--input <FILE>` - Input Rust file (default: `src/main.rs`)
-- `--output <FILE>` - Output shell script (default: `install.sh`)
-- `--verify` - Run verification after transpilation
-- `--test` - Run tests on generated script
-
-**Examples:**
-
-Basic transpilation:
-```bash
-cargo xtask transpile
-```
-
-Custom input/output:
-```bash
-cargo xtask transpile --input src/bootstrap.rs --output bootstrap.sh
-```
-
-With verification:
-```bash
-cargo xtask transpile --input src/install.rs --output install.sh --verify
-```
-
-With testing:
-```bash
-cargo xtask transpile --test
-```
-
-#### `cargo xtask build` - Build Everything
-
-Runs full build pipeline: Rust compilation + transpilation + verification.
-
-**Usage:**
-```bash
-cargo xtask build [OPTIONS]
-```
-
-**Options:**
-- `--release` - Build in release mode
-- `--all` - Build all targets
-- `--verify` - Run verification after build
-- `--test` - Run all tests after build
-
-**Examples:**
-
-Development build:
-```bash
-cargo xtask build
-```
-
-Release build with verification:
-```bash
-cargo xtask build --release --verify
-```
-
-Build and test everything:
-```bash
-cargo xtask build --all --test
-```
-
-#### `cargo xtask ci` - CI/CD Pipeline
-
-Runs complete CI/CD pipeline matching GitHub Actions workflow.
-
-**Usage:**
-```bash
-cargo xtask ci
-```
-
-**What it runs:**
-1. `cargo fmt --check` - Verify formatting
-2. `cargo clippy -- -D warnings` - Lint with clippy
-3. `cargo test --all-features` - Run all tests
-4. `cargo xtask transpile --verify --test` - Transpile and verify
-5. Quality gates (if PMAT installed)
-
-**Example:**
-```bash
-# Run full CI pipeline locally
-cargo xtask ci
-
-# Expected output:
-# ✅ Format check passed
-# ✅ Clippy passed
-# ✅ Tests passed (6,618 tests)
-# ✅ Transpilation verified
-# ✅ Quality gates passed
-```
-
-### Transpiler Builder API
-
-The xtask integration uses the bashrs Transpiler builder API:
-
-```rust,ignore
-use bashrs::transpiler::Transpiler;
-
-// Build transpiler with options
-let transpiler = Transpiler::builder()
-    .input("src/install.rs")
-    .output("install.sh")
-    .verify(true)
-    .build()?;
-
-// Run transpilation
-transpiler.transpile()?;
-```
-
-**Builder Methods:**
-- `.input(path)` - Set input Rust file
-- `.output(path)` - Set output shell script
-- `.verify(bool)` - Enable/disable verification
-- `.optimize(bool)` - Enable/disable optimizations
-- `.emit_proof(bool)` - Generate verification proof
-- `.build()` - Build configured transpiler
-
-### Integration in build.rs
-
-You can integrate transpilation into your build.rs:
+### One File
 
 ```rust,ignore
 // build.rs
-use bashrs::build_rs::{transpile_to_shell, TranspileConfig};
+use bashrs::Transpiler;
 
 fn main() {
-    let config = TranspileConfig {
-        input: "src/main.rs",
-        output: "dist/install.sh",
-        verify: true,
-        ..Default::default()
-    };
+    println!("cargo:rerun-if-changed=src/install.rs");
 
-    transpile_to_shell(config).expect("Transpilation failed");
-
-    // Rerun if source changes
-    println!("cargo:rerun-if-changed=src/main.rs");
+    Transpiler::new()
+        .input("src/install.rs")
+        .output("target/install.sh")
+        .permissions(0o755)
+        .transpile()
+        .expect("cannot transpile src/install.rs");
 }
 ```
 
-### Workspace Setup
+- `.input(path)` - The Rust file (required)
+- `.output(path)` - The script to write (required). Its folder is created if it does not exist
+- `.permissions(mode)` - Mode of the script, on Unix only
+- `.config(config)` - A `bashrs::Config`
+- `.transpile()` - Reads, transpiles and writes. It does not run the script
 
-The xtask directory structure:
+### All Files of a Folder
 
-```text
-xtask/
-├── Cargo.toml          # xtask binary configuration
-├── src/
-│   └── main.rs         # Task definitions
-└── README.md           # xtask documentation
+```rust,ignore
+// build.rs
+use bashrs::build_rs::auto_transpile;
+
+fn main() {
+    auto_transpile("hooks", "target/hooks", 0o755).expect("cannot transpile hooks/");
+}
 ```
 
-**xtask/Cargo.toml:**
-```toml
-[package]
-name = "xtask"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-bashrs = { path = "../rash", features = ["transpiler"] }
-anyhow = "1.0"
-```
-
-### Why xtask?
-
-**Advantages over build.rs:**
-- More flexible (not limited to build process)
-- Easier to debug (regular Rust binary)
-- Can run independently (`cargo xtask <task>`)
-- Better integration with CI/CD
-- Cleaner separation of concerns
-
-**When to use xtask vs build.rs:**
-- **xtask**: Complex build workflows, CI integration, multi-step processes
-- **build.rs**: Simple code generation, compile-time dependencies
-
-### Examples
-
-**Example 1: Custom Workflow**
-```bash
-# Transpile, verify, and test in one command
-cargo xtask transpile --input src/bootstrap.rs --output bootstrap.sh --verify --test
-```
-
-**Example 2: CI Integration**
-```yaml
-# .github/workflows/ci.yml
-- name: Run CI pipeline
-  run: cargo xtask ci
-```
-
-**Example 3: Release Build**
-```bash
-# Build optimized release
-cargo xtask build --release --verify
-
-# Result: Rust binary + verified shell script
-ls target/release/bashrs install.sh
-```
-
-### Troubleshooting
-
-**xtask not found:**
-```bash
-error: no such subcommand: `xtask`
-```
-
-**Solution:** Ensure xtask directory exists with valid Cargo.toml
-
-**Transpilation failed:**
-```bash
-error: Transpilation failed: <reason>
-```
-
-**Solution:** Check input file compatibility with `bashrs check <file>`
-
-**Verification failed:**
-```bash
-error: Verification failed: outputs differ
-```
-
-**Solution:** Review generated script, check for non-deterministic constructs
+See the [API documentation](https://docs.rs/bashrs) for the details.
 
 ---
 

@@ -1,6 +1,5 @@
-//! Minimal runtime loader for embedded scripts
-//! This module provides the loader stub that extracts and executes
-//! compressed shell scripts from within the binary.
+//! Sketch of a loader for scripts that are embedded in a binary. Nothing uses it, and
+//! [`super::BinaryCompiler`] cannot build such a binary yet.
 
 // use core::slice;
 
@@ -71,7 +70,7 @@ impl Default for LoaderConfig {
     }
 }
 
-/// Generate loader code for embedding in binary
+/// Text of a loader stub. It does not compile: the functions that it calls do not exist yet.
 pub fn generate_loader_code(config: &LoaderConfig) -> String {
     format!(
         r#"
@@ -89,10 +88,8 @@ pub unsafe extern "C" fn _rash_start() -> ! {{
     )
 }
 
-/// Simple zstd decompression for no_std environments
+/// Not implemented: writes nothing, and always returns 0.
 pub fn decompress_zstd_minimal(_compressed: &[u8], _output: &mut [u8]) -> usize {
-    // This would be implemented with a minimal zstd decoder
-    // For now, return 0 to indicate not implemented
     0
 }
 

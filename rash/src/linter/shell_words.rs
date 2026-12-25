@@ -168,7 +168,7 @@ const EXEC_HOSTS: &[&str] = &["find", "gfind"];
 
 /// Shells whose `-c` operand is a *script string*, not a plain argument.
 /// `busybox sh -c` resolves through the wrapper list to `sh`.
-const SHELL_COMMANDS: &[&str] = &["sh", "bash", "dash", "ash", "ksh", "mksh", "zsh"];
+pub(crate) const SHELL_COMMANDS: &[&str] = &["sh", "bash", "dash", "ash", "ksh", "mksh", "zsh"];
 
 /// Upper bound on words skipped while resolving through wrappers. Bounds the
 /// false-positive surface; termination does not depend on it.

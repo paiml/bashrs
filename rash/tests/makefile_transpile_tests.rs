@@ -110,3 +110,29 @@ fn test_MAKE_BUILD_004_determinism() {
         "Makefile transpilation must be deterministic"
     );
 }
+
+/// #1423: `make build` dropped what it could not turn into a Makefile, and reported a success
+#[test]
+fn test_1423_make_build_refuses_what_it_would_leave_out() {
+    for (body, part) in [
+        (r#"let x = "hi"; echo(x);"#, "the call of `echo`"),
+        ("", "an empty `main`"),
+        (r#"for i in 0..3 { target("a", &[], &["b"]); }"#, "`for`"),
+        (r#"if true { exec("a := 1"); }"#, "`if`"),
+        (r#"let n = 3; println!("N := {}", n);"#, "the value of `n`"),
+        (
+            r#"println!("a:"); target("b", &[], &["c"]);"#,
+            "the call of `target`",
+        ),
+    ] {
+        let source = create_temp_rust_file(&format!("fn main() {{ {body} }}\n"));
+        let folder = tempfile::tempdir().unwrap();
+        let makefile = folder.path().join("Makefile");
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs.args(["make", "build"]).arg(source.path()).arg("-o");
+        let assert = bashrs.arg(&makefile).assert().failure();
+        let error = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+        assert!(error.contains(part), "{body}: {error}");
+        assert!(!makefile.exists(), "{body}");
+    }
+}

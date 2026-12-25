@@ -47,7 +47,7 @@ pub enum CorpusDiagnosticsCommands {
     /// Compact JSON summary for CI/script consumption
     SummaryJson,
 
-    /// Full audit trail: entries, tests, build, lint status
+    /// Number of entries per format, score, failures and time of a run
     Audit,
 
     /// Per-tier detailed breakdown with pass rates

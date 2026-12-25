@@ -131,7 +131,7 @@ fn test_init_command() {
     assert!(project_path.join("Cargo.toml").exists());
     assert!(project_path.join("src").exists());
     assert!(project_path.join("src/main.rs").exists());
-    assert!(project_path.join(".rash.toml").exists());
+    assert!(!project_path.join(".rash.toml").exists());
 
     // Check Cargo.toml contains project name
     let cargo_toml = fs::read_to_string(project_path.join("Cargo.toml")).unwrap();
@@ -343,19 +343,20 @@ fn test_init_command_nested_path() {
     let _ = result; // May succeed or fail
 
     assert!(nested.join("Cargo.toml").exists());
-    assert!(nested.join(".rash.toml").exists());
+    assert!(nested.join("src/main.rs").exists());
 }
 
 #[test]
-fn test_init_command_creates_rash_config() {
+fn test_1385_init_command_writes_a_program_that_transpiles() {
     let temp_dir = TempDir::new().unwrap();
     init_command(temp_dir.path(), Some("test")).unwrap();
 
-    let rash_config = temp_dir.path().join(".rash.toml");
-    assert!(rash_config.exists());
-
-    let config_content = fs::read_to_string(&rash_config).unwrap();
-    assert!(config_content.contains("[transpiler]"));
+    let source = fs::read_to_string(temp_dir.path().join("src/main.rs")).unwrap();
+    let script = crate::transpile(&source, &Config::default()).unwrap();
+    assert!(
+        script.contains("There is no test in this folder"),
+        "{script}"
+    );
 }
 
 // Sprint 40: build_command configuration variants

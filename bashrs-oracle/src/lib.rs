@@ -97,7 +97,8 @@ pub type Result<T> = std::result::Result<T, OracleError>;
 pub struct ClassificationResult {
     /// Predicted error category.
     pub category: ErrorCategory,
-    /// Confidence score (0.0 - 1.0).
+    /// Of a trained [`Oracle`]: the share of the trees that vote for the category (0.0 - 1.0).
+    /// Without training: a rule of thumb, see [`ErrorClassifier::confidence`].
     pub confidence: f32,
     /// Suggested fix template.
     pub suggested_fix: Option<String>,

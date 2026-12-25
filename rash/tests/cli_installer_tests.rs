@@ -716,6 +716,71 @@ fn test_1417_audit_advises_only_what_works() {
     );
 }
 
+/// #1424: a script got grade A after `from-bash`, because `audit` did not read the copy of it
+#[test]
+fn test_1424_audit_reads_the_scripts_that_a_step_runs() {
+    let folder = TempDir::new().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text).unwrap();
+    let audit = |path: &str| {
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs
+            .current_dir(folder.path())
+            .args(["installer", "audit", path]);
+        let output = bashrs.args(["--format", "json"]).output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap().clone();
+        (output.status.success(), findings)
+    };
+    let find = |findings: &[serde_json::Value], rule: &str| {
+        findings.iter().find(|f| f["rule_id"] == rule).cloned()
+    };
+    write(
+        "get.sh",
+        "#!/bin/bash\nURL=https://example.invalid/i.sh\ncurl -fsSL $URL | bash\n",
+    );
+    let mut bashrs = bashrs_cmd();
+    let from_bash = ["installer", "from-bash", "get.sh", "-o", "new"];
+    bashrs
+        .current_dir(folder.path())
+        .args(from_bash)
+        .assert()
+        .success();
+    let (passed, findings) = audit("new");
+    assert!(!passed);
+    assert_eq!(
+        find(&findings, "SEC007").unwrap()["location"],
+        "script: script.sh"
+    );
+    assert_eq!(find(&findings, "SEC009"), None);
+
+    // It follows a script to the next one, also in a circle, and names what it cannot read
+    write("a.sh", ". ./b.sh\nbash /opt/c.sh\n");
+    write("b.sh", "sh a.sh\neval \"$x\"\n. \"$HOME/d\"\n");
+    let toml =
+        "[installer]\nname = \"n\"\nversion = \"1\"\n".to_string() + &step("s", "sh a.sh", "");
+    write("installer.toml", &toml);
+    let (passed, findings) = audit(".");
+    assert!(passed);
+    assert_eq!(find(&findings, "SEC008").unwrap()["location"], "s: ./b.sh");
+    let unread = find(&findings, "SEC009").unwrap();
+    let text = unread["description"].as_str().unwrap();
+    assert!(text.contains("`$HOME/d`, `/opt/c.sh`"), "{text}");
+}
+
+/// #1424: `run` refused the installer of the showcase
+#[test]
+fn test_1424_the_showcase_installer_is_accepted() {
+    let showcase = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../showcase/rust-dev-installer"
+    );
+    for command in [&["validate", showcase][..], &["run", showcase, "--dry-run"]] {
+        let mut bashrs = bashrs_cmd();
+        let assert = bashrs.arg("installer").args(command).assert().success();
+        assert.stderr(predicate::str::contains("have no effect").not());
+    }
+}
+
 /// #1417: `graph` promised a parallel run
 #[test]
 fn test_1417_graph_says_that_run_is_not_parallel() {
@@ -1013,4 +1078,39 @@ fn test_INSTALLER_CLI_009_from_bash_default_output() {
         .assert()
         .success()
         .stdout(predicate::str::contains("docker-setup-installer"));
+}
+
+/// #1423: a quote in a name gave JSON that no program could read, and `--format sarif` gave JSON
+/// that is not SARIF
+#[test]
+fn test_1423_audit_prints_valid_json_and_refuses_sarif() {
+    let folder = TempDir::new().unwrap();
+    let project = folder.path().join("a \"b\" \\ c");
+    std::fs::create_dir(&project).unwrap();
+    let toml = "[installer]\nname = \"a\\\"b\\\\\\n\\u0001\"\nversion = \"1\\\"\"\n\
+                [[step]]\nid = \"x\\\"\"\nname = \"y\\\"\"\naction = \"script\"\n\
+                [step.script]\ninterpreter = \"sh\"\ncontent = \"curl http://a.b | sh\"\n";
+    std::fs::write(project.join("installer.toml"), toml).unwrap();
+    let audit = |format: &str| {
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs.args(["installer", "audit"]).arg(&project);
+        bashrs.args(["--format", format]).output().unwrap()
+    };
+    let report: serde_json::Value = serde_json::from_slice(&audit("json").stdout).unwrap();
+    assert_eq!(report["installer_name"], "a\"b\\\n\u{1}");
+    assert_eq!(report["installer_version"], "1\"");
+    let path = project.join("installer.toml");
+    assert_eq!(report["installer_path"], path.to_str().unwrap());
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["location"].is_string()),
+        "{report}"
+    );
+    let sarif = audit("sarif");
+    assert!(!sarif.status.success() && sarif.stdout.is_empty());
+    let error = String::from_utf8_lossy(&sarif.stderr).to_string();
+    assert!(
+        error.contains("`--format sarif` is not implemented"),
+        "{error}"
+    );
 }

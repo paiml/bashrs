@@ -186,6 +186,7 @@ pub(crate) fn print_html_coverage(
     input: &Path,
     output: Option<&Path>,
 ) {
+    let file_name = crate::cli::escape::xml(&input.display().to_string());
     let html = format!(
         r#"<!DOCTYPE html>
 <html>
@@ -223,8 +224,8 @@ pub(crate) fn print_html_coverage(
     </ul>
 </body>
 </html>"#,
-        input.display(),
-        input.display(),
+        file_name,
+        file_name,
         coverage_class(coverage.line_coverage_percent()),
         coverage.line_coverage_percent(),
         coverage.covered_lines.len(),
@@ -236,7 +237,7 @@ pub(crate) fn print_html_coverage(
         coverage
             .uncovered_functions()
             .iter()
-            .map(|f| format!("<li>{}</li>", f))
+            .map(|f| format!("<li>{}</li>", crate::cli::escape::xml(f)))
             .collect::<Vec<_>>()
             .join("\n        ")
     );

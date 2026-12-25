@@ -1,4 +1,4 @@
-use crate::models::Result;
+use crate::models::{Error, Result};
 
 pub struct BinaryOptimizer {
     merge_strings: bool,
@@ -21,38 +21,18 @@ impl BinaryOptimizer {
         Self::default()
     }
 
-    pub fn optimize(&self, elf_data: &mut Vec<u8>) -> Result<()> {
-        if self.merge_strings {
-            self.merge_duplicate_strings(elf_data.as_mut_slice())?;
+    /// Not implemented: returns an error if a setting is on, and changes nothing.
+    pub fn optimize(&self, _elf_data: &mut Vec<u8>) -> Result<()> {
+        if self.merge_strings || self.gc_sections || self.pack_rodata {
+            return Err(Error::Unsupported(
+                "a binary cannot be made smaller yet".to_string(),
+            ));
         }
-
-        if self.gc_sections {
-            self.garbage_collect_sections(elf_data.as_mut_slice())?;
-        }
-
-        if self.pack_rodata {
-            self.compress_rodata(elf_data.as_mut_slice())?;
-        }
-
         Ok(())
     }
 
-    fn merge_duplicate_strings(&self, _elf_data: &mut [u8]) -> Result<()> {
-        // String merging deferred to v3.0+ binary compiler
-        Ok(())
-    }
-
-    fn garbage_collect_sections(&self, _elf_data: &mut [u8]) -> Result<()> {
-        // Dead code elimination deferred to v3.0+ binary compiler
-        Ok(())
-    }
-
-    fn compress_rodata(&self, _elf_data: &mut [u8]) -> Result<()> {
-        // Rodata compression deferred to v3.0+ binary compiler
-        Ok(())
-    }
-
-    /// Estimate size reduction from optimizations
+    /// A fixed share of the size for each setting that is on. Nothing is measured, and
+    /// [`BinaryOptimizer::optimize`] is not implemented.
     pub fn estimate_size_reduction(&self, original_size: usize) -> usize {
         let mut reduction = 0;
 
@@ -144,44 +124,21 @@ mod tests {
         assert!(optimizer.pack_rodata);
     }
 
+    /// #1423: it changed nothing and reported a success
     #[test]
-    fn test_optimize_empty_data() {
-        let optimizer = BinaryOptimizer::new();
-        let mut data = Vec::new();
-        let result = optimizer.optimize(&mut data);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_optimize_with_data() {
-        let optimizer = BinaryOptimizer::new();
-        let mut data = vec![0u8; 1000];
-        let result = optimizer.optimize(&mut data);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_merge_duplicate_strings() {
-        let optimizer = BinaryOptimizer::new();
+    fn test_1423_optimize_is_refused() {
         let mut data = b"hello world hello".to_vec();
-        let result = optimizer.merge_duplicate_strings(&mut data);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_garbage_collect_sections() {
-        let optimizer = BinaryOptimizer::new();
-        let mut data = vec![0u8; 100];
-        let result = optimizer.garbage_collect_sections(&mut data);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_compress_rodata() {
-        let optimizer = BinaryOptimizer::new();
-        let mut data = vec![0u8; 100];
-        let result = optimizer.compress_rodata(&mut data);
-        assert!(result.is_ok());
+        let error = BinaryOptimizer::new().optimize(&mut data).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("a binary cannot be made smaller yet"));
+        assert_eq!(data, b"hello world hello");
+        let nothing_to_do = BinaryOptimizer {
+            merge_strings: false,
+            gc_sections: false,
+            pack_rodata: false,
+        };
+        assert!(nothing_to_do.optimize(&mut data).is_ok());
     }
 
     #[test]

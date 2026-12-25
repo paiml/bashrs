@@ -169,6 +169,13 @@ pub(crate) fn classify_command(
     mlp_probe_path: Option<&Path>,
     model_path: Option<&Path>,
 ) -> Result<()> {
+    let files = [probe_path, mlp_probe_path, model_path];
+    if let Some(missing) = files.iter().flatten().find(|path| !path.exists()) {
+        return Err(Error::Validation(format!(
+            "{} does not exist",
+            missing.display()
+        )));
+    }
     let source = std::fs::read_to_string(input)
         .map_err(|e| Error::Validation(format!("Cannot read {}: {e}", input.display())))?;
 
@@ -184,7 +191,11 @@ pub(crate) fn classify_command(
             eprintln!("  Note: --probe/--mlp-probe requires --model for Stage 1 ML classification");
             None
         }
-        _ => None,
+        (None, None, Some(_)) => {
+            eprintln!("  Note: --model has no effect without --probe or --mlp-probe");
+            None
+        }
+        (None, None, None) => None,
     };
 
     if multi_label {

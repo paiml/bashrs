@@ -3,7 +3,10 @@ use crate::models::{Error, Result};
 use std::fs;
 use std::path::Path;
 
-/// Deterministic simulation replay
+/// The default of `--seed`
+const DEFAULT_SEED: u64 = 42;
+
+/// Scans a script for patterns that differ from run to run. The script is not run.
 pub(crate) fn simulate_command(
     input: &Path,
     seed: u64,
@@ -19,6 +22,10 @@ pub(crate) fn simulate_command(
         )));
     }
 
+    crate::cli::no_effect::warn(&[
+        ("--seed", seed != DEFAULT_SEED),
+        ("--mock-externals", mock_externals),
+    ]);
     let content = fs::read_to_string(input)?;
     let lines: Vec<&str> = content.lines().collect();
     let nondeterministic_count = simulate_count_nondet(&lines);
@@ -29,7 +36,6 @@ pub(crate) fn simulate_command(
             input,
             seed,
             verify,
-            mock_externals,
             trace,
             &lines,
             nondeterministic_count,
@@ -110,14 +116,13 @@ pub(crate) fn simulate_human(
     input: &Path,
     seed: u64,
     verify: bool,
-    mock_externals: bool,
     trace: bool,
     lines: &[&str],
     nondeterministic_count: usize,
     is_deterministic: bool,
 ) {
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║                 DETERMINISTIC SIMULATION                      ║");
+    println!("║            SCAN FOR NON-DETERMINISTIC PATTERNS                ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
     println!("║  Script: {:<52} ║", input.display());
     println!("║  Seed: {:<54} ║", seed);
@@ -127,9 +132,6 @@ pub(crate) fn simulate_human(
         nondeterministic_count
     );
     println!("╠══════════════════════════════════════════════════════════════╣");
-    if mock_externals {
-        println!("║  External commands: MOCKED                                  ║");
-    }
     if verify {
         println!("║  Verification: static scan only (script not executed)       ║");
     }
@@ -170,7 +172,8 @@ pub(crate) fn simulate_json(
     is_deterministic: bool,
 ) {
     println!("{{");
-    println!("  \"script\": \"{}\",", input.display());
+    let script = serde_json::Value::from(input.display().to_string());
+    println!("  \"script\": {script},");
     println!("  \"seed\": {},", seed);
     println!("  \"lines\": {},", lines.len());
     println!(

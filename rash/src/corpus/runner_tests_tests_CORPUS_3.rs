@@ -9,7 +9,7 @@ fn test_CORPUS_RUN_018_classify_error_type() {
     assert_eq!(cat.as_deref(), Some("type_error"));
     #[cfg(feature = "oracle")]
     assert!(cat.is_some());
-    assert!(conf.is_some());
+    assert_eq!(conf.is_some(), cfg!(feature = "oracle"));
 }
 
 #[test]
@@ -19,7 +19,7 @@ fn test_CORPUS_RUN_019_classify_error_unknown() {
     assert_eq!(cat.as_deref(), Some("unknown"));
     #[cfg(feature = "oracle")]
     assert!(cat.is_some());
-    assert!(conf.is_some());
+    assert_eq!(conf.is_some(), cfg!(feature = "oracle"));
 }
 
 #[test]

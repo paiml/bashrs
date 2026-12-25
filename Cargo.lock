@@ -598,7 +598,6 @@ dependencies = [
  "static_assertions",
  "syn 3.0.9",
  "sysinfo",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

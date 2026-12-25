@@ -42,9 +42,14 @@ pub enum StripLevel {
     All,
 }
 
+/// Settings for a binary with a shell and a script in it. [`BinaryCompiler::compile`] is not
+/// implemented; [`create_self_extracting_script`] is.
+#[derive(Debug)]
 pub struct BinaryCompiler {
     runtime: RuntimeType,
+    #[allow(dead_code)]
     compression: CompressionLevel,
+    #[allow(dead_code)]
     strip_level: StripLevel,
 }
 
@@ -67,75 +72,23 @@ impl BinaryCompiler {
         self
     }
 
-    pub fn compile(&self, script: &str) -> Result<Vec<u8>> {
-        // Step 1: Compress script with Zstandard
-        let compressed = zstd::encode_all(script.as_bytes(), self.compression.level())
-            .map_err(|e| Error::Internal(format!("Compression failed: {e}")))?;
-
-        // Step 2: Load base runtime
-        let mut binary = self.load_runtime()?;
-
-        // Step 3: Inject script as ELF section
-        let section_offset = self.inject_section(&mut binary, ".rash_script", &compressed)?;
-
-        // Step 4: Patch entrypoint to our loader
-        self.patch_entrypoint(binary.as_mut_slice(), section_offset)?;
-
-        // Step 5: Strip unnecessary symbols
-        self.strip_binary(binary.as_mut_slice())?;
-
-        Ok(binary)
-    }
-
-    fn load_runtime(&self) -> Result<Vec<u8>> {
-        let runtime_path = match self.runtime {
-            RuntimeType::Dash => "/usr/bin/dash",
-            RuntimeType::Busybox => "/bin/busybox",
-            RuntimeType::Minimal => {
-                return Err(Error::Unsupported(
-                    "Minimal runtime not yet implemented".to_string(),
-                ));
-            }
-        };
-
-        // For now, use the system's dash binary
-        if !std::path::Path::new(runtime_path).exists() {
-            return Err(Error::Internal(format!("{runtime_path} not found")));
-        }
-
-        std::fs::read(runtime_path)
-            .map_err(|e| Error::Internal(format!("Failed to read runtime: {e}")))
-    }
-
-    fn inject_section(&self, binary: &mut Vec<u8>, _name: &str, data: &[u8]) -> Result<usize> {
-        // Simplified: append data at the end and return offset
-        let offset = binary.len();
-
-        // Add section header
-        binary.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        binary.extend_from_slice(&(data.len() as u32).to_le_bytes()); // uncompressed size
-        binary.extend_from_slice(data);
-
-        Ok(offset)
-    }
-
-    fn patch_entrypoint(&self, _binary: &mut [u8], _section_offset: usize) -> Result<()> {
-        // ELF patching deferred to v3.0+ binary compiler
-        Ok(())
-    }
-
-    fn strip_binary(&self, _binary: &mut [u8]) -> Result<()> {
-        match self.strip_level {
-            StripLevel::None => Ok(()),
-            StripLevel::Debug | StripLevel::All => {
-                // Binary stripping deferred to v3.0+ compiler
-                Ok(())
-            }
-        }
+    /// Not implemented: returns an error for every script.
+    ///
+    /// Up to 8.0.0 this returned the shell of the host with the script behind it, which nothing
+    /// ever ran (#1423).
+    pub fn compile(&self, _script: &str) -> Result<Vec<u8>> {
+        Err(Error::Unsupported(format!(
+            "a binary with the runtime {:?} cannot be built yet; \
+             a self-extracting script can (`create_self_extracting_script`)",
+            self.runtime
+        )))
     }
 }
 
 /// Create a self-extracting shell script
+///
+/// The program runs in the shell that starts the file, so it gets the arguments and the input, and
+/// its exit status is that of the file. It needs `base64`, and `zstd` or `gzip`, to unpack itself.
 pub fn create_self_extracting_script(script: &str, output_path: &str) -> Result<()> {
     let compressed = zstd::encode_all(script.as_bytes(), 11)
         .map_err(|e| Error::Internal(format!("Compression failed: {e}")))?;
@@ -147,21 +100,16 @@ pub fn create_self_extracting_script(script: &str, output_path: &str) -> Result<
 # Self-extracting RASH script
 set -euf
 
-# Embedded compressed script
-PAYLOAD='{}'
-
-# Extract and decompress
+# Unpack the script. It runs in this shell, so that it gets the arguments and the input
 if command -v base64 >/dev/null && command -v zstd >/dev/null; then
-    echo "$PAYLOAD" | base64 -d | zstd -d | sh -euf
+    script=$(printf '%s' '{}' | base64 -d | zstd -dc)
 elif command -v base64 >/dev/null && command -v gzip >/dev/null; then
-    # Fallback to gzip if zstd not available
-    echo "Warning: zstd not found, using gzip (larger size)" >&2
-    GZIP_PAYLOAD='{}'
-    echo "$GZIP_PAYLOAD" | base64 -d | gzip -d | sh -euf
+    script=$(printf '%s' '{}' | base64 -d | gzip -dc)
 else
-    echo "Error: base64 and compression tools required" >&2
+    echo "Error: base64, and zstd or gzip, are needed to unpack this script" >&2
     exit 1
 fi
+eval "$script"
 "#,
         encoded,
         base64::Engine::encode(
@@ -286,64 +234,20 @@ mod tests {
         assert!(matches!(compiler.strip_level, StripLevel::Debug));
     }
 
+    /// #1423: the bytes that it returned never ran the script
     #[test]
-    fn test_binary_compiler_minimal_runtime_error() {
-        let compiler = BinaryCompiler::new(RuntimeType::Minimal);
-        let result = compiler.compile("echo hello");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("Minimal runtime not yet implemented"));
-    }
-
-    #[test]
-    fn test_inject_section() {
-        let compiler = BinaryCompiler::new(RuntimeType::Dash);
-        let mut binary = vec![0u8; 100];
-        let data = b"test data";
-
-        let offset = compiler.inject_section(&mut binary, ".test", data).unwrap();
-        assert_eq!(offset, 100); // Should append at the end
-
-        // Binary should be extended with header (8 bytes) + data
-        assert_eq!(binary.len(), 100 + 8 + data.len());
-    }
-
-    #[test]
-    fn test_patch_entrypoint() {
-        let compiler = BinaryCompiler::new(RuntimeType::Dash);
-        let mut binary = vec![0u8; 100];
-
-        let result = compiler.patch_entrypoint(&mut binary, 50);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_strip_binary_none() {
-        let compiler = BinaryCompiler::new(RuntimeType::Dash).with_strip_level(StripLevel::None);
-        let mut binary = vec![0u8; 100];
-
-        let result = compiler.strip_binary(&mut binary);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_strip_binary_debug() {
-        let compiler = BinaryCompiler::new(RuntimeType::Dash).with_strip_level(StripLevel::Debug);
-        let mut binary = vec![0u8; 100];
-
-        let result = compiler.strip_binary(&mut binary);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_strip_binary_all() {
-        let compiler = BinaryCompiler::new(RuntimeType::Dash).with_strip_level(StripLevel::All);
-        let mut binary = vec![0u8; 100];
-
-        let result = compiler.strip_binary(&mut binary);
-        assert!(result.is_ok());
+    fn test_1423_a_binary_is_refused_for_every_runtime() {
+        for runtime in [
+            RuntimeType::Dash,
+            RuntimeType::Busybox,
+            RuntimeType::Minimal,
+        ] {
+            let error = BinaryCompiler::new(runtime)
+                .compile("echo hello")
+                .unwrap_err();
+            let expected = format!("a binary with the runtime {runtime:?} cannot be built yet");
+            assert!(error.to_string().contains(&expected), "{error}");
+        }
     }
 
     // ===== compress_gzip Tests =====

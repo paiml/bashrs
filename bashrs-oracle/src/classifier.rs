@@ -181,7 +181,8 @@ impl ErrorClassifier {
         ErrorCategory::Unknown
     }
 
-    /// Calculate confidence based on keyword matches.
+    /// A rule of thumb, not a measured probability: 0.6, and up to 0.35 more for the share of the
+    /// known words of the category that are in the message. 0.5 for [`ErrorCategory::Unknown`].
     #[must_use]
     pub fn confidence(&self, message: &str, category: ErrorCategory) -> f32 {
         let message_lower = message.to_lowercase();

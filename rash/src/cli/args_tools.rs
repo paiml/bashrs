@@ -99,7 +99,8 @@ pub enum ComplyCommands {
 
     /// Install pre-commit compliance hooks (Phase 2)
     Enforce {
-        /// Enforcement tier (1=fast, 2=standard, 3=strict)
+        /// 1 lists only the files that fail, 2 and 3 list every file. Every tier runs all rules
+        /// and stops a commit on grade F
         #[arg(long, default_value = "1", value_parser = clap::value_parser!(u8).range(1..=3))]
         tier: u8,
 
@@ -108,13 +109,13 @@ pub enum ComplyCommands {
         uninstall: bool,
     },
 
-    /// Show compliance delta since last check (Phase 2)
+    /// Show what changed since the last `comply diff`, and save the current state
     Diff {
         /// Project path
         #[arg(short, long, default_value = ".")]
         path: PathBuf,
 
-        /// Compare against last comply check
+        /// Same as without this option: compare with the last `comply diff`
         #[arg(long)]
         since_last: bool,
     },
@@ -222,7 +223,7 @@ pub enum MakeCommands {
         #[arg(long)]
         with_tests: bool,
 
-        /// Generate property-based tests (100+ cases)
+        /// With --with-tests: also generate property-based tests (100+ cases)
         #[arg(long)]
         property_tests: bool,
 
@@ -290,11 +291,11 @@ pub enum DockerfileCommands {
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Output file (defaults to stdout or in-place with --fix)
+        /// Output file (defaults to stdout, or to the input with --fix)
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Apply fixes in-place (creates .bak backup)
+        /// Write to the input, after a copy to .bak. With --output, the input stays as it is
         #[arg(long)]
         fix: bool,
 
@@ -333,7 +334,7 @@ pub enum DockerfileCommands {
         #[arg(long, value_enum, default_value = "human")]
         format: LintFormat,
 
-        /// Filter by specific rules (comma-separated: DOCKER001,DOCKER003)
+        /// Filter by specific rules (comma-separated, DOCKER001 to DOCKER006)
         #[arg(long)]
         rules: Option<String>,
     },
@@ -436,7 +437,9 @@ pub enum DockerfileCommands {
         format: ReportFormat,
     },
 
-    /// Run full validation pipeline (lint + size + optional runtime profiling)
+    /// Lint a Dockerfile, and check its estimated size with --size-check
+    ///
+    /// The exit status is 0 also when the validation fails. Use --strict in a script.
     FullValidate {
         /// Input Dockerfile
         #[arg(value_name = "FILE")]
@@ -454,11 +457,11 @@ pub enum DockerfileCommands {
         #[arg(long)]
         graded: bool,
 
-        /// Include runtime profiling (requires Docker daemon)
+        /// Has no effect yet: no container is run
         #[arg(long)]
         runtime: bool,
 
-        /// Exit with error on any warning
+        /// Exit with an error if the validation fails. A warning then makes it fail, too
         #[arg(long)]
         strict: bool,
 

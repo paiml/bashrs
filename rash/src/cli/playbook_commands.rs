@@ -93,7 +93,7 @@ pub(crate) fn playbook_human(
     dry_run: bool,
 ) {
     println!("╔══════════════════════════════════════════════════════════════╗");
-    println!("║                    PLAYBOOK EXECUTION                         ║");
+    println!("║                          PLAYBOOK                             ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
     println!("║  File: {:<54} ║", input.display());
     println!("║  Version: {:<51} ║", version);
@@ -109,10 +109,10 @@ pub(crate) fn playbook_human(
     }
     println!("╚══════════════════════════════════════════════════════════════╝");
     if verbose {
-        println!("\nPlaybook structure validated successfully.");
-        println!("State machine: {} -> ...", initial_state);
+        println!("\nState machine: {} -> ...", initial_state);
     }
-    println!("\n✓ Playbook validated successfully");
+    println!("\n✓ The file has a version or a machine");
+    println!("  bashrs does not check the YAML, the states or the steps yet");
 }
 
 pub(crate) fn playbook_json(
@@ -133,6 +133,7 @@ pub(crate) fn playbook_json(
         "mode": if run { "execute" } else { "validate" },
         "dry_run": dry_run,
         "status": "success",
+        "checked": "the file has a version or a machine; not the YAML, the states or the steps",
     });
     match serde_json::to_string_pretty(&doc) {
         Ok(json) => println!("{json}"),
@@ -140,21 +141,12 @@ pub(crate) fn playbook_json(
     }
 }
 
-/// Escape a value for use inside a double-quoted XML attribute (#791).
-fn xml_attr_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 pub(crate) fn playbook_junit(machine_id: &str) {
     println!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     println!(
         "<testsuite name=\"{}\" tests=\"1\" failures=\"0\">",
-        xml_attr_escape(machine_id)
+        crate::cli::escape::xml(machine_id)
     );
-    println!("  <testcase name=\"playbook_validation\" time=\"0.001\"/>");
+    println!("  <testcase name=\"playbook_has_version_or_machine\" time=\"0.001\"/>");
     println!("</testsuite>");
 }

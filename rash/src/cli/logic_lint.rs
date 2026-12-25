@@ -410,6 +410,23 @@ pub fn parse_rule_filter(filter: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Refuses a `--rules` filter with a rule that the command does not run (#1423). The report would
+/// say that the file has no issues.
+pub fn check_rule_filter(
+    filter: Option<&str>,
+    is_known: impl Fn(&str) -> bool,
+) -> crate::models::Result<()> {
+    let rules = parse_rule_filter(filter.unwrap_or_default()).into_iter();
+    let unknown: Vec<&str> = rules.filter(|rule| !is_known(rule)).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(crate::models::Error::Validation(format!(
+        "`--rules` names a rule that this command does not run: {}",
+        unknown.join(", ")
+    )))
+}
+
 /// Parse multiple rule codes from comma-separated string
 pub fn parse_rule_codes(input: &str) -> Vec<String> {
     input

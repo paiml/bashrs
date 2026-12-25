@@ -26,6 +26,13 @@ pub(crate) struct LintCommandOptions<'a> {
 }
 
 pub(crate) fn lint_command(opts: LintCommandOptions<'_>) -> Result<()> {
+    if let Some(path) = opts.ignore_file_path.filter(|path| !path.is_file()) {
+        return Err(Error::Validation(format!(
+            "there is no ignore file {}",
+            path.display()
+        )));
+    }
+
     // Expand inputs: directories are walked for shell/make/docker files
     let files = expand_inputs(opts.inputs)?;
 

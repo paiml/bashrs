@@ -7,13 +7,10 @@
 //! - File operations (write, chmod)
 //! - User/group management
 //!
-//! # Safety
+//! # Limits
 //!
-//! All operations are:
-//! - Idempotent (safe to re-run)
-//! - Reversible (rollback support)
-//! - Observable (detailed logging)
-//! - Sandboxed (optional containerization)
+//! The steps change the system directly: there is no rollback and no sandbox. A step that runs
+//! twice does its work twice, unless its precondition fails the second time.
 
 use crate::models::{Error, Result};
 use std::collections::HashMap;
@@ -61,7 +58,7 @@ pub struct ExecutorConfig {
     pub environment: HashMap<String, String>,
     /// Working directory for execution
     pub working_dir: Option<String>,
-    /// Timeout in seconds (0 = no timeout)
+    /// Has no effect yet: a step runs until it ends
     pub timeout_secs: u64,
 }
 

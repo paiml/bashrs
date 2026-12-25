@@ -112,7 +112,7 @@ CODE ANALYSIS:
 
 SCRIPT LOADING:
   :load <file>         - Load bash script and extract functions
-  :source <file>       - Source bash script (same as :load)
+  :source <file>       - Same as :load: the functions are listed, but cannot be called
   :functions           - List all loaded functions
   :reload              - Reload the last loaded script
 
@@ -207,10 +207,9 @@ IDEMPOTENCY - Safe to run multiple times
   • rm → rm -f (doesn't fail if missing)
   • ln → ln -sf (overwrites existing symlinks)
 
-SAFETY - Prevents injection attacks
-  • Quotes all variables: "$var" not $var
-  • Escapes special characters
-  • Validates file paths
+SAFETY - Prevents word splitting
+  • Quotes variables: "$var" not $var
+  • Keeps the list of a for loop as it is, and prints a warning
 
 EXAMPLES:
 
@@ -232,10 +231,9 @@ USAGE:
   :load script.sh      - Load script (shows purified functions)
 
 WHY PURIFY?
-  • Production safety: Scripts won't fail randomly
-  • CI/CD reliability: Same result every run
-  • Security: No injection vulnerabilities
-  • Operations: Safe to re-run deployments
+  • Same result every run: no random numbers, times or process IDs
+  • A second run does not fail because a folder or a link exists
+  • A value with a space stays one word
 
 Try: :purify mkdir /tmp/test
 "#

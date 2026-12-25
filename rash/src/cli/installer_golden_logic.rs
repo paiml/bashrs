@@ -306,8 +306,11 @@ pub(crate) fn installer_audit_command(
             println!("{}", report.to_json());
         }
         AuditOutputFormat::Sarif => {
-            // SARIF format not yet implemented for installer audit
-            println!("{}", report.to_json());
+            // #1423: it printed other JSON, which GitHub Code Scanning does not read
+            return Err(Error::Unsupported(
+                "`--format sarif` is not implemented for `installer audit`: use `--format json`"
+                    .to_string(),
+            ));
         }
     }
 

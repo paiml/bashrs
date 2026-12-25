@@ -143,7 +143,7 @@ pub mod models;
 /// Quality gates with rich reporting and fault localization (ML-001 to ML-012)
 #[cfg(not(target_arch = "wasm32"))]
 pub mod quality;
-/// Interactive REPL with integrated debugger
+/// Interactive REPL: runs, purifies, lints, parses and explains commands
 #[cfg(all(not(target_arch = "wasm32"), feature = "rustyline"))]
 pub mod repl;
 /// Parser and compiler services
@@ -419,10 +419,14 @@ pub fn transpile_with_lint(input: &str, config: &Config) -> Result<(String, lint
 /// - `target("name", &["deps"], &["recipes"])` -> Make targets
 /// - `phony_target("name", ...)` -> `.PHONY` targets
 ///
+/// Other statements of `main`, such as `for` or a call of another function, are left out of the
+/// Makefile without an error, and an empty `main` gives a recipe that does not work. The command
+/// `bashrs make build` refuses both.
+///
 /// # Arguments
 ///
 /// * `input` - Rust source code using the Makefile DSL
-/// * `config` - Configuration options
+/// * `config` - Has no effect yet
 ///
 /// # Returns
 ///
@@ -450,7 +454,7 @@ pub fn transpile_makefile(input: &str, config: &Config) -> Result<String> {
 /// # Arguments
 ///
 /// * `input` - Rust source code using the Dockerfile DSL
-/// * `config` - Configuration options
+/// * `config` - Has no effect yet
 ///
 /// # Returns
 ///

@@ -301,7 +301,7 @@ pub(crate) fn corpus_summary_json_with(
     Ok(())
 }
 
-/// Full audit trail: entries, tests, build, lint status.
+/// Number of entries per format, score, failures and time of a run.
 pub(crate) fn corpus_audit() -> Result<()> {
     use crate::corpus::registry::CorpusRegistry;
     corpus_audit_with(&CorpusRegistry::load_full())

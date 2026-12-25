@@ -76,7 +76,7 @@ fn test_PMAT172_corpus_publish_benchmark_creates_files() {
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "ShellSafetyBench v1.0.0 published",
+            "ShellSafetyBench v1.0.0 written to",
         ));
 
     // Verify all expected files

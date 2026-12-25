@@ -22,7 +22,10 @@
 //! }
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use crate::linter::shell_words::{
+    simple_commands, ShellWord, SimpleCommand, WordRole, SHELL_COMMANDS,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Severity level for audit findings
@@ -368,30 +371,24 @@ impl AuditReport {
             .findings
             .iter()
             .map(|f| {
-                let location = f
-                    .location
-                    .as_ref()
-                    .map_or_else(|| "null".to_string(), |l| format!("\"{}\"", l));
-                let suggestion = f.suggestion.as_ref().map_or_else(
-                    || "null".to_string(),
-                    |s| format!("\"{}\"", s.replace('\"', "\\\"")),
-                );
+                let optional = |s: &Option<String>| s.as_deref().map_or("null".to_string(), quoted);
+                let (location, suggestion) = (optional(&f.location), optional(&f.suggestion));
 
                 format!(
                     r#"    {{
       "rule_id": "{}",
       "severity": "{}",
       "category": "{}",
-      "title": "{}",
-      "description": "{}",
+      "title": {},
+      "description": {},
       "location": {},
       "suggestion": {}
     }}"#,
                     f.rule_id,
                     f.severity.name(),
                     f.category.name(),
-                    f.title.replace('\"', "\\\""),
-                    f.description.replace('\"', "\\\""),
+                    quoted(&f.title),
+                    quoted(&f.description),
                     location,
                     suggestion
                 )
@@ -400,9 +397,9 @@ impl AuditReport {
 
         format!(
             r#"{{
-  "installer_name": "{}",
-  "installer_version": "{}",
-  "installer_path": "{}",
+  "installer_name": {},
+  "installer_version": {},
+  "installer_path": {},
   "score": {},
   "grade": "{}",
   "metadata": {{
@@ -415,9 +412,9 @@ impl AuditReport {
 {}
   ]
 }}"#,
-            self.installer_name,
-            self.installer_version,
-            self.installer_path.display(),
+            quoted(&self.installer_name),
+            quoted(&self.installer_version),
+            quoted(&self.installer_path.to_string_lossy()),
             self.score(),
             self.grade(),
             self.metadata.audited_at,
@@ -427,6 +424,11 @@ impl AuditReport {
             findings_json.join(",\n")
         )
     }
+}
+
+/// The text as a JSON string
+fn quoted(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
 }
 
 include!("audit_default.rs");

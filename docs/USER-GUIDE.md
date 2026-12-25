@@ -707,60 +707,6 @@ cp -r purified/* scripts/
 
 ## Advanced Usage
 
-### Custom Purification Rules
-
-Create a `.rash.toml` configuration file to customize purification behavior:
-
-```toml
-# .rash.toml
-[purification]
-# Enable strict POSIX compliance
-strict_posix = true
-
-# Preserve comments from original script
-preserve_comments = true
-
-# Auto-add error handling
-auto_error_handling = true
-
-# Variable quoting style
-quote_style = "double"  # "double" or "single"
-
-[determinism]
-# Replace $RANDOM with...
-random_replacement = "uuid"  # "uuid", "version", or "error"
-
-# Replace timestamps with...
-timestamp_replacement = "version"  # "version", "fixed", or "error"
-
-[idempotency]
-# Force idempotent flags
-force_mkdir_p = true
-force_rm_f = true
-force_ln_sf = true
-
-[linter]
-# Enable specific rule categories
-enable_security = true
-enable_determinism = true
-enable_idempotency = true
-
-# Treat warnings as errors
-strict = false
-```
-
-**Usage with config**:
-
-```bash
-# Rash will automatically load .rash.toml from current directory
-rash purify deploy.sh -o clean.sh
-
-# Or specify config explicitly
-rash purify deploy.sh -o clean.sh --config /path/to/.rash.toml
-```
-
----
-
 ### Integration with Docker
 
 **Dockerfile**:

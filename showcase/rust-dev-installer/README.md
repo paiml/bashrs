@@ -40,30 +40,19 @@ bashrs installer run ./showcase/rust-dev-installer --dry-run
 bashrs installer run ./showcase/rust-dev-installer
 ```
 
-### With Signature Verification
-
-```bash
-# Initialize keyring first
-bashrs installer keyring init
-
-# Run with verification
-bashrs installer run ./showcase/rust-dev-installer --verify-signatures
-```
-
 ### Audit the Installer
 
 ```bash
 bashrs installer audit ./showcase/rust-dev-installer
 ```
 
+The audit fails with a critical finding, SEC007: the step `install-rustup` runs what `curl` downloads from https://sh.rustup.rs without a check of it. This is how rustup is installed. To accept it, add `--ignore SEC007`.
+
 ## Features Demonstrated
 
-- **Checkpointing**: Each step saves progress, allowing resume on failure
-- **Postconditions**: Verify each step completed successfully
-- **Verification Commands**: Multiple verification checks per step
-- **Dependencies**: Step ordering via depends_on
+- **Postconditions**: A command after each step checks that it worked, and a failure stops the run
+- **Dependencies**: `depends_on` names the steps that must come before
 - **Idempotency**: Safe to run multiple times
-- **Hermetic Mode**: Reproducible builds with locked versions
 
 ## Step Graph
 

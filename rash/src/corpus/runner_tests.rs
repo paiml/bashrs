@@ -355,7 +355,7 @@ fn test_CORPUS_RUN_016_classify_error_syntax() {
     assert_eq!(cat.as_deref(), Some("syntax_error"));
     #[cfg(feature = "oracle")]
     assert!(cat.as_deref().is_some_and(|c| c.to_lowercase().contains("syntax")));
-    assert!(conf.is_some());
+    assert_eq!(conf.is_some(), cfg!(feature = "oracle"));
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn test_CORPUS_RUN_017_classify_error_unsupported() {
     assert_eq!(cat.as_deref(), Some("unsupported_construct"));
     #[cfg(feature = "oracle")]
     assert!(cat.is_some());
-    assert!(conf.is_some());
+    assert_eq!(conf.is_some(), cfg!(feature = "oracle"));
 }
 
 

@@ -23,16 +23,16 @@ pub fn command_with_paiml_help() -> clap::Command {
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
-    /// Verification stringency level
+    /// Has no effect yet, except that `build --emit-proof` writes it down
     #[arg(long, default_value = "strict")]
     pub verify: VerificationLevel,
-    /// Target shell dialect
+    /// Has no effect yet: every script is POSIX sh
     #[arg(long, default_value = "posix")]
     pub target: ShellDialect,
     /// ShellCheck-compatible validation level
     #[arg(long, default_value = "minimal")]
     pub validation: ValidationLevel,
-    /// Enable strict mode (fail on warnings)
+    /// Has no effect yet
     #[arg(long)]
     pub strict: bool,
     /// Enable verbose output
@@ -79,7 +79,7 @@ pub enum Commands {
         /// Output shell script file
         #[arg(short, long, default_value = "install.sh")]
         output: PathBuf,
-        /// Emit verification proof
+        /// Write which source and settings gave the script, next to it as .proof. It proves nothing
         #[arg(long)]
         emit_proof: bool,
         /// Disable optimizations
@@ -92,7 +92,7 @@ pub enum Commands {
         #[arg(value_name = "FILE")]
         input: PathBuf,
     },
-    /// Initialize new Rash project
+    /// Write a new project: Cargo.toml and an example installer
     Init {
         /// Project directory (required — prevents accidental CWD mutation)
         path: PathBuf,
@@ -107,9 +107,9 @@ pub enum Commands {
         /// Shell script file
         shell_script: PathBuf,
     },
-    /// Generate formal verification inspection report
+    /// Compare a small tree of commands with its shell code in a model of the shell
     Inspect {
-        /// Input AST file (JSON) or inline AST specification
+        /// `echo-example`, `bootstrap-example`, or the tree itself as JSON text
         #[arg(value_name = "AST")]
         input: String,
         /// Output format
@@ -123,23 +123,25 @@ pub enum Commands {
         detailed: bool,
     },
     // Playground feature removed in v1.0 - will be moved to separate rash-playground crate in v1.1
-    /// Compile to standalone binary
+    /// Write a program as one self-extracting shell script
+    ///
+    /// The script needs sh, base64, and zstd or gzip where it runs.
     Compile {
         /// Input Rust source file
         rust_source: PathBuf,
-        /// Output binary path
+        /// Where to write the script
         #[arg(short, long)]
         output: PathBuf,
-        /// Runtime type
+        /// Has no effect yet: the script runs in the shell of the system
         #[arg(long, value_enum, default_value = "dash")]
         runtime: CompileRuntime,
-        /// Create self-extracting script instead of binary
+        /// Has no effect: the output is always a self-extracting script
         #[arg(long)]
         self_extracting: bool,
-        /// Build distroless container
+        /// Refused: a container image cannot be built yet
         #[arg(long)]
         container: bool,
-        /// Container format
+        /// Has no effect yet
         #[arg(long, value_enum, default_value = "oci")]
         container_format: ContainerFormatArg,
     },
@@ -208,7 +210,7 @@ pub enum Commands {
         /// Generate test suite for purified script
         #[arg(long)]
         with_tests: bool,
-        /// Generate property-based tests (100+ cases)
+        /// With --with-tests: also generate property-based tests (100+ cases)
         #[arg(long)]
         property_tests: bool,
         /// Enable gradual type checking (check type annotations in comments)
@@ -301,10 +303,12 @@ pub enum Commands {
         /// Force format (auto-detected from extension if omitted)
         #[arg(long, value_enum)]
         format: Option<ClassifyFormat>,
-        /// Path to trained linear probe weights (probe.json from train-classifier)
+        /// Path to trained linear probe weights (probe.json from train-classifier). Needs --model
+        /// and a build with the feature `ml`
         #[arg(long)]
         probe: Option<std::path::PathBuf>,
-        /// Path to trained MLP probe weights (mlp_probe.json from train-classifier --mlp)
+        /// Path to trained MLP probe weights (mlp_probe.json from train-classifier --mlp). Needs
+        /// --model and a build with the feature `ml`
         #[arg(long)]
         mlp_probe: Option<std::path::PathBuf>,
 
@@ -397,9 +401,9 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
-    /// Interactive REPL with integrated debugger (NEW in v7.0)
+    /// Interactive REPL: run, purify, lint, parse and explain commands
     Repl {
-        /// Enable debug mode
+        /// Has no effect yet
         #[arg(long)]
         debug: bool,
 
@@ -426,7 +430,8 @@ pub enum Commands {
 
     /// Enforce quality gates (NEW in v6.42.0)
     Gate {
-        /// Quality gate tier (1=fast, 2=pre-commit, 3=nightly)
+        /// Quality gate tier (1=fast, 2=pre-commit, 3=nightly). A gate that is switched off, or
+        /// whose program is missing, is listed as not checked
         #[arg(long, default_value = "1")]
         tier: u8,
 
@@ -481,7 +486,7 @@ pub enum Commands {
         #[arg(long)]
         dockerfile: bool,
 
-        /// Include runtime performance metrics in score (requires Docker daemon for Dockerfiles)
+        /// Dockerfiles only: add a score from the estimated size and the layers. Nothing is run
         #[arg(long)]
         runtime: bool,
 
@@ -489,7 +494,7 @@ pub enum Commands {
         #[arg(long)]
         grade: bool,
 
-        /// Apply platform-specific scoring profile (coursera)
+        /// Dockerfiles only, with --runtime: the size limit of a platform (coursera)
         #[arg(long, value_enum)]
         profile: Option<LintProfileArg>,
     },

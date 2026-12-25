@@ -78,7 +78,6 @@ tower-lsp = { version = "0.20", optional = true }  # LSP server framework
 
 # Compile mode dependencies (optional - not needed for WASM)
 zstd = { version = "0.14", optional = true }
-tar = { version = "0.4", optional = true }
 flate2 = { version = "1.1", optional = true }
 base64 = { version = "0.23", optional = true }
 
@@ -104,7 +103,7 @@ minimal = []
 full = ["pattern-matching", "loops", "verification", "optimization", "lsp", "completions", "watch", "compile", "clap", "tokio", "tracing-subscriber", "rand", "rand_chacha", "rustyline", "sysinfo", "showcase"]
 # Individual features
 basic = []
-compile = ["tokio", "zstd", "tar", "flate2", "base64"]  # Binary compilation and self-extracting scripts
+compile = ["tokio", "zstd", "flate2", "base64"]  # Self-extracting scripts
 pattern-matching = []
 loops = []
 verification = []  # ["z3"] when available

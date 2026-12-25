@@ -137,7 +137,8 @@
         let diag = Diagnostic::from_error(&error, None);
 
         assert_eq!(diag.category, ErrorCategory::UnsupportedFeature);
-        assert!(diag.note.as_ref().unwrap().contains("async functions"));
+        assert!(diag.to_string().contains("async functions"), "{diag}");
+        assert!(diag.help.as_ref().unwrap().contains("https://paiml.github.io/bashrs/"));
     }
 
     #[test]
@@ -325,7 +326,7 @@
     fn test_extract_message_keeps_validation_prefix() {
         let error = Error::Validation("something wrong".to_string());
         let msg = Diagnostic::extract_message(&error);
-        assert_eq!(msg, "AST validation error: something wrong");
+        assert_eq!(msg, "Validation error: something wrong");
 
 
 }

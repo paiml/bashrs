@@ -252,10 +252,10 @@ impl Diagnostic {
 
             Error::Io(io_err) => Self::categorize_io_error(io_err),
 
-            Error::Unsupported(feature) => (
+            Error::Unsupported(_) => (
                 ErrorCategory::UnsupportedFeature,
-                Some(format!("The feature '{feature}' is not yet supported for transpilation.")),
-                Some("See docs/user-guide.md for supported features, or use a workaround.".to_string()),
+                None,
+                Some("https://paiml.github.io/bashrs/ says what bashrs supports.".to_string()),
             ),
 
             Error::WithContext { inner, .. } => Self::categorize_error(inner),

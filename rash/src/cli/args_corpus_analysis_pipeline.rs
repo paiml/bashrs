@@ -145,7 +145,8 @@ pub enum CorpusAnalysisPipelineCommands {
         output: std::path::PathBuf,
     },
 
-    /// Publish ShellSafetyBench to HuggingFace (SSC v12 S14.7, Phase 10)
+    /// Write the folder of ShellSafetyBench for HuggingFace (SSC v12 S14.7, Phase 10). Nothing is
+    /// uploaded
     PublishBenchmark {
         /// Directory containing SSB split files (train.jsonl, val.jsonl, test.jsonl)
         #[arg(short = 'i', long)]

@@ -78,7 +78,7 @@ pub fn process_source_command(line: &str) -> (LoadCommandResult, Option<LoadResu
                 path: script.path.clone(),
                 function_count: script.functions.len(),
                 formatted: format!(
-                    "✓ Sourced: {} ({} functions)",
+                    "✓ Sourced: {} ({} functions, for :functions only: a command cannot call them)",
                     script.path.display(),
                     script.functions.len()
                 ),
@@ -91,6 +91,16 @@ pub fn process_source_command(line: &str) -> (LoadCommandResult, Option<LoadResu
     }
 }
 
+/// Each command runs in a shell of its own, so what these change is gone afterwards (#1423).
+fn lost_change_note(command: &str) -> &'static str {
+    match command.split_whitespace().next() {
+        Some("cd" | "pushd" | "popd" | "export" | "alias" | "unset" | "set" | "shopt") => {
+            "Note: this ends with the command. The next command does not see it\n"
+        }
+        _ => "",
+    }
+}
+
 /// Process command based on current mode
 pub fn process_command_by_mode(line: &str, state: &ReplState) -> ModeProcessResult {
     use crate::repl::executor::execute_command;
@@ -100,7 +110,7 @@ pub fn process_command_by_mode(line: &str, state: &ReplState) -> ModeProcessResu
     match state.mode() {
         ReplMode::Normal => {
             let result = execute_command(&expanded_line);
-            ModeProcessResult::Executed(result.format())
+            ModeProcessResult::Executed(result.format() + lost_change_note(&expanded_line))
         }
         ReplMode::Purify => match purify_for_display(&expanded_line) {
             Ok(result) => ModeProcessResult::Purified(result),
