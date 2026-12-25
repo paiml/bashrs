@@ -1,5 +1,5 @@
 {
-  "tree_sha": "b9df63023dd68c12350ef70eb314fec8946f4ca2",
+  "tree_sha": "9b7b62b32bf45f543e5b8b61bc2dc60ae32ed96b",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": null,
   "build_exit": 0,
@@ -7,7 +7,7 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "10/10",
+  "challenges_closed": "11/11",
   "modules": [
     {
       "path": "ProvableContracts.lean",
@@ -16,13 +16,14 @@
     },
     {
       "path": "ProvableContracts/Theorems/Oracle/Classify.lean",
-      "blake3": "760276e4b3f5b06497b28109f02bbc81170411c11b46faa44d06f9aa5878902d",
+      "blake3": "8ad2f897563a2f2e74e2ba5c0f2a1377ca31e71427f0d1404f8605570af6b416",
       "theorems": [
         "ProvableContracts.Oracle.leading_class_leads",
         "ProvableContracts.Oracle.leading_class_answers",
         "ProvableContracts.Oracle.confidence_is_a_share",
         "ProvableContracts.Oracle.no_constant_confidence",
         "ProvableContracts.Oracle.classify_answers_only_when_trained",
+        "ProvableContracts.Oracle.a_model_that_loads_answers",
         "ProvableContracts.Oracle.keyword_confidence_bounds",
         "ProvableContracts.Oracle.missing_file_iff"
       ]

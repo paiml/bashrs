@@ -235,6 +235,7 @@ impl Oracle {
     ///
     /// # Errors
     /// Returns error if loading fails, or if the model cannot answer because it has no trees.
+    #[contract("oracle-classify-v1", equation = "model_answers")]
     pub fn load(path: &Path) -> Result<Self> {
         let classifier: RandomForestClassifier = format::load(path, ModelType::RandomForest)
             .map_err(|e| OracleError::Model(e.to_string()))?;

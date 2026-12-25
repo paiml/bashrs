@@ -5,13 +5,19 @@ import ProvableContracts.Theorems.Oracle.Classify
 
 section
 namespace ProvableContracts.Oracle
-theorem _root_.PvlChallenge.ProvableContracts.Oracle.classify_answers_only_when_trained (trained : Bool) (votes : List Nat) : (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧ classify false votes = none ∧ ((classify true votes).isSome = true ↔ votes ≠ []) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.a_model_that_loads_answers {Features : Type} (classes : Nat) (forest : List (Features → Nat)) (known : ∀ tree ∈ forest, ∀ features, tree features < classes) (tried features : Features) : (loads classes forest tried = true ↔ (classify true (votesOf classes forest features)).isSome = true) ∧ (loads classes forest tried = true ↔ forest ≠ []) := sorry
 end ProvableContracts.Oracle
 end
 
 section
 namespace ProvableContracts.Oracle
-theorem _root_.PvlChallenge.ProvableContracts.Oracle.confidence_is_a_share (votes : List Nat) (answer : Nat × Nat) (h : leadingClass votes = some answer) (trees : 0 < votes.sum) : 0 < answer.2 ∧ answer.2 ≤ votes.sum := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.classify_answers_only_when_trained (trained : Bool) (votes : List Nat) : (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧ classify false votes = none ∧ ((classify true votes).isSome = true ↔ 0 < votes.sum) := sorry
+end ProvableContracts.Oracle
+end
+
+section
+namespace ProvableContracts.Oracle
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.confidence_is_a_share (votes : List Nat) (answer : Nat × Nat) (h : leadingClass votes = some answer) : 0 < answer.2 ∧ answer.2 ≤ votes.sum := sorry
 end ProvableContracts.Oracle
 end
 
@@ -23,7 +29,7 @@ end
 
 section
 namespace ProvableContracts.Oracle
-theorem _root_.PvlChallenge.ProvableContracts.Oracle.leading_class_answers (votes : List Nat) : (leadingClass votes).isSome = true ↔ votes ≠ [] := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.leading_class_answers (votes : List Nat) : (leadingClass votes).isSome = true ↔ 0 < votes.sum := sorry
 end ProvableContracts.Oracle
 end
 

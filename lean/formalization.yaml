@@ -10,6 +10,7 @@ main_results:
   - ProvableContracts.Oracle.confidence_is_a_share
   - ProvableContracts.Oracle.no_constant_confidence
   - ProvableContracts.Oracle.classify_answers_only_when_trained
+  - ProvableContracts.Oracle.a_model_that_loads_answers
   - ProvableContracts.Oracle.keyword_confidence_bounds
   - ProvableContracts.Oracle.missing_file_iff
 status:
@@ -42,7 +43,7 @@ models:
       kind: test_witnessed
       evidence: F-PURIFY-003 and F-PURIFY-004 (contracts/purification-pipeline-v1.yaml), tests that mkdir gains -p and rm gains -f
   - module: ProvableContracts/Theorems/Oracle/Classify.lean
-    model_of: bashrs_oracle::leading_class, bashrs_oracle::Oracle::classify, bashrs_oracle::classifier::ErrorClassifier::confidence, bashrs::cli::commands::classify_commands::missing_file
+    model_of: bashrs_oracle::leading_class, bashrs_oracle::Oracle::classify, bashrs_oracle::Oracle::load, bashrs_oracle::classifier::ErrorClassifier::confidence, bashrs::cli::commands::classify_commands::missing_file
     relation:
       kind: test_witnessed
-      evidence: F-ORC-001 to F-ORC-007 (contracts/oracle-classify-v1.yaml)
+      evidence: F-ORC-001 to F-ORC-008 (contracts/oracle-classify-v1.yaml)

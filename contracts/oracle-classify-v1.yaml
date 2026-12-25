@@ -1,18 +1,19 @@
 metadata:
   version: 1.0.0
   verification_level: L3
-  description: 'What the error oracle answers (GH-1423): the class with the most votes of the trees and the share of
-    these votes, nothing from an oracle that is not trained, and no classification with a model file that does not
+  description: 'What the error oracle answers (GH-1423, GH-1430): the class with the most votes of the trees and the share of
+    these votes, nothing from an oracle that is not trained or from a model without trees, and no classification with a model file that does not
     exist. How the forest is trained, and whether an answer is right, is not part of this contract.'
   verification_command: cargo test -p bashrs-oracle --lib ORC_
   references:
   - 'GH-1423: the confidence was always 0.85, an oracle without training looked for words in numbers, and a missing
     model file was ignored'
+  - 'GH-1430: a model without trees was read as a trained one, and gave the first class with the confidence NaN'
   - 'lean/ProvableContracts/Theorems/Oracle/Classify.lean: the model and the proofs'
 equations:
   leading_class:
-    formula: 'leading_class(s) == Some((c, s[c])) with s[c] >= s[j] for all j and s[c] > s[j] for all j < c; None if s
-      is empty'
+    formula: 'leading_class(s) == Some((c, s[c])) with s[c] >= s[j] for all j and s[c] > s[j] for all j < c and s[c] > 0;
+      None if no share is above 0'
     domain: 's: for each class the share of the trees that vote for it, votes / trees in f32, with 1 to 4096 trees'
     codomain: 'Option<(class, confidence)>'
     function: bashrs_oracle::leading_class
@@ -29,6 +30,16 @@ equations:
     lean_theorem: ProvableContracts.Oracle.classify_answers_only_when_trained
     invariants:
     - An oracle that is not trained gives an error, not a guess
+  model_answers:
+    formula: 'load(file) == Ok(oracle) implies classify(oracle, x) == Ok(_) for all x; load(file) is Err if the forest
+      has no trees'
+    domain: 'file: a random forest that aprender can read, with the classes that its trees name'
+    codomain: 'Result<Oracle>'
+    function: bashrs_oracle::Oracle::load
+    lean_theorem: ProvableContracts.Oracle.a_model_that_loads_answers
+    invariants:
+    - One try with one set of features decides it for all features
+    - An oracle that is not trained is not saved
   keyword_confidence:
     formula: 'confidence(message, category) == 0.6 + 0.35 * matched / known for a category with known words, else 0.5'
     domain: 'matched: the known words of the category that are in the message; known: all of them; matched <= known'
@@ -60,8 +71,8 @@ proof_obligations:
     notes: A theorem about a Lean model with whole votes, not about the Rust code. F-ORC-001, F-ORC-002 and the Kani harness tie the two.
 - type: invariant
   id: PO-002
-  property: With at least one tree the confidence is more than 0 and at most 1
-  formal: 'trees > 0 and leading_class(votes / trees) == Some((c, p)) => 0 < p <= 1'
+  property: The confidence of an answer is more than 0 and at most 1
+  formal: 'leading_class(votes / trees) == Some((c, p)) => 0 < p <= 1'
   applies_to: all
   lean_theorem: ProvableContracts.Oracle.confidence_is_a_share
   lean:
@@ -84,7 +95,7 @@ proof_obligations:
   id: PO-004
   property: Only a trained oracle answers, and with the leading class
   formal: 'classify(o, x) == Ok(r) => o.is_trained and r leads; not o.is_trained => classify(o, x) is Err; o.is_trained
-    and there is a class => classify(o, x) is Ok'
+    and a tree votes => classify(o, x) is Ok'
   applies_to: all
   lean_theorem: ProvableContracts.Oracle.classify_answers_only_when_trained
   lean:
@@ -115,18 +126,30 @@ proof_obligations:
     status: proved
 - type: invariant
   id: PO-007
-  property: There is an answer exactly if there is a class
-  formal: 'leading_class(s) == None <=> s is empty'
+  property: There is an answer exactly if a tree votes
+  formal: 'leading_class(votes / trees) == None <=> trees == 0'
   applies_to: all
   lean_theorem: ProvableContracts.Oracle.leading_class_answers
   lean:
     theorem: Oracle.leading_class_answers
     module: ProvableContracts.Theorems.Oracle.Classify
     status: proved
+- type: invariant
+  id: PO-008
+  property: A model that is read answers for all features, and a model without trees is refused
+  formal: 'load(f) is Ok <=> f has a tree, and then classify(load(f), x) is Ok for all x'
+  applies_to: all
+  lean_theorem: ProvableContracts.Oracle.a_model_that_loads_answers
+  lean:
+    theorem: Oracle.a_model_that_loads_answers
+    module: ProvableContracts.Theorems.Oracle.Classify
+    status: proved
+    notes: 'It takes for granted that each tree names a class of the model for all features. F-ORC-008 tests the Rust with a file without trees and a trained one.'
 kani_harnesses:
 - id: KANI-ORACLE_CLASSIFY-001
   obligation: The answer is the class with the most votes, the first one of a tie, and the confidence is its own share
-  property: 'forall s in f32^n without NaN, n <= 4: leading_class(s) is None iff n == 0, else it leads s'
+  property: 'forall s in f32^n, n <= 4: an answer is above 0; without NaN, leading_class(s) is None iff no share is above
+    0, else it leads s'
   bound: 4
   strategy: exhaustive
   harness: verify_leading_class
@@ -171,7 +194,15 @@ falsification_tests:
   if_fails: 'Contract violation: the command answers without the model that the user asked for'
 - id: F-ORC-007
   obligation: PO-007
-  rule: Without a class there is no answer, and one class is enough for one
-  prediction: 'leading_class of an empty list is None, and of one share it is that class'
-  test: cargo test -p bashrs-oracle --lib falsify_ORC_007_an_answer_needs_a_class
-  if_fails: 'Contract violation: an answer comes from nothing, or the only class is left out'
+  rule: Without a vote there is no answer, and one vote is enough for one
+  prediction: 'leading_class is None for no class, for shares of 0 and for shares that are no numbers, and else the class
+    with a share'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_007_an_answer_needs_a_vote
+  if_fails: 'Contract violation: an answer comes from nothing, or the only vote is left out'
+- id: F-ORC-008
+  obligation: PO-008
+  rule: A model without trees is not saved and not read, and a model that is read answers
+  prediction: 'save of Oracle::new() and load of a forest without trees are errors; a trained model answers for seven rows
+    of features from f32::MIN to f32::MAX'
+  test: cargo test -p bashrs-oracle --lib falsify_ORC_008_a_model_that_loads_answers
+  if_fails: 'Contract violation: an oracle says that it is trained, and cannot answer'
