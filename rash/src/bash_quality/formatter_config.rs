@@ -190,22 +190,12 @@ impl FormatterConfig {
     /// assert!(!config.should_ignore("src/main.sh"));
     /// ```
     pub fn should_ignore(&self, path: &str) -> bool {
-        let path = path.trim_start_matches("./");
-        let name = path.rsplit('/').next().unwrap_or(path);
-        self.ignore_patterns.iter().any(|pattern| {
-            // Without a `/` the pattern is for the name of the file, wherever it is.
-            let subject = if pattern.contains('/') { path } else { name };
-            glob::Pattern::new(pattern.trim_start_matches("./"))
-                .is_ok_and(|pattern| pattern.matches(subject))
-        })
-    }
-
-    /// The first of the `ignore_patterns` that is not a pattern, with the reason.
-    pub(crate) fn invalid_ignore_pattern(&self) -> Option<String> {
-        self.ignore_patterns.iter().find_map(|pattern| {
-            let error = glob::Pattern::new(pattern).err()?;
-            Some(format!("ignore_patterns: `{pattern}`: {error}"))
-        })
+        for pattern in &self.ignore_patterns {
+            if path.contains(pattern.trim_start_matches("**/").trim_end_matches("/**")) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Merge with another configuration, preferring non-default values
