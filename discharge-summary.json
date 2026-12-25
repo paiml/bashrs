@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2253e5cd43650ced8df6fa58f44c8584d0a9b39a",
+  "tree_sha": "fa7c05c9b59555214048037154a0898e4ca670aa",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": null,
   "build_exit": 0,
@@ -7,12 +7,25 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "3/3",
+  "challenges_closed": "10/10",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "2bd5a3b1ab228371fd4d92a44dc7d596cb6761cbbf2f476ee74c7c5ff091a0dd",
+      "blake3": "8a1cf84b42659da04d9d620343494875ddd0a332691cc1568e07ae78f6fb4b6e",
       "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Theorems/Oracle/Classify.lean",
+      "blake3": "cb87b8de1106ef60afcea9a7d93af04238b553d0fc6810b89869f811b6c8b0ff",
+      "theorems": [
+        "ProvableContracts.Oracle.leading_class_leads",
+        "ProvableContracts.Oracle.leading_class_answers",
+        "ProvableContracts.Oracle.confidence_is_a_share",
+        "ProvableContracts.Oracle.no_constant_confidence",
+        "ProvableContracts.Oracle.classify_answers_only_when_trained",
+        "ProvableContracts.Oracle.keyword_confidence_bounds",
+        "ProvableContracts.Oracle.missing_file_iff"
+      ]
     },
     {
       "path": "ProvableContracts/Theorems/Purify/Determinism.lean",
