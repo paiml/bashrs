@@ -148,20 +148,31 @@ theorem confidence_is_a_share (votes : List Nat) (answer : Nat × Nat)
     omega)
   omega
 
-/-- No constant is the confidence of every answer. The constant before the fix was 0.85. -/
-theorem no_constant_confidence (constant : Nat) :
-    ∃ votes answer, leadingClass votes = some answer ∧ answer.2 ≠ constant :=
-  ⟨[constant + 1], (0, constant + 1), rfl, Nat.succ_ne_self constant⟩
+/-- No constant share `part / whole` is the confidence of every answer: for each one there are trees whose answer has
+another share, `answer.2 / votes.sum`. The constant before the fix was 0.85, so 85 / 100. -/
+theorem no_constant_confidence (part whole : Nat) (real : 0 < whole) :
+    ∃ votes answer, leadingClass votes = some answer ∧ 0 < votes.sum ∧
+      answer.2 * whole ≠ part * votes.sum := by
+  by_cases all : part = whole
+  · refine ⟨[1, 1], (0, 1), rfl, by decide, ?_⟩
+    have two : ([1, 1] : List Nat).sum = 2 := rfl
+    rw [two]
+    omega
+  · refine ⟨[1], (0, 1), rfl, by decide, ?_⟩
+    have one : ([1] : List Nat).sum = 1 := rfl
+    rw [one]
+    omega
 
 /-- `Oracle::classify`: `none` is the error. -/
 def classify (trained : Bool) (votes : List Nat) : Option (Nat × Nat) :=
   if trained then leadingClass votes else none
 
-/-- Each answer is from a trained oracle, and it leads. An oracle without training gives an error. -/
+/-- Each answer is from a trained oracle, and it leads. An oracle without training gives an error, and a trained one
+gives an answer if there is a class. -/
 theorem classify_answers_only_when_trained (trained : Bool) (votes : List Nat) :
     (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧
-    classify false votes = none := by
-  refine ⟨?_, by simp [classify]⟩
+    classify false votes = none ∧ ((classify true votes).isSome = true ↔ votes ≠ []) := by
+  refine ⟨?_, by simp [classify], by simpa [classify] using leading_class_answers votes⟩
   intro answer h
   cases trained
   · simp [classify] at h

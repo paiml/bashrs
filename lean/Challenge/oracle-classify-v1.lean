@@ -5,7 +5,7 @@ import ProvableContracts.Theorems.Oracle.Classify
 
 section
 namespace ProvableContracts.Oracle
-theorem _root_.PvlChallenge.ProvableContracts.Oracle.classify_answers_only_when_trained (trained : Bool) (votes : List Nat) : (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧ classify false votes = none := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.classify_answers_only_when_trained (trained : Bool) (votes : List Nat) : (∀ answer, classify trained votes = some answer → trained = true ∧ Leads votes answer) ∧ classify false votes = none ∧ ((classify true votes).isSome = true ↔ votes ≠ []) := sorry
 end ProvableContracts.Oracle
 end
 
@@ -41,6 +41,6 @@ end
 
 section
 namespace ProvableContracts.Oracle
-theorem _root_.PvlChallenge.ProvableContracts.Oracle.no_constant_confidence (constant : Nat) : ∃ votes answer, leadingClass votes = some answer ∧ answer.2 ≠ constant := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Oracle.no_constant_confidence (part whole : Nat) (real : 0 < whole) : ∃ votes answer, leadingClass votes = some answer ∧ 0 < votes.sum ∧ answer.2 * whole ≠ part * votes.sum := sorry
 end ProvableContracts.Oracle
 end

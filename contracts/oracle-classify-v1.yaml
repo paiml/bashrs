@@ -71,24 +71,27 @@ proof_obligations:
     notes: In the model the confidence is the number of votes, between 1 and the number of trees.
 - type: invariant
   id: PO-003
-  property: No constant is the confidence of every answer, as 0.85 was
-  formal: 'forall k: exists votes: leading_class(votes) == Some((c, p)) and p != k'
+  property: No constant share is the confidence of every answer, as 0.85 was
+  formal: 'forall k: exists votes with trees > 0: leading_class(votes / trees) == Some((c, p)) and p != k'
   applies_to: all
   lean_theorem: ProvableContracts.Oracle.no_constant_confidence
   lean:
     theorem: Oracle.no_constant_confidence
     module: ProvableContracts.Theorems.Oracle.Classify
     status: proved
+    notes: 'The constant is a fraction part / whole, and the confidence is votes / trees; compared by cross multiplication.'
 - type: invariant
   id: PO-004
-  property: Only a trained oracle answers, with the leading class
-  formal: 'classify(o, x) == Ok(r) => o.is_trained and r leads; not o.is_trained => classify(o, x) is Err'
+  property: Only a trained oracle answers, and with the leading class
+  formal: 'classify(o, x) == Ok(r) => o.is_trained and r leads; not o.is_trained => classify(o, x) is Err; o.is_trained
+    and there is a class => classify(o, x) is Ok'
   applies_to: all
   lean_theorem: ProvableContracts.Oracle.classify_answers_only_when_trained
   lean:
     theorem: Oracle.classify_answers_only_when_trained
     module: ProvableContracts.Theorems.Oracle.Classify
     status: proved
+    notes: 'It follows from the definition of the model and from PO-001 and PO-007. That the Rust does the same is tested by F-ORC-003 and F-ORC-004.'
 - type: invariant
   id: PO-005
   property: A category with known words has a confidence from 0.6 to 0.95, and more matched words give more
