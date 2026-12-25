@@ -238,6 +238,8 @@ struct Shell {
     other_language: bool,
     /// What the shell read before in the same script (excluding here-document bodies).
     before: String,
+    /// Quotes and nesting currently open across `.ONESHELL` lines.
+    open: Vec<char>,
     /// Open here-documents in `.ONESHELL` waiting for their delimiter lines.
     heredocs: VecDeque<HereDoc>,
 }
@@ -262,6 +264,7 @@ impl Shell {
             one_script: self.one_script,
             other_language: self.other_language,
             before: String::new(),
+            open: Vec::new(),
             heredocs: VecDeque::new(),
         }
     }
@@ -271,27 +274,38 @@ impl Shell {
             return;
         }
         if !self.heredocs.is_empty() {
-            for physical in line.for_the_shell.split('\n') {
-                let Some(doc) = self.heredocs.front() else {
-                    self.before.push_str(physical);
-                    self.before.push('\n');
-                    collect_heredocs(physical, &mut self.heredocs);
-                    continue;
-                };
-                let candidate = if doc.strip_tabs {
-                    physical.trim_start_matches('\t')
-                } else {
-                    physical
-                };
-                if candidate == doc.delimiter {
-                    self.heredocs.pop_front();
-                }
-            }
+            self.read_in_heredoc(&line.for_the_shell);
             return;
         }
+        let is_first = self.before.is_empty();
         self.before.push_str(&line.for_the_shell);
         self.before.push('\n');
-        collect_heredocs(&line.for_the_shell, &mut self.heredocs);
+        collect_heredocs(
+            &line.for_the_shell,
+            &mut self.open,
+            is_first,
+            &mut self.heredocs,
+        );
+    }
+
+    fn read_in_heredoc(&mut self, text: &str) {
+        for physical in text.split('\n') {
+            let Some(doc) = self.heredocs.front() else {
+                let is_first = self.before.is_empty();
+                self.before.push_str(physical);
+                self.before.push('\n');
+                collect_heredocs(physical, &mut self.open, is_first, &mut self.heredocs);
+                continue;
+            };
+            let candidate = if doc.strip_tabs {
+                physical.trim_start_matches('\t')
+            } else {
+                physical
+            };
+            if candidate == doc.delimiter {
+                self.heredocs.pop_front();
+            }
+        }
     }
 
     fn state_after(&self, text: &str) -> State {
@@ -301,7 +315,7 @@ impl Shell {
         }
         if self.other_language {
             // A `#` comment still ends at the newline in python, perl, and similar programs.
-            if state_at_the_end(text) == State::Comment {
+            if scan_state(text, false) == State::Comment {
                 return State::Comment;
             }
             return State::Quoted('\'');
@@ -387,6 +401,10 @@ enum State {
 }
 
 fn state_at_the_end(text: &str) -> State {
+    scan_state(text, true)
+}
+
+fn scan_state(text: &str, need_word_boundary: bool) -> State {
     // The quotes and parentheses that are open.
     let mut open: Vec<char> = Vec::new();
     let mut comment = false;
@@ -399,8 +417,9 @@ fn state_at_the_end(text: &str) -> State {
         } else if escaped {
             escaped = false;
         } else {
-            escaped = c == '\\' && open.last() != Some(&'\'');
-            comment = c == '#' && ends_a_word(before) && !is_quote(open.last());
+            escaped = c == '\\' && (!need_word_boundary || open.last() != Some(&'\''));
+            comment =
+                c == '#' && (!need_word_boundary || ends_a_word(before)) && !is_quote(open.last());
             open_or_close(&mut open, before, c);
         }
         before = c;
@@ -422,7 +441,7 @@ fn open_or_close(open: &mut Vec<char>, before: char, c: char) {
         (Some('\'' | '$'), '\'')
         | (Some('"'), '"')
         | (Some('`'), '`')
-        | (Some('('), ')')
+        | (Some('(' | 'A'), ')')
         | (Some('{'), '}') => {
             open.pop();
         }
@@ -431,34 +450,44 @@ fn open_or_close(open: &mut Vec<char>, before: char, c: char) {
         (_, '\'') if before == '$' => open.push('$'),
         (_, '"' | '\'' | '`') => open.push(c),
         (_, '(' | '{') if before == '$' => open.push(c),
-        (Some('('), '(') | (Some('{'), '{') => open.push(c),
+        (Some('A'), '(') => open.push('A'),
+        (_, '(') if before == '(' && !is_quote(open.last()) => open.push('A'),
+        (Some('('), '(') => open.push('('),
         _ => {}
     }
 }
 
 fn in_double_quotes(open: &[char]) -> bool {
-    open.iter().rev().find(|&&ch| matches!(ch, '"' | '(' | '`')) == Some(&'"')
+    open.iter()
+        .rev()
+        .find(|&&ch| matches!(ch, '"' | '(' | '`' | 'A'))
+        == Some(&'"')
 }
 
 /// Collect here-document delimiters opened outside quotes, comments, and `$(…)`/`${…}` on `line`.
-fn collect_heredocs(line: &str, out: &mut VecDeque<HereDoc>) {
-    let text = line.trim_start_matches(['\t', ' ', '@', '-', '+']);
-    let mut open: Vec<char> = Vec::new();
+fn collect_heredocs(line: &str, open: &mut Vec<char>, is_first: bool, out: &mut VecDeque<HereDoc>) {
+    let text = if is_first {
+        line.trim_start_matches(['\t', ' ', '@', '-', '+'])
+    } else {
+        line
+    };
+    let mut comment = false;
     let mut escaped = false;
     let mut before = ' ';
     let mut i = 0;
     while let Some(c) = text[i..].chars().next() {
-        if escaped {
+        if comment {
+            comment = c != '\n';
+        } else if escaped {
             escaped = false;
-        } else if c == '#' && ends_a_word(before) && !is_quote(open.last()) {
-            break;
-        } else if let Some(next_i) = heredoc_at(text, i, &open, out) {
+        } else if let Some(next_i) = heredoc_at(text, i, open, out) {
             before = ' ';
             i = next_i;
             continue;
         } else {
             escaped = c == '\\' && open.last() != Some(&'\'');
-            open_or_close(&mut open, before, c);
+            comment = c == '#' && ends_a_word(before) && !is_quote(open.last());
+            open_or_close(open, before, c);
         }
         before = c;
         i += c.len_utf8();
@@ -466,7 +495,7 @@ fn collect_heredocs(line: &str, out: &mut VecDeque<HereDoc>) {
 }
 
 fn heredoc_at(text: &str, i: usize, open: &[char], out: &mut VecDeque<HereDoc>) -> Option<usize> {
-    if !open.is_empty() || !text[i..].starts_with("<<") {
+    if !matches!(open.last(), None | Some('(' | '`')) || !text[i..].starts_with("<<") {
         return None;
     }
     if text[i..].starts_with("<<<") {
@@ -589,7 +618,7 @@ fn meaning_of(line: &str) -> String {
                     let files: Vec<&str> = parts.collect();
                     format!("include {}", files.join(" "))
                 }
-                _ => line.to_string(),
+                _ => strip_make_comment(line).trim_end().to_string(),
             }
         }
     }

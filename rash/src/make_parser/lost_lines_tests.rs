@@ -290,6 +290,34 @@ fn test_1430_comment_continuation_after_heredoc_or_other_shell_is_lost() {
             3,
         ),
         (
+            ".ONESHELL:\nall:\n\techo '\n\t<<EOF\n\t'\n\t# note \\\n\techo ran\n",
+            6,
+        ),
+        (
+            "SHELL := /bin/bash\n.ONESHELL:\nall:\n\t(( 1 << 2 )) && echo yes\n\t# note \\\n\techo ran\n",
+            5,
+        ),
+        (
+            "SHELL := /usr/bin/python3\nall:\n\tx = 1# note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
+            "SHELL := /usr/bin/python3\nall:\n\tprint('it\\'s') # note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
+            "a:\n\tl='f {x}'; b=$${l#*{}; echo \"$${b%\\}*}\" # show \\\n\techo done\n",
+            2,
+        ),
+        (
+            ".ONESHELL:\na:\n\tx=$$((\n\t  1 << 4 ))\n\t# step two \\\n\techo done\n",
+            5,
+        ),
+        (
+            ".ONESHELL:\na:\n\tx=$$(cat <<EOF\n\tit's\n\tEOF\n\t)\n\t# step two \\\n\techo done\n",
+            7,
+        ),
+        (
             "# SHELL := /usr/bin/python3\na:\n\t# deploy \\\n\techo deployed\n",
             3,
         ),
@@ -329,6 +357,14 @@ fn test_1430_function_call_blanks_are_not_collapsed() {
         "$(shell printf 'k:  v' > f)\nall:\n\ttrue\n",
     ] {
         assert_eq!(lost(source), Some(1), "{source}\n---\n{}", written(source));
+    }
+    for source in [
+        "$(info Usage: make all) \nall:\n\t@true\n",
+        "$(info a: b)  # note\nall:\n\t@true\n",
+        ".ONESHELL:\na:\n\tx=$$(cat <<EOF\n\t# heading \\\n\tmore\n\tEOF\n\t)\n\techo \"$$x\"\n",
+    ] {
+        let out = written(source);
+        assert_eq!(first_lost_line(source, &out), None, "{source}\n---\n{out}");
     }
 }
 
