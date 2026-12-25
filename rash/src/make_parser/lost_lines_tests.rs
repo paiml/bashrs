@@ -3,6 +3,7 @@ use crate::make_parser::generators::{
     generate_purified_makefile_with_options, MakefileGeneratorOptions,
 };
 use crate::make_parser::{generate_purified_makefile, parse_makefile};
+use proptest::prelude::*;
 
 fn written(source: &str) -> String {
     generate_purified_makefile(&parse_makefile(source).expect("a Makefile"))
@@ -10,17 +11,6 @@ fn written(source: &str) -> String {
 
 fn lost(source: &str) -> Option<usize> {
     first_lost_line(source, &written(source)).map(|line| line.number)
-}
-
-fn split_options(
-    max_line_length: Option<usize>,
-    skip_consolidation: bool,
-) -> MakefileGeneratorOptions {
-    MakefileGeneratorOptions {
-        max_line_length,
-        skip_consolidation,
-        ..MakefileGeneratorOptions::default()
-    }
 }
 
 /// Each source has everything that the parser knows. Blanks, comments and the place of `.PHONY` do not count.
@@ -153,6 +143,64 @@ fn test_1430_quoted_texts_with_other_blanks_are_found() {
     }
 }
 
+fn split_options(
+    max_line_length: Option<usize>,
+    skip_consolidation: bool,
+) -> MakefileGeneratorOptions {
+    MakefileGeneratorOptions {
+        max_line_length,
+        skip_consolidation,
+        ..MakefileGeneratorOptions::default()
+    }
+}
+
+/// The breaks of the first line were put into every line of the recipe.
+#[test]
+fn test_1430_a_split_stays_in_its_own_line() {
+    let source = "a:\n\tone \\\n\t  two\n\techo three four five\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let kept = generate_purified_makefile_with_options(&ast, &split_options(None, true));
+    assert_eq!(kept.trim_end(), source.trim_end());
+}
+
+/// Long rules were written without a blank between the words, and quoted texts were split.
+#[test]
+fn test_1430_a_long_line_is_split_between_words() {
+    let source =
+        "all: one two three four\n\techo 'five  six seven' eight $(call f,nine ten) eleven\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(16), false));
+    assert_eq!(first_lost_line(source, &short), None, "{short}");
+    assert!(short.contains("all: one two \\\n three four\n"), "{short}");
+    assert!(short.contains(" 'five  six seven' \\\n"), "{short}");
+    assert!(short.contains(" $(call f,nine ten) \\\n"), "{short}");
+}
+
+/// The parser took the blanks at both ends of a command and at the end of a value away.
+#[test]
+fn test_1430_the_blanks_at_the_ends_stay() {
+    let sources = [
+        ".ONESHELL:\nSHELL := /usr/bin/python3\nall:\n\tfor i in range(2):\n\t    print(i)  \n\t\n\tprint(3)\n",
+        "all:\n\t  echo a\n\t\techo b \n\techo c\n",
+        "V := a  \nW = b # c \nall:\n\ttrue\n",
+    ];
+    for source in sources {
+        assert_eq!(
+            written(source).trim_end_matches('\n'),
+            source.trim_end_matches('\n')
+        );
+    }
+    for (source, less) in [
+        ("a:\n\t  b\n", "a:\n\tb\n"),
+        ("a:\n\tb\\ \n", "a:\n\tb\\\n"),
+        ("a:\n\t\n", "a:\n"),
+        ("V := a  \n", "V := a\n"),
+        ("a: ; @echo\n", "a: ; \\\n @echo\n"),
+    ] {
+        assert!(first_lost_line(source, less).is_some(), "{source}");
+    }
+}
+
 /// In these a split is a part of the text, or the text is not on a line that starts with a tab.
 #[test]
 fn test_1430_splits_that_the_shell_can_see_are_found() {
@@ -193,11 +241,40 @@ fn test_1430_splits_that_the_shell_can_see_are_found() {
     }
 }
 
+/// `--max-line-length` leaves a recipe alone if one shell reads all of it, or a program that is no shell.
+#[test]
+fn test_1430_a_script_is_not_split() {
+    for setting in [
+        ".ONESHELL:",
+        "SHELL := /usr/bin/python3",
+        "a: SHELL := perl",
+        "SHELL = /usr/bin/perl # instead of bash",
+        "SHELL = pwsh",
+    ] {
+        let source = format!(
+            "a:\n\tone two three four\n{setting}\nb: one two three four\nc: ; one two three\n"
+        );
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let short = generate_purified_makefile_with_options(&ast, &split_options(Some(9), false));
+        assert!(short.contains("\tone two three four\n"), "{short}");
+        assert!(short.contains("c: ; one two three\n"), "{short}");
+        assert_eq!(changed_texts(&source, &short), vec![], "{short}");
+        assert!(
+            short.contains("b: one \\\n two \\\n three \\\n four\n"),
+            "{short}"
+        );
+    }
+}
+
 #[test]
 fn test_1430_comment_continuation_after_heredoc_or_other_shell_is_lost() {
     let cases = [
         (
             ".ONESHELL:\nall:\n\tcat <<EOF\n\thi\n\tEOF\n\t# note \\\n\techo ran\n",
+            6,
+        ),
+        (
+            ".ONESHELL:\nall:\n\tcat <<- 'EOF'\n\t\thi\n\t\tEOF\n\t# note \\\n\techo ran\n",
             6,
         ),
         (
@@ -243,6 +320,10 @@ fn test_1430_comment_continuation_after_heredoc_or_other_shell_is_lost() {
         (
             "a:\n\tl='f {x}'; b=$${l#*{}; echo \"$${b%\\}*}\" # show \\\n\techo done\n",
             2,
+        ),
+        (
+            ".ONESHELL:\na:\n\tx=$$((\n\t  1 << 4 ))\n\t# step two \\\n\techo done\n",
+            5,
         ),
         (
             ".ONESHELL:\na:\n\tx=$$(cat <<EOF\n\tit's\n\tEOF\n\t)\n\t# step two \\\n\techo done\n",
@@ -298,6 +379,158 @@ fn test_1430_function_call_blanks_are_not_collapsed() {
     ] {
         let out = written(source);
         assert_eq!(first_lost_line(source, &out), None, "{source}\n---\n{out}");
+    }
+}
+
+#[test]
+fn test_1430_max_line_length_keeps_multiline_quotes_when_skip_consolidation() {
+    let source = "all:\n\techo 'a \\\n\t  one two three four'\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    for preserve_formatting in [false, true] {
+        let options = MakefileGeneratorOptions {
+            max_line_length: Some(15),
+            skip_consolidation: !preserve_formatting,
+            preserve_formatting,
+            ..MakefileGeneratorOptions::default()
+        };
+        let short = generate_purified_makefile_with_options(&ast, &options);
+        assert_eq!(first_lost_line(source, &short), None, "{short}");
+        assert_eq!(changed_texts(source, &short), vec![], "{short}");
+        assert!(short.contains("\t  one two three four'"), "{short}");
+    }
+}
+
+#[test]
+fn test_1430_max_line_length_does_not_split_inside_braced_expansion() {
+    let source = "all:\n\tx=$${foo:-one two three}; printf '%s\\n' \"$$x\"\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(15), false));
+    assert_eq!(first_lost_line(source, &short), None, "{short}");
+    assert_eq!(changed_texts(source, &short), vec![], "{short}");
+    assert!(short.contains("x=$${foo:-one two three};"), "{short}");
+
+    let split_braced = "all:\n\tx=$${foo:-one \\\n\t  two three}\n";
+    let written = written(split_braced);
+    assert_eq!(first_lost_line(split_braced, &written), None, "{written}");
+    let changed: Vec<usize> = changed_texts(split_braced, &written)
+        .into_iter()
+        .map(|l| l.number)
+        .collect();
+    assert_eq!(changed, vec![2], "{written}");
+
+    let quoted_braced = "all:\n\techo \"$${foo:-it's}\" one two three\n";
+    let ast = parse_makefile(quoted_braced).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(15), false));
+    assert_eq!(first_lost_line(quoted_braced, &short), None, "{short}");
+    assert_eq!(changed_texts(quoted_braced, &short), vec![], "{short}");
+    assert!(short.contains("\"$${foo:-it's}\""), "{short}");
+}
+
+/// Pieces of a Makefile that the parser knows, each with a number in it so that no two are the same.
+fn piece() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "V# := a  b\n",
+        "V# = c\n",
+        "V# = c  \n",
+        ".ONESHELL:\n",
+        "t#:\n\t@cat <<EOF\n\t  a#  b\n\tEOF\n",
+        "t#: ; echo # 'a b'\n",
+        "V# ?= $(shell echo a:b)\n",
+        "# comment #\n",
+        "\n",
+        "t#: u#  w#\n",
+        "t#:\n\techo # 'a  b'\n",
+        "t#:\n\tx=$${foo:-one two three}; echo #\n",
+        "t#:\n\t@~ a#  b\n\techo # ~ c  d ~ e  f\n\techo a#\\ b  \"c ~ d\"\n",
+        "t#: u#\n\techo #; \\\n\t  echo b\n\n\techo c#\n",
+        "%.o#: %.c#\n\tcc #\n",
+        "-include f#.mk\n",
+        "ifdef A#\nV# := a\nelse\nV# := b\nendif\n",
+        "ifeq ($(A#), 1)\nt#:\n\techo #\nendif\n",
+        ".PHONY: t#\n",
+    ])
+}
+
+fn makefile() -> impl Strategy<Value = String> {
+    prop::collection::vec(piece(), 1..12).prop_map(|pieces| {
+        let numbered = pieces.iter().enumerate();
+        numbered
+            .map(|(number, piece)| match *piece {
+                "# comment #\n" => piece.to_string(),
+                // `~` stands for a `#` in the Makefile.
+                _ => piece.replace('#', &number.to_string()).replace('~', "#"),
+            })
+            .collect()
+    })
+}
+
+/// Commands without a split, for a program that is no shell.
+fn script() -> impl Strategy<Value = String> {
+    let piece = prop::sample::select(vec![
+        "t#:\n\tprint(a, b, c, 'd e', #)\n",
+        "t#: ; print(a, b, c, 'd e', #)\n",
+        "t#: u# w#\n\tif a:\n\t    print(a, b)  # c d\n",
+        "V# := a  b\n",
+    ]);
+    prop::collection::vec(piece, 1..6).prop_map(|pieces| {
+        let numbered = pieces.iter().enumerate();
+        numbered
+            .map(|(number, piece)| piece.replace('#', &number.to_string()))
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// F-PURIFY-030: nothing is lost in a Makefile of known pieces, and each line that is taken away is missed.
+    #[test]
+    #[allow(non_snake_case)]
+    fn falsify_PURIFY_030_a_lost_line_is_found(source in makefile(), at in any::<prop::sample::Index>()) {
+        let written = written(&source);
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+
+        let lines: Vec<&str> = written.lines().collect();
+        let counts = |line: &&str| !line.trim().is_empty() && !line.starts_with(['#', '.']);
+        let places: Vec<usize> = (0..lines.len()).filter(|i| counts(&lines[*i])).collect();
+        if !places.is_empty() {
+            let gone = places[at.index(places.len())];
+            let mut less = lines.clone();
+            less.remove(gone);
+            prop_assert!(first_lost_line(&source, &less.join("\n")).is_some(), "{}", lines[gone]);
+        }
+    }
+
+    /// A line that is split at any length, or keeps its splits, is the same line for the shell.
+    #[test]
+    fn prop_1430_a_split_changes_nothing(source in makefile(), length in 1_usize..60, keep in any::<bool>()) {
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let options = split_options(Some(length), keep);
+        let written = generate_purified_makefile_with_options(&ast, &options);
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+        prop_assert_eq!(changed_texts(&source, &written), vec![], "{}", written);
+    }
+
+    /// `--max-line-length` splits no command of a script, wherever the Makefile sets the program.
+    #[test]
+    fn prop_1430_no_split_in_a_script(
+        source in script(),
+        setting in prop::sample::select(vec![
+            ".ONESHELL:\n",
+            "SHELL := /usr/bin/perl # no bash\n",
+            "SHELL = pwsh\n",
+            "t: export SHELL := /usr/bin/env python3 -B\n",
+            "ifdef A\nSHELL := fish\nendif\n",
+        ]),
+        first in any::<bool>(),
+        length in 1_usize..60,
+    ) {
+        let source = if first { format!("{setting}{source}") } else { format!("{source}{setting}") };
+        let ast = parse_makefile(&source).expect("a Makefile");
+        let written = generate_purified_makefile_with_options(&ast, &split_options(Some(length), false));
+        prop_assert_eq!(first_lost_line(&source, &written), None, "{}", written);
+        prop_assert_eq!(changed_texts(&source, &written), vec![], "{}", written);
+        prop_assert!(!written.contains("print(a, \\"), "{}", written);
     }
 }
 
@@ -524,4 +757,70 @@ fn test_1430_tab_include_conditional_recipe_and_phony_boundaries() {
         ),
         None
     );
+}
+
+#[test]
+fn test_1430_inline_recipe_prefix_comment_is_not_wrapped() {
+    for inline in [
+        "noop: ; @# do not run echo PWNED\n",
+        "noop: ; -# do not run echo PWNED\n",
+        "noop: ; +# do not run echo PWNED\n",
+        "noop: ; @ -# do not run echo PWNED\n",
+        "noop: ;@# do not run echo PWNED\n",
+        "noop: dep;@# do not run echo PWNED\n",
+        "t: a\\; echo x # 日 a bcd\n",
+        "t: a\\; @# do not run echo PWNED\n",
+    ] {
+        let ast = parse_makefile(inline).expect("parse");
+        let wrapped =
+            generate_purified_makefile_with_options(&ast, &split_options(Some(15), false));
+        assert_eq!(
+            first_lost_line(inline, &wrapped),
+            None,
+            "broke {inline:?} -> {wrapped:?}"
+        );
+    }
+
+    // Tab-indented recipes with `:` and `;` inside quotes must not be split inside quotes.
+    for tab_rec in [
+        "all:\n\techo 'https://example.com; foo bar baz'\n",
+        "all:\n\techo \"a:b; foo bar baz\"\n",
+    ] {
+        let ast = parse_makefile(tab_rec).expect("parse");
+        let wrapped =
+            generate_purified_makefile_with_options(&ast, &split_options(Some(20), false));
+        assert_eq!(first_lost_line(tab_rec, &wrapped), None);
+        assert!(changed_texts(tab_rec, &wrapped).is_empty());
+    }
+
+    // Continued rule headers before `; @#` or `; @ -echo` (including `\;` on line 1 or `\t` on line 2).
+    for (prereq, max_len) in [
+        ("dep1 \\\n  dep2 ; @# do not run echo PWNED", 20),
+        ("dep1\\; dep2 \\\n  dep3 ; @# comment echo PWNED", 20),
+        ("dep1\\; dep2 \\\n  dep3 ; @ -echo one two three", 10),
+        ("dep1 \\\n\tdep2 ; @# do not run echo PWNED", 20),
+    ] {
+        let continued_ast = crate::make_parser::MakeAst {
+            items: vec![crate::make_parser::MakeItem::Target {
+                name: "noop".to_string(),
+                prerequisites: vec![prereq.to_string()],
+                recipe: vec![],
+                phony: false,
+                recipe_metadata: None,
+                span: crate::make_parser::ast::Span::dummy(),
+            }],
+            metadata: crate::make_parser::MakeMetadata::new(),
+        };
+        let orig =
+            generate_purified_makefile_with_options(&continued_ast, &split_options(None, false));
+        let wrapped = generate_purified_makefile_with_options(
+            &continued_ast,
+            &split_options(Some(max_len), false),
+        );
+        assert_eq!(first_lost_line(&orig, &wrapped), None, "broke {wrapped:?}");
+        assert!(
+            !wrapped.contains("@ \\\n -echo"),
+            "split recipe prefix in {wrapped:?}"
+        );
+    }
 }

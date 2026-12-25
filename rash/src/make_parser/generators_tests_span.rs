@@ -254,6 +254,26 @@ fn test_generate_purified_makefile_empty() {
     };
     let output = generate_purified_makefile(&ast);
     assert!(output.is_empty());
+    let opts = MakefileGeneratorOptions {
+        max_line_length: Some(80),
+        ..Default::default()
+    };
+    assert!(generate_purified_makefile_with_options(&ast, &opts).is_empty());
+}
+
+#[test]
+fn test_apply_line_length_limit_does_not_split_recipe_prefixes() {
+    let line =
+        "\t@ -/usr/local/bin/very-long-command-name-that-exceeds-eighty-characters-on-one-line";
+    assert_eq!(apply_line_length_limit(line, 80), line);
+    let inline = "clean_build_artifacts2: ; @ -rm -f build/output.o";
+    let wrapped = apply_line_length_limit(inline, 30);
+    assert!(
+        !wrapped.contains("@ \\\n"),
+        "must not split between @ and -rm: {wrapped}"
+    );
+    let cont_comment = "all:\n\techo foo\\\n\t\t# a very long comment that exceeds forty chars";
+    assert_eq!(apply_line_length_limit(cont_comment, 40), cont_comment);
 }
 
 #[test]
