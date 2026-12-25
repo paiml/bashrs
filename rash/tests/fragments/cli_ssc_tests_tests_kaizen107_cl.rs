@@ -1,11 +1,12 @@
 #[test]
 fn test_KAIZEN107_classify_mlp_probe_requires_model() {
     let f = write_temp_script("#!/bin/sh\necho hello\n");
+    let probe = write_temp_script("{}");
     // --mlp-probe without --model should print note and succeed (Stage 0 still runs)
     bashrs_cmd()
         .arg("classify")
         .arg("--mlp-probe")
-        .arg("/tmp/nonexistent.json")
+        .arg(probe.path())
         .arg(f.path())
         .assert()
         .success()
