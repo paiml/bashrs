@@ -197,7 +197,7 @@ pub enum MakeCommands {
         format: MakeOutputFormat,
     },
 
-    /// Purify Makefile (determinism + idempotency)
+    /// Purify Makefile (determinism + idempotency), or refuse it and name the line that cannot be carried over
     Purify {
         /// Input Makefile
         #[arg(value_name = "FILE")]
@@ -231,7 +231,7 @@ pub enum MakeCommands {
         #[arg(long)]
         preserve_formatting: bool,
 
-        /// Maximum line length (default: unlimited)
+        /// Split longer lines between words, but not in a quoted text or with .ONESHELL (default: unlimited)
         #[arg(long)]
         max_line_length: Option<usize>,
 
@@ -239,7 +239,7 @@ pub enum MakeCommands {
         #[arg(long)]
         skip_blank_line_removal: bool,
 
-        /// Skip multi-line consolidation transformation
+        /// Keep the first command of a recipe on several lines if it is written so
         #[arg(long)]
         skip_consolidation: bool,
     },

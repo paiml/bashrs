@@ -133,6 +133,7 @@ pub(crate) fn make_purify_command(
     skip_consolidation: bool,
 ) -> Result<()> {
     use crate::make_parser::{
+        changed_texts, generate_purified_makefile,
         generators::{generate_purified_makefile_with_options, MakefileGeneratorOptions},
         parser::parse_makefile,
         purify::purify_makefile,
@@ -151,22 +152,58 @@ pub(crate) fn make_purify_command(
     let source = fs::read_to_string(input).map_err(Error::Io)?;
     let ast = parse_makefile(&source)
         .map_err(|e| Error::Validation(format!("Failed to parse Makefile: {}", e)))?;
-    let purify_result = purify_makefile(&ast);
-
-    if report {
-        // #764: when the purified Makefile goes to stdout, the report goes to stderr so
-        // `> out.mk` captures only Makefile text.
-        let makefile_on_stdout = output.is_none() && !fix;
-        print_purify_report(&purify_result, format, makefile_on_stdout);
-    }
-
     let generator_options = MakefileGeneratorOptions {
         preserve_formatting,
         max_line_length,
         skip_blank_line_removal,
         skip_consolidation,
     };
+    make_purify_check(
+        input,
+        &source,
+        &generate_purified_makefile(&ast),
+        "carry this line over",
+        true,
+    )?;
+    let carried = generate_purified_makefile_with_options(&ast, &generator_options);
+    make_purify_check(
+        input,
+        &source,
+        &carried,
+        "split this line without a change",
+        true,
+    )?;
+    let purify_result = purify_makefile(&ast);
     let purified = generate_purified_makefile_with_options(&purify_result.ast, &generator_options);
+    // The changes of purify make some lines longer, so the splits can be other ones now.
+    let unsplit = generate_purified_makefile(&purify_result.ast);
+    make_purify_check(
+        input,
+        &unsplit,
+        &purified,
+        "split this purified line without a change",
+        false,
+    )?;
+
+    if source.contains("\r\n") {
+        let input = input.display();
+        eprintln!("warning: {input}: the lines end in CR LF, and in LF now");
+    }
+    for line in changed_texts(&source, &carried) {
+        eprintln!(
+            "warning: {}:{}: a text in this command goes on in the next line, \
+             and the shell gets other blanks or no end of a line there now: `{}`",
+            input.display(),
+            line.number,
+            line.text
+        );
+    }
+    if report {
+        // #764: when the purified Makefile goes to stdout, the report goes to stderr so
+        // `> out.mk` captures only Makefile text.
+        let makefile_on_stdout = output.is_none() && !fix;
+        print_purify_report(&purify_result, format, makefile_on_stdout);
+    }
 
     make_purify_write_output(input, output, fix, &purified)?;
 
@@ -177,6 +214,27 @@ pub(crate) fn make_purify_command(
     }
 
     Ok(())
+}
+
+/// Refuses the Makefile if a line of `source` is not in `written`.
+fn make_purify_check(
+    input: &Path,
+    source: &str,
+    written: &str,
+    what: &str,
+    include_line: bool,
+) -> Result<()> {
+    crate::make_parser::first_lost_line(source, written).map_or(Ok(()), |line| {
+        let loc = if include_line {
+            format!("{}:{}", input.display(), line.number)
+        } else {
+            format!("{}", input.display())
+        };
+        Err(Error::Validation(format!(
+            "{loc}: `make purify` cannot {what}: `{}`. Nothing was written",
+            line.text
+        )))
+    })
 }
 
 fn make_purify_write_output(
@@ -991,5 +1049,40 @@ fn main() {
         // so `make_lint_command` must fall through to `show_lint_results`.
         let result = make_lint_command(&input, LintFormat::Human, true, None, Some("SC2299"));
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_1430_make_purify_check_include_line_flag() {
+        let path = Path::new("Makefile");
+        let src = "V := hi\nexport V\n";
+        let dst = "V := hi\n";
+
+        let with_line = make_purify_check(path, src, dst, "carry this line over", true)
+            .unwrap_err()
+            .to_string();
+        assert!(with_line.contains("Makefile:2: "), "got: {with_line}");
+        assert!(
+            with_line.contains("Nothing was written"),
+            "got: {with_line}"
+        );
+
+        let without_line = make_purify_check(
+            path,
+            src,
+            dst,
+            "split this purified line without a change",
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(without_line.contains("Makefile: "), "got: {without_line}");
+        assert!(
+            without_line.contains("Nothing was written"),
+            "got: {without_line}"
+        );
+        assert!(
+            !without_line.contains("Makefile:2:") && !without_line.contains("Makefile:1:"),
+            "got: {without_line}"
+        );
     }
 }

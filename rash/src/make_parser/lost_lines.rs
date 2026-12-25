@@ -8,6 +8,7 @@ use super::lost_lines_parse::{
     recipe_on_the_line, scan_depth_zero, strip_make_comment,
 };
 use super::lost_lines_recipe::{is_define_start, joined_lines, step_define, up_to_a_split, Shell};
+use provable_contracts_macros::contract;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub struct LostLine {
 }
 /// First line of `source` missing or changed in `written` (ignores comments, blanks, `.PHONY` order, splits).
 #[must_use]
+#[contract("purification-pipeline-v1", equation = "makefile_lines")]
 pub fn first_lost_line(source: &str, written: &str) -> Option<LostLine> {
     let (src, dst) = (Makefile::read(source), Makefile::read(written));
     let (mut there, mut src_it) = (dst.lines.iter(), src.lines.iter());
