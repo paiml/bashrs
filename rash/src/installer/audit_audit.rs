@@ -219,28 +219,22 @@ fn pipes_into_a_shell(line: &str) -> bool {
 
 /// `sh -c "$(curl …)"`, `eval "$(wget …)"`, `bash <(curl …)`, `. <(curl …)`
 fn gives_a_download_to_a_shell(line: &str) -> bool {
-    let line = without_sudo_options(line);
+    let line = without_wrapper_options(line);
     let as_file = line.match_indices("<(").any(|(at, _)| {
         let (before, inside) = line.split_at(at);
         let inside = inside.split(')').next().unwrap_or(inside);
-        mentions_a_downloader(inside) && takes_a_file_next(before)
+        mentions_a_downloader(inside) && starts_the_next_file(before)
     });
     as_file || simple_commands(&line).iter().any(|command| evaluates_a_download(command, &line))
 }
 
-/// Does the line end where a shell or `source` takes the name of a script?
-fn takes_a_file_next(line: &str) -> bool {
-    let command = line.rsplit([';', '&', '|', '(']).next().unwrap_or(line);
-    let is_other = |name: &&str| {
-        let is_reserved = matches!(*name, "if" | "then" | "else" | "do" | "!" | "while");
-        !is_reserved && !name.starts_with('-') && !name.contains('=')
-    };
-    let names: Vec<&str> = names(command).filter(is_other).collect();
-    match names.as_slice() {
-        [name] => is_shell(name) || matches!(*name, "." | "source"),
-        [first, .., last] => WRAPPER_COMMANDS.contains(first) && is_shell(last),
-        [] => false,
-    }
+/// Is a file that comes next a script that the line starts?
+fn starts_the_next_file(before: &str) -> bool {
+    // The name that bash gives to `<(…)`
+    let line = format!("{before}/dev/fd/63");
+    simple_commands(&line).iter().any(|command| {
+        matches!(started_by(command, &line), Some(Started::File(file)) if file.raw == "/dev/fd/63")
+    })
 }
 
 /// The outer shell puts what `$(curl …)` prints into the text that `eval` or `sh -c` runs.
@@ -268,16 +262,38 @@ fn uses_eval(script: &str) -> bool {
         .any(|line| line.split(is_boundary).any(|word| word == "eval"))
 }
 
-/// `sudo -u root bash x.sh` without the options of sudo, which would hide the name of the program
-fn without_sudo_options(line: &str) -> std::borrow::Cow<'_, str> {
-    static OPTIONS: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
-        let with_value = r"-[ughpCDRTUrt]\s+\S+|--(?:user|group|host|prompt|chdir|chroot)\s+\S+";
-        regex::Regex::new(&format!(r"\b(sudo|doas)(?:\s+(?:{with_value}|-\S+))+")).ok()
+/// The options of wrapper commands that have a value: letters, and long names
+const VALUE_OPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "sudo|doas",
+        "ughpCDRTUrt",
+        "user|group|host|prompt|chdir|chroot|close-from|other-user|role|type",
+    ),
+    ("env", "uC", "unset|chdir"),
+    ("exec", "a", "argv0"),
+    ("timeout", "sk", "signal|kill-after"),
+    ("stdbuf", "ioe", "input|output|error"),
+    ("nice|ionice", "ncp", "adjustment|class|classdata|pid"),
+    ("time", "of", "output|format"),
+    ("xargs", "IdELnPsa", "replace|delimiter|max-args|max-procs|max-lines|arg-file"),
+];
+
+/// `sudo bash x.sh` for `sudo -u root bash x.sh`: the value would hide the name of the program
+fn without_wrapper_options(line: &str) -> String {
+    static WRAPPERS: std::sync::LazyLock<Vec<regex::Regex>> = std::sync::LazyLock::new(|| {
+        let wrappers = VALUE_OPTIONS.iter().map(|(names, letters, long)| {
+            // `-u root` and `-Eu root`, but not `-uroot`
+            let with_value =
+                format!(r"-[^{letters}\s-]*[{letters}]\s+[^\s-]\S*|--(?:{long})\s+[^\s-]\S*");
+            regex::Regex::new(&format!(r"\b({names})(?:\s+(?:{with_value}|-\S+))+"))
+        });
+        wrappers.filter_map(Result::ok).collect()
     });
-    match &*OPTIONS {
-        Some(options) => options.replace_all(line, "$1"),
-        None => line.into(),
+    let mut line = line.to_string();
+    for wrapper in WRAPPERS.iter() {
+        line = wrapper.replace_all(&line, "$1").into_owned();
     }
+    line
 }
 
 /// What a command starts
@@ -296,7 +312,7 @@ fn without_quotes(script: &ShellWord) -> &str {
 fn files_run_by(script: &str) -> Vec<String> {
     let mut files = Vec::new();
     for line in code_lines(script) {
-        let line = without_sudo_options(&line);
+        let line = without_wrapper_options(&line);
         for command in simple_commands(&line) {
             match started_by(&command, &line) {
                 Some(Started::File(file)) => files.push(file.raw.replace(['"', '\''], "")),
@@ -338,17 +354,16 @@ fn is_input(word: &ShellWord, line: &str) -> bool {
 fn operand_of_shell<'a>(
     mut arguments: impl Iterator<Item = &'a ShellWord>,
 ) -> Option<(&'a ShellWord, bool)> {
+    let mut is_script = false;
     while let Some(word) = arguments.next() {
         let Some(option) = word.literal.strip_prefix(['-', '+']) else {
-            return Some((word, false));
+            return Some((word, is_script));
         };
         if option.starts_with('-') {
             continue;
         }
-        if option.contains('c') {
-            return arguments.next().map(|script| (script, true));
-        }
-        if option.contains('s') {
+        is_script |= option.contains('c');
+        if option.contains('s') && !is_script {
             return None;
         }
         if option.ends_with(['o', 'O']) {
@@ -580,6 +595,98 @@ mod tests_1423 {
         ] {
             assert!(!runs_a_download(script), "{script}");
         }
+    }
+
+    /// Every way to start a shell
+    fn starts_of_a_shell() -> Vec<String> {
+        let wrappers = [
+            "",
+            "sudo ",
+            "sudo -E ",
+            "sudo -u root ",
+            "sudo -uroot ",
+            "sudo -Eu root ",
+            "sudo -H -n -u root -g wheel ",
+            "sudo --user root -- ",
+            "sudo --user=root A=1 ",
+            "doas -nu root ",
+            "env A=1 B=2 ",
+            "env -i A=1 ",
+            "env -u HOME -C / ",
+            "env -iu HOME A=1 ",
+            "exec -a name ",
+            "timeout -s KILL 60 ",
+            "timeout --signal KILL 5m ",
+            "stdbuf -o L -eL ",
+            "ionice -c 3 ",
+            "xargs -r -n 1 -I {} ",
+            "xargs -i ",
+            "time -p ",
+            "sudo -u root env -u HOME nice -n 5 ",
+            "timeout 60 ",
+            "timeout -k 5 60s ",
+            "nice -n 5 ",
+            "nohup ",
+            "exec ",
+            "command ",
+            "time ",
+            "A=1 ",
+            "if ! ",
+            "cd /x && ",
+            "sudo env A=1 timeout 5 ",
+        ];
+        let shells = ["bash", "/bin/sh", "\"zsh\"", "\\bash"];
+        let options = ["", "-x", "-eu", "-o pipefail", "-euo pipefail", "+x --norc"];
+        let calls = wrappers.iter().flat_map(|wrapper| shells.map(|shell| format!("{wrapper}{shell}")));
+        calls.flat_map(|call| options.map(|options| format!("{call} {options} "))).collect()
+    }
+
+    fn assert_none(wrong: impl Iterator<Item = String>) {
+        let wrong: Vec<String> = wrong.collect();
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn test_1424_audit_knows_each_start_of_a_file() {
+        let files = ["/f.sh", "< /f.sh", "-- /f.sh a", "-c 'cd x; . /f.sh'"];
+        let starts = starts_of_a_shell().into_iter();
+        let scripts = starts.flat_map(|start| files.map(|file| format!("{start}{file}")));
+        assert_none(scripts.filter(|script| files_run_by(script) != ["/f.sh"]));
+    }
+
+    #[test]
+    fn test_1423_audit_knows_each_start_of_a_download() {
+        let downloads = [
+            "<(curl e.org)",
+            "< <(curl e.org) a",
+            "-c \"$(curl e.org)\" a",
+            "-c \"cd x; $(curl e.org)\"",
+            "-c -e \"`wget e.org`\"",
+            "-c 'curl e.org | sh'",
+            "-c '. <(curl e.org)'",
+            "-c 'eval \"$(curl e.org)\"'",
+            "<<< \"$(curl e.org)\"",
+        ];
+        let starts = starts_of_a_shell().into_iter();
+        let scripts = starts.flat_map(|start| downloads.map(|script| format!("{start}{script}")));
+        assert_none(scripts.filter(|script| !runs_a_download(script)));
+
+        let is_one_command = |start: &String| !start.contains(['!', '&']);
+        let starts = starts_of_a_shell().into_iter().filter(is_one_command);
+        let pipes = starts.map(|start| format!("curl e.org | {start}"));
+        assert_none(pipes.filter(|script| !runs_a_download(script)));
+    }
+
+    #[test]
+    fn test_1423_audit_reports_no_download_that_is_an_argument() {
+        let harmless = [
+            "f.sh <(curl e.org)",
+            "f.sh \"$(curl e.org)\"",
+            "-c 'x=$(curl e.org)'",
+        ];
+        let starts = starts_of_a_shell().into_iter();
+        let scripts = starts.flat_map(|start| harmless.map(|script| format!("{start}{script}")));
+        assert_none(scripts.filter(|script| runs_a_download(script)));
     }
 
     proptest::proptest! {
