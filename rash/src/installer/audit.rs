@@ -23,7 +23,7 @@
 //! ```
 
 use crate::linter::shell_words::{
-    simple_commands, ShellWord, SimpleCommand, WordRole, SHELL_COMMANDS,
+    simple_commands, ShellWord, SimpleCommand, WordRole, SHELL_COMMANDS, WRAPPER_COMMANDS,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};

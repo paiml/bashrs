@@ -124,6 +124,14 @@ fn test_1423_make_build_refuses_what_it_would_leave_out() {
             r#"println!("a:"); target("b", &[], &["c"]);"#,
             "the call of `target`",
         ),
+        (
+            r#"target("a", &[], &["b"], "c");"#,
+            "the fourth argument of `target`",
+        ),
+        (
+            r#"exec("a := 1", "b := 2");"#,
+            "the second argument of `exec`",
+        ),
     ] {
         let source = create_temp_rust_file(&format!("fn main() {{ {body} }}\n"));
         let folder = tempfile::tempdir().unwrap();

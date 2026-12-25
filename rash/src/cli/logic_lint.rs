@@ -416,15 +416,24 @@ pub fn check_rule_filter(
     filter: Option<&str>,
     is_known: impl Fn(&str) -> bool,
 ) -> crate::models::Result<()> {
-    let rules = parse_rule_filter(filter.unwrap_or_default()).into_iter();
-    let unknown: Vec<&str> = rules.filter(|rule| !is_known(rule)).collect();
-    if unknown.is_empty() {
+    let Some(filter) = filter else {
         return Ok(());
+    };
+    let rules = parse_rule_filter(filter);
+    let names_no_rule = rules.is_empty();
+    let unknown: Vec<&str> = rules.into_iter().filter(|rule| !is_known(rule)).collect();
+    if names_no_rule {
+        Err(crate::models::Error::Validation(
+            "`--rules` names no rule".to_string(),
+        ))
+    } else if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::models::Error::Validation(format!(
+            "`--rules` names a rule that this command does not run: {}",
+            unknown.join(", ")
+        )))
     }
-    Err(crate::models::Error::Validation(format!(
-        "`--rules` names a rule that this command does not run: {}",
-        unknown.join(", ")
-    )))
 }
 
 /// Parse multiple rule codes from comma-separated string

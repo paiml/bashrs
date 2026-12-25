@@ -258,7 +258,13 @@ fn run_complexity_gate(config: &crate::gates::GateConfig) -> Outcome {
     let maximum = config.gates.max_complexity.to_string();
     run_program(
         "pmat",
-        &["analyze", "complexity", "--max-cyclomatic", &maximum],
+        &[
+            "analyze",
+            "complexity",
+            "--fail-on-violation",
+            "--max-cyclomatic",
+            &maximum,
+        ],
     )
 }
 

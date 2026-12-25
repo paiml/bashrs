@@ -100,17 +100,7 @@ fn left_out_part(stmt: &Stmt, raw: bool) -> Option<String> {
             return (raw && !is_text)
                 .then(|| format!("the value of `{name}`, which is not a text"));
         }
-        Stmt::Expr(Expr::FunctionCall { name, args }) => {
-            let shown = name.trim_start_matches("rash_");
-            if is_output(name) {
-                let is_known = args.first().is_some_and(is_plain_text);
-                return (!is_known).then(|| format!("the argument of `{shown}`"));
-            }
-            if !raw && matches!(name.as_str(), "target" | "phony_target") {
-                return None;
-            }
-            return Some(format!("the call of `{shown}`"));
-        }
+        Stmt::Expr(Expr::FunctionCall { name, args }) => return left_out_call(name, args, raw),
         Stmt::Expr(_) => "an expression",
         Stmt::Return(_) => "`return`",
         Stmt::If { .. } => "`if`",
@@ -120,6 +110,21 @@ fn left_out_part(stmt: &Stmt, raw: bool) -> Option<String> {
         _ => "a statement",
     };
     Some(part.to_string())
+}
+
+fn left_out_call(name: &str, args: &[Expr], raw: bool) -> Option<String> {
+    let shown = name.trim_start_matches("rash_");
+    if is_output(name) {
+        if args.len() > 1 {
+            return Some(format!("the second argument of `{shown}`"));
+        }
+        let is_known = args.first().is_some_and(is_plain_text);
+        return (!is_known).then(|| format!("the argument of `{shown}`"));
+    }
+    if !raw && matches!(name, "target" | "phony_target") {
+        return (args.len() > 3).then(|| format!("the fourth argument of `{shown}`"));
+    }
+    Some(format!("the call of `{shown}`"))
 }
 
 /// Can `resolve_concat_expr` give the text of the expression?

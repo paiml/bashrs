@@ -558,6 +558,11 @@ fn test_1423_a_filter_with_an_unknown_rule_is_refused() {
         assert_ne!(status, 0);
         assert!(!out.contains("No "), "{out}");
         assert!(err.contains("does not run: NOPE"), "{err}");
+        for none in ["", " , "] {
+            let (status, _, err) = run_1423(&dir, &[command, "lint", file, "--rules", none]);
+            assert_ne!(status, 0);
+            assert!(err.contains("`--rules` names no rule"), "{err}");
+        }
     }
 }
 
@@ -576,6 +581,35 @@ fn test_1423_gate_names_what_it_did_not_check() {
     let (status, _, err) = run_1423(&dir, &["gate"]);
     assert_ne!(status, 0, "{err}");
     assert!(err.contains("a gate that does not exist: tets"), "{err}");
+}
+
+/// `pmat` exits with 0 for a function over the limit, unless it is told to fail
+#[test]
+#[cfg(unix)]
+fn test_1423_the_complexity_gate_can_fail() {
+    use std::os::unix::fs::PermissionsExt;
+    let gates = "[gates]\ncheck_complexity = true\nmax_complexity = 7\n[tiers]\ntier1_gates = [\"complexity\"]\n";
+    let pmat = "#!/bin/sh\n[ \"$*\" = \"$EXPECTED\" ] && exit 1\nexit 0\n";
+    let dir = folder_1423(&[(".pmat-gates.toml", gates), ("pmat", pmat)]);
+    let program = dir.path().join("pmat");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let expected = "analyze complexity --fail-on-violation --max-cyclomatic 7";
+    let gate = |expected: &str| {
+        let mut bashrs = bashrs_cmd();
+        let bashrs = bashrs.current_dir(dir.path()).env("PATH", &path);
+        bashrs.env("EXPECTED", expected).arg("gate").assert()
+    };
+    gate(expected)
+        .code(1)
+        .stderr(predicate::str::contains("Failed: complexity"));
+    gate("")
+        .success()
+        .stderr(predicate::str::contains("Passed"));
 }
 
 #[test]

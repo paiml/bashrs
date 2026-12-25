@@ -226,8 +226,10 @@ pub enum InstallerCommands {
 
     /// Audit installer.toml for security, quality and best practices
     ///
-    /// It reads the scripts that a step runs from the same folder, and names those that it
-    /// cannot read. Use `bashrs lint` for all other checks of a script.
+    /// It looks for `curl … | sh` and `eval` in the script of each step, and in the scripts of
+    /// the same folder that it names. It lists the files that a step starts as `bash FILE`,
+    /// `. FILE` or `./FILE` and that it cannot read. Use `bashrs lint` for all other checks of a
+    /// script.
     Audit {
         /// Installer directory or installer.toml path
         #[arg(value_name = "PATH")]

@@ -153,7 +153,7 @@ const BLOCK_STARTS: &[&str] = &["{", "[[", "if", "while", "until", "for", "selec
 /// are deliberately different lengths, not contradictory: `CMD_PREFIXES` only
 /// has to see through the prefixes that precede a *build* command, whereas this
 /// one is the full delegation set every rule built on [`simple_commands`] needs.
-const WRAPPER_COMMANDS: &[&str] = &[
+pub(crate) const WRAPPER_COMMANDS: &[&str] = &[
     "sudo", "doas", "env", "command", "exec", "eval", "nohup", "nice", "ionice", "setsid",
     "stdbuf", "time", "timeout", "busybox", "xargs", "builtin",
 ];
