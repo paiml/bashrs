@@ -181,8 +181,13 @@ fn generate_explanation(source: &str, fmt: &ClassifyFormat) -> ExplainReport {
     let has_security = categories.iter().any(|c| c.category == "Security");
     let has_determinism = categories.iter().any(|c| c.category == "Determinism");
     let has_idempotency = categories.iter().any(|c| c.category == "Idempotency");
-    let recommendations =
-        build_recommendations(&categories, has_security, has_determinism, has_idempotency);
+    let recommendations = build_recommendations(
+        &categories,
+        has_security,
+        has_determinism,
+        has_idempotency,
+        fmt,
+    );
 
     let format_name = match fmt {
         ClassifyFormat::Bash => "bash",
@@ -317,8 +322,8 @@ fn assess_risk(categories: &[CategoryExplanation], no_diagnostics: bool) -> (Str
 
 fn build_summary(categories: &[CategoryExplanation], total: usize) -> String {
     if total == 0 {
-        return "This script passes all safety checks. No security vulnerabilities, \
-                non-deterministic patterns, or idempotency issues were detected."
+        return "This script passes all safety checks: no lint rule for security, \
+                determinism or idempotency reports it."
             .to_string();
     }
 
@@ -339,6 +344,7 @@ fn build_recommendations(
     has_security: bool,
     has_determinism: bool,
     has_idempotency: bool,
+    fmt: &ClassifyFormat,
 ) -> Vec<String> {
     let mut recs = Vec::new();
 
@@ -367,7 +373,14 @@ fn build_recommendations(
     }
 
     if categories.is_empty() {
-        recs.push("No issues found. This script is ready for deployment.".to_string());
+        let check = match fmt {
+            ClassifyFormat::Bash => "check its syntax with `bash -n`, and test it.",
+            ClassifyFormat::Makefile => "check it with `make -n`, and test it.",
+            ClassifyFormat::Dockerfile => "build and test the image.",
+        };
+        recs.push(format!(
+            "No lint rule reports a problem. That does not show that the script works: {check}"
+        ));
     } else {
         recs.push(
             "Run `bashrs safety-check` for a machine-readable safety classification.".to_string(),

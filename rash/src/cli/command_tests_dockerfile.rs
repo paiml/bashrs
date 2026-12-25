@@ -206,8 +206,6 @@ fn test_dockerfile_size_check_command_human_basic() {
         false, // verbose
         false, // layers
         false, // detect_bloat
-        false, // verify
-        false, // docker_verify
         None,  // profile
         false, // strict
         None,  // max_size
@@ -232,8 +230,6 @@ fn test_dockerfile_size_check_command_verbose_with_bloat() {
         true, // verbose
         true, // layers
         true, // detect_bloat
-        false,
-        false,
         None,
         false,
         None,
@@ -251,8 +247,6 @@ fn test_dockerfile_size_check_command_json() {
 
     let result = dockerfile_size_check_command(
         &input,
-        false,
-        false,
         false,
         false,
         false,
@@ -276,8 +270,6 @@ fn test_dockerfile_size_check_command_markdown() {
         false,
         false,
         false,
-        false,
-        false,
         None,
         false,
         None,
@@ -298,8 +290,6 @@ fn test_dockerfile_size_check_command_with_coursera_profile() {
         true,
         true,
         true,
-        false,
-        false,
         Some(LintProfileArg::Coursera),
         false,
         None,
@@ -320,8 +310,6 @@ fn test_dockerfile_size_check_command_custom_max_size_gb() {
         false,
         false,
         false,
-        false,
-        false,
         None,
         false,
         Some("5GB"),
@@ -339,8 +327,6 @@ fn test_dockerfile_size_check_command_custom_max_size_mb() {
 
     let result = dockerfile_size_check_command(
         &input,
-        false,
-        false,
         false,
         false,
         false,
