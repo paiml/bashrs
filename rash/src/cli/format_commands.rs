@@ -19,6 +19,13 @@ pub(crate) fn format_command(
     let mut all_formatted = true;
 
     for input_path in inputs {
+        if format_load_config(input_path)?.should_ignore(&input_path.to_string_lossy()) {
+            eprintln!(
+                "note: {} is left as it is: `ignore_patterns` in .bashrs-fmt.toml",
+                input_path.display()
+            );
+            continue;
+        }
         let (source, formatted) = format_read_and_format(input_path)?;
 
         if check {
@@ -76,6 +83,12 @@ pub(crate) fn format_load_config(
             let config = FormatterConfig::from_file(&path).map_err(|e| {
                 Error::Internal(format!("Invalid config {}: {}", path.display(), e))
             })?;
+            if let Some(reason) = config.invalid_ignore_pattern() {
+                return Err(Error::Internal(format!(
+                    "Invalid config {}: {reason}",
+                    path.display()
+                )));
+            }
             format_note_unused_settings(&path);
             return Ok(config);
         }

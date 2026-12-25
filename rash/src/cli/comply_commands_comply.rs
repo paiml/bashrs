@@ -64,6 +64,10 @@ fn comply_report_command(
 
     let config = comply_load_or_default(path);
     let score = runner::run_check(path, comply_scope_filter(scope), &config);
+    // As in `comply check`: nothing was found, so there is nothing to grade.
+    if score.total_artifacts == 0 {
+        return Err(Error::Internal("no verdict: 0 artifacts found".to_string()));
+    }
 
     let report = match format {
         ComplyFormat::Json => comply_report_json(&score),

@@ -339,29 +339,29 @@ pub enum DockerfileCommands {
         rules: Option<String>,
     },
 
-    /// Profile Docker image runtime performance (requires Docker daemon)
+    /// Estimate the size and the layers of a Docker image; nothing is built or run
     Profile {
         /// Input Dockerfile
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Measure build time and layer cache efficiency
+        /// Show the number of layers and a rough estimate of the build time
         #[arg(long)]
         build: bool,
 
-        /// Show layer-by-layer timing analysis
+        /// Show the layers, with --build
         #[arg(long)]
         layers: bool,
 
-        /// Measure container startup time to healthy state
+        /// Show the limit of the platform for the startup time; nothing is measured
         #[arg(long)]
         startup: bool,
 
-        /// Measure container memory usage during runtime
+        /// Show the limit of the platform for the memory; nothing is measured
         #[arg(long)]
         memory: bool,
 
-        /// Measure container CPU usage during runtime
+        /// Show the limit of the platform for the CPUs; nothing is measured
         #[arg(long)]
         cpu: bool,
 
@@ -377,11 +377,11 @@ pub enum DockerfileCommands {
         #[arg(long, value_enum)]
         profile: Option<LintProfileArg>,
 
-        /// Simulate platform resource limits during profiling
+        /// Show the options of `docker run` for the limits of the platform
         #[arg(long)]
         simulate_limits: bool,
 
-        /// Run full runtime validation suite
+        /// The same as --build --startup --memory --cpu
         #[arg(long)]
         full: bool,
 
@@ -408,11 +408,11 @@ pub enum DockerfileCommands {
         #[arg(long)]
         detect_bloat: bool,
 
-        /// Verify estimate against actual built image
+        /// Has no effect: no image is built
         #[arg(long)]
         verify: bool,
 
-        /// Build image and verify size (requires Docker)
+        /// Has no effect: no image is built
         #[arg(long)]
         docker_verify: bool,
 

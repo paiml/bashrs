@@ -184,7 +184,7 @@ bashrs score script.sh
 bashrs repl
 
 # List the places that a mutation test would change
-bashrs mutate script.sh --count 10
+bashrs mutate script.sh --show-survivors
 ```
 
 ## Features

@@ -411,7 +411,7 @@ pub fn parse_rule_filter(filter: &str) -> Vec<&str> {
 }
 
 /// Refuses a `--rules` filter with a rule that the command does not run (#1423). The report would
-/// say that the file has no issues.
+/// say that the file has no issues. A filter without a name, such as `""`, is no filter (#758).
 pub fn check_rule_filter(
     filter: Option<&str>,
     is_known: impl Fn(&str) -> bool,
@@ -419,14 +419,9 @@ pub fn check_rule_filter(
     let Some(filter) = filter else {
         return Ok(());
     };
-    let rules = parse_rule_filter(filter);
-    let names_no_rule = rules.is_empty();
-    let unknown: Vec<&str> = rules.into_iter().filter(|rule| !is_known(rule)).collect();
-    if names_no_rule {
-        Err(crate::models::Error::Validation(
-            "`--rules` names no rule".to_string(),
-        ))
-    } else if unknown.is_empty() {
+    let rules = parse_rule_filter(filter).into_iter();
+    let unknown: Vec<&str> = rules.filter(|rule| !is_known(rule)).collect();
+    if unknown.is_empty() {
         Ok(())
     } else {
         Err(crate::models::Error::Validation(format!(
