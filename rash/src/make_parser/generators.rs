@@ -22,7 +22,7 @@
 //! - Conditional block support
 
 use super::ast::*;
-use super::lost_lines::{is_whole, recipe_on_the_line, recipes_are_scripts};
+use super::lost_lines::{goes_on, is_whole, recipe_on_the_line, recipes_are_scripts};
 
 /// Options for controlling Makefile generation
 ///
@@ -165,24 +165,41 @@ fn should_preserve_blank_line(
 fn apply_line_length_limit(text: &str, max_length: usize) -> String {
     let whole_recipes = recipes_are_scripts(text);
     let is_a_command = |line: &str| line.starts_with('\t') || recipe_on_the_line(line).is_some();
-    let lines = text.lines().map(|line| {
-        if line.len() <= max_length || (whole_recipes && is_a_command(line)) {
+    let mut prefix = String::new();
+    let mut in_command = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let is_cmd = is_a_command(line) || in_command;
+        let out = if line.len() <= max_length || (whole_recipes && is_cmd) {
             line.to_string()
         } else {
-            break_line(line, max_length)
+            break_line(&prefix, line, max_length)
+        };
+        if goes_on(line) {
+            in_command = is_cmd;
+            let piece = if prefix.is_empty() {
+                line.trim_start_matches('\t')
+            } else {
+                line.strip_prefix('\t').unwrap_or(line)
+            };
+            prefix.push_str(piece);
+            prefix.push('\n');
+        } else {
+            in_command = false;
+            prefix.clear();
         }
-    });
-    let lines: Vec<String> = lines.collect();
+        lines.push(out);
+    }
     lines.join("\n").trim_end_matches('\n').to_string()
 }
 
-/// Splits a line at blanks, but not in a quoted text or in `$(…)`.
-fn break_line(line: &str, max_length: usize) -> String {
+/// Splits a line at blanks, but not in a quoted text, `$(…)`, or `${…}`.
+fn break_line(prefix: &str, line: &str, max_length: usize) -> String {
     let content = line.trim_start_matches('\t');
     let indent = line.strip_suffix(content).unwrap_or_default();
     let mut lines = Vec::new();
     let mut current = indent.to_string();
-    for word in words_outside_quotes(content) {
+    for word in words_outside_quotes(prefix, content) {
         if current == indent {
             current.push_str(word);
         } else if current.len() + 1 + word.len() > max_length {
@@ -337,8 +354,8 @@ fn generate_target(
 }
 
 /// The parts of a line between the places where a split changes nothing: at one blank between two words that is not in
-/// quotes, in `$(…)` or in a comment.
-fn words_outside_quotes(line: &str) -> Vec<&str> {
+/// quotes, in `$(…)`, in `${…}`, or in a comment.
+fn words_outside_quotes<'a>(prefix: &str, line: &'a str) -> Vec<&'a str> {
     let mut words = Vec::new();
     let mut start = 0;
     // Not at the blanks at the ends of the line.
@@ -351,9 +368,17 @@ fn words_outside_quotes(line: &str) -> Vec<&str> {
         let more_blanks =
             word.ends_with(char::is_whitespace) || next.starts_with(char::is_whitespace);
         // Make finds the `@` of `all: ; @echo` only next to the `;`.
-        if !more_blanks && !word.ends_with(['\\', ';']) && is_whole(word) {
-            words.push(word);
-            start = at + 1;
+        if !more_blanks && !word.ends_with(['\\', ';']) {
+            let whole = if prefix.is_empty() {
+                is_whole(word)
+            } else {
+                let so_far = line.get(..at).unwrap_or_default();
+                is_whole(&format!("{prefix}{so_far}"))
+            };
+            if whole {
+                words.push(word);
+                start = at + 1;
+            }
         }
     }
     words.push(line.get(start..).unwrap_or_default());

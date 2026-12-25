@@ -266,6 +266,116 @@ fn test_1430_a_script_is_not_split() {
     }
 }
 
+#[test]
+fn test_1430_comment_continuation_after_heredoc_or_other_shell_is_lost() {
+    let cases = [
+        (
+            ".ONESHELL:\nall:\n\tcat <<EOF\n\thi\n\tEOF\n\t# note \\\n\techo ran\n",
+            6,
+        ),
+        (
+            ".ONESHELL:\nall:\n\tcat <<- 'EOF'\n\t\thi\n\t\tEOF\n\t# note \\\n\techo ran\n",
+            6,
+        ),
+        (
+            ".ONESHELL:\nall:\n\techo \"<<\" && echo $$((1 << 2))\n\t# note \\\n\techo ran\n",
+            4,
+        ),
+        (
+            ".ONESHELL:\nall:\n\tcat <<< hi\n\t# note \\\n\techo ran\n",
+            4,
+        ),
+        (
+            "SHELL := /usr/bin/python3\nall:\n\t# note \\\n\tprint(\"ran\")\n",
+            3,
+        ),
+        (
+            "# SHELL := /usr/bin/python3\na:\n\t# deploy \\\n\techo deployed\n",
+            3,
+        ),
+        (
+            "lint: ## run with SHELL=python\na:\n\t# deploy \\\n\techo deployed\n",
+            3,
+        ),
+        (
+            "a: ; echo SHELL=python\nb:\n\t# deploy \\\n\techo deployed\n",
+            3,
+        ),
+        ("# .ONESHELL:\na:\n\t# deploy \\\n\techo deployed\n", 3),
+    ];
+    for (source, line) in cases {
+        assert_eq!(
+            lost(source),
+            Some(line),
+            "{source}\n---\n{}",
+            written(source)
+        );
+    }
+    assert!(!recipes_are_scripts(
+        "# SHELL := /usr/bin/python3\na:\n\techo hi\n"
+    ));
+    assert!(!recipes_are_scripts(
+        "lint: ## run with SHELL=python\na:\n\techo hi\n"
+    ));
+    assert!(!recipes_are_scripts(
+        "a: ; echo SHELL=python\nb:\n\techo hi\n"
+    ));
+}
+
+#[test]
+fn test_1430_function_call_blanks_are_not_collapsed() {
+    for source in [
+        "$(info size:  a   b)\nall:\n\ttrue\n",
+        "$(shell printf 'k:  v' > f)\nall:\n\ttrue\n",
+    ] {
+        assert_eq!(lost(source), Some(1), "{source}\n---\n{}", written(source));
+    }
+}
+
+#[test]
+fn test_1430_max_line_length_keeps_multiline_quotes_when_skip_consolidation() {
+    let source = "all:\n\techo 'a \\\n\t  one two three four'\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    for preserve_formatting in [false, true] {
+        let options = MakefileGeneratorOptions {
+            max_line_length: Some(15),
+            skip_consolidation: !preserve_formatting,
+            preserve_formatting,
+            ..MakefileGeneratorOptions::default()
+        };
+        let short = generate_purified_makefile_with_options(&ast, &options);
+        assert_eq!(first_lost_line(source, &short), None, "{short}");
+        assert_eq!(changed_texts(source, &short), vec![], "{short}");
+        assert!(short.contains("\t  one two three four'"), "{short}");
+    }
+}
+
+#[test]
+fn test_1430_max_line_length_does_not_split_inside_braced_expansion() {
+    let source = "all:\n\tx=$${foo:-one two three}; printf '%s\\n' \"$$x\"\n";
+    let ast = parse_makefile(source).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(15), false));
+    assert_eq!(first_lost_line(source, &short), None, "{short}");
+    assert_eq!(changed_texts(source, &short), vec![], "{short}");
+    assert!(short.contains("x=$${foo:-one two three};"), "{short}");
+
+    let split_braced = "all:\n\tx=$${foo:-one \\\n\t  two three}\n";
+    let written = written(split_braced);
+    assert_eq!(first_lost_line(split_braced, &written), None, "{written}");
+    let changed: Vec<usize> = changed_texts(split_braced, &written)
+        .into_iter()
+        .map(|l| l.number)
+        .collect();
+    assert_eq!(changed, vec![2], "{written}");
+
+    let quoted_braced = "all:\n\techo \"$${foo:-it's}\" one two three\n";
+    let ast = parse_makefile(quoted_braced).expect("a Makefile");
+    let short = generate_purified_makefile_with_options(&ast, &split_options(Some(15), false));
+    assert_eq!(first_lost_line(quoted_braced, &short), None, "{short}");
+    assert_eq!(changed_texts(quoted_braced, &short), vec![], "{short}");
+    assert!(short.contains("\"$${foo:-it's}\""), "{short}");
+}
+
 /// Pieces of a Makefile that the parser knows, each with a number in it so that no two are the same.
 fn piece() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
@@ -280,6 +390,7 @@ fn piece() -> impl Strategy<Value = &'static str> {
         "\n",
         "t#: u#  w#\n",
         "t#:\n\techo # 'a  b'\n",
+        "t#:\n\tx=$${foo:-one two three}; echo #\n",
         "t#:\n\t@~ a#  b\n\techo # ~ c  d ~ e  f\n\techo a#\\ b  \"c ~ d\"\n",
         "t#: u#\n\techo #; \\\n\t  echo b\n\n\techo c#\n",
         "%.o#: %.c#\n\tcc #\n",

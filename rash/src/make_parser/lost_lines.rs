@@ -5,7 +5,7 @@
 //! refuses a Makefile with such a line.
 
 use provable_contracts_macros::contract;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 /// A line that is missing or different in the Makefile that was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,7 +201,7 @@ fn joined_lines(source: &str) -> Vec<(usize, String)> {
 }
 
 /// An odd number of backslashes at the end: the last one is not escaped.
-fn goes_on(text: &str) -> bool {
+pub(super) fn goes_on(text: &str) -> bool {
     let backslashes = text.len() - text.trim_end_matches('\\').len();
     backslashes % 2 == 1
 }
@@ -222,6 +222,13 @@ pub(super) fn recipe_on_the_line(text: &str) -> Option<(&str, &str)> {
     is_rule(&as_make_joins(rule)).then_some((rule, command))
 }
 
+/// An open here-document in `.ONESHELL` waiting for its delimiter line.
+#[derive(Clone)]
+struct HereDoc {
+    delimiter: String,
+    strip_tabs: bool,
+}
+
 /// The program that reads the recipes.
 #[derive(Default)]
 struct Shell {
@@ -229,8 +236,10 @@ struct Shell {
     one_script: bool,
     /// `SHELL` is python or the like.
     other_language: bool,
-    /// What the shell read before in the same script.
+    /// What the shell read before in the same script (excluding here-document bodies).
     before: String,
+    /// Open here-documents in `.ONESHELL` waiting for their delimiter lines.
+    heredocs: VecDeque<HereDoc>,
 }
 
 impl Shell {
@@ -238,7 +247,9 @@ impl Shell {
         let mut shell = Self::default();
         let of_make = lines.iter().filter(|(_, text)| !text.starts_with('\t'));
         for (_, text) in of_make {
-            let text = &as_make_joins(text);
+            let head = recipe_on_the_line(text).map_or(text.as_str(), |(rule, _)| rule);
+            let joined = as_make_joins(head);
+            let text = strip_make_comment(&joined);
             let targets = split_at_operator(text).map_or("", |(targets, _, _)| targets);
             shell.one_script |= targets.split_whitespace().any(|name| name == ".ONESHELL");
             shell.other_language |= shell_set_in(text).is_some_and(|program| !is_a_shell(program));
@@ -248,21 +259,51 @@ impl Shell {
 
     fn of_a_new_recipe(&self) -> Self {
         Self {
+            one_script: self.one_script,
+            other_language: self.other_language,
             before: String::new(),
-            ..*self
+            heredocs: VecDeque::new(),
         }
     }
 
     fn read(&mut self, line: &Line) {
-        if self.one_script && !line.for_the_shell.is_empty() {
-            self.before.push_str(&line.for_the_shell);
-            self.before.push('\n');
+        if !self.one_script || self.other_language || line.for_the_shell.is_empty() {
+            return;
         }
+        if !self.heredocs.is_empty() {
+            for physical in line.for_the_shell.split('\n') {
+                let Some(doc) = self.heredocs.front() else {
+                    self.before.push_str(physical);
+                    self.before.push('\n');
+                    collect_heredocs(physical, &mut self.heredocs);
+                    continue;
+                };
+                let candidate = if doc.strip_tabs {
+                    physical.trim_start_matches('\t')
+                } else {
+                    physical
+                };
+                if candidate == doc.delimiter {
+                    self.heredocs.pop_front();
+                }
+            }
+            return;
+        }
+        self.before.push_str(&line.for_the_shell);
+        self.before.push('\n');
+        collect_heredocs(&line.for_the_shell, &mut self.heredocs);
     }
 
     fn state_after(&self, text: &str) -> State {
-        if self.other_language || self.before.contains("<<") {
-            // In a text of another program or in a here-document.
+        if !self.heredocs.is_empty() {
+            // Inside a here-document: every line is literal text.
+            return State::Quoted('\'');
+        }
+        if self.other_language {
+            // A `#` comment still ends at the newline in python, perl, and similar programs.
+            if state_at_the_end(text) == State::Comment {
+                return State::Comment;
+            }
             return State::Quoted('\'');
         }
         state_at_the_end(&format!("{}{text}", self.before))
@@ -285,6 +326,21 @@ impl Shell {
         }
         text
     }
+}
+
+/// Strip an unescaped Make `#` comment from a non-recipe line.
+fn strip_make_comment(line: &str) -> &str {
+    let mut escaped = false;
+    for (at, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '#' {
+            return &line[..at];
+        }
+    }
+    line
 }
 
 /// The value of `SHELL := …`, also after `all:` or `export`.
@@ -358,21 +414,117 @@ fn state_at_the_end(text: &str) -> State {
 }
 
 fn is_quote(open: Option<&char>) -> bool {
-    matches!(open, Some('"' | '\'' | '$'))
+    matches!(open, Some('"' | '\'' | '$' | '{'))
 }
 
 fn open_or_close(open: &mut Vec<char>, before: char, c: char) {
     match (open.last(), c) {
-        (Some('\'' | '$'), '\'') | (Some('"'), '"') | (Some('`'), '`') | (Some('('), ')') => {
+        (Some('\'' | '$'), '\'')
+        | (Some('"'), '"')
+        | (Some('`'), '`')
+        | (Some('('), ')')
+        | (Some('{'), '}') => {
             open.pop();
         }
         (Some('\'' | '$'), _) | (Some('"'), '\'') => {}
+        (Some('{'), '\'') if in_double_quotes(open) => {}
         (_, '\'') if before == '$' => open.push('$'),
         (_, '"' | '\'' | '`') => open.push(c),
-        (_, '(') if before == '$' => open.push(c),
-        (Some('('), '(') => open.push(c),
+        (_, '(' | '{') if before == '$' => open.push(c),
+        (Some('('), '(') | (Some('{'), '{') => open.push(c),
         _ => {}
     }
+}
+
+fn in_double_quotes(open: &[char]) -> bool {
+    open.iter().rev().find(|&&ch| matches!(ch, '"' | '(' | '`')) == Some(&'"')
+}
+
+/// Collect here-document delimiters opened outside quotes, comments, and `$(…)`/`${…}` on `line`.
+fn collect_heredocs(line: &str, out: &mut VecDeque<HereDoc>) {
+    let text = line.trim_start_matches(['\t', ' ', '@', '-', '+']);
+    let mut open: Vec<char> = Vec::new();
+    let mut escaped = false;
+    let mut before = ' ';
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        if escaped {
+            escaped = false;
+        } else if c == '#' && ends_a_word(before) && !is_quote(open.last()) {
+            break;
+        } else if let Some(next_i) = heredoc_at(text, i, &open, out) {
+            before = ' ';
+            i = next_i;
+            continue;
+        } else {
+            escaped = c == '\\' && open.last() != Some(&'\'');
+            open_or_close(&mut open, before, c);
+        }
+        before = c;
+        i += c.len_utf8();
+    }
+}
+
+fn heredoc_at(text: &str, i: usize, open: &[char], out: &mut VecDeque<HereDoc>) -> Option<usize> {
+    if !open.is_empty() || !text[i..].starts_with("<<") {
+        return None;
+    }
+    if text[i..].starts_with("<<<") {
+        return Some(i + 3);
+    }
+    let (doc, next_i) = parse_heredoc_delimiter(text, i + 2);
+    if let Some(doc) = doc {
+        out.push_back(doc);
+    }
+    Some(next_i)
+}
+
+fn parse_heredoc_delimiter(text: &str, mut i: usize) -> (Option<HereDoc>, usize) {
+    let strip_tabs = text[i..].starts_with('-');
+    if strip_tabs {
+        i += 1;
+    }
+    let trimmed = text[i..].trim_start_matches([' ', '\t']);
+    i = text.len() - trimmed.len();
+    let (delimiter, next_i) = read_heredoc_word(text, i);
+    let doc = (!delimiter.is_empty()).then_some(HereDoc {
+        delimiter,
+        strip_tabs,
+    });
+    (doc, next_i)
+}
+
+fn read_heredoc_word(text: &str, mut i: usize) -> (String, usize) {
+    let mut delimiter = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    while let Some(c) = text[i..].chars().next() {
+        if escaped {
+            delimiter.push(c);
+            escaped = false;
+        } else if !step_heredoc_char(c, &mut quote, &mut escaped, &mut delimiter) {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    (delimiter, i)
+}
+
+fn step_heredoc_char(
+    c: char,
+    quote: &mut Option<char>,
+    escaped: &mut bool,
+    delimiter: &mut String,
+) -> bool {
+    match (*quote, c) {
+        (Some(q), ch) if ch == q => *quote = None,
+        (Some('"'), '\\') | (None, '\\') => *escaped = true,
+        (Some(_), ch) => delimiter.push(ch),
+        (None, '\'' | '"') => *quote = Some(c),
+        (None, ch) if ch.is_whitespace() || ";&|()<>#".contains(ch) => return false,
+        (None, ch) => delimiter.push(ch),
+    }
+    true
 }
 
 /// Is nothing open at the end of `text`, so that the blanks there only divide two words?
@@ -413,9 +565,6 @@ fn meaning_of(line: &str) -> String {
     if is_condition(line) {
         return words(line).replace(" ,", ",").replace(", ", ",");
     }
-    if let Some(files) = line.strip_prefix("sinclude ") {
-        return format!("-include {}", words(files));
-    }
     match split_at_operator(line) {
         Some((name, operator, value)) if operator.ends_with('=') => {
             format!("{}{operator}{}", words(name), value.trim_start())
@@ -429,7 +578,20 @@ fn meaning_of(line: &str) -> String {
             )
         }
         Some((targets, colon, rest)) => format!("{}{colon}{}", words(targets), words(rest)),
-        None => words(line),
+        None => {
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("sinclude" | "-include") => {
+                    let files: Vec<&str> = parts.collect();
+                    format!("-include {}", files.join(" "))
+                }
+                Some("include") => {
+                    let files: Vec<&str> = parts.collect();
+                    format!("include {}", files.join(" "))
+                }
+                _ => line.to_string(),
+            }
+        }
     }
 }
 
