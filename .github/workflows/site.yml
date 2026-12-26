@@ -1,0 +1,159 @@
+name: Publish Site
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Released tag to publish (e.g. v8.1.0; default: latest release)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Book and Showcase
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Resolve released tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "workflow_run" ] && [[ "$RUN_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TAG="$RUN_BRANCH"
+          else
+            TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            echo "::error::Tag '$TAG' must be a stable vX.Y.Z release tag"
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing site for $TAG ($VERSION)"
+
+      - name: Checkout released tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
+
+      - name: Install mdbook
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c  # v2.91.3
+        with:
+          tool: mdbook
+
+      - name: Build book and showcase from released tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          BOOK_DIR="$RUNNER_TEMP/bashrs-site-book"
+          PKG_DIR="$RUNNER_TEMP/bashrs-site-pkg"
+          BIN_DIR="$RUNNER_TEMP/bashrs-site-bin"
+          EMPTY_HOME="$RUNNER_TEMP/bashrs-site-home"
+          rm -rf _site "$BOOK_DIR" "$PKG_DIR" "$BIN_DIR" "$EMPTY_HOME"
+          mkdir -p _site "$BOOK_DIR" "$PKG_DIR" "$BIN_DIR" "$EMPTY_HOME"
+
+          # Preserve existing API reference pages from gh-pages.
+          git fetch --no-tags --depth 1 origin gh-pages
+          git archive FETCH_HEAD | tar -x -C _site
+
+          # Build book into a staging directory so mdbook does not wipe gh-pages API files.
+          mdbook build book -d "$BOOK_DIR"
+          cp -a "$BOOK_DIR/." _site/
+
+          case "$(uname -m)" in
+            x86_64)  TARGET="x86_64-unknown-linux-musl" ;;
+            aarch64) TARGET="aarch64-unknown-linux-musl" ;;
+            *)
+              echo "::error::Unsupported runner architecture: $(uname -m)"
+              exit 1
+              ;;
+          esac
+
+          ARCHIVE="bashrs-${TAG}-${TARGET}.tar.gz"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${PKG_DIR}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${PKG_DIR}/${ARCHIVE}.sha256"
+          (cd "$PKG_DIR" && sha256sum -c "${ARCHIVE}.sha256")
+          tar -xzf "${PKG_DIR}/${ARCHIVE}" -C "$BIN_DIR"
+
+          BIN="$(find "$BIN_DIR" -type f -name bashrs -perm -u+x -print -quit)"
+          if [ -z "$BIN" ]; then
+            echo "::error::bashrs binary not found in ${ARCHIVE}"
+            exit 1
+          fi
+
+          VER="$(HOME="$EMPTY_HOME" "$BIN" --version)"
+          echo "$VER"
+          case "$VER" in
+            *"bashrs ${VERSION}"*) ;;
+            *)
+              echo "::error::Binary version mismatch: expected bashrs ${VERSION}, got: $VER"
+              exit 1
+              ;;
+          esac
+
+          HOME="$EMPTY_HOME" "$BIN" showcase "$PWD/_site/showcase"
+
+          for f in _site/index.html _site/showcase/index.html _site/showcase/bashrs_showcase_bg.wasm _site/bashrs/index.html; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Expected site output missing or empty: $f"
+              exit 1
+            fi
+          done
+          if ! grep -qF "bashrs ${VERSION}" _site/showcase/index.html; then
+            echo "::error::Showcase page does not report bashrs ${VERSION}"
+            exit 1
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
