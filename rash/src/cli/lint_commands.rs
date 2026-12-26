@@ -1,6 +1,6 @@
 use crate::cli::args::{LintFormat, LintLevel, LintProfileArg};
 use crate::cli::logic::convert_lint_profile;
-use crate::cli::logic::{is_dockerfile, is_makefile, is_shell_script_file};
+use crate::cli::logic::{is_dockerfile, is_makefile, is_shell_script_at, is_shell_script_file};
 use crate::models::{Error, Result};
 use std::collections::HashSet;
 use std::fs;
@@ -66,75 +66,130 @@ fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn io_with_path(path: &Path, err: std::io::Error) -> Error {
+    Error::WithContext {
+        inner: Box::new(Error::Io(err)),
+        file: Some(path.display().to_string()),
+        source_code: None,
+    }
+}
+
+fn collect_lintable_file(path: PathBuf, out: &mut Vec<PathBuf>) {
+    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if is_makefile(filename) || is_dockerfile(filename) || is_shell_script_file(&path, "") {
+        out.push(path);
+        return;
+    }
+    // Check raw-byte shebang so non-UTF-8 extensionless scripts are surfaced
+    // rather than silently skipped (#1393)
+    match is_shell_script_at(&path) {
+        Ok(true) => out.push(path),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("warning: {}: {e}, so it was skipped", path.display());
+        }
+    }
+}
+
 /// Recursively find lintable files (shell, Makefile, Dockerfile) in a directory.
 fn walk_for_lintable_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let entries = fs::read_dir(dir).map_err(Error::Io)?;
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| io_with_path(dir, e))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| io_with_path(dir, e))?;
+    paths.sort();
 
-    for entry in entries {
-        let entry = entry.map_err(Error::Io)?;
-        let path = entry.path();
-
+    for path in paths {
         if path.is_dir() {
-            // Skip hidden directories
-            if path
+            let is_hidden = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with('.'))
-            {
-                continue;
+                .is_some_and(|n| n.starts_with('.'));
+            if !is_hidden {
+                walk_for_lintable_files(&path, out)?;
             }
-            walk_for_lintable_files(&path, out)?;
         } else {
-            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-            // Check by filename first (Makefile, Dockerfile)
-            if is_makefile(filename) || is_dockerfile(filename) {
-                out.push(path);
-                continue;
-            }
-
-            // Check by extension or shebang for shell scripts
-            if let Ok(content) = fs::read_to_string(&path) {
-                if is_shell_script_file(&path, &content) {
-                    out.push(path);
-                }
-            }
+            collect_lintable_file(path, out);
         }
     }
 
     Ok(())
 }
 
-fn lint_single_file(input: &Path, opts: &LintCommandOptions<'_>) -> Result<()> {
+fn is_ignored_file(
+    path: &Path,
+    ignore: Option<&crate::linter::ignore_file::IgnoreFile>,
+    opts: &LintCommandOptions<'_>,
+) -> bool {
     use crate::linter::ignore_file::IgnoreResult;
-    use crate::linter::rules::lint_shell;
-    use crate::linter::{
-        rules::{lint_dockerfile_with_profile, lint_makefile, LintProfile},
-        LintResult,
+
+    let Some(ig) = ignore else {
+        return false;
     };
+    let IgnoreResult::Ignored(pattern) = ig.should_ignore(path) else {
+        return false;
+    };
+    info!(
+        "Skipped {} (matched .bashrsignore pattern: {})",
+        path.display(),
+        pattern
+    );
+    if !opts.ci && opts.format == LintFormat::Human {
+        println!(
+            "Skipped: {} (matched .bashrsignore pattern: '{}')",
+            path.display(),
+            pattern
+        );
+    }
+    true
+}
+
+fn filter_lint_result(
+    result: crate::linter::LintResult,
+    min_severity: crate::linter::Severity,
+    ignored_rules: &HashSet<String>,
+    ignore_file_data: Option<&crate::linter::ignore_file::IgnoreFile>,
+    file: &Path,
+) -> crate::linter::LintResult {
+    let diagnostics = result
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.severity >= min_severity)
+        .filter(|d| !ignored_rules.contains(&d.code.to_uppercase()))
+        .filter(|d| {
+            !ignore_file_data
+                .is_some_and(|ig| ig.should_ignore_rule_at(&d.code, file, d.span.start_line))
+        })
+        .collect();
+    crate::linter::LintResult { diagnostics }
+}
+
+fn lint_source_by_type(
+    filename: &str,
+    source: &str,
+    lint_profile: crate::linter::LintProfile,
+) -> crate::linter::LintResult {
+    use crate::linter::rules::{lint_dockerfile_with_profile, lint_makefile, lint_shell};
+
+    if is_makefile(filename) {
+        lint_makefile(source)
+    } else if is_dockerfile(filename) {
+        lint_dockerfile_with_profile(source, lint_profile)
+    } else {
+        lint_shell(source)
+    }
+}
+
+fn lint_single_file(input: &Path, opts: &LintCommandOptions<'_>) -> Result<()> {
+    use crate::linter::LintProfile;
 
     info!("Linting {}", input.display());
 
     // Issue #85: Load .bashrsignore FIRST to get both file patterns and rule codes
     let ignore_file_data = load_ignore_file(input, opts.no_ignore, opts.ignore_file_path);
-
-    // Check if this file should be ignored (file pattern matching)
-    if let Some(ref ignore) = ignore_file_data {
-        if let IgnoreResult::Ignored(pattern) = ignore.should_ignore(input) {
-            info!(
-                "Skipped {} (matched .bashrsignore pattern: {})",
-                input.display(),
-                pattern
-            );
-            if !opts.ci {
-                println!(
-                    "Skipped: {} (matched .bashrsignore pattern: '{}')",
-                    input.display(),
-                    pattern
-                );
-            }
-            return Ok(());
-        }
+    if is_ignored_file(input, ignore_file_data.as_ref(), opts) {
+        return Ok(());
     }
 
     // Build set of ignored rule codes from --ignore, -e flags, AND .bashrsignore (Issue #82, #85)
@@ -143,32 +198,23 @@ fn lint_single_file(input: &Path, opts: &LintCommandOptions<'_>) -> Result<()> {
         opts.exclude_rules,
         ignore_file_data.as_ref(),
     );
-
-    // Determine minimum severity based on --quiet and --level flags (Issue #75)
     let min_severity = determine_min_severity(opts.quiet, opts.level);
-
-    // Helper to filter diagnostics by severity and ignored rules (Issue #75, #82, #85)
-    let filter_diagnostics = |result: LintResult| -> LintResult {
-        let filtered = result
-            .diagnostics
-            .into_iter()
-            .filter(|d| d.severity >= min_severity)
-            .filter(|d| !ignored_rules.contains(&d.code.to_uppercase()))
-            .collect();
-        LintResult {
-            diagnostics: filtered,
-        }
+    let filter_diagnostics = |result| {
+        filter_lint_result(
+            result,
+            min_severity,
+            &ignored_rules,
+            ignore_file_data.as_ref(),
+            input,
+        )
     };
 
     // Read input file
-    let source = fs::read_to_string(input).map_err(Error::Io)?;
+    let source = fs::read_to_string(input).map_err(|e| io_with_path(input, e))?;
 
-    // Detect file type and use appropriate linter (using logic module)
     let filename = input.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let file_is_makefile = is_makefile(filename);
     let file_is_dockerfile = is_dockerfile(filename);
-
-    // Convert CLI profile arg to linter profile
     let lint_profile = convert_lint_profile(opts.profile);
 
     // bashrs has shell, Makefile and Dockerfile rules — and no Rust rules.
@@ -183,27 +229,14 @@ fn lint_single_file(input: &Path, opts: &LintCommandOptions<'_>) -> Result<()> {
         )));
     }
 
-    // Run linter based on file type
-    let result_raw = if file_is_makefile {
-        lint_makefile(&source)
-    } else if file_is_dockerfile {
-        lint_dockerfile_with_profile(&source, lint_profile)
-    } else {
-        lint_shell(&source)
-    };
-
-    // Display profile info if using non-standard profile
+    let result_raw = lint_source_by_type(filename, &source, lint_profile);
     if file_is_dockerfile && lint_profile != LintProfile::Standard {
         info!("Using lint profile: {}", lint_profile);
     }
 
-    // Apply severity filter (Issue #75: --quiet and --level flags)
     let result = filter_diagnostics(result_raw.clone());
-
-    // Issue #83: Export diagnostics in CITL format if requested
     export_citl_if_requested(input, &result_raw, opts.citl_export_path);
 
-    // Apply fixes if requested (use raw result to find all fixable issues)
     if opts.fix && result_raw.diagnostics.iter().any(|d| d.fix.is_some()) {
         handle_lint_fixes(
             input,
@@ -215,78 +248,89 @@ fn lint_single_file(input: &Path, opts: &LintCommandOptions<'_>) -> Result<()> {
             &filter_diagnostics,
         )
     } else if opts.ci {
-        // CI mode: emit GitHub Actions annotations
         emit_ci_annotations(input, &result);
         exit_for_fail_on(&result, opts.fail_on)
     } else {
-        // GH-209: print, THEN apply the --fail-on threshold. Previously this
-        // called a variant that picked the exit code itself, so --fail-on was
-        // honoured only under --ci and `bashrs lint --fail-on error Makefile`
-        // still exited 1 on a warnings-only run. Default is Warning, so the
-        // out-of-the-box exit codes are unchanged.
         output_lint_results_no_exit(&result, opts.format, input)?;
         exit_for_fail_on(&result, opts.fail_on)
     }
 }
 
-fn lint_multiple_files(files: &[PathBuf], opts: &LintCommandOptions<'_>) -> Result<()> {
-    use crate::linter::rules::lint_shell;
-    use crate::linter::{
-        rules::{lint_dockerfile_with_profile, lint_makefile},
-        LintResult,
+enum MultiFileOutcome {
+    Skipped,
+    ReadError,
+    Linted(crate::linter::LintResult),
+}
+
+fn lint_one_of_many(
+    file: &Path,
+    opts: &LintCommandOptions<'_>,
+    min_severity: crate::linter::Severity,
+    lint_profile: crate::linter::LintProfile,
+) -> MultiFileOutcome {
+    let ignore_file_data = load_ignore_file(file, opts.no_ignore, opts.ignore_file_path);
+    if is_ignored_file(file, ignore_file_data.as_ref(), opts) {
+        return MultiFileOutcome::Skipped;
+    }
+
+    let source = match fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: {}: {}", file.display(), e);
+            return MultiFileOutcome::ReadError;
+        }
     };
 
-    let ignored_rules = build_ignored_rules(opts.ignore_rules, opts.exclude_rules, None);
+    let ignored_rules = build_ignored_rules(
+        opts.ignore_rules,
+        opts.exclude_rules,
+        ignore_file_data.as_ref(),
+    );
+    let filename = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let result_raw = lint_source_by_type(filename, &source, lint_profile);
+    MultiFileOutcome::Linted(filter_lint_result(
+        result_raw,
+        min_severity,
+        &ignored_rules,
+        ignore_file_data.as_ref(),
+        file,
+    ))
+}
+
+fn lint_multiple_files(files: &[PathBuf], opts: &LintCommandOptions<'_>) -> Result<()> {
+    use crate::linter::LintResult;
+
     let min_severity = determine_min_severity(opts.quiet, opts.level);
     let lint_profile = convert_lint_profile(opts.profile);
 
     let mut all_results: Vec<(PathBuf, LintResult)> = Vec::new();
+    let mut linted_count = 0usize;
+    let mut read_errors = 0u32;
     let mut total_errors = 0u32;
     let mut total_warnings = 0u32;
 
     for file in files {
-        let source = match fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("Could not read {}: {}", file.display(), e);
-                continue;
+        match lint_one_of_many(file, opts, min_severity, lint_profile) {
+            MultiFileOutcome::Skipped => {}
+            MultiFileOutcome::ReadError => {
+                read_errors += 1;
+                total_errors += 1;
             }
-        };
-
-        let filename = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let file_is_makefile = is_makefile(filename);
-        let file_is_dockerfile = is_dockerfile(filename);
-
-        let result_raw = if file_is_makefile {
-            lint_makefile(&source)
-        } else if file_is_dockerfile {
-            lint_dockerfile_with_profile(&source, lint_profile)
-        } else {
-            lint_shell(&source)
-        };
-
-        let result = LintResult {
-            diagnostics: result_raw
-                .diagnostics
-                .into_iter()
-                .filter(|d| d.severity >= min_severity)
-                .filter(|d| !ignored_rules.contains(&d.code.to_uppercase()))
-                .collect(),
-        };
-
-        if result.has_errors() {
-            total_errors += 1;
-        }
-        if result.has_warnings() {
-            total_warnings += 1;
-        }
-
-        if opts.ci {
-            emit_ci_annotations(file, &result);
-        }
-
-        if !result.diagnostics.is_empty() {
-            all_results.push((file.clone(), result));
+            MultiFileOutcome::Linted(result) => {
+                linted_count += 1;
+                if result.has_errors() {
+                    total_errors += 1;
+                }
+                if result.has_warnings() {
+                    total_warnings += 1;
+                }
+                if opts.ci {
+                    emit_ci_annotations(file, &result);
+                }
+                if !result.diagnostics.is_empty() {
+                    all_results.push((file.clone(), result));
+                }
+            }
         }
     }
 
@@ -297,18 +341,33 @@ fn lint_multiple_files(files: &[PathBuf], opts: &LintCommandOptions<'_>) -> Resu
         }
         eprintln!(
             "\nLinted {} file(s): {} with errors, {} with warnings",
-            files.len(),
-            total_errors,
-            total_warnings,
+            linted_count, total_errors, total_warnings,
         );
     }
 
-    // Exit based on --fail-on threshold
-    let has_failing = match opts.fail_on {
-        LintLevel::Error => total_errors > 0,
-        LintLevel::Warning => total_errors > 0 || total_warnings > 0,
-        LintLevel::Info => all_results.iter().any(|(_, r)| !r.diagnostics.is_empty()),
-    };
+    let has_any_diags = all_results.iter().any(|(_, r)| !r.diagnostics.is_empty());
+    exit_for_multi_fail_on(
+        opts.fail_on,
+        read_errors,
+        total_errors,
+        total_warnings,
+        has_any_diags,
+    )
+}
+
+fn exit_for_multi_fail_on(
+    fail_on: LintLevel,
+    read_errors: u32,
+    total_errors: u32,
+    total_warnings: u32,
+    has_any_diags: bool,
+) -> Result<()> {
+    let has_failing = read_errors > 0
+        || match fail_on {
+            LintLevel::Error => total_errors > 0,
+            LintLevel::Warning => total_errors > 0 || total_warnings > 0,
+            LintLevel::Info => total_errors > 0 || total_warnings > 0 || has_any_diags,
+        };
 
     if has_failing {
         if total_errors > 0 {
