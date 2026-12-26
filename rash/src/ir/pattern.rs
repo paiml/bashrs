@@ -64,11 +64,12 @@ impl IrConverter {
         for arm in arms {
             let pattern = self.convert_match_pattern(&arm.pattern)?;
             let guard = if let Some(guard_expr) = &arm.guard {
-                Some(self.convert_expr_to_value(guard_expr)?)
+                Some(self.convert_bool_condition(guard_expr)?)
             } else {
                 None
             };
-            let body_ir = self.convert_match_arm_for_let(target, &arm.body)?;
+            let body_ir =
+                self.with_bool_scope(|| self.convert_match_arm_for_let(target, &arm.body))?;
             case_arms.push(shell_ir::CaseArm {
                 pattern,
                 guard,
@@ -194,10 +195,12 @@ impl IrConverter {
         then_block: &[crate::ast::Stmt],
         else_block: Option<&[crate::ast::Stmt]>,
     ) -> Result<ShellIR> {
-        let test_expr = self.convert_expr_to_value(condition)?;
-        let then_ir = self.convert_block_for_let(target, then_block)?;
+        let test_expr = self.convert_bool_condition(condition)?;
+        let then_ir = self.with_bool_scope(|| self.convert_block_for_let(target, then_block))?;
         let else_ir = if let Some(else_stmts) = else_block {
-            Some(Box::new(self.convert_block_for_let(target, else_stmts)?))
+            Some(Box::new(self.with_bool_scope(|| {
+                self.convert_block_for_let(target, else_stmts)
+            })?))
         } else {
             None
         };
@@ -293,7 +296,7 @@ impl IrConverter {
 
         let mut result: Option<ShellIR> = None;
         for arm in arms.iter().rev() {
-            let body = self.convert_stmts(&arm.body)?;
+            let body = self.with_bool_scope(|| self.convert_stmts(&arm.body))?;
 
             if let Some(cond) = Self::pattern_to_condition(&temp_ref, &arm.pattern) {
                 result = Some(ShellIR::If {

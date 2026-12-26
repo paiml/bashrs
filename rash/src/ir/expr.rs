@@ -12,130 +12,88 @@ use super::{Effect, EffectSet, IrConverter, ShellIR, ShellValue};
 use crate::models::Result;
 
 impl IrConverter {
-    pub(crate) fn convert_expr(&self, expr: &crate::ast::Expr) -> Result<ShellIR> {
-        use crate::ast::Expr;
+    fn convert_args(&self, args: &[crate::ast::Expr]) -> Result<Vec<ShellValue>> {
+        args.iter().map(|a| self.convert_expr_to_value(a)).collect()
+    }
 
-        match expr {
-            Expr::FunctionCall { name, args } => {
-                // Handle __format_concat at expression level (shouldn't happen often, but be safe)
-                if name == "__format_concat" {
-                    let _value = self.convert_expr_to_value(expr)?;
-                    return Ok(ShellIR::Noop);
-                }
+    fn convert_exit_call(&self, args: &[crate::ast::Expr]) -> Result<ShellIR> {
+        let code = if let Some(arg) = args.first() {
+            match self.convert_expr_to_value(arg)? {
+                ShellValue::String(s) => s.parse::<u8>().unwrap_or(1),
+                _ => 1,
+            }
+        } else {
+            0
+        };
+        Ok(ShellIR::Exit {
+            code,
+            message: None,
+        })
+    }
 
-                // GH-148: exit(N) → exit N
-                if name == "exit" {
-                    let code = if let Some(arg) = args.first() {
-                        match self.convert_expr_to_value(arg)? {
-                            ShellValue::String(s) => s.parse::<u8>().unwrap_or(1),
-                            _ => 1,
-                        }
-                    } else {
-                        0
-                    };
-                    return Ok(ShellIR::Exit {
-                        code,
-                        message: None,
-                    });
-                }
-
-                // GH-148: sleep(N) → sleep N
-                if name == "sleep" {
-                    let mut cmd_args = Vec::new();
-                    for arg in args {
-                        cmd_args.push(self.convert_expr_to_value(arg)?);
-                    }
-                    return Ok(ShellIR::Exec {
-                        cmd: shell_ir::Command {
-                            program: "sleep".to_string(),
-                            args: cmd_args,
-                        },
-                        effects: self.analyze_command_effects(name),
-                    });
-                }
-
-                // GH-148: mkdir(path) → mkdir -p path (idempotent)
-                if name == "mkdir" {
-                    let mut cmd_args = vec![ShellValue::String("-p".to_string())];
-                    for arg in args {
-                        cmd_args.push(self.convert_expr_to_value(arg)?);
-                    }
-                    return Ok(ShellIR::Exec {
-                        cmd: shell_ir::Command {
-                            program: "mkdir".to_string(),
-                            args: cmd_args,
-                        },
-                        effects: self.analyze_command_effects(name),
-                    });
-                }
-
-                // GH-148: mv(src, dst) → mv src dst
-                if name == "mv" {
-                    let mut cmd_args = Vec::new();
-                    for arg in args {
-                        cmd_args.push(self.convert_expr_to_value(arg)?);
-                    }
-                    return Ok(ShellIR::Exec {
-                        cmd: shell_ir::Command {
-                            program: "mv".to_string(),
-                            args: cmd_args,
-                        },
-                        effects: self.analyze_command_effects(name),
-                    });
-                }
-
-                // GH-148: chmod(mode, path) → chmod mode path
-                if name == "chmod" {
-                    let mut cmd_args = Vec::new();
-                    for arg in args {
-                        cmd_args.push(self.convert_expr_to_value(arg)?);
-                    }
-                    return Ok(ShellIR::Exec {
-                        cmd: shell_ir::Command {
-                            program: "chmod".to_string(),
-                            args: cmd_args,
-                        },
-                        effects: self.analyze_command_effects(name),
-                    });
-                }
-
-                // GH-148: exec("cmd") → direct command execution (not eval)
-                // exec("mkdir -p /tmp/foo") → mkdir -p /tmp/foo
-                if name == "exec" {
-                    let mut cmd_args = Vec::new();
-                    for arg in args {
-                        cmd_args.push(self.convert_expr_to_value(arg)?);
-                    }
-                    return Ok(ShellIR::Exec {
-                        cmd: shell_ir::Command {
-                            program: "eval".to_string(),
-                            args: cmd_args,
-                        },
-                        effects: self.analyze_command_effects(name),
-                    });
-                }
-
-                // Convert function calls to shell commands
-                let mut cmd_args = Vec::new();
-                for arg in args {
-                    cmd_args.push(self.convert_expr_to_value(arg)?);
-                }
-
-                // Check if this is a stdlib function - if so, use the shell function name
-                let program = if crate::stdlib::is_stdlib_function(name) {
-                    crate::stdlib::get_shell_function_name(name)
-                } else {
-                    name.clone()
-                };
-
+    fn convert_expr_fn_call(&self, name: &str, args: &[crate::ast::Expr]) -> Result<ShellIR> {
+        match name {
+            "__format_concat" => {
+                let _value = self.convert_expr_to_value(&crate::ast::Expr::FunctionCall {
+                    name: name.to_string(),
+                    args: args.to_vec(),
+                })?;
+                Ok(ShellIR::Noop)
+            }
+            // GH-148: exit(N) / std::process::exit(N) → exit N
+            "exit" | "std::process::exit" => self.convert_exit_call(args),
+            // GH-148: mkdir(path) → mkdir -p path (idempotent)
+            "mkdir" => {
+                let mut cmd_args = vec![ShellValue::String("-p".to_string())];
+                cmd_args.extend(self.convert_args(args)?);
                 Ok(ShellIR::Exec {
                     cmd: shell_ir::Command {
-                        program,
+                        program: "mkdir".to_string(),
                         args: cmd_args,
                     },
                     effects: self.analyze_command_effects(name),
                 })
             }
+            // GH-148: exec("cmd") → eval cmd
+            "exec" => Ok(ShellIR::Exec {
+                cmd: shell_ir::Command {
+                    program: "eval".to_string(),
+                    args: self.convert_args(args)?,
+                },
+                effects: self.analyze_command_effects(name),
+            }),
+            // GH-148: sleep(N), mv(src, dst), chmod(mode, path) emit POSIX commands directly
+            // (stdlib::is_stdlib_function returns true for them, but no rash_* runtime helper exists)
+            "sleep" | "mv" | "chmod" => Ok(ShellIR::Exec {
+                cmd: shell_ir::Command {
+                    program: name.to_string(),
+                    args: self.convert_args(args)?,
+                },
+                effects: self.analyze_command_effects(name),
+            }),
+            // Regular and stdlib function calls
+            _ => {
+                let program = if crate::stdlib::is_stdlib_function(name) {
+                    crate::stdlib::get_shell_function_name(name)
+                } else {
+                    name.to_string()
+                };
+                Ok(ShellIR::Exec {
+                    cmd: shell_ir::Command {
+                        program,
+                        args: self.convert_args(args)?,
+                    },
+                    effects: self.analyze_command_effects(name),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn convert_expr(&self, expr: &crate::ast::Expr) -> Result<ShellIR> {
+        use crate::ast::Expr;
+
+        match expr {
+            Expr::FunctionCall { name, args } => self.convert_expr_fn_call(name, args),
             _ => {
                 // For other expressions, convert to values and wrap in a noop
                 let _value = self.convert_expr_to_value(expr)?;
@@ -174,7 +132,122 @@ impl IrConverter {
                     Ok(ShellValue::String("".to_string()))
                 }
             }
-            _ => Ok(ShellValue::String("unknown".to_string())),
+            Expr::Try { .. } => Err(crate::models::Error::IrGeneration(
+                "Unsupported `?` try expression in value position".to_string(),
+            )),
+            Expr::Block(_) => Err(crate::models::Error::IrGeneration(
+                "Unsupported block expression `{ ... }` in value position".to_string(),
+            )),
+            Expr::Range { .. } => Err(crate::models::Error::IrGeneration(
+                "Unsupported range expression `..` in value position".to_string(),
+            )),
+        }
+    }
+
+    /// Whether `expr` is known to evaluate to a Rust `bool` (`"true"` / `"false"`).
+    pub(super) fn is_bool_expr(&self, expr: &crate::ast::Expr) -> bool {
+        use crate::ast::restricted::{BinaryOp, Literal, UnaryOp};
+        use crate::ast::Expr;
+
+        match expr {
+            Expr::Literal(Literal::Bool(_)) => true,
+            Expr::Binary { op, .. } => matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::And
+                    | BinaryOp::Or
+            ),
+            Expr::Unary {
+                op: UnaryOp::Not, ..
+            } => true,
+            Expr::FunctionCall { name, args } => {
+                if name == "__if_expr" && args.len() == 3 {
+                    self.is_bool_expr(&args[1]) || self.is_bool_expr(&args[2])
+                } else {
+                    self.bool_functions.borrow().contains(name)
+                }
+            }
+            Expr::Block(stmts) => self.is_bool_stmts(stmts),
+            Expr::Index { object, .. } => {
+                matches!(&**object, Expr::Variable(name) if self.bool_arrays.borrow().contains(name))
+            }
+            Expr::Variable(name) => self.bool_vars.borrow().contains(name),
+            _ => false,
+        }
+    }
+
+    /// Whether a statement block evaluates to a `bool` via its tail expression/branch.
+    fn is_bool_stmts(&self, stmts: &[crate::ast::Stmt]) -> bool {
+        let Some((last, init)) = stmts.split_last() else {
+            return false;
+        };
+        let saved_vars = self.bool_vars.borrow().clone();
+        let saved_arrays = self.bool_arrays.borrow().clone();
+        for stmt in init {
+            self.simulate_let_bool_state(stmt);
+        }
+        let result = match last {
+            crate::ast::Stmt::Expr(e) | crate::ast::Stmt::Return(Some(e)) => self.is_bool_expr(e),
+            crate::ast::Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.is_bool_stmts(then_block)
+                    || else_block.as_deref().is_some_and(|b| self.is_bool_stmts(b))
+            }
+            crate::ast::Stmt::Match { arms, .. } => {
+                arms.iter().any(|arm| self.is_bool_stmts(&arm.body))
+            }
+            _ => false,
+        };
+        *self.bool_vars.borrow_mut() = saved_vars;
+        *self.bool_arrays.borrow_mut() = saved_arrays;
+        result
+    }
+
+    fn simulate_let_bool_state(&self, stmt: &crate::ast::Stmt) {
+        let crate::ast::Stmt::Let {
+            name,
+            value,
+            declaration,
+        } = stmt
+        else {
+            return;
+        };
+        if let crate::ast::Expr::Array(elems) = value {
+            let arr_is_bool = elems.iter().any(|e| self.is_bool_expr(e));
+            self.record_array_binding(name, arr_is_bool, *declaration);
+        } else {
+            let is_bool = self.is_bool_expr(value);
+            self.record_bool_binding(name, is_bool, *declaration);
+        }
+    }
+
+    /// Convert an expression used in a boolean test or logical operator position.
+    /// Wraps known-bool variables and `-> bool` function calls as `[ "$x" = true ]`
+    /// so `"false"` is not treated as truthy by `test -n` or invalid inside `$((...))`.
+    pub(super) fn convert_bool_condition(&self, expr: &crate::ast::Expr) -> Result<ShellValue> {
+        let val = self.convert_expr_to_value(expr)?;
+        if matches!(
+            val,
+            ShellValue::Variable(_)
+                | ShellValue::CommandSubst(_)
+                | ShellValue::DynamicArrayAccess { .. }
+        ) && self.is_bool_expr(expr)
+        {
+            Ok(ShellValue::Comparison {
+                op: shell_ir::ComparisonOp::StrEq,
+                left: Box::new(val),
+                right: Box::new(ShellValue::Bool(true)),
+            })
+        } else {
+            Ok(val)
         }
     }
 
@@ -184,16 +257,15 @@ impl IrConverter {
         operand: &crate::ast::Expr,
     ) -> Result<ShellValue> {
         use crate::ast::restricted::UnaryOp;
-        let operand_val = self.convert_expr_to_value(operand)?;
 
         match op {
             UnaryOp::Not => Ok(ShellValue::LogicalNot {
-                operand: Box::new(operand_val),
+                operand: Box::new(self.convert_bool_condition(operand)?),
             }),
             UnaryOp::Neg => Ok(ShellValue::Arithmetic {
                 op: shell_ir::ArithmeticOp::Sub,
                 left: Box::new(ShellValue::String("0".to_string())),
-                right: Box::new(operand_val),
+                right: Box::new(self.convert_expr_to_value(operand)?),
             }),
         }
     }
@@ -205,12 +277,30 @@ impl IrConverter {
         right: &crate::ast::Expr,
     ) -> Result<ShellValue> {
         use crate::ast::restricted::BinaryOp;
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let left_val = self.convert_bool_condition(left)?;
+            let right_val = self.convert_bool_condition(right)?;
+            return Ok(if matches!(op, BinaryOp::And) {
+                ShellValue::LogicalAnd {
+                    left: Box::new(left_val),
+                    right: Box::new(right_val),
+                }
+            } else {
+                ShellValue::LogicalOr {
+                    left: Box::new(left_val),
+                    right: Box::new(right_val),
+                }
+            });
+        }
         let left_val = self.convert_expr_to_value(left)?;
         let right_val = self.convert_expr_to_value(right)?;
 
         match op {
             BinaryOp::Eq => {
-                let is_string = is_string_value(&left_val) || is_string_value(&right_val);
+                let is_string = is_string_value(&left_val)
+                    || is_string_value(&right_val)
+                    || self.is_bool_expr(left)
+                    || self.is_bool_expr(right);
                 Ok(ShellValue::Comparison {
                     op: if is_string {
                         shell_ir::ComparisonOp::StrEq
@@ -222,7 +312,10 @@ impl IrConverter {
                 })
             }
             BinaryOp::Ne => {
-                let is_string = is_string_value(&left_val) || is_string_value(&right_val);
+                let is_string = is_string_value(&left_val)
+                    || is_string_value(&right_val)
+                    || self.is_bool_expr(left)
+                    || self.is_bool_expr(right);
                 Ok(ShellValue::Comparison {
                     op: if is_string {
                         shell_ir::ComparisonOp::StrNe
@@ -278,14 +371,9 @@ impl IrConverter {
                 left: Box::new(left_val),
                 right: Box::new(right_val),
             }),
-            BinaryOp::And => Ok(ShellValue::LogicalAnd {
-                left: Box::new(left_val),
-                right: Box::new(right_val),
-            }),
-            BinaryOp::Or => Ok(ShellValue::LogicalOr {
-                left: Box::new(left_val),
-                right: Box::new(right_val),
-            }),
+            BinaryOp::And | BinaryOp::Or => {
+                unreachable!("BinaryOp::And/Or handled above")
+            }
             BinaryOp::BitAnd => Ok(ShellValue::Arithmetic {
                 op: shell_ir::ArithmeticOp::BitAnd,
                 left: Box::new(left_val),
@@ -333,8 +421,15 @@ impl IrConverter {
                 }
                 _ => Ok(ShellValue::Variable(format!("{}_0", name))),
             }
+        } else if matches!(object, Expr::Index { .. }) {
+            Err(crate::models::Error::IrGeneration(
+                "Unsupported nested index expression (e.g. `a[i][j]`) in value position"
+                    .to_string(),
+            ))
         } else {
-            Ok(ShellValue::String("unknown".to_string()))
+            Err(crate::models::Error::IrGeneration(format!(
+                "Unsupported index target expression in value position: {object:?}"
+            )))
         }
     }
 

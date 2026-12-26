@@ -4,30 +4,82 @@ use super::posix::{
     arithmetic_op_str, classify_test_expression, needs_arithmetic_parens, try_fold_logical,
 };
 use crate::ir::shell_ir::Command;
-use crate::ir::ShellValue;
+use crate::ir::{contains_comparison, ShellValue};
 use crate::models::Result;
+fn classify_value_choice(value: &ShellValue) -> &'static str {
+    match value {
+        ShellValue::String(_) => "literal_string",
+        ShellValue::Variable(_) => "variable",
+        ShellValue::Bool(_) => "bool",
+        ShellValue::CommandSubst(_) => "cmd_subst",
+        ShellValue::Concat(_) => "concat",
+        ShellValue::Comparison { .. } => "comparison",
+        ShellValue::Arithmetic { .. } => "arithmetic",
+        ShellValue::LogicalAnd { .. }
+        | ShellValue::LogicalOr { .. }
+        | ShellValue::LogicalNot { .. } => "logical",
+        ShellValue::Arg { .. } | ShellValue::ArgWithDefault { .. } | ShellValue::ArgCount => {
+            "arg_access"
+        }
+        ShellValue::EnvVar { .. } => "env_var",
+        ShellValue::ExitCode => "exit_code",
+        ShellValue::DynamicArrayAccess { .. } => "dynamic_array",
+        ShellValue::Glob(_) => "glob_pattern",
+    }
+}
+
+fn format_positional_arg(position: Option<usize>) -> String {
+    match position {
+        Some(n) if n >= 10 => format!("\"${{{}}}\"", n),
+        Some(n) => format!("\"${}\"", n),
+        None => "\"$@\"".to_string(),
+    }
+}
+
 impl super::posix::PosixEmitter {
-    pub fn emit_shell_value(&self, value: &ShellValue) -> Result<String> {
-        let choice = match value {
-            ShellValue::String(_) => "literal_string",
-            ShellValue::Variable(_) => "variable",
-            ShellValue::Bool(_) => "bool",
-            ShellValue::CommandSubst(_) => "cmd_subst",
-            ShellValue::Concat(_) => "concat",
-            ShellValue::Comparison { .. } => "comparison",
-            ShellValue::Arithmetic { .. } => "arithmetic",
-            ShellValue::LogicalAnd { .. }
-            | ShellValue::LogicalOr { .. }
-            | ShellValue::LogicalNot { .. } => "logical",
-            ShellValue::Arg { .. } | ShellValue::ArgWithDefault { .. } | ShellValue::ArgCount => {
-                "arg_access"
+    fn emit_binary_logical_value(
+        &self,
+        value: &ShellValue,
+        left: &ShellValue,
+        right: &ShellValue,
+        is_and: bool,
+    ) -> Result<String> {
+        if let (Some(l), Some(r)) = (try_fold_logical(left), try_fold_logical(right)) {
+            return Ok(self.emit_bool_value(if is_and { l && r } else { l || r }));
+        }
+        if contains_comparison(value) {
+            return self.emit_test_as_bool_value(value);
+        }
+        let left_str = self.emit_logical_operand(left)?;
+        let right_str = self.emit_logical_operand(right)?;
+        let op = if is_and { "&&" } else { "||" };
+        Ok(format!("$(({left_str} {op} {right_str}))"))
+    }
+
+    fn emit_logical_value(&self, value: &ShellValue) -> Result<String> {
+        match value {
+            ShellValue::LogicalAnd { left, right } => {
+                self.emit_binary_logical_value(value, left, right, true)
             }
-            ShellValue::EnvVar { .. } => "env_var",
-            ShellValue::ExitCode => "exit_code",
-            ShellValue::DynamicArrayAccess { .. } => "dynamic_array",
-            ShellValue::Glob(_) => "glob_pattern",
-        };
-        self.record_decision("value_emit", choice, "Value");
+            ShellValue::LogicalOr { left, right } => {
+                self.emit_binary_logical_value(value, left, right, false)
+            }
+            ShellValue::LogicalNot { operand } => {
+                if let Some(b) = try_fold_logical(operand) {
+                    return Ok(self.emit_bool_value(!b));
+                }
+                if contains_comparison(value) {
+                    return self.emit_test_as_bool_value(value);
+                }
+                let operand_str = self.emit_logical_operand(operand)?;
+                Ok(format!("$((!{operand_str}))"))
+            }
+            _ => unreachable!("emit_logical_value called on non-logical value"),
+        }
+    }
+
+    pub fn emit_shell_value(&self, value: &ShellValue) -> Result<String> {
+        self.record_decision("value_emit", classify_value_choice(value), "Value");
 
         match value {
             ShellValue::String(s) => Ok(escape_shell_string(s)),
@@ -43,37 +95,13 @@ impl super::posix::PosixEmitter {
                 let cmd_str = self.emit_command(cmd)?;
                 Ok(format!("\"$({cmd_str})\""))
             }
-            ShellValue::Comparison { op, left, right } => self.emit_comparison(op, left, right),
+            ShellValue::Comparison { .. } => self.emit_test_as_bool_value(value),
             ShellValue::Arithmetic { op, left, right } => self.emit_arithmetic(op, left, right),
-            ShellValue::LogicalAnd { left, right } => {
-                // Constant-fold all-literal boolean expressions at compile time
-                if let (Some(l), Some(r)) = (try_fold_logical(left), try_fold_logical(right)) {
-                    return Ok(self.emit_bool_value(l && r));
-                }
-                let left_str = self.emit_logical_operand(left)?;
-                let right_str = self.emit_logical_operand(right)?;
-                Ok(format!("$(({left_str} && {right_str}))"))
-            }
-            ShellValue::LogicalOr { left, right } => {
-                if let (Some(l), Some(r)) = (try_fold_logical(left), try_fold_logical(right)) {
-                    return Ok(self.emit_bool_value(l || r));
-                }
-                let left_str = self.emit_logical_operand(left)?;
-                let right_str = self.emit_logical_operand(right)?;
-                Ok(format!("$(({left_str} || {right_str}))"))
-            }
-            ShellValue::LogicalNot { operand } => {
-                if let Some(b) = try_fold_logical(operand) {
-                    return Ok(self.emit_bool_value(!b));
-                }
-                let operand_str = self.emit_logical_operand(operand)?;
-                Ok(format!("$((!{operand_str}))"))
-            }
+            ShellValue::LogicalAnd { .. }
+            | ShellValue::LogicalOr { .. }
+            | ShellValue::LogicalNot { .. } => self.emit_logical_value(value),
             // Sprint 27b: Command-line argument access
-            ShellValue::Arg { position } => match position {
-                Some(n) => Ok(format!("\"${}\"", n)), // "$1", "$2", etc.
-                None => Ok("\"$@\"".to_string()),     // All args
-            },
+            ShellValue::Arg { position } => Ok(format_positional_arg(*position)),
             // P0-POSITIONAL-PARAMETERS: Argument with default value
             ShellValue::ArgWithDefault { position, default } => Ok(format!(
                 "\"${{{}:-{}}}\"",
@@ -262,15 +290,24 @@ impl super::posix::PosixEmitter {
         let mut result = String::new();
         result.push('"');
 
-        for part in parts {
-            self.append_concat_part(&mut result, part)?;
+        for (idx, part) in parts.iter().enumerate() {
+            let next_starts_with_digit = matches!(
+                parts.get(idx + 1),
+                Some(ShellValue::String(s)) if s.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            );
+            self.append_concat_part(&mut result, part, next_starts_with_digit)?;
         }
 
         result.push('"');
         Ok(result)
     }
 
-    pub(crate) fn append_concat_part(&self, result: &mut String, part: &ShellValue) -> Result<()> {
+    pub(crate) fn append_concat_part(
+        &self,
+        result: &mut String,
+        part: &ShellValue,
+        next_starts_with_digit: bool,
+    ) -> Result<()> {
         match part {
             ShellValue::String(s) => result.push_str(s),
             ShellValue::Bool(b) => result.push_str(&self.emit_bool_value(*b)),
@@ -312,7 +349,12 @@ impl super::posix::PosixEmitter {
                 ));
             }
             // Sprint 27b: Command-line argument access in concatenation
+            // Brace ${n} when n >= 10 or when the following literal starts with a digit
+            // (so format!("{}0", arg(1)) emits "${1}0" rather than SC1037 "$10").
             ShellValue::Arg { position } => match position {
+                Some(n) if *n >= 10 || next_starts_with_digit => {
+                    result.push_str(&format!("${{{}}}", n));
+                }
                 Some(n) => result.push_str(&format!("${}", n)),
                 None => result.push_str("$@"),
             },
@@ -363,6 +405,14 @@ impl super::posix::PosixEmitter {
         Ok(result)
     }
 
+    /// Evaluate a test/comparison expression as a POSIX shell boolean value (`true`/`false`).
+    pub(crate) fn emit_test_as_bool_value(&self, value: &ShellValue) -> Result<String> {
+        let test_expr = self.emit_test_expression(value)?;
+        Ok(format!(
+            "\"$(if {test_expr}; then echo true; else echo false; fi)\""
+        ))
+    }
+
     pub fn emit_test_expression(&self, test: &ShellValue) -> Result<String> {
         self.record_decision("test_syntax", classify_test_expression(test), "Test");
 
@@ -373,7 +423,7 @@ impl super::posix::PosixEmitter {
                 Ok(format!("test -n \"${}\"", escape_variable_name(name)))
             }
             ShellValue::String(s) => Ok(self.emit_test_string_literal(s)),
-            ShellValue::Comparison { .. } => self.emit_shell_value(test),
+            ShellValue::Comparison { op, left, right } => self.emit_comparison(op, left, right),
             ShellValue::LogicalNot { operand } => self.emit_test_not(operand),
             ShellValue::LogicalAnd { left, right } => {
                 self.emit_test_binary_logical(left, right, true)
@@ -408,11 +458,22 @@ impl super::posix::PosixEmitter {
             return Ok(format!("! \"${}\"", escape_variable_name(name)));
         }
         let inner = self.emit_test_expression(operand)?;
-        Ok(format!("! {inner}"))
+        if matches!(
+            operand,
+            ShellValue::LogicalAnd { .. }
+                | ShellValue::LogicalOr { .. }
+                | ShellValue::LogicalNot { .. }
+        ) {
+            Ok(format!("! {{ {inner}; }}"))
+        } else {
+            Ok(format!("! {inner}"))
+        }
     }
 
     /// Emit a LogicalAnd or LogicalOr in test context.
     /// When `is_and` is true, emits `&&`; otherwise emits `||`.
+    /// Preserves Rust precedence (`&&` binds tighter than `||`) under POSIX `sh`
+    /// where `&&` and `||` have equal left-to-right precedence.
     pub(crate) fn emit_test_binary_logical(
         &self,
         left: &ShellValue,
@@ -423,8 +484,18 @@ impl super::posix::PosixEmitter {
             let folded = if is_and { l && r } else { l || r };
             return Ok(self.emit_bool_value(folded));
         }
-        let l = self.emit_test_expression(left)?;
-        let r = self.emit_test_expression(right)?;
+        let mut l = self.emit_test_expression(left)?;
+        let mut r = self.emit_test_expression(right)?;
+        let l_needs_group = (is_and && matches!(left, ShellValue::LogicalOr { .. }))
+            || (!is_and && matches!(left, ShellValue::LogicalAnd { .. }));
+        let r_needs_group = (is_and && matches!(right, ShellValue::LogicalOr { .. }))
+            || (!is_and && matches!(right, ShellValue::LogicalAnd { .. }));
+        if l_needs_group {
+            l = format!("{{ {l}; }}");
+        }
+        if r_needs_group {
+            r = format!("{{ {r}; }}");
+        }
         let op = if is_and { "&&" } else { "||" };
         Ok(format!("{l} {op} {r}"))
     }

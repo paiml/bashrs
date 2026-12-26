@@ -150,6 +150,19 @@ pub(crate) fn eliminate_dead_code(ir: ShellIR) -> ShellIR {
     ir // Placeholder - would implement actual DCE
 }
 
+/// Whether `value` is or contains a `ShellValue::Comparison` test expression
+/// (which emits `"true"`/`"false"` in value context and cannot sit inside `$((...))`).
+pub(crate) fn contains_comparison(value: &ShellValue) -> bool {
+    match value {
+        ShellValue::Comparison { .. } => true,
+        ShellValue::LogicalAnd { left, right } | ShellValue::LogicalOr { left, right } => {
+            contains_comparison(left) || contains_comparison(right)
+        }
+        ShellValue::LogicalNot { operand } => contains_comparison(operand),
+        _ => false,
+    }
+}
+
 /// Check if a ShellValue represents a string type (not a number)
 pub(crate) fn is_string_value(value: &ShellValue) -> bool {
     match value {
@@ -157,16 +170,16 @@ pub(crate) fn is_string_value(value: &ShellValue) -> bool {
             // Check if it's a string literal (not parseable as number)
             s.parse::<i64>().is_err() && s.parse::<f64>().is_err()
         }
-        ShellValue::Bool(_) => false, // Bools are not strings for comparison
+        ShellValue::Bool(_) => true, // Bools emit "true"/"false" strings, compared with = / !=
         ShellValue::Variable(_) => false, // Can't determine at compile time
         ShellValue::EnvVar { .. } => false, // Can't determine at compile time
         ShellValue::Concat(_) => true, // String concatenation
         ShellValue::CommandSubst(_) => false, // Could be numeric
-        ShellValue::Comparison { .. } => false,
+        ShellValue::Comparison { .. } => true, // Emits "true"/"false" in value context
         ShellValue::Arithmetic { .. } => false,
         ShellValue::LogicalAnd { .. }
         | ShellValue::LogicalOr { .. }
-        | ShellValue::LogicalNot { .. } => false,
+        | ShellValue::LogicalNot { .. } => contains_comparison(value),
         // Sprint 27b: Command-line arguments are not determinable at compile time
         ShellValue::Arg { .. } | ShellValue::ArgCount => false,
         // P0-POSITIONAL-PARAMETERS: Arguments with defaults are not determinable at compile time
