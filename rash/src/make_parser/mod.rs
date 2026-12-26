@@ -37,6 +37,7 @@ pub mod ast;
 pub mod error;
 pub mod generators;
 pub mod lexer;
+mod lost_lines_cond;
 mod lost_lines_heredoc;
 mod lost_lines_parse;
 mod lost_lines_recipe;

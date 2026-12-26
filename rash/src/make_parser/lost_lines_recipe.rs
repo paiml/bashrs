@@ -4,7 +4,9 @@ use super::lost_lines_parse::{
     as_make_joins, is_condition, is_rule, recipe_on_the_line, split_at_operator,
     strip_make_comment, SPLIT,
 };
-use super::lost_lines_shell::{ends_in_non_shell_comment, one_word, state_at_the_end, State};
+use super::lost_lines_shell::{
+    ends_in_non_shell_comment, one_word, scanner_state, state_at_the_end, State,
+};
 use std::collections::VecDeque;
 const QUALIFIERS: [&str; 4] = ["export", "unexport", "override", "private"];
 pub(super) fn is_define_start(t: &str) -> bool {
@@ -184,6 +186,30 @@ impl Shell {
             }
         }
         text
+    }
+    pub(super) fn same_state(&self, other: &Self) -> bool {
+        if self.one_script != other.one_script || self.other_language != other.other_language {
+            return false;
+        }
+        if self.before == other.before && self.open == other.open && self.heredocs == other.heredocs
+        {
+            return true;
+        }
+        if self.other_language {
+            return self.non_sh_mask() == other.non_sh_mask();
+        }
+        self.open == other.open
+            && self.heredocs == other.heredocs
+            && self.before.is_empty() == other.before.is_empty()
+            && scanner_state(&self.before) == scanner_state(&other.before)
+    }
+    fn non_sh_mask(&self) -> u8 {
+        ["#", "'#", "\"#", "'''#", "\"\"\"#"]
+            .iter()
+            .enumerate()
+            .fold(0u8, |m, (i, p)| {
+                m | (u8::from(self.state_after(p) == State::Comment) << i)
+            })
     }
 }
 fn join_command(text: &str, rest: &str) -> String {
