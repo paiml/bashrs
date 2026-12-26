@@ -279,14 +279,21 @@ Rash Makefile purification follows these steps:
 └─────────────┘
 ```
 
+## Refusal and Line-Preservation Checks
+
+`bashrs make purify` checks that every line of your Makefile is carried over before writing output:
+
+- **Refuses unknown or unrepresented forms.** Directives and constructs that the Makefile parser cannot carry over — such as `export V`, `unexport`, `vpath`, `define ... endef`, `clean::`, or `else ifneq` — stop `make purify` with an error naming the line. Nothing is written (`--fix` and `-o` leave files untouched).
+- **Warns on split-text consolidation.** When a recipe line splits a quoted or continued text across lines and consolidation changes whitespace, `make purify` prints a warning naming the line. Pass `--skip-consolidation` to keep the original continuation breaks on the first command of a recipe.
+- **Safe line wrapping.** `--max-line-length` splits only at spaces outside quotes, comments, and `$(...)`/`${...}` expansions, and leaves `.ONESHELL` recipes and recipes for a non-shell `SHELL` (such as `python3` or `perl`) whole.
+
 ## Quality Assurance
 
-Rash Makefile support has **NASA-level testing**:
+Rash Makefile purification is covered by unit tests, property tests, and the `makefile_lines` equation (`PO-004`, `F-PURIFY-030`) in contract `purification-pipeline-v1`:
 
-- **297 unit tests** covering all transformations
-- **Property-based testing** with 100+ random Makefiles
-- **EXTREME TDD** methodology (RED-GREEN-REFACTOR)
-- **Zero tolerance** for regressions
+- **`make_parser` test suite** covering parsing, purification, generation, and lost-line detection
+- **Property-based testing** across random Makefiles verifying round-trip line preservation
+- **CLI integration tests** verifying refusal behavior, warning order, and `--skip-consolidation` / `--max-line-length`
 
 ```rust
 #[test]
@@ -300,8 +307,6 @@ fn test_MAKE001_wildcard_basic() {
     );
 }
 ```
-
-**Test Coverage**: 100% of purification logic tested
 
 ## Next Steps
 
