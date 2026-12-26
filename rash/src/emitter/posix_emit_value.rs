@@ -1,5 +1,8 @@
 //! Value and expression emitters. Extracted from posix.rs.
-use super::escape::{escape_command_name, escape_shell_string, escape_variable_name};
+use super::escape::{
+    escape_command_name, escape_double_quoted, escape_expansion_default, escape_shell_string,
+    escape_variable_name,
+};
 use super::posix::{
     arithmetic_op_str, classify_test_expression, needs_arithmetic_parens, try_fold_logical,
 };
@@ -88,7 +91,11 @@ impl super::posix::PosixEmitter {
             // Sprint 27a: Environment variable expansion
             ShellValue::EnvVar { name, default } => match default {
                 None => Ok(format!("\"${{{}}}\"", name)),
-                Some(def) => Ok(format!("\"${{{}:-{}}}\"", name, def)),
+                Some(def) => Ok(format!(
+                    "\"${{{}:-{}}}\"",
+                    name,
+                    escape_expansion_default(def)
+                )),
             },
             ShellValue::Concat(parts) => self.emit_concatenation(parts),
             ShellValue::CommandSubst(cmd) => {
@@ -106,7 +113,7 @@ impl super::posix::PosixEmitter {
             ShellValue::ArgWithDefault { position, default } => Ok(format!(
                 "\"${{{}:-{}}}\"",
                 position,
-                escape_shell_string(default)
+                escape_expansion_default(default)
             )),
             ShellValue::ArgCount => Ok("\"$#\"".to_string()), // Argument count
             // Sprint 27c: Exit code access - GREEN PHASE
@@ -309,7 +316,7 @@ impl super::posix::PosixEmitter {
         next_starts_with_digit: bool,
     ) -> Result<()> {
         match part {
-            ShellValue::String(s) => result.push_str(s),
+            ShellValue::String(s) => result.push_str(&escape_double_quoted(s)),
             ShellValue::Bool(b) => result.push_str(&self.emit_bool_value(*b)),
             ShellValue::Variable(name) => {
                 result.push_str(&format!("${{{}}}", escape_variable_name(name)));
@@ -317,7 +324,9 @@ impl super::posix::PosixEmitter {
             // Sprint 27a: Environment variable expansion in concatenation
             ShellValue::EnvVar { name, default } => match default {
                 None => result.push_str(&format!("${{{}}}", name)),
-                Some(def) => result.push_str(&format!("${{{}:-{}}}", name, def)),
+                Some(def) => {
+                    result.push_str(&format!("${{{}:-{}}}", name, escape_expansion_default(def)))
+                }
             },
             ShellValue::CommandSubst(cmd) => {
                 let cmd_str = self.emit_command(cmd)?;
@@ -360,7 +369,11 @@ impl super::posix::PosixEmitter {
             },
             // P0-POSITIONAL-PARAMETERS: Argument with default value in concatenation
             ShellValue::ArgWithDefault { position, default } => {
-                result.push_str(&format!("${{{}:-{}}}", position, default));
+                result.push_str(&format!(
+                    "${{{}:-{}}}",
+                    position,
+                    escape_expansion_default(default)
+                ));
             }
             ShellValue::ArgCount => {
                 result.push_str("$#");
@@ -378,9 +391,8 @@ impl super::posix::PosixEmitter {
                     idx_expr
                 ));
             }
-            ShellValue::Glob(pattern) => {
-                result.push_str(pattern);
-            }
+            // An expansion such as `"${x-d}"` brings its own quotes (#1463).
+            ShellValue::Glob(pattern) => self.append_flattened_content(result, pattern),
         }
         Ok(())
     }

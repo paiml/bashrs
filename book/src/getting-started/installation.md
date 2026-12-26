@@ -23,9 +23,9 @@ The [latest release](https://github.com/paiml/bashrs/releases/latest) has a prog
 statically linked, so it runs on any distribution. For `x86_64`:
 
 ```bash
-wget https://github.com/paiml/bashrs/releases/download/v8.1.0/bashrs-v8.1.0-x86_64-unknown-linux-musl.tar.gz
-tar -xzf bashrs-v8.1.0-x86_64-unknown-linux-musl.tar.gz
-sudo cp bashrs-v8.1.0-x86_64-unknown-linux-musl/bashrs /usr/local/bin/
+wget https://github.com/paiml/bashrs/releases/download/v8.2.0/bashrs-v8.2.0-x86_64-unknown-linux-musl.tar.gz
+tar -xzf bashrs-v8.2.0-x86_64-unknown-linux-musl.tar.gz
+sudo cp bashrs-v8.2.0-x86_64-unknown-linux-musl/bashrs /usr/local/bin/
 ```
 
 For `aarch64`, write that name in place of `x86_64`. On Windows, both ways work inside WSL. On

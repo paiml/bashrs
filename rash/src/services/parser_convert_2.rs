@@ -28,6 +28,22 @@ fn convert_print_format_args(
     Ok(build_format_concat(&segments, &expr_args))
 }
 
+/// The only argument of `println!` or `format!`. In a format string without a
+/// placeholder, `{{` and `}}` stand for one brace (#1463).
+fn convert_lone_format_arg(arg: &SynExpr) -> Result<Expr> {
+    if let SynExpr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(text),
+        ..
+    }) = arg
+    {
+        let segments = parse_format_string(&text.value());
+        if let [FormatSegment::Literal(text)] = segments.as_slice() {
+            return Ok(Expr::Literal(Literal::Str(text.clone())));
+        }
+    }
+    convert_expr(arg)
+}
+
 fn convert_macro_stmt(macro_stmt: &syn::StmtMacro) -> Result<Stmt> {
     let macro_path = &macro_stmt.mac.path;
     let macro_name = macro_path
@@ -52,7 +68,7 @@ fn convert_macro_stmt(macro_stmt: &syn::StmtMacro) -> Result<Stmt> {
     let arg = if parsed_args.len() <= 1 {
         let parsed: syn::Expr = syn::parse2(tokens)
             .map_err(|_| Error::Validation(format!("Invalid {macro_name}! arguments")))?;
-        convert_expr(&parsed)?
+        convert_lone_format_arg(&parsed)?
     } else {
         convert_print_format_args(&parsed_args, &macro_name)?
     };
@@ -337,7 +353,7 @@ fn convert_macro_expr_format(tokens: proc_macro2::TokenStream) -> Result<Expr> {
 
     if parts.len() <= 1 {
         if let Ok(parsed) = syn::parse_str::<syn::Expr>(&token_str) {
-            return convert_expr(&parsed);
+            return convert_lone_format_arg(&parsed);
         }
         return Err(Error::Validation(
             "Could not parse format! arguments".to_string(),

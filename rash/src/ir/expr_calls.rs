@@ -678,16 +678,7 @@ impl IrConverter {
         if !word.is_empty() && word.chars().all(plain) {
             return word.to_string();
         }
-        let mut out = String::with_capacity(word.len() + 2);
-        out.push('"');
-        for c in word.chars() {
-            if matches!(c, '\\' | '"' | '$' | '`') {
-                out.push('\\');
-            }
-            out.push(c);
-        }
-        out.push('"');
-        out
+        format!("\"{}\"", crate::emitter::escape::escape_double_quoted(word))
     }
 
     /// The literal text to splice into `${x-…}` for `default`, or `None`
