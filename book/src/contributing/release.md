@@ -200,6 +200,7 @@ Verify the release is accessible through all channels.
 - [ ] ✅ **crates.io listing updated**: https://crates.io/crates/bashrs
 - [ ] ✅ **Installation works**: `cargo install bashrs`
 - [ ] ✅ **Documentation builds**: https://docs.rs/bashrs
+- [ ] ✅ **Public book and showcase published**: run `.github/workflows/site.yml` (`gh workflow run site.yml --ref main -f tag=vX.Y.Z` if not triggered by the release) and read back https://paiml.github.io/bashrs/ and https://paiml.github.io/bashrs/showcase/ (confirming the new version is live and API docs remain reachable)
 - [ ] ✅ **Version correct**: `bashrs --version` shows new version
 
 **Example verification commands**:
