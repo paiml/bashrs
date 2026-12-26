@@ -95,7 +95,7 @@ pub enum InspectionFormat {
 }
 
 /// Output format for lint results
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum LintFormat {
     /// Human-readable format
     Human,
