@@ -79,6 +79,7 @@ impl IrConverter {
             "glob" => self.convert_glob_call(args),
             "__format_concat" => self.convert_format_concat(args),
             "__if_expr" if args.len() == 3 => self.convert_expr_to_value(&args[1]),
+            "String::from" if args.len() == 1 => self.convert_expr_to_value(&args[0]),
             // GH-293: array_len/array_join operate on the *elements* of a
             // local array literal, not on a scalar "$name" that is never
             // assigned for an array.

@@ -54,6 +54,8 @@ impl IrConverter {
         value: &crate::ast::Expr,
         declaration: bool,
     ) -> Result<ShellIR> {
+        let is_bool = self.is_bool_expr(value);
+
         // Handle __if_expr: let x = if cond { a } else { b }
         if let crate::ast::Expr::FunctionCall {
             name: fn_name,
@@ -61,21 +63,29 @@ impl IrConverter {
         } = value
         {
             if fn_name == "__if_expr" && args.len() == 3 {
-                return self.lower_let_if_expr(name, args);
+                let ir = self.lower_let_if_expr(name, args)?;
+                self.record_bool_binding(name, is_bool, declaration);
+                return Ok(ir);
             }
         }
 
         // Handle array initialization: let arr = [a, b, c]
         if let crate::ast::Expr::Array(elems) = value {
-            return self.convert_let_array(name, elems);
+            let array_is_bool = elems.iter().any(|e| self.is_bool_expr(e));
+            let ir = self.convert_let_array(name, elems)?;
+            self.record_array_binding(name, array_is_bool, declaration);
+            return Ok(ir);
         }
 
         // Handle let x = match/if/block expressions
         if let crate::ast::Expr::Block(block_stmts) = value {
-            return self.convert_let_block(name, block_stmts);
+            let ir = self.convert_let_block(name, block_stmts)?;
+            self.record_bool_binding(name, is_bool, declaration);
+            return Ok(ir);
         }
 
         let shell_value = self.convert_expr_to_value(value)?;
+        self.record_bool_binding(name, is_bool, declaration);
         if declaration {
             self.declared_vars.borrow_mut().insert(name.to_string());
         }
@@ -117,7 +127,7 @@ impl IrConverter {
             }
         }
         if block_stmts.len() > 1 {
-            return self.convert_match_arm_for_let(name, block_stmts);
+            return self.with_bool_scope(|| self.convert_match_arm_for_let(name, block_stmts));
         }
         // Single non-match/non-if block statement — shouldn't normally happen
         let shell_value =
@@ -135,10 +145,12 @@ impl IrConverter {
         then_block: &[crate::ast::Stmt],
         else_block: Option<&[crate::ast::Stmt]>,
     ) -> Result<ShellIR> {
-        let test_expr = self.convert_expr_to_value(condition)?;
-        let then_ir = self.convert_stmts(then_block)?;
+        let test_expr = self.convert_bool_condition(condition)?;
+        let then_ir = self.with_bool_scope(|| self.convert_stmts(then_block))?;
         let else_ir = if let Some(else_stmts) = else_block {
-            Some(Box::new(self.convert_stmts(else_stmts)?))
+            Some(Box::new(
+                self.with_bool_scope(|| self.convert_stmts(else_stmts))?,
+            ))
         } else {
             None
         };
@@ -186,7 +198,10 @@ impl IrConverter {
         let end_val = self.convert_expr_to_value(end)?;
         let adjusted_end = adjust_range_end(end_val, inclusive);
         let shadow_vars = self.detect_shadows(body);
-        let body_ir = self.convert_loop_body_with_shadows(body, &shadow_vars)?;
+        let body_ir = self.with_bool_scope(|| {
+            self.bool_vars.borrow_mut().remove(var);
+            self.convert_loop_body_with_shadows(body, &shadow_vars)
+        })?;
         let for_ir = ShellIR::For {
             var: var.to_string(),
             start: start_val,
@@ -203,7 +218,15 @@ impl IrConverter {
         body: &[crate::ast::Stmt],
     ) -> Result<ShellIR> {
         let shadow_vars = self.detect_shadows(body);
-        let body_ir = self.convert_loop_body_with_shadows(body, &shadow_vars)?;
+        let iter_is_bool = self.iter_yields_bool(iter);
+        let body_ir = self.with_bool_scope(|| {
+            if iter_is_bool {
+                self.bool_vars.borrow_mut().insert(var.to_string());
+            } else {
+                self.bool_vars.borrow_mut().remove(var);
+            }
+            self.convert_loop_body_with_shadows(body, &shadow_vars)
+        })?;
         let loop_ir = match iter {
             crate::ast::Expr::Array(elements) => {
                 let items: Vec<ShellValue> = elements
@@ -260,11 +283,11 @@ impl IrConverter {
         for arm in arms {
             let pattern = self.convert_match_pattern(&arm.pattern)?;
             let guard = if let Some(guard_expr) = &arm.guard {
-                Some(self.convert_expr_to_value(guard_expr)?)
+                Some(self.convert_bool_condition(guard_expr)?)
             } else {
                 None
             };
-            let body = self.convert_stmts(&arm.body)?;
+            let body = self.with_bool_scope(|| self.convert_stmts(&arm.body))?;
             case_arms.push(super::shell_ir::CaseArm {
                 pattern,
                 guard,
@@ -282,9 +305,10 @@ impl IrConverter {
         condition: &crate::ast::Expr,
         body: &[crate::ast::Stmt],
     ) -> Result<ShellIR> {
-        let condition_value = self.convert_expr_to_value(condition)?;
+        let condition_value = self.convert_bool_condition(condition)?;
         let shadow_vars = self.detect_shadows(body);
-        let body_ir = self.convert_loop_body_with_shadows(body, &shadow_vars)?;
+        let body_ir =
+            self.with_bool_scope(|| self.convert_loop_body_with_shadows(body, &shadow_vars))?;
         let while_ir = ShellIR::While {
             condition: condition_value,
             body: Box::new(body_ir),

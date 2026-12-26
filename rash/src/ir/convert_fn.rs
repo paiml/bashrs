@@ -54,12 +54,13 @@ impl IrConverter {
         else_block: Option<&[crate::ast::Stmt]>,
         should_echo: bool,
     ) -> Result<ShellIR> {
-        let test_expr = self.convert_expr_to_value(condition)?;
-        let then_ir = self.convert_stmts_in_function(then_block, should_echo)?;
+        let test_expr = self.convert_bool_condition(condition)?;
+        let then_ir =
+            self.with_bool_scope(|| self.convert_stmts_in_function(then_block, should_echo))?;
         let else_ir = if let Some(else_stmts) = else_block {
-            Some(Box::new(
-                self.convert_stmts_in_function(else_stmts, should_echo)?,
-            ))
+            Some(Box::new(self.with_bool_scope(|| {
+                self.convert_stmts_in_function(else_stmts, should_echo)
+            })?))
         } else {
             None
         };
@@ -85,13 +86,15 @@ impl IrConverter {
         condition: &crate::ast::Expr,
         body: &[crate::ast::Stmt],
     ) -> Result<ShellIR> {
-        let condition_value = self.convert_expr_to_value(condition)?;
+        let condition_value = self.convert_bool_condition(condition)?;
         let shadow_vars = self.detect_shadows(body);
-        let body_ir = if shadow_vars.is_empty() {
-            self.convert_stmts_in_function(body, false)?
-        } else {
-            self.convert_loop_body_with_shadows(body, &shadow_vars)?
-        };
+        let body_ir = self.with_bool_scope(|| {
+            if shadow_vars.is_empty() {
+                self.convert_stmts_in_function(body, false)
+            } else {
+                self.convert_loop_body_with_shadows(body, &shadow_vars)
+            }
+        })?;
         let while_ir = ShellIR::While {
             condition: condition_value,
             body: Box::new(body_ir),
@@ -115,11 +118,19 @@ impl IrConverter {
         };
 
         let shadow_vars = self.detect_shadows(body);
-        let body_ir = if shadow_vars.is_empty() {
-            self.convert_stmts_in_function(body, false)?
-        } else {
-            self.convert_loop_body_with_shadows(body, &shadow_vars)?
-        };
+        let iter_is_bool = self.iter_yields_bool(iter);
+        let body_ir = self.with_bool_scope(|| {
+            if iter_is_bool {
+                self.bool_vars.borrow_mut().insert(var.clone());
+            } else {
+                self.bool_vars.borrow_mut().remove(&var);
+            }
+            if shadow_vars.is_empty() {
+                self.convert_stmts_in_function(body, false)
+            } else {
+                self.convert_loop_body_with_shadows(body, &shadow_vars)
+            }
+        })?;
 
         let loop_ir = self.build_fn_loop_ir(&var, iter, body_ir)?;
         self.wrap_with_shadow_save_restore(loop_ir, &shadow_vars)
@@ -202,11 +213,12 @@ impl IrConverter {
         for arm in arms {
             let pattern = self.convert_match_pattern(&arm.pattern)?;
             let guard = if let Some(guard_expr) = &arm.guard {
-                Some(self.convert_expr_to_value(guard_expr)?)
+                Some(self.convert_bool_condition(guard_expr)?)
             } else {
                 None
             };
-            let body = self.convert_stmts_in_function(&arm.body, should_echo)?;
+            let body =
+                self.with_bool_scope(|| self.convert_stmts_in_function(&arm.body, should_echo))?;
             case_arms.push(super::shell_ir::CaseArm {
                 pattern,
                 guard,

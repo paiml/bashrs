@@ -202,18 +202,32 @@ fn test_EXPR_VAL_034_index_expr_becomes_variable() {
 
 #[test]
 fn test_EXPR_VAL_035_fallback_range_expr() {
-    // Range expressions hit the fallback _ branch
+    // Range expressions in value position must error rather than emit "unknown" (#1387)
     let expr = Expr::Range {
         start: Box::new(Expr::Literal(Literal::U32(0))),
         end: Box::new(Expr::Literal(Literal::U32(10))),
         inclusive: false,
     };
-    let ir = convert_let_stmt("rng", expr);
-    let val = extract_let_value(&ir);
-    match val {
-        ShellValue::String(s) => assert_eq!(s, "unknown"),
-        other => panic!("Expected String(\"unknown\") fallback, got {:?}", other),
-    }
+    let ast = RestrictedAst {
+        functions: vec![Function {
+            name: "main".to_string(),
+            params: vec![],
+            return_type: Type::Void,
+            body: vec![Stmt::Let {
+                name: "rng".to_string(),
+                value: expr,
+                declaration: true,
+            }],
+        }],
+        entry_point: "main".to_string(),
+    };
+    let err = from_ast(&ast)
+        .expect_err("range in value position must error")
+        .to_string();
+    assert!(
+        err.to_lowercase().contains("range"),
+        "expected error naming range, got: {err}"
+    );
 }
 
 // ===== Edge cases: MethodCall partial matches that fall through =====
