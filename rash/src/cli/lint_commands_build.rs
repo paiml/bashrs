@@ -1,3 +1,15 @@
+fn insert_rule_code(raw: &str, rules: &mut HashSet<String>) {
+    let code = raw.trim().to_uppercase();
+    if code.is_empty() {
+        return;
+    }
+    if let Some(legacy) = crate::linter::code_namespace::legacy_alias(&code) {
+        rules.insert(legacy.to_string());
+    }
+    rules.insert(crate::linter::code_namespace::canonical(&code).to_string());
+    rules.insert(code);
+}
+
 /// Build a set of ignored rule codes from `--ignore`, `-e` flags, and `.bashrsignore` rule codes.
 pub(crate) fn build_ignored_rules(
     ignore_rules: Option<&str>,
@@ -11,35 +23,19 @@ pub(crate) fn build_ignored_rules(
     // un-suppresses a project's existing baseline. (Found by the corpus
     // differential: 19 findings re-appeared in depyler, whose .bashrsignore
     // lists SC2081.) Same bashrs-only scope as `suppression::expand_legacy_aliases`.
-    let insert = |code: String, rules: &mut HashSet<String>| {
-        if let Some(legacy) = crate::linter::code_namespace::legacy_alias(&code) {
-            rules.insert(legacy.to_string());
-        }
-        rules.insert(crate::linter::code_namespace::canonical(&code).to_string());
-        rules.insert(code);
-    };
-    // Add from --ignore (comma-separated)
     if let Some(ignore_str) = ignore_rules {
         for code in ignore_str.split(',') {
-            let code = code.trim().to_uppercase();
-            if !code.is_empty() {
-                insert(code, &mut rules);
-            }
+            insert_rule_code(code, &mut rules);
         }
     }
-    // Add from -e (can be repeated)
     if let Some(excludes) = exclude_rules {
         for code in excludes {
-            let code = code.trim().to_uppercase();
-            if !code.is_empty() {
-                insert(code, &mut rules);
-            }
+            insert_rule_code(code, &mut rules);
         }
     }
-    // Issue #85: Add rule codes from .bashrsignore file
     if let Some(ignore) = ignore_file_data {
         for code in ignore.ignored_rules() {
-            insert(code, &mut rules);
+            insert_rule_code(&code, &mut rules);
         }
     }
     rules
