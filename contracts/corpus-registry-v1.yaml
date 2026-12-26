@@ -186,9 +186,9 @@ falsification_tests:
   test: cargo test -p bashrs --lib test_1408_a_script_arrives_as_it_is
   if_fails: 'Contract violation: the shell that keeps the sandbox open changes the script on its way in'
 - id: F-CORPUS-014
-  rule: no script sees what an earlier one left in /tmp, or ends the sandbox of a later one
-  prediction: 'after files, hidden files, a link and a locked folder in /tmp, and after kill -9 -1, the next script finds an empty /tmp and runs'
-  test: cargo test -p bashrs --lib -- test_1408_each_script_has_an_empty_tmp test_1408_a_script_that_ends_the_sandbox_harms_no_other
+  rule: no script sees what an earlier one left in /tmp
+  prediction: 'after files, hidden files, a link and a locked folder in /tmp, the next script finds an empty /tmp'
+  test: cargo test -p bashrs --lib test_1408_each_script_has_an_empty_tmp
   if_fails: 'Contract violation: the score of an entry depends on the entries before it'
 - id: F-CORPUS-015
   rule: the entries that build refuses are pinned, and each error names the form
@@ -196,3 +196,8 @@ falsification_tests:
   test: cargo test -p bashrs --lib F_CORPUS_015_the_refused_entries_are_the_pinned_ones
   procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_015
   if_fails: 'Contract violation: build refuses an entry that it used to translate, or an entry is on the list although it translates (#1387)'
+- id: F-CORPUS-016
+  rule: no script ends the sandbox of a later one
+  prediction: 'after kill -9 -1 the next script runs'
+  test: cargo test -p bashrs --lib test_1408_a_script_that_ends_the_sandbox_harms_no_other
+  if_fails: 'Contract violation: the score of an entry depends on the entries before it'

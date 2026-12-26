@@ -508,10 +508,15 @@ mod tests {
         std::thread::scope(|scope| {
             for thread in 0..4 {
                 let sandbox = &sandbox;
+                // Each sandbox has its own /tmp. Without `bwrap` the threads share the real one.
+                let tmp = match sandbox.bwrap {
+                    Some(_) => "/tmp/x".to_string(),
+                    None => format!("tmp-{thread}"),
+                };
                 scope.spawn(move || {
                     for i in 0..5 {
                         let file = format!("t{thread}-{i}");
-                        let script = format!("echo {i} > /tmp/x; cat /tmp/x > {file}; exit {i}");
+                        let script = format!("echo {i} > {tmp}; cat {tmp} > {file}; exit {i}");
                         assert_eq!(sandbox.run("5", "sh", &script).unwrap(), i);
                         let text = std::fs::read_to_string(sandbox.dir().join(file)).unwrap();
                         assert_eq!(text, format!("{i}\n"));
