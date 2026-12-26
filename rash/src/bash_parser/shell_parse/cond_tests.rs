@@ -226,22 +226,449 @@ mod bash_oracle_props {
     use proptest::prelude::*;
     use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
 
     fn bash_n_accepts(script: &str) -> bool {
         let mut child = Command::new("bash")
             .arg("-n")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("bash must be available for #1433 property test");
-        child
-            .stdin
-            .as_mut()
-            .expect("piped stdin")
-            .write_all(script.as_bytes())
-            .expect("write script to bash -n");
-        child.wait().expect("wait for bash -n").success()
+        {
+            let mut stdin = child.stdin.take().expect("piped stdin");
+            if let Err(err) = stdin.write_all(script.as_bytes()) {
+                if err.kind() != std::io::ErrorKind::BrokenPipe {
+                    panic!("write script to bash -n: {err}");
+                }
+            }
+        }
+        let out = child.wait_with_output().expect("wait for bash -n");
+        out.status.success() && out.stderr.is_empty()
+    }
+
+    /// GNU bash 5.2.0..5.2.15 (shipped in Debian 12 bookworm) has an upstream
+    /// `parse.y` `cond_error()` regression where `bash -n` exits 0 with empty
+    /// stderr on `[[  ]]`, `[[ ! ]]`, and `[[ a && ]]`. Probe once whether the
+    /// host `bash` rejects these invalid forms; when sound, run both the
+    /// independent reference grammar AND live `bash -n`.
+    fn bash_oracle_is_sound() -> bool {
+        static SOUND: OnceLock<bool> = OnceLock::new();
+        *SOUND.get_or_init(|| {
+            !bash_n_accepts("[[  ]]\n")
+                && !bash_n_accepts("[[ ! ]]\n")
+                && !bash_n_accepts("[[ -z ]]\n")
+                && !bash_n_accepts("[[ a && ]]\n")
+        })
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum RefPunct {
+        Newline,
+        LParen,
+        RParen,
+        And,
+        Or,
+        Amp,
+        Pipe,
+    }
+
+    fn ref_is_unary_op(s: &str) -> bool {
+        matches!(
+            s,
+            "-a" | "-b"
+                | "-c"
+                | "-d"
+                | "-e"
+                | "-f"
+                | "-g"
+                | "-h"
+                | "-k"
+                | "-n"
+                | "-o"
+                | "-p"
+                | "-r"
+                | "-s"
+                | "-t"
+                | "-u"
+                | "-v"
+                | "-w"
+                | "-x"
+                | "-z"
+                | "-G"
+                | "-L"
+                | "-N"
+                | "-O"
+                | "-R"
+                | "-S"
+        )
+    }
+
+    fn ref_is_binary_op(s: &str) -> bool {
+        matches!(
+            s,
+            "=" | "=="
+                | "!="
+                | "<"
+                | ">"
+                | "=~"
+                | "-eq"
+                | "-ne"
+                | "-lt"
+                | "-le"
+                | "-gt"
+                | "-ge"
+                | "-nt"
+                | "-ot"
+                | "-ef"
+        )
+    }
+
+    /// Independent cursor-based recursive-descent reference parser for `[[ ... ]]`
+    /// scripts (models GNU bash `parse.y:cond_expr/cond_term`, toggling `PST_REGEXP`
+    /// and extglob RHS strictly from parser state). Always runs deterministically.
+    fn ref_cond_accepts(script: &str) -> bool {
+        let trimmed = script.strip_suffix('\n').unwrap_or(script);
+        let Some(rest) = trimmed.strip_prefix("[[") else {
+            return false;
+        };
+        let Some(body) = rest.strip_suffix("]]") else {
+            return false;
+        };
+        let mut parser = RefCondParser { body, pos: 0 };
+        parser.parse_or() && {
+            parser.skip_spaces();
+            parser.pos == parser.body.len()
+        }
+    }
+
+    fn is_regex_stop(bytes: &[u8], i: usize) -> bool {
+        matches!(bytes[i], b' ' | b'\t' | b'\n')
+            || (bytes[i] == b'&' && bytes.get(i + 1) == Some(&b'&'))
+    }
+
+    fn is_regex_bad_meta(bytes: &[u8], i: usize) -> bool {
+        matches!(bytes[i], b'<' | b'>') || (bytes[i] == b'&' && bytes.get(i + 1) != Some(&b'&'))
+    }
+
+    fn ref_scan_regex_rhs(body: &str, mut i: usize) -> Result<(bool, usize), ()> {
+        let bytes = body.as_bytes();
+        let start = i;
+        let mut depth = 0usize;
+        let mut in_dq = false;
+        while i < bytes.len() {
+            let c = bytes[i];
+            match c {
+                b'"' => in_dq = !in_dq,
+                _ if in_dq => {}
+                b'(' => depth += 1,
+                b')' if depth == 0 => break,
+                b')' => depth -= 1,
+                _ if depth == 0 && is_regex_bad_meta(bytes, i) => return Err(()),
+                _ if depth == 0 && is_regex_stop(bytes, i) => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        if in_dq || depth != 0 {
+            return Err(());
+        }
+        let slice = body[start..i].trim_end_matches([' ', '\t']);
+        Ok((slice.is_empty(), i))
+    }
+
+    fn ref_skip_double_quoted(bytes: &[u8], mut i: usize) -> Result<usize, ()> {
+        i += 1;
+        while i < bytes.len() && bytes[i] != b'"' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return Err(());
+        }
+        Ok(i + 1)
+    }
+
+    fn ref_skip_extglob(bytes: &[u8], mut i: usize) -> Result<usize, ()> {
+        let mut depth = 1usize;
+        i += 2;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return Err(());
+        }
+        Ok(i)
+    }
+
+    fn is_extglob_start(bytes: &[u8], i: usize) -> bool {
+        matches!(bytes[i], b'@' | b'?' | b'*' | b'+' | b'!') && bytes.get(i + 1) == Some(&b'(')
+    }
+
+    fn ref_scan_word(
+        body: &str,
+        mut i: usize,
+        allow_extglob: bool,
+    ) -> Result<(String, bool, usize), ()> {
+        let bytes = body.as_bytes();
+        let start = i;
+        let mut quoted = false;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c == b'"' {
+                quoted = true;
+                i = ref_skip_double_quoted(bytes, i)?;
+            } else if allow_extglob && is_extglob_start(bytes, i) {
+                i = ref_skip_extglob(bytes, i)?;
+            } else if matches!(c, b' ' | b'\t' | b'\n' | b'(' | b')' | b'&' | b'|') {
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        Ok((body[start..i].to_string(), quoted, i))
+    }
+
+    fn ref_scan_punct(bytes: &[u8], i: usize) -> Option<(RefPunct, usize)> {
+        match bytes[i] {
+            b'\n' => Some((RefPunct::Newline, i + 1)),
+            b'(' => Some((RefPunct::LParen, i + 1)),
+            b')' => Some((RefPunct::RParen, i + 1)),
+            b'&' if bytes.get(i + 1) == Some(&b'&') => Some((RefPunct::And, i + 2)),
+            b'&' => Some((RefPunct::Amp, i + 1)),
+            b'|' if bytes.get(i + 1) == Some(&b'|') => Some((RefPunct::Or, i + 2)),
+            b'|' => Some((RefPunct::Pipe, i + 1)),
+            _ => None,
+        }
+    }
+
+    fn is_valid_word_operand(word: &(String, bool)) -> bool {
+        word.1 || (word.0 != "<" && word.0 != ">")
+    }
+
+    struct RefCondParser<'a> {
+        body: &'a str,
+        pos: usize,
+    }
+
+    impl RefCondParser<'_> {
+        fn skip_spaces(&mut self) {
+            let bytes = self.body.as_bytes();
+            while self.pos < bytes.len() && matches!(bytes[self.pos], b' ' | b'\t') {
+                self.pos += 1;
+            }
+        }
+
+        fn skip_ws_and_nl(&mut self) {
+            let bytes = self.body.as_bytes();
+            while self.pos < bytes.len() && matches!(bytes[self.pos], b' ' | b'\t' | b'\n') {
+                self.pos += 1;
+            }
+        }
+
+        fn peek_punct(&self) -> Option<(RefPunct, usize)> {
+            let bytes = self.body.as_bytes();
+            let mut i = self.pos;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return None;
+            }
+            ref_scan_punct(bytes, i)
+        }
+
+        fn take_punct(&mut self, expected: RefPunct) -> bool {
+            if let Some((tok, end)) = self.peek_punct() {
+                if tok == expected {
+                    self.pos = end;
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn next_word(&mut self, allow_extglob: bool) -> Result<Option<(String, bool)>, ()> {
+            self.skip_spaces();
+            let bytes = self.body.as_bytes();
+            if self.pos >= bytes.len() || ref_scan_punct(bytes, self.pos).is_some() {
+                return Ok(None);
+            }
+            let (text, quoted, next_pos) = ref_scan_word(self.body, self.pos, allow_extglob)?;
+            self.pos = next_pos;
+            Ok(Some((text, quoted)))
+        }
+
+        fn parse_or(&mut self) -> bool {
+            if !self.parse_and() {
+                return false;
+            }
+            while self.take_punct(RefPunct::Or) {
+                if !self.parse_and() {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn parse_and(&mut self) -> bool {
+            if !self.parse_term() {
+                return false;
+            }
+            while self.take_punct(RefPunct::And) {
+                if !self.parse_term() {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn parse_paren_term(&mut self) -> bool {
+            if !self.parse_or() || !self.take_punct(RefPunct::RParen) {
+                return false;
+            }
+            self.skip_ws_and_nl();
+            true
+        }
+
+        fn parse_regex_rhs(&mut self) -> bool {
+            self.skip_spaces();
+            let bytes = self.body.as_bytes();
+            if self.pos >= bytes.len() || bytes[self.pos] == b'\n' {
+                return false;
+            }
+            let Ok((empty, next_pos)) = ref_scan_regex_rhs(self.body, self.pos) else {
+                return false;
+            };
+            self.pos = next_pos;
+            if empty {
+                // GNU bash PST_REGEXP allows empty regex before `&&` or `)`.
+                return matches!(
+                    self.peek_punct(),
+                    Some((RefPunct::And | RefPunct::RParen, _))
+                );
+            }
+            self.skip_ws_and_nl();
+            true
+        }
+
+        fn parse_word_term(&mut self) -> bool {
+            let saved = self.pos;
+            let Ok(Some((op, false))) = self.next_word(false) else {
+                self.pos = saved;
+                return true;
+            };
+            if op == "=~" {
+                return self.parse_regex_rhs();
+            }
+            if !ref_is_binary_op(&op) {
+                self.pos = saved;
+                return true;
+            }
+            let allow_extglob = matches!(op.as_str(), "=" | "==" | "!=");
+            let Ok(Some(rhs)) = self.next_word(allow_extglob) else {
+                return false;
+            };
+            if !is_valid_word_operand(&rhs) {
+                return false;
+            }
+            self.skip_ws_and_nl();
+            true
+        }
+
+        fn parse_term(&mut self) -> bool {
+            self.skip_ws_and_nl();
+            if self.take_punct(RefPunct::LParen) {
+                return self.parse_paren_term();
+            }
+            let Ok(Some(word)) = self.next_word(false) else {
+                return false;
+            };
+            if !word.1 && word.0 == "!" {
+                return self.parse_term();
+            }
+            if !word.1 && ref_is_unary_op(&word.0) {
+                let Ok(Some(arg)) = self.next_word(false) else {
+                    return false;
+                };
+                if !is_valid_word_operand(&arg) {
+                    return false;
+                }
+                self.skip_ws_and_nl();
+                return true;
+            }
+            if !is_valid_word_operand(&word) {
+                return false;
+            }
+            self.parse_word_term()
+        }
+    }
+
+    #[test]
+    fn test_1433_reference_grammar_rejects_invalid_and_accepts_valid() {
+        for invalid in [
+            "[[  ]]\n",
+            "[[ -z ]]\n",
+            "[[ a == ]]\n",
+            "[[ ( a ]]\n",
+            "[[ a && || b ]]\n",
+            "[[ a && ]]\n",
+            "[[ ! a\n== a ]]\n",
+            "[[ a =~ < ]]\n",
+            "[[ a =~ > ]]\n",
+            "[[ a =~ & ]]\n",
+            "[[ ( a =~ < ) ]]\n",
+            "[[ a =~ & && b ]]\n",
+        ] {
+            assert!(
+                !ref_cond_accepts(invalid),
+                "reference grammar should reject {invalid:?}"
+            );
+            assert!(
+                parse_script(invalid).is_err(),
+                "parse_script should reject {invalid:?}"
+            );
+            if bash_oracle_is_sound() {
+                assert!(
+                    !bash_n_accepts(invalid),
+                    "sound bash -n should reject {invalid:?}"
+                );
+            }
+        }
+        for valid in [
+            "[[ -z \"$a\" ]]\n",
+            "[[ a == @(x|y) ]]\n",
+            "[[ a == @(foo\nbar) ]]\n",
+            "[[ a =~ (foo|bar) ]]\n",
+            "[[ a =~ ( < ) ]]\n",
+            "[[ ( a == b ) && ! -z \"$x\" ]]\n",
+            "[[ a == =~ && b ]]\n",
+            "[[ a == =~ || b ]]\n",
+            "[[ ( a == =~ ) ]]\n",
+            "[[ a -eq =~ && b ]]\n",
+            "[[ == =~ ( a ) ]]\n",
+            "[[ == =~ && b ]]\n",
+        ] {
+            assert!(
+                ref_cond_accepts(valid),
+                "reference grammar should accept {valid:?}"
+            );
+            assert!(
+                parse_script(valid).is_ok(),
+                "parse_script should accept {valid:?}"
+            );
+            if bash_oracle_is_sound() {
+                assert!(
+                    bash_n_accepts(valid),
+                    "sound bash -n should accept {valid:?}"
+                );
+            }
+        }
     }
 
     fn token_strategy() -> impl Strategy<Value = &'static str> {
@@ -326,15 +753,26 @@ mod bash_oracle_props {
         ) {
             let script = format!("[[ {} ]]\n", tokens.join(" "));
             let ours = parse_script(&script).is_ok();
-            let bash = bash_n_accepts(&script);
+            let ref_ok = ref_cond_accepts(&script);
             prop_assert_eq!(
                 ours,
-                bash,
-                "mismatch for `{}`: parse_script={}, bash -n={}",
+                ref_ok,
+                "reference-grammar mismatch for `{}`: parse_script={}, ref={}",
                 script.trim(),
                 ours,
-                bash
+                ref_ok
             );
+            if bash_oracle_is_sound() {
+                let bash = bash_n_accepts(&script);
+                prop_assert_eq!(
+                    ours,
+                    bash,
+                    "mismatch for `{}`: parse_script={}, bash -n={}",
+                    script.trim(),
+                    ours,
+                    bash
+                );
+            }
         }
 
         #[test]
@@ -365,15 +803,26 @@ mod bash_oracle_props {
             }
             let script = format!("[[ {} ]]\n", tokens.join(" "));
             let ours = parse_script(&script).is_ok();
-            let bash = bash_n_accepts(&script);
+            let ref_ok = ref_cond_accepts(&script);
             prop_assert_eq!(
                 ours,
-                bash,
-                "mismatch for `{}`: parse_script={}, bash -n={}",
+                ref_ok,
+                "reference-grammar mismatch for `{}`: parse_script={}, ref={}",
                 script.trim(),
                 ours,
-                bash
+                ref_ok
             );
+            if bash_oracle_is_sound() {
+                let bash = bash_n_accepts(&script);
+                prop_assert_eq!(
+                    ours,
+                    bash,
+                    "mismatch for `{}`: parse_script={}, bash -n={}",
+                    script.trim(),
+                    ours,
+                    bash
+                );
+            }
         }
 
         #[test]
@@ -395,15 +844,26 @@ mod bash_oracle_props {
             body.push_str(if trailing_nl { "\n" } else { " " });
             let script = format!("[[{body}]]\n");
             let ours = parse_script(&script).is_ok();
-            let bash = bash_n_accepts(&script);
+            let ref_ok = ref_cond_accepts(&script);
             prop_assert_eq!(
                 ours,
-                bash,
-                "multiline mismatch for `{:?}`: parse_script={}, bash -n={}",
+                ref_ok,
+                "reference-grammar multiline mismatch for `{:?}`: parse_script={}, ref={}",
                 script,
                 ours,
-                bash
+                ref_ok
             );
+            if bash_oracle_is_sound() {
+                let bash = bash_n_accepts(&script);
+                prop_assert_eq!(
+                    ours,
+                    bash,
+                    "multiline mismatch for `{:?}`: parse_script={}, bash -n={}",
+                    script,
+                    ours,
+                    bash
+                );
+            }
         }
     }
 }
