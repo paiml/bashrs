@@ -67,8 +67,8 @@ fn test_1358_blocks_are_indented() {
         ),
         ("(\na\n)\n{\nb\n} >f\n", "(\n  a\n)\n{\n  b\n} >f\n"),
         (
-            "a=(\n1\n    2\n)\n[[ a &&\nb\n]]\n",
-            "a=(\n  1\n  2\n)\n[[ a &&\n  b\n]]\n",
+            "a=(\n1\n    2\n)\n[[ a &&\n-n b\n]]\n",
+            "a=(\n  1\n  2\n)\n[[ a &&\n  -n b\n]]\n",
         ),
         (
             "x=$(\na\nif b; then\nc\nfi\n)\n",
