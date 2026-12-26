@@ -39,38 +39,53 @@ fn test_PMAT142_corpus_training_config_to_file() {
 // bashrs corpus publish-dataset
 // ============================================================================
 
-#[test]
-fn test_PMAT143_corpus_publish_dataset() {
-    let dir = tempfile::tempdir().unwrap();
-    bashrs_cmd()
-        .arg("corpus")
-        .arg("publish-dataset")
-        .arg("--output")
-        .arg(dir.path())
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("Dataset published"))
-        .stderr(predicate::str::contains("train.jsonl"))
-        .stderr(predicate::str::contains("README.md"));
-    // Verify files exist
-    assert!(dir.path().join("README.md").exists());
-    assert!(dir.path().join("train.jsonl").exists());
-    assert!(dir.path().join("val.jsonl").exists());
-    assert!(dir.path().join("test.jsonl").exists());
-    assert!(dir.path().join("training_config.yaml").exists());
+/// What `corpus publish-dataset` prints and writes. It lints the whole corpus, which takes
+/// about a minute, so the tests of its files share one run.
+struct Published {
+    stderr: String,
+    files: std::collections::HashMap<String, String>,
 }
 
-#[test]
-fn test_PMAT143_corpus_publish_dataset_readme_has_yaml() {
+static PUBLISHED: std::sync::LazyLock<Published> = std::sync::LazyLock::new(|| {
     let dir = tempfile::tempdir().unwrap();
-    bashrs_cmd()
+    let run = bashrs_cmd()
         .arg("corpus")
         .arg("publish-dataset")
         .arg("--output")
         .arg(dir.path())
         .assert()
         .success();
-    let readme = std::fs::read_to_string(dir.path().join("README.md")).unwrap();
+    let files = std::fs::read_dir(dir.path()).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        (name, std::fs::read_to_string(entry.path()).unwrap())
+    });
+    Published {
+        stderr: String::from_utf8(run.get_output().stderr.clone()).unwrap(),
+        files: files.collect(),
+    }
+});
+
+#[test]
+fn test_PMAT143_corpus_publish_dataset() {
+    for text in ["Dataset published", "train.jsonl", "README.md"] {
+        assert!(PUBLISHED.stderr.contains(text), "{text}");
+    }
+    // Verify files exist
+    for name in [
+        "README.md",
+        "train.jsonl",
+        "val.jsonl",
+        "test.jsonl",
+        "training_config.yaml",
+    ] {
+        assert!(PUBLISHED.files.contains_key(name), "{name}");
+    }
+}
+
+#[test]
+fn test_PMAT143_corpus_publish_dataset_readme_has_yaml() {
+    let readme = &PUBLISHED.files["README.md"];
     assert!(readme.contains("language:"));
     assert!(readme.contains("shell-safety"));
     assert!(readme.contains("binary-classification"));
@@ -79,16 +94,8 @@ fn test_PMAT143_corpus_publish_dataset_readme_has_yaml() {
 #[test]
 #[ignore = "requires runtime corpus data (externalized from builtin)"]
 fn test_PMAT143_corpus_publish_dataset_splits_valid_jsonl() {
-    let dir = tempfile::tempdir().unwrap();
-    bashrs_cmd()
-        .arg("corpus")
-        .arg("publish-dataset")
-        .arg("--output")
-        .arg(dir.path())
-        .assert()
-        .success();
     // Verify train.jsonl has valid JSON lines
-    let train = std::fs::read_to_string(dir.path().join("train.jsonl")).unwrap();
+    let train = &PUBLISHED.files["train.jsonl"];
     let first_line = train.lines().next().unwrap();
     let parsed: serde_json::Value = serde_json::from_str(first_line).unwrap();
     assert!(parsed.get("input").is_some());
@@ -97,15 +104,7 @@ fn test_PMAT143_corpus_publish_dataset_splits_valid_jsonl() {
 
 #[test]
 fn test_PMAT143_corpus_publish_dataset_config_yaml() {
-    let dir = tempfile::tempdir().unwrap();
-    bashrs_cmd()
-        .arg("corpus")
-        .arg("publish-dataset")
-        .arg("--output")
-        .arg(dir.path())
-        .assert()
-        .success();
-    let config = std::fs::read_to_string(dir.path().join("training_config.yaml")).unwrap();
+    let config = &PUBLISHED.files["training_config.yaml"];
     assert!(config.contains("architecture:"));
     assert!(config.contains("class_weights:"));
 }

@@ -58,6 +58,7 @@ pub mod runner_checks;
 pub mod runner_helpers;
 pub(crate) mod runner_sandbox;
 pub mod runner_types;
+mod sandbox_shell;
 pub mod schema_enforcement;
 #[allow(clippy::expect_used)] // Report generation uses expect() for internal formatting
 pub mod ssc_report;

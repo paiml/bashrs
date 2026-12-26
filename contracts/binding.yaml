@@ -49,6 +49,12 @@ bindings:
   function: corpus_section_from
   module_path: bashrs::corpus::ssc_report
 - contract: corpus-derived-generators-v1.yaml
+  equation: once
+  status: implemented
+  file: rash/src/corpus/ssc_report.rs
+  function: generate_ssc_report_from
+  module_path: bashrs::corpus::ssc_report
+- contract: corpus-derived-generators-v1.yaml
   equation: cost
   status: implemented
   file: rash/src/corpus/model_card_tests_generate_mod.rs
