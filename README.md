@@ -250,7 +250,7 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,251 pass |
+| Library tests | 17,317 pass |
 | `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
 | Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
 

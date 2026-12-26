@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [8.1.0] - 2026-12-25
+## [8.1.0] - 2026-12-26
 
 `bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).
 
@@ -15,7 +15,7 @@ Measured on the release build:
 
 - `bashrs corpus purify`: of 219 scripts written for it, 133 do the same under `sh` as under `bash`, 86 are refused and none do something else. All 40 random scripts do the same.
 - `bashrs corpus run`: 18,814 entries, 18,814 passed, V2 score **84.4/100 (B)** in a checkout. The generated text is the same as in 8.0.0 for every entry. 8.0.0 scored 84.5: the behaviour check has a limit of 2 seconds, so the score drops a little on a busy machine. Outside a checkout the same result prints about 15 points higher, because the score then gives all 15 points for a coverage that it did not measure (#1368). That is the difference between the 99.4 of 7.x and the 84.5 of 8.0.0.
-- 17,251 library tests pass.
+- 17,317 library tests pass.
 - Mutation testing was not run.
 
 ### Added
@@ -44,6 +44,9 @@ Measured on the release build:
 
 ### Fixed
 
+- **`make purify` refuses a Makefile with a line it cannot carry over** (#1430), such as `export V`, `unexport`, `vpath`, `define ... endef`, `clean::` or `else ifneq`, names the line, and writes nothing. It preserves variable whitespace, warns when recipe consolidation changes whitespace inside a continued text (`--skip-consolidation` keeps the original continuation breaks on the first command of a recipe), and `--max-line-length` splits only outside quotes, comments and expansions while leaving `.ONESHELL` recipes and recipes for a non-shell `SHELL` (such as `python3` or `perl`) whole. Equation `makefile_lines` (`PO-004`, `F-PURIFY-030`) in contract `purification-pipeline-v1`.
+- **`audit` parses the script and fails on a syntax error** (#1430). It used to print "Valid bash syntax" without parsing.
+- **`comply report -p PATH` refuses a missing or empty path** (#1430), matching `comply check`. `dockerfile size-check` warns that `--verify` and `--docker-verify` have no effect, and `dockerfile profile` states on stderr that no image is built or run (including with `--build`). `format` honors `ignore_patterns` in `.bashrs-fmt.toml` (leaving matching files untouched with a note, and failing on an invalid glob pattern). `bashrs-oracle` refuses saving or loading an untrained `Oracle` model without trees; the empty-tree refusal of `load` and `leading_class` is proved in Lean for a model of the code (contract `oracle-classify-v1`), and tests tie the model to the code.
 - **A script from `bashrs compile` gets its arguments and its input** (#1423). It piped the program into another shell, so `./script world` ran without `world`, and a program that reads its input read its own text.
 - **`compile --container` is refused** (#1423). It reported "Created container image", but the image never ran the script. `--runtime` and `--container-format` print a warning that they have no effect. In the library, `BinaryCompiler::compile`, `BinaryOptimizer::optimize` and `DistrolessBuilder::build` for OCI return an error for the same reason.
 - **`make build` refuses what it cannot put into a Makefile** (#1423), such as a `for` loop or the call of another function, and names it. It left these out and reported a success. For an empty `main` it wrote a recipe that does not work. The library function `transpile_makefile` still leaves them out, and its documentation says so.
