@@ -10,6 +10,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+mod cond;
+#[cfg(test)]
+mod cond_tests;
 mod operand;
 mod pattern;
 mod split_token;
@@ -969,12 +972,15 @@ impl Parser {
         let first_line = self.line;
         self.adv(2);
         let mut words = Vec::new();
+        let mut nl_before = Vec::new();
+        let mut pending_nl: Option<usize> = None;
         loop {
             self.skip_blanks();
             let (line, start) = (self.line, self.i);
             match self.peek() {
                 None => return self.unterminated(first_line, "`[[`"),
                 Some('\n') => {
+                    pending_nl.get_or_insert(self.line);
                     self.bump();
                     self.read_heredocs()?;
                     continue;
@@ -983,6 +989,7 @@ impl Parser {
                 _ => {}
             }
             if let Some(op) = self.cond_operator() {
+                nl_before.push(pending_nl.take());
                 words.push(Word {
                     text: op.clone(),
                     line,
@@ -996,10 +1003,17 @@ impl Parser {
                 continue;
             }
             match self.cond_word()? {
-                Some(w) => words.push(w),
-                None => break,
+                Some(w) => {
+                    nl_before.push(pending_nl.take());
+                    words.push(w);
+                }
+                None => {
+                    nl_before.push(pending_nl.take());
+                    break;
+                }
             }
         }
+        cond::validate_cond(&words, &nl_before, &self.s, self.base, self.line)?;
         Ok(Kind::Cond { words })
     }
 
