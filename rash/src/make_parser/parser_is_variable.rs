@@ -50,7 +50,8 @@ fn is_variable_assignment(line: &str) -> bool {
 /// VAR != command   # Shell (execute command)
 /// ```
 fn parse_variable(line: &str, line_num: usize) -> Result<MakeItem, MakeParseError> {
-    let trimmed = line.trim();
+    // The blanks at the end belong to the value.
+    let trimmed = line.trim_start();
 
     // Determine the flavor by finding the assignment operator
     let (name_part, value_part, flavor) = if let Some(pos) = trimmed.find(":=") {
@@ -77,7 +78,7 @@ fn parse_variable(line: &str, line_num: usize) -> Result<MakeItem, MakeParseErro
         return Err(MakeParseError::EmptyVariableName { location });
     }
 
-    let value = value_part.trim();
+    let value = value_part.trim_start();
 
     Ok(MakeItem::Variable {
         name: name.to_string(),

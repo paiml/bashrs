@@ -160,7 +160,7 @@ proptest! {
         match &ast.items[0] {
             MakeItem::Variable { name: parsed_name, value: parsed_value, .. } => {
                 assert_eq!(parsed_name, &name);
-                assert_eq!(parsed_value, &value.trim());
+                assert_eq!(parsed_value, value.trim_start());
             }
             _ => panic!("Expected Variable"),
         }

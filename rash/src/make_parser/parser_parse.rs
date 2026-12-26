@@ -266,30 +266,8 @@ fn parse_target_rule(
 
     // Parse recipe lines (tab-indented lines following the target)
     *index += 1;
-    let mut recipe = Vec::new();
     let recipe_start_line = *index; // Track where recipes start for metadata lookup
-
-    while *index < lines.len() {
-        let recipe_line = lines[*index];
-
-        // Recipe lines must start with a tab
-        if recipe_line.starts_with('\t') {
-            recipe.push(recipe_line.trim().to_string());
-            *index += 1;
-        } else if recipe_line.trim().is_empty() {
-            // Empty line - could be end of recipe or just whitespace
-            *index += 1;
-            // Check if next line is also recipe
-            if *index < lines.len() && lines[*index].starts_with('\t') {
-                continue;
-            } else {
-                break;
-            }
-        } else {
-            // Non-tab-indented, non-empty line - end of recipe
-            break;
-        }
-    }
+    let recipe = parse_recipe(lines, index);
 
     // Check if any recipe lines have line continuation metadata
     // For simplicity, if the first recipe line has metadata, use it
@@ -322,6 +300,25 @@ fn parse_target_rule(
             span: Span::new(0, line.len(), line_num),
         })
     }
+}
+
+/// The commands of a recipe: the lines from `index` on that start with a tab, with at most one empty line between two.
+///
+/// Each command keeps its blanks. They count with `.ONESHELL` and a here-document or python.
+fn parse_recipe(lines: &[&str], index: &mut usize) -> Vec<String> {
+    let mut recipe = Vec::new();
+    while let Some(line) = lines.get(*index) {
+        if let Some(command) = line.strip_prefix('\t') {
+            recipe.push(command.to_string());
+        } else if !line.trim().is_empty() {
+            break;
+        } else if !lines.get(*index + 1).is_some_and(|next| next.starts_with('\t')) {
+            *index += 1;
+            break;
+        }
+        *index += 1;
+    }
+    recipe
 }
 
 #[cfg(test)]

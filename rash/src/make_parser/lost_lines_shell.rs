@@ -90,7 +90,7 @@ fn advance_in_quote(
     }
     1
 }
-pub(super) fn state_at_the_end(text: &str) -> State {
+pub(super) fn scanner_state(text: &str) -> (Vec<char>, bool, bool, char) {
     let (mut open, mut comment, mut escaped, mut before) = (Vec::new(), false, false, ' ');
     for c in text.trim_start_matches(['\t', ' ', '@', '-', '+']).chars() {
         if comment {
@@ -102,6 +102,10 @@ pub(super) fn state_at_the_end(text: &str) -> State {
             before = step_plain(&mut open, before, c, &mut escaped, &mut comment);
         }
     }
+    (open, comment, escaped, before)
+}
+pub(super) fn state_at_the_end(text: &str) -> State {
+    let (open, comment, _, _) = scanner_state(text);
     match open.last() {
         _ if comment => State::Comment,
         Some(quote) if is_quote(Some(quote)) => State::Quoted(*quote),

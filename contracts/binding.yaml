@@ -190,6 +190,12 @@ bindings:
   function: verify
   module_path: bashrs::verifier
 - contract: purification-pipeline-v1.yaml
+  equation: makefile_lines
+  status: implemented
+  file: rash/src/make_parser/lost_lines.rs
+  function: first_lost_line
+  module_path: bashrs::make_parser::lost_lines
+- contract: purification-pipeline-v1.yaml
   equation: purification
   status: implemented
   file: rash/src/bash_transpiler/source_purify/mod.rs

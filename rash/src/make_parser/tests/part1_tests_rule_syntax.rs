@@ -38,7 +38,7 @@ proptest! {
             prop_assert_eq!(prerequisites.len(), 1);
             prop_assert_eq!(&prerequisites[0], &prereq);
             prop_assert_eq!(rec.len(), 1);
-            prop_assert_eq!(&rec[0], recipe.trim());
+            prop_assert_eq!(&rec[0], &recipe);
         } else {
             return Err(TestCaseError::fail("Expected Target item"));
         }
@@ -115,7 +115,7 @@ proptest! {
         if let MakeItem::Target { recipe, .. } = &ast.items[0] {
             prop_assert_eq!(recipe.len(), recipe_lines.len());
             for (i, line) in recipe_lines.iter().enumerate() {
-                prop_assert_eq!(&recipe[i], &line.trim());
+                prop_assert_eq!(&recipe[i], line);
             }
         } else {
             return Err(TestCaseError::fail("Expected Target item"));

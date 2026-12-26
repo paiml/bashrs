@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ec030d5a2425e94a0fefa8423288aa58ab7e8be2b5fc6dfdcac49d36d6056141 # shrinks to source = "t0:\n\t@# a0  b\n\techo 0 # c  d # e  f\n\techo a0\\ b  \"c # d\"\n", length = 1, keep = false
+cc 679194c6e5825a97bf9e1c5f78c8b765c33cdfcfcf2d96e2c82006174779b40d # shrinks to source = "t0: ; echo 0 'a b'\n", length = 1, keep = false
+cc a56ae083a7b5680e6c212b749e5038238484fe0c2a131c63fdb0db243aac9918 # shrinks to source = "t0:\n\t@cat <<EOF\n\t  a0  b\n\tEOF\nt1: ; echo 1 'a b'\n.ONESHELL:\n", length = 1, keep = false

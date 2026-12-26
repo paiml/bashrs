@@ -22,6 +22,10 @@
 //! - Conditional block support
 
 use super::ast::*;
+use super::lost_lines::recipes_are_scripts;
+use super::lost_lines_parse::recipe_on_the_line;
+use super::lost_lines_recipe::goes_on;
+use super::lost_lines_shell::is_whole;
 
 /// Options for controlling Makefile generation
 ///
@@ -122,20 +126,19 @@ pub fn generate_purified_makefile_with_options(
             output.push('\n'); // Add blank line before item
         }
 
-        // Apply line length limits
-        let formatted_output = if let Some(max_len) = options.max_line_length {
-            apply_line_length_limit(&item_output, max_len)
-        } else {
-            item_output
-        };
-
-        output.push_str(&formatted_output);
+        output.push_str(&item_output);
         output.push('\n');
 
         prev_was_comment = matches!(item, MakeItem::Comment { .. });
     }
 
-    output
+    // At the end, because `SHELL` and `.ONESHELL` count for all recipes
+    match options.max_line_length {
+        Some(max_length) if !output.is_empty() => {
+            apply_line_length_limit(&output, max_length) + "\n"
+        }
+        _ => output,
+    }
 }
 
 /// Determine if a blank line should be preserved before this item
@@ -165,59 +168,79 @@ fn should_preserve_blank_line(
 ///
 /// Breaks long lines at reasonable boundaries (spaces, semicolons).
 fn apply_line_length_limit(text: &str, max_length: usize) -> String {
-    let mut result = String::new();
-
+    let whole_recipes = recipes_are_scripts(text);
+    let mut lines = Vec::new();
+    let mut group = Vec::new();
     for line in text.lines() {
-        if line.len() <= max_length {
-            result.push_str(line);
-            result.push('\n');
-        } else {
-            // Break long line at spaces or semicolons
-            let mut current_line = String::new();
-
-            // Preserve leading tabs for recipe lines
-            let leading_tabs = line.chars().take_while(|c| *c == '\t').count();
-            let indent = "\t".repeat(leading_tabs);
-            current_line.push_str(&indent);
-            let mut current_len = indent.len();
-
-            let content = &line[leading_tabs..];
-
-            for word in content.split_whitespace() {
-                let word_len = word.len() + 1; // +1 for space
-
-                if current_len + word_len > max_length && current_len > indent.len() {
-                    // Line would be too long, break here
-                    result.push_str(&current_line);
-                    if !current_line.ends_with('\\') {
-                        result.push_str(" \\");
-                    }
-                    result.push('\n');
-
-                    // Start new line with indent
-                    current_line.clear();
-                    current_line.push_str(&indent);
-                    current_line.push(' '); // Continuation indent
-                    current_len = indent.len() + 1;
-                }
-
-                if !current_line.ends_with(&indent) && !current_line.ends_with(' ') {
-                    current_line.push(' ');
-                    current_len += 1;
-                }
-
-                current_line.push_str(word);
-                current_len += word.len();
-            }
-
-            if !current_line.trim().is_empty() {
-                result.push_str(&current_line);
-                result.push('\n');
-            }
+        group.push(line);
+        if !goes_on(line) {
+            wrap_logical_line(&group, max_length, whole_recipes, &mut lines);
+            group.clear();
         }
     }
+    if !group.is_empty() {
+        wrap_logical_line(&group, max_length, whole_recipes, &mut lines);
+    }
+    lines.join("\n").trim_end_matches('\n').to_string()
+}
 
-    result.trim_end_matches('\n').to_string()
+fn wrap_logical_line(group: &[&str], max: usize, whole_recipes: bool, out: &mut Vec<String>) {
+    let tab = group.first().is_some_and(|l| l.starts_with('\t'));
+    let logical = group.join("\n");
+    let gcmd = (!tab)
+        .then(|| recipe_on_the_line(&logical).map(|(r, _)| r.len() + 1))
+        .flatten();
+    let (mut prefix, mut off) = (String::new(), 0);
+    for &line in group {
+        let lcmd = gcmd.and_then(|g| (g > off && g <= off + line.len()).then_some(g - off));
+        let in_cmd = tab || gcmd.is_some_and(|g| g <= off);
+        let skip = line.len() <= max || (whole_recipes && (in_cmd || lcmd.is_some()));
+        out.push(if skip {
+            line.to_string()
+        } else {
+            break_line(&prefix, line, max, (in_cmd, lcmd))
+        });
+        update_prefix(&mut prefix, line, lcmd);
+        off += line.len() + 1;
+    }
+}
+
+fn update_prefix(prefix: &mut String, line: &str, inline_cmd: Option<usize>) {
+    if let Some(cs) = inline_cmd {
+        prefix.clear();
+        prefix.push_str(&line[cs..]);
+    } else if prefix.is_empty() {
+        prefix.push_str(line.trim_start_matches('\t'));
+    } else {
+        prefix.push_str(line.strip_prefix('\t').unwrap_or(line));
+    }
+    prefix.push('\n');
+}
+
+/// Splits a line at blanks, but not in a quoted text, `$(…)`, or `${…}`.
+fn break_line(prefix: &str, line: &str, max: usize, cmd: (bool, Option<usize>)) -> String {
+    let content = line.trim_start_matches('\t');
+    let indent = line.strip_suffix(content).unwrap_or_default();
+    let content_cmd = (cmd.0, cmd.1.and_then(|cs| cs.checked_sub(indent.len())));
+    let extra = if prefix.is_empty() {
+        ""
+    } else {
+        indent.strip_prefix('\t').unwrap_or(indent)
+    };
+    let full_prefix = format!("{prefix}{extra}");
+    let (mut lines, mut current) = (Vec::new(), indent.to_string());
+    for word in words_outside_quotes(&full_prefix, content, content_cmd) {
+        if current == indent {
+            current.push_str(word);
+        } else if current.len() + 1 + word.len() > max {
+            lines.push(format!("{current} \\"));
+            current = format!("{indent} {word}");
+        } else {
+            current = format!("{current} {word}");
+        }
+    }
+    lines.push(current);
+    lines.join("\n")
 }
 
 /// Generate text for a single MakeItem
@@ -342,26 +365,15 @@ fn generate_target(
     // Generate recipe lines
     // If preserve_formatting or skip_consolidation is set AND we have metadata,
     // reconstruct the original line breaks with backslash continuations
-    if let Some(metadata) = recipe_metadata {
-        if (options.preserve_formatting || options.skip_consolidation) && !recipe.is_empty() {
-            // Reconstruct with line breaks
-            for line in recipe {
+    let keep_breaks = options.preserve_formatting || options.skip_consolidation;
+    for (index, line) in recipe.iter().enumerate() {
+        match recipe_metadata {
+            // The breaks are those of the first line
+            Some(metadata) if keep_breaks && index == 0 => {
                 output.push_str(&reconstruct_recipe_line_with_breaks(line, metadata));
             }
-        } else {
-            // Default: Generate recipe lines as single lines (MUST use tabs)
-            for line in recipe {
-                output.push('\t');
-                output.push_str(line);
-                output.push('\n');
-            }
-        }
-    } else {
-        // No metadata: Generate recipe lines as single lines (MUST use tabs)
-        for line in recipe {
-            output.push('\t');
-            output.push_str(line);
-            output.push('\n');
+            // MUST use tabs
+            _ => output.push_str(&format!("\t{line}\n")),
         }
     }
 
@@ -369,6 +381,48 @@ fn generate_target(
     output.pop();
 
     output
+}
+
+/// The parts of a line between the places where a split changes nothing: at one blank between two words that is not in
+/// quotes, in `$(…)`, in `${…}`, or in a comment.
+fn words_outside_quotes<'a>(p: &str, line: &'a str, cmd: (bool, Option<usize>)) -> Vec<&'a str> {
+    let (mut words, mut start) = (Vec::new(), 0);
+    let (first, last) = (line.len() - line.trim_start().len(), line.trim_end().len());
+    for at in line
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .filter(|i| (first..last).contains(i))
+    {
+        let word = line.get(start..at).unwrap_or_default();
+        let next = line.get(at + 1..).unwrap_or_default();
+        let blanks = word.ends_with(char::is_whitespace) || next.starts_with(char::is_whitespace);
+        if !blanks && !word.ends_with(['\\', ';']) && can_split_at(p, line, (start, at), cmd) {
+            words.push(word);
+            start = at + 1;
+        }
+    }
+    words.push(line.get(start..).unwrap_or_default());
+    words
+}
+
+fn can_split_at(p: &str, line: &str, (s, at): (usize, usize), cmd: (bool, Option<usize>)) -> bool {
+    let so_far = line.get(..at).unwrap_or_default();
+    let is_pfx = |x: &str| x.trim_matches(['@', '-', '+', ' ', '\t']).is_empty();
+    let in_pfx = match cmd.1 {
+        Some(cs) if at >= cs => is_pfx(&line[cs..at]),
+        None if cmd.0 && p.is_empty() => is_pfx(so_far),
+        _ => false,
+    };
+    if in_pfx {
+        return false;
+    }
+    if let Some(cs) = cmd.1.filter(|&cs| at >= cs) {
+        is_whole(&line[cs..at])
+    } else if !p.is_empty() {
+        is_whole(&format!("{p}{so_far}"))
+    } else {
+        is_whole(line.get(s..at).unwrap_or_default())
+    }
 }
 
 /// Reconstruct a recipe line with backslash continuations based on metadata
