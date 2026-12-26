@@ -222,10 +222,22 @@ pub fn choose(context: &Context, weights: &Weights, seed: u64) -> usize {
     if d1 % 100 < EPSILON_PERCENT {
         return (d2 % (ARMS as u64)) as usize;
     }
+    let mut scores = [0_i128; ARMS];
+    for (slot, row) in scores.iter_mut().zip(weights.iter()) {
+        *slot = score(row, context);
+    }
+    lowest_best_arm(&scores)
+}
+
+/// The lowest arm whose score is the highest of `scores`.
+///
+/// Split out of [`choose`] so that a proof can state it over every score table without the
+/// dot products (the Kani harness of this file does).
+#[must_use]
+fn lowest_best_arm(scores: &[i128; ARMS]) -> usize {
     let mut best_arm = 0;
-    let mut best_score = score(&weights[0], context);
-    for (arm, row) in weights.iter().enumerate().skip(1) {
-        let s = score(row, context);
+    let mut best_score = scores[0];
+    for (arm, &s) in scores.iter().enumerate().skip(1) {
         if s > best_score {
             best_score = s;
             best_arm = arm;
@@ -609,6 +621,38 @@ pub fn serialize(policy: &BanditPolicy) -> Vec<u8> {
 /// A [`PolicyError`] naming the first fault.
 pub fn deserialize(bytes: &[u8]) -> Result<BanditPolicy, PolicyError> {
     BanditPolicy::from_bytes(bytes)
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// selfplay-policy-v1 "The policy choice is a valid arm": for every table of eight scores, the arm that
+    /// `choose` takes when it does not explore (`lowest_best_arm`) is below `ARMS`, no arm scores above it and
+    /// no lower arm ties it (the lowest arm of highest score); and for every seed the explored arm `pick(seed)`
+    /// is below `ARMS` and names a pass set. Slice only: the dot products (`score`, i128 arithmetic) are not
+    /// modelled, because a harness over `choose` itself with symbolic weights returned no verdict in 900 s;
+    /// the glue of `choose` (explore or take the best arm) is not proven.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_chosen_arm_is_valid_and_is_the_lowest_best() {
+        let scores: [i128; ARMS] = kani::any();
+        let arm = lowest_best_arm(&scores);
+        assert!(arm < ARMS);
+        let mut other = 0;
+        while other < ARMS {
+            assert!(scores[other] <= scores[arm]);
+            if other < arm {
+                assert!(scores[other] < scores[arm]);
+            }
+            other += 1;
+        }
+
+        let seed: u64 = kani::any();
+        let picked = pick(seed);
+        assert!(picked < ARMS);
+        assert!(arm_passes(picked).is_some());
+    }
 }
 
 #[cfg(test)]

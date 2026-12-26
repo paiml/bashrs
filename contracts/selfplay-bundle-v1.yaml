@@ -311,10 +311,11 @@ invariants:
 - A task origin is the teacher's statement; the contract checks it against the permitted list, not against the script
 kani_harnesses:
 - id: KANI-SELFPLAY_BUNDLE-001
-  obligation: Only verified rows of permitted origin enter the bundle
-  property: Only verified rows of permitted origin enter the bundle
-  bound: 4
+  obligation: 'Slice only: only verified rows of permitted origin enter the bundle, as far as the reward gate, the licence gate and the ledger gate of a roundless run go (a generated row against a ledger that has rounds, and the weights-hash check of a checkpoint, are NOT proven)'
+  property: 'forall f64 rewards (NaN, infinities, negatives and -0.0 included) and licences in the four permissive ones, GPL-3.0-only and the empty text: admit of a reference row with a bounded source and no text holds iff the licence is permissive and 0 < reward <= 1, and an admitted row has a finite reward; a generated row is never admitted against an empty ledger; recorded_by_a_run (the part of admit_checkpoint after the weights hash) refuses a SelfPlay origin against a ledger whose run has no round, for any final hash and recorded checkpoint, and refuses an Imported origin. Not modelled: a run with rounds (no positive case), several runs, other source strings, and the SHA-256 of the weights (sha2 uses cpuid, which Kani does not support)'
+  bound: 6
   strategy: bounded_int
+  harness: verify_admit_only_verified_rows_of_permitted_origin
 falsification_tests:
 - id: F-SPB-001
   obligation: PO-001

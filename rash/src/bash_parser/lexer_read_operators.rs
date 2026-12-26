@@ -462,3 +462,29 @@ impl Lexer {
 #[cfg(test)]
 #[path = "lexer_tests_tokenize_sim.rs"]
 mod tests_extracted;
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// parser-soundness-v1 "Valid bash always parses without error": the `[`/`]` depth the regex reader of
+    /// `[[ x =~ ... ]]` keeps. `[` adds one, a `]` takes one off only while the depth is above zero (so an
+    /// unmatched `]` can never push it negative), and every other character leaves it alone.
+    #[kani::proof]
+    fn verify_bracket_depth_never_goes_negative() {
+        let c: char = kani::any();
+        let depth: i32 = kani::any();
+        kani::assume((0..=1_000_000).contains(&depth));
+        let next = Lexer::update_bracket_depth(c, depth);
+        assert!(next >= 0);
+        if c == '[' {
+            assert!(next == depth + 1);
+        } else if c == ']' && depth > 0 {
+            assert!(next == depth - 1);
+        } else {
+            assert!(next == depth);
+        }
+        assert!(Lexer::update_bracket_depth(']', 0) == 0);
+        assert!(Lexer::update_bracket_depth(']', Lexer::update_bracket_depth('[', depth)) == depth);
+    }
+}

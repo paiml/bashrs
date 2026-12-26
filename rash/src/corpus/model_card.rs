@@ -424,6 +424,27 @@ fn write_citation(card: &mut String) {
     let _ = writeln!(card, "```");
 }
 
+/// Kani proof harnesses for the model-card class-weight guard.
+///
+/// Contract: contracts/corpus-derived-generators-v1.yaml
+/// The harness calls the production `compute_class_weight` with symbolic `usize`
+/// inputs; no allocation is reachable.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::compute_class_weight;
+
+    /// KANI-CORPUS_DERIVED_GENERATORS-001
+    /// An empty class or an empty corpus gets the neutral weight 1.0.
+    #[kani::proof]
+    fn verify_model_card_weight_guard() {
+        let class_count: usize = kani::any();
+        let total: usize = kani::any();
+        kani::assume(class_count <= 1024 && total <= 1024);
+        kani::assume(class_count == 0 || total == 0);
+        assert_eq!(compute_class_weight(class_count, total), 1.0);
+    }
+}
+
 #[cfg(test)]
 #[path = "model_card_tests_generate_mod.rs"]
 mod tests_extracted;

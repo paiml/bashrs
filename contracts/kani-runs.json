@@ -1,0 +1,466 @@
+{
+  "ticket": "1238",
+  "measured_with": "cargo kani -p <package> --harness <harness>, one harness at a time, under `timeout 900`, on one host (kani 0.67.0). `seconds` is wall time of the whole command (it includes compiling the crate for Kani). A TIMEOUT record means no verdict was returned within 900 s; it is not a proof.",
+  "runs": [
+    {
+      "harness": "verify_escape_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 43,
+      "kani_version": "0.67.0",
+      "unwind": 24,
+      "note": "break-it: REQUOTE middle double quote replaced by a space -> VERIFICATION:- FAILED (63 s); restored"
+    },
+    {
+      "harness": "verify_escape_roundtrip",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 64,
+      "kani_version": "0.67.0",
+      "unwind": 24,
+      "note": "break-it: write_single_quoted corrupts each copied byte (b[i] ^ 1) -> VERIFICATION:- FAILED (109 s); restored"
+    },
+    {
+      "harness": "verify_escape_buffer_contract",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 60,
+      "kani_version": "0.67.0",
+      "unwind": 24,
+      "note": "break-it: escape_bytes_into capacity check loosened by one byte -> VERIFICATION:- FAILED (49 s); restored"
+    },
+    {
+      "harness": "verify_variable_expansion_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 21,
+      "kani_version": "0.67.0",
+      "unwind": 6,
+      "note": "break-it: escape_variable_bytes_into overwrites out[0] after the valid-identifier copy -> VERIFICATION:- FAILED (40 s); restored"
+    },
+    {
+      "harness": "verify_injection_safety",
+      "package": "bashrs",
+      "file": "rash/src/verifier/kani_harnesses.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 41,
+      "kani_version": "0.67.0",
+      "unwind": 29,
+      "note": "break-it: REQUOTE middle double quote replaced by a space -> VERIFICATION:- FAILED (127 s); restored"
+    },
+    {
+      "harness": "verify_continuation_parity",
+      "package": "bashrs",
+      "file": "rash/src/linter/rules/sc2188.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 34,
+      "kani_version": "0.67.0",
+      "unwind": 16,
+      "note": "break-it: sc2188 ends_with_continuation parity flipped (odd to even) -> VERIFICATION:- FAILED (57 s); restored"
+    },
+    {
+      "harness": "verify_weight_guard",
+      "package": "bashrs",
+      "file": "rash/src/corpus/training_config.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 38,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "break-it: empty-class guard return 1.0 changed to 2.0 -> VERIFICATION:- FAILED (99 s); restored"
+    },
+    {
+      "harness": "verify_model_card_weight_guard",
+      "package": "bashrs",
+      "file": "rash/src/corpus/model_card.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 30,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "break-it: empty-class guard return 1.0 changed to 2.0 -> VERIFICATION:- FAILED (46 s); restored"
+    },
+    {
+      "harness": "verify_echo_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": 7,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_assignment_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": 6,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_mkdir_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_cd_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_sequence_semantic_equivalence",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_emitter_totality",
+      "package": "bashrs",
+      "file": "rash/src/formal/kani_harnesses.rs",
+      "verdict": "TIMEOUT",
+      "seconds": 900,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; no verdict within 900 s"
+    },
+    {
+      "harness": "verify_checked_add_no_overflow",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 22,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract"
+    },
+    {
+      "harness": "verify_normalize_bounds",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 42,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract; FAILED before #1278 was fixed (PR #1280), re-run after merging that fix: 0 of 9 failed"
+    },
+    {
+      "harness": "verify_validate_index_bounds",
+      "package": "bashrs-specs",
+      "file": "src/verification_specs.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "not cited by any contract"
+    },
+    {
+      "harness": "verify_position_index_in_table",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/wasm_encoder.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 25,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "cargo kani -p bashrs-wasm --features codebert; position_index; broken (.min(MAX_POSITION)) -> FAILED"
+    },
+    {
+      "harness": "verify_token_index_in_vocab",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/wasm_encoder.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 1,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "cargo kani -p bashrs-wasm --features codebert (build cached); byte_token/token_index; broken (.min(VOCAB_SIZE)) -> FAILED"
+    },
+    {
+      "harness": "verify_hidden_offsets_in_shape",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/wasm_encoder.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 1,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "cargo kani -p bashrs-wasm --features codebert (build cached); head_offset; seq_len <= 2^20; broken (stride HEAD_DIM+1) -> FAILED"
+    },
+    {
+      "harness": "verify_score_row_covers_every_key",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/wasm_encoder.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 63,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "cargo kani -p bashrs-wasm --features codebert; score_index; seq_len <= MAX_POSITION (514); with seq_len <= 2^20 it had no verdict after 369 s (stopped by hand); broken (+1) -> FAILED"
+    },
+    {
+      "harness": "verify_unsafe_class_iff_any_finding",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/lib.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 15,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "is_unsafe_class (called by classify_shell_wasm); broken (idempotency flag dropped) -> FAILED"
+    },
+    {
+      "harness": "verify_confidence_finite_and_bounded",
+      "package": "bashrs-wasm",
+      "file": "bashrs-wasm/src/lib.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 1,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "confidence_from_severity (called by classify_shell_wasm); f64, severity finite and >= 0; broken (.max -> .min) -> FAILED"
+    },
+    {
+      "harness": "verify_split_is_a_fixed_80_10_10_partition",
+      "package": "bashrs",
+      "file": "rash/src/corpus/dataset_fmt.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 49,
+      "kani_version": "0.67.0",
+      "unwind": 11,
+      "note": "split_for_hash (called by assign_split); broken (0..=7 -> 0..=6) -> FAILED"
+    },
+    {
+      "harness": "verify_summary_counts_consistent",
+      "package": "bashrs",
+      "file": "rash/src/corpus/benchmark_publish.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 40,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "summary_counts (called by compute_summary); f64 percent, each split <= 2^20; broken (* 100.0 -> * 101.0) -> FAILED"
+    },
+    {
+      "harness": "verify_every_template_is_reachable",
+      "package": "bashrs",
+      "file": "rash/src/corpus/expansion_generator.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 65,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "lcg_step/template_variant (called by the three template generators); broken (>> 33 -> >> 34) -> FAILED"
+    },
+    {
+      "harness": "verify_set_membership_is_a_pure_filter",
+      "package": "bashrs",
+      "file": "rash/src/corpus/registry/corpus_data.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 88,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "set_includes (called by CorpusRegistry::load_set); broken (!= 0 -> == 0) -> FAILED"
+    },
+    {
+      "harness": "verify_ratio_is_finite_and_in_unit_interval",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/triage.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 38,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "ratio (called for every graded feature of the lint-triage extractor); f32, n and cap <= 1024; broken (.min(cap) removed) -> FAILED"
+    },
+    {
+      "harness": "verify_hash_only_comments_after_a_separator",
+      "package": "bashrs",
+      "file": "rash/src/linter/rules/det001.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 39,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "can_start_comment (called by DET001 find_random_outside_comment); all chars; broken (accepts a # after a dollar sign) -> FAILED"
+    },
+    {
+      "harness": "verify_sec003_scan_predicates_are_total_and_respect_escapes",
+      "package": "bashrs",
+      "file": "rash/src/linter/rules/sec003.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 21,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "braces_at and is_unescaped_double_quote on 4-char lines; broken (escape check dropped) -> FAILED"
+    },
+    {
+      "harness": "verify_healthcheck_thresholds_are_exact_and_monotone",
+      "package": "bashrs",
+      "file": "rash/src/linter/rules/docker010_logic.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 23,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "is_interval_too_aggressive, is_timeout_too_short, is_retries_too_low, is_healthcheck_after_cmd over all u32; broken (interval < 5 -> < 6) -> FAILED"
+    },
+    {
+      "harness": "verify_quote_scanners_stay_inside_the_input",
+      "package": "bashrs",
+      "file": "rash/src/linter/shell_words.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 29,
+      "kani_version": "0.67.0",
+      "unwind": 9,
+      "note": "skip_quoted and find_close on byte strings of up to 6 bytes; broken (skip_quoted returns i + 2) -> FAILED"
+    },
+    {
+      "harness": "verify_escaped_quote_in_double_quotes_is_literal",
+      "package": "bashrs",
+      "file": "rash/src/linter/shell_words.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 21,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "skip_quoted escape handling on 4-byte words; broken (backslash escape applied to single quotes instead of double quotes) -> FAILED"
+    },
+    {
+      "harness": "verify_bracket_depth_never_goes_negative",
+      "package": "bashrs",
+      "file": "rash/src/bash_parser/lexer_read_operators.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 20,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "Lexer::update_bracket_depth for every char and depth <= 1000000; broken (close-bracket guard removed) -> FAILED"
+    },
+    {
+      "harness": "verify_inserted_flag_is_recognised_and_bare_words_are_not",
+      "package": "bashrs",
+      "file": "rash/src/bash_transpiler/purification/commands.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 21,
+      "kani_version": "0.67.0",
+      "unwind": 6,
+      "note": "is_flag_cluster_with (called by make_mkdir_idempotent and make_rm_idempotent) on byte strings of up to 4 bytes; broken (leading-dash test dropped) -> FAILED"
+    },
+    {
+      "harness": "verify_plain_words_stay_plain_and_metacharacters_are_special",
+      "package": "bashrs",
+      "file": "rash/src/ir/expr_calls.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 20,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "is_shell_special (called by needs_shell_interpretation) over every char; broken (question mark replaced by Z in the special set) -> FAILED"
+    },
+    {
+      "harness": "verify_each_tier_selects_exactly_its_own_gate_list",
+      "package": "bashrs",
+      "file": "rash/src/cli/gate_commands.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 33,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "gates_for_tier (called by handle_gate_command_with) over every u8 tier; broken (tier 3 selects the tier 2 list) -> FAILED"
+    },
+    {
+      "harness": "verify_label_is_the_likelier_class_with_confidence_at_least_half",
+      "package": "bashrs",
+      "file": "rash/src/corpus/classifier_evaluate.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 38,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "label_and_confidence (called by classify_with_probe and mlp_forward) over f32 probabilities in [0,1]; broken (confidence of the safe class taken as prob_unsafe) -> FAILED"
+    },
+    {
+      "harness": "verify_absent_tool_is_not_a_verdict_and_unmeasured_is_not_clean",
+      "package": "bashrs",
+      "file": "rash/src/cli/gate_commands.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 78,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "classify_deny (called by cargo_deny_outcome) over probe and check results; broken (unspawnable check read as Clean) -> FAILED"
+    },
+    {
+      "harness": "verify_reward_is_zero_unless_all_four_gates_pass_and_is_bounded",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_reward.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "reward (called by evaluate_candidate) over the sixteen gate combinations and every f64 win score; 8 checks, 0 failed; broken (the win gate dropped from the conjunction) -> VERIFICATION:- FAILED on r == 0.0 (2 s); restored"
+    },
+    {
+      "harness": "verify_chosen_arm_is_valid_and_is_the_lowest_best",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_policy.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 41,
+      "kani_version": "0.67.0",
+      "unwind": 10,
+      "note": "lowest_best_arm (called by choose when it does not explore, extracted from choose without a change of behaviour) over every table of 8 i128 scores, and pick over every u64 seed; the dot products are not modelled: verify_choose_is_a_valid_deterministic_arm (choose with symbolic weights, context and seed, called twice) and a lean variant (choose called once) returned no verdict in 900 s each and are not in the tree; broken (s > best_score changed to s >= best_score, the highest tied arm wins) -> VERIFICATION:- FAILED on scores[other] < scores[arm] (19 s); restored"
+    },
+    {
+      "harness": "verify_promotion_only_on_strict_heldout_improvement",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_protocol.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 4,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "Candidate::new, promote and next_teacher over every pair of model hashes and u32 held-out scores; broken (promote uses >= instead of >) -> VERIFICATION:- FAILED on promoted == (student_score > teacher_score) (4 s); restored"
+    },
+    {
+      "harness": "verify_parity_needs_three_agreeing_complete_runs",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_oracle.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 1,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "all_agree (the decision parity makes, extracted from parity without a change of behaviour; parity now passes it `read` of dash, bash --posix and busybox ash) over every combination of present or missing shells, cut flags, exit codes and stdout bytes; 144 checks, 0 failed, 0.25 s of verification; slice: the filesystem entries and the zsh exclusion are not proven, and three harness shapes over parity with the real receipt types (with filesystem entries; without them; with ran and a vector of observations) each returned no verdict in 900 s and are not in the tree; broken (the ash_cut term dropped from the conjunction) -> VERIFICATION:- FAILED on all_agree(run(0), run(1), run(2)) == expected (0.19 s); restored"
+    },
+    {
+      "harness": "verify_admit_only_verified_rows_of_permitted_origin",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_bundle.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 49,
+      "kani_version": "0.67.0",
+      "unwind": 50,
+      "note": "admit over every f64 reward and six licences for a reference row, a generated row against an empty ledger, and recorded_by_a_run (extracted from admit_checkpoint without a change of behaviour, after the weights hash) against a run with no round; 1218 checks, 0 failed (17 unreachable), 48.5 s of verification; the SHA-256 of the weights is not modelled (sha2 uses cpuid, unsupported by Kani: a first shape that hashed the empty weights ended in a failed check on it); broken (reward <= 1.0 changed to <= 2.0) -> VERIFICATION:- FAILED on admitted == (permitted && reward > 0.0 && reward <= 1.0) (47 s) and broken (the !run.rounds.is_empty() term replaced by true) -> VERIFICATION:- FAILED on the SelfPlay refusal (57 s); both restored"
+    },
+    {
+      "harness": "verify_command_numbers_are_bounded_and_confined",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_sandbox.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 79,
+      "kani_version": "0.67.0",
+      "unwind": 24,
+      "note": "check_timeout (extracted from command without a change of behaviour) over every u64 timeout with the GRACE_SECS sum, and is_positive_digits over the Display digits of every u32 pids limit and u64 memory limit; 873 checks, 0 failed (5 unreachable), 79 s of verification; slice: the string shapes (image, shell, work directory) and the template are not proven, because two shapes of a harness over command and confined with fixed strings and symbolic field corruptions returned no verdict (the first in 900 s, the second stopped by hand at about 3 min in the symbolic execution of the string search); broken (the range widened to 1..=61) -> VERIFICATION:- FAILED on in_range (72 s) and broken (is_positive_digits no longer rejects all zeros) -> VERIFICATION:- FAILED on both digit checks (38 s); both restored"
+    },
+    {
+      "harness": "verify_champion_changes_only_on_strictly_higher_heldout",
+      "package": "bashrs-oracle",
+      "file": "bashrs-oracle/src/selfplay_loop.rs",
+      "verdict": "SUCCESSFUL",
+      "seconds": 2,
+      "kani_version": "0.67.0",
+      "unwind": null,
+      "note": "pick_champion (extracted from next_generation without a change of behaviour) over every pair of held-out scores in 0..=200: the student pair is carried iff its score is strictly higher, the teacher pair on a tie or a lower score, and the score carried is never below the teacher's; 133 checks, 0 failed (2 unreachable), 1.1 s of verification; slice: the policy a champion carries is a tag here, and the held-out scoring, the oracle and the sessions are not proven; broken (the helper uses >= in place of promote) -> VERIFICATION:- FAILED on the tie assertion (1.0 s); restored"
+    }
+  ]
+}

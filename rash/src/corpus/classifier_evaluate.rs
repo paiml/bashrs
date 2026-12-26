@@ -119,6 +119,21 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
+/// Turn the probability of the unsafe class into a label and the confidence in it.
+///
+/// The two class probabilities are `p` (unsafe) and `1 - p` (safe); the label is the larger one and the
+/// confidence is its probability.
+#[cfg(any(feature = "ml", test, kani))]
+fn label_and_confidence(prob_unsafe: f32) -> (u8, f64) {
+    let label = u8::from(prob_unsafe > 0.5);
+    let confidence = if label == 1 {
+        f64::from(prob_unsafe)
+    } else {
+        f64::from(1.0 - prob_unsafe)
+    };
+    (label, confidence)
+}
+
 /// Classify a single script using CodeBERT + linear probe.
 ///
 /// Loads the model, tokenizes, extracts [CLS], applies probe weights.
@@ -153,15 +168,7 @@ pub fn classify_with_probe(
         .sum::<f32>()
         + probe.bias;
 
-    let prob = sigmoid(logit);
-    let label = u8::from(prob > 0.5);
-    let confidence = if label == 1 {
-        f64::from(prob)
-    } else {
-        f64::from(1.0 - prob)
-    };
-
-    Some((label, confidence))
+    Some(label_and_confidence(sigmoid(logit)))
 }
 
 /// Save embeddings to a JSONL file for caching.
@@ -244,13 +251,7 @@ fn mlp_forward(weights: &MlpProbeWeights, embedding: &[f32]) -> (u8, f64) {
     // Binary classification: use sigmoid on logit difference
     let prob_unsafe =
         sigmoid(logits.get(1).copied().unwrap_or(0.0) - logits.first().copied().unwrap_or(0.0));
-    let label = u8::from(prob_unsafe > 0.5);
-    let confidence = if label == 1 {
-        f64::from(prob_unsafe)
-    } else {
-        f64::from(1.0 - prob_unsafe)
-    };
-    (label, confidence)
+    label_and_confidence(prob_unsafe)
 }
 
 /// Classify a single script using CodeBERT + MLP probe.
@@ -488,5 +489,30 @@ mod tests {
         assert!(tokens.len() <= MAX_SEQ_LEN);
         assert_eq!(tokens[0], 0);
         assert_eq!(*tokens.last().unwrap(), 2);
+    }
+}
+
+#[cfg(kani)]
+mod kani_classifier_proofs {
+    use super::*;
+
+    /// linear-probe-classifier-v1 "Probability simplex" (binary head: the two class probabilities are `p`
+    /// and `1 - p`; the softmax over more classes and the `exp` inside `sigmoid` are not modelled): for every
+    /// finite `p` in [0, 1], the label is the more probable class, the reported confidence is that class's
+    /// probability, lies in [0.5, 1], and together with the other class's probability it sums to one.
+    #[kani::proof]
+    fn verify_label_is_the_likelier_class_with_confidence_at_least_half() {
+        let p: f32 = kani::any();
+        kani::assume(p.is_finite() && p >= 0.0 && p <= 1.0);
+        let (label, confidence) = label_and_confidence(p);
+        assert!(label == 0 || label == 1);
+        assert!(confidence >= 0.5 && confidence <= 1.0);
+        if label == 1 {
+            assert!(p > 0.5);
+            assert!(confidence == f64::from(p));
+        } else {
+            assert!(p <= 0.5);
+            assert!(confidence == f64::from(1.0 - p));
+        }
     }
 }

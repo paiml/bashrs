@@ -250,10 +250,11 @@ invariants:
 - The two processes share no state except the stdio stream
 kani_harnesses:
 - id: KANI-SELFPLAY_PROTOCOL-001
-  obligation: Promotion happens only on strict held-out improvement
-  property: Promotion happens only on strict held-out improvement
-  bound: 1
+  obligation: 'Slice only: promotion happens only on strict held-out improvement, given two scores (how a score is counted from rewards, heldout_score, and the held-out task list are NOT proven)'
+  property: 'forall model hashes and held-out scores: Candidate::new succeeds iff the score is at most HELDOUT_COUNT; promote(student, teacher) holds iff the student score is strictly higher than the teacher score (never on equal scores, never both ways); next_teacher is the student when promoted and the teacher unchanged otherwise, so the held-out score of the teaching model never falls'
+  bound: 200
   strategy: bounded_int
+  harness: verify_promotion_only_on_strict_heldout_improvement
 falsification_tests:
 - id: F-SPT-001
   obligation: PO-001

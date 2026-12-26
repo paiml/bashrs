@@ -21,6 +21,47 @@ const VOCAB_SIZE: usize = 50265;
 const MAX_POSITION: usize = 514;
 const LAYER_NORM_EPS: f32 = 1e-5;
 
+// === Index arithmetic ===
+//
+// The index expressions of the forward pass are named so that the Kani harnesses at the end of this file
+// prove the very functions the forward pass calls (contracts: wasm-codebert-encoder-v1,
+// learned-position-embedding-v1, encoder-forward-v1, bidirectional-attention-v1).
+
+/// RoBERTa byte tokens start at index 4 (0=<s>, 1=<pad>, 2=</s>, 3=<unk>).
+const BYTE_TOKEN_BASE: u32 = 4;
+
+/// Token id of one script byte (the byte-level fallback tokenizer).
+fn byte_token(b: u8) -> u32 {
+    u32::from(b) + BYTE_TOKEN_BASE
+}
+
+/// Row of the word-embedding table read for token `tok`; an id past the vocabulary reads the last row.
+fn token_index(tok: u32) -> usize {
+    (tok as usize).min(VOCAB_SIZE - 1)
+}
+
+/// Row of the position-embedding table read for sequence position `i`; a position past the table reads the
+/// last row.
+fn position_index(i: usize) -> usize {
+    i.min(MAX_POSITION - 1)
+}
+
+/// Offset of element `col` of row `row` in a row-major table (or hidden-state buffer) of `HIDDEN_SIZE` columns.
+fn row_offset(row: usize, col: usize) -> usize {
+    row * HIDDEN_SIZE + col
+}
+
+/// Offset of element `d` of head `h` in the query, key or value vector of position `pos`.
+fn head_offset(pos: usize, h: usize, d: usize) -> usize {
+    row_offset(pos, h * HEAD_DIM + d)
+}
+
+/// Offset of the score of query `i` against key `j` in one head's `seq_len * seq_len` score matrix. Row `i`
+/// holds one slot for every key position `j in 0..seq_len`: the future ones as well as the past ones.
+fn score_index(i: usize, j: usize, seq_len: usize) -> usize {
+    i * seq_len + j
+}
+
 // === Math primitives ===
 
 /// GELU activation (tanh approximation matching PyTorch).
@@ -133,24 +174,23 @@ fn multi_head_attention(q: &[f32], k: &[f32], v: &[f32], seq_len: usize) -> Vec<
             for j in 0..seq_len {
                 let mut dot = 0.0_f32;
                 for d in 0..HEAD_DIM {
-                    dot += q[i * HIDDEN_SIZE + h * HEAD_DIM + d]
-                        * k[j * HIDDEN_SIZE + h * HEAD_DIM + d];
+                    dot += q[head_offset(i, h, d)] * k[head_offset(j, h, d)];
                 }
-                scores[i * seq_len + j] = dot * scale;
+                scores[score_index(i, j, seq_len)] = dot * scale;
             }
         }
 
         for i in 0..seq_len {
-            softmax(&mut scores[i * seq_len..(i + 1) * seq_len]);
+            softmax(&mut scores[score_index(i, 0, seq_len)..score_index(i, seq_len, seq_len)]);
         }
 
         for i in 0..seq_len {
             for d in 0..HEAD_DIM {
                 let mut sum = 0.0_f32;
                 for j in 0..seq_len {
-                    sum += scores[i * seq_len + j] * v[j * HIDDEN_SIZE + h * HEAD_DIM + d];
+                    sum += scores[score_index(i, j, seq_len)] * v[head_offset(j, h, d)];
                 }
-                output[i * HIDDEN_SIZE + h * HEAD_DIM + d] = sum;
+                output[head_offset(i, h, d)] = sum;
             }
         }
     }
@@ -349,12 +389,12 @@ impl WasmEncoder {
 
         // Combine embeddings: word + position + token_type
         for (i, &tok) in token_ids.iter().enumerate() {
-            let tok_idx = (tok as usize).min(VOCAB_SIZE - 1);
-            let pos_idx = i.min(MAX_POSITION - 1);
-            let offset = i * HIDDEN_SIZE;
+            let tok_idx = token_index(tok);
+            let pos_idx = position_index(i);
+            let offset = row_offset(i, 0);
             for j in 0..HIDDEN_SIZE {
-                hidden[offset + j] = self.word_embeddings[tok_idx * HIDDEN_SIZE + j]
-                    + self.position_embeddings[pos_idx * HIDDEN_SIZE + j]
+                hidden[offset + j] = self.word_embeddings[row_offset(tok_idx, j)]
+                    + self.position_embeddings[row_offset(pos_idx, j)]
                     + self.token_type_embeddings[j]; // type 0 for all tokens
             }
         }
@@ -491,7 +531,7 @@ pub fn simple_tokenize(script: &str, max_len: usize) -> Vec<u32> {
             break;
         }
         // RoBERTa byte tokens start at index 4 (0=<s>, 1=<pad>, 2=</s>, 3=<unk>)
-        tokens.push(u32::from(b) + 4);
+        tokens.push(byte_token(b));
     }
 
     tokens.push(2); // </s> EOS token
@@ -636,5 +676,82 @@ mod tests_multi_head_attention {
             "last dimension of row 0: got {}, want {want}",
             out[HIDDEN_SIZE - 1]
         );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// learned-position-embedding-v1, "Position in range": for every sequence position the row that
+    /// `forward` reads from the position table exists, and the last element read is inside the table.
+    #[kani::proof]
+    fn verify_position_index_in_table() {
+        let i: usize = kani::any();
+        let col: usize = kani::any();
+        kani::assume(col < HIDDEN_SIZE);
+        let row = position_index(i);
+        assert!(row < MAX_POSITION);
+        assert!(row_offset(row, col) < MAX_POSITION * HIDDEN_SIZE);
+        // A position inside the table reads its own row.
+        if i < MAX_POSITION {
+            assert!(row == i);
+        }
+    }
+
+    /// wasm-codebert-encoder-v1 (input side): every byte the fallback tokenizer turns into a token id reads
+    /// a word-embedding row inside the vocabulary, and an id past the vocabulary is clamped to the last row.
+    #[kani::proof]
+    fn verify_token_index_in_vocab() {
+        let b: u8 = kani::any();
+        let tok = byte_token(b);
+        assert!(tok >= BYTE_TOKEN_BASE);
+        assert!((tok as usize) < VOCAB_SIZE);
+        assert!(token_index(tok) == tok as usize);
+
+        let any_tok: u32 = kani::any();
+        let col: usize = kani::any();
+        kani::assume(col < HIDDEN_SIZE);
+        let row = token_index(any_tok);
+        assert!(row < VOCAB_SIZE);
+        assert!(row_offset(row, col) < VOCAB_SIZE * HIDDEN_SIZE);
+    }
+
+    /// encoder-forward-v1, "Shape preservation": every hidden-state element `forward` writes and every
+    /// query, key or value element attention reads sits inside a `seq_len * HIDDEN_SIZE` buffer, and the
+    /// head slices tile the hidden dimension (`NUM_HEADS * HEAD_DIM == HIDDEN_SIZE`).
+    #[kani::proof]
+    fn verify_hidden_offsets_in_shape() {
+        let seq_len: usize = kani::any();
+        let pos: usize = kani::any();
+        let h: usize = kani::any();
+        let d: usize = kani::any();
+        kani::assume(seq_len <= 1 << 20);
+        kani::assume(pos < seq_len);
+        kani::assume(h < NUM_HEADS);
+        kani::assume(d < HEAD_DIM);
+        assert!(NUM_HEADS * HEAD_DIM == HIDDEN_SIZE);
+        assert!(head_offset(pos, h, d) < seq_len * HIDDEN_SIZE);
+    }
+
+    /// bidirectional-attention-v1, "Full attention density": row `i` of the score matrix has one distinct,
+    /// in-range slot for every key position, future ones included, and its softmax range is exactly that row.
+    #[kani::proof]
+    fn verify_score_row_covers_every_key() {
+        let seq_len: usize = kani::any();
+        let i: usize = kani::any();
+        let j: usize = kani::any();
+        let j2: usize = kani::any();
+        kani::assume(seq_len <= MAX_POSITION);
+        kani::assume(i < seq_len && j < seq_len && j2 < seq_len);
+        assert!(score_index(i, j, seq_len) < seq_len * seq_len);
+        // The row slice handed to softmax starts at its first slot and ends one past its last.
+        assert!(score_index(i, 0, seq_len) <= score_index(i, j, seq_len));
+        assert!(score_index(i, j, seq_len) < score_index(i, seq_len, seq_len));
+        assert!(score_index(i, seq_len, seq_len) == score_index(i + 1, 0, seq_len));
+        // Distinct keys have distinct slots, so no key (past or future) shares or loses a slot.
+        if j != j2 {
+            assert!(score_index(i, j, seq_len) != score_index(i, j2, seq_len));
+        }
     }
 }

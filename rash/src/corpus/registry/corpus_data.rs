@@ -65,9 +65,49 @@ impl CorpusRegistry {
         Self {
             entries: corpus_entries()
                 .iter()
-                .filter(|e| e.sets & set != 0)
+                .filter(|e| set_includes(e.sets, set))
                 .map(|e| e.entry.clone())
                 .collect(),
+        }
+    }
+}
+
+/// Whether an entry whose membership bitmask is `entry_sets` belongs to the load named by the bit set `set`.
+fn set_includes(entry_sets: u8, set: u8) -> bool {
+    entry_sets & set != 0
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// corpus-registry-v1 "subset loaders return subsets of load_full": `load_set` only ever filters (an entry
+    /// is kept exactly when its bitmask shares a bit with the load's), the four named loads are four distinct
+    /// single bits, so each picks its own entries, and a load naming more bits keeps every entry a load
+    /// naming fewer bits keeps. `load_full` applies no filter at all.
+    #[kani::proof]
+    fn verify_set_membership_is_a_pure_filter() {
+        let entry_sets: u8 = kani::any();
+        let set: u8 = kani::any();
+        let extra: u8 = kani::any();
+        // The empty load keeps nothing.
+        assert!(!set_includes(entry_sets, 0));
+        // More bits never drop an entry.
+        if set_includes(entry_sets, set) {
+            assert!(set_includes(entry_sets, set | extra));
+        }
+        // Each named load keeps an entry exactly when the entry carries that load's own bit.
+        let named = [SET_ALL, SET_ALL_WITH_ADVERSARIAL, SET_TIER1, SET_TIER1_AND_TIER2];
+        let mut a = 0;
+        while a < 4 {
+            assert!(named[a].count_ones() == 1);
+            assert!(set_includes(entry_sets, named[a]) == (entry_sets & named[a] == named[a]));
+            let mut b = a + 1;
+            while b < 4 {
+                assert!(named[a] & named[b] == 0);
+                b += 1;
+            }
+            a += 1;
         }
     }
 }

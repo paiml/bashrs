@@ -36,3 +36,6 @@ wasm-bindgen-test = "0.3"
 [[test]]
 name = "probar_shell_safety"
 path = "tests/probar_shell_safety.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

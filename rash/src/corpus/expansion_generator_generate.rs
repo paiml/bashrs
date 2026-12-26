@@ -76,10 +76,8 @@ fn generate_dockerfile_templates(count: usize, seed: u64) -> Vec<String> {
     let unsafe_add = ["ADD https://example.com/file.tar.gz /app/", "ADD . /app/"];
 
     while scripts.len() < count {
-        idx = idx
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let variant = (idx >> 33) as usize;
+        idx = lcg_step(idx);
+        let variant = template_variant(idx);
 
         let script = match variant % 14 {
             // Safe: minimal Dockerfile

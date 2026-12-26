@@ -25,8 +25,57 @@ use crate::models::Result;
 /// anything a shell would interpret". If it does, it goes to `sh -c` intact. A
 /// bare argv keeps the fast path and does not gain a subshell.
 fn needs_shell_interpretation(command: &str) -> bool {
-    command.contains(|c: char| {
-        matches!(
+    command.contains(is_shell_special)
+}
+
+/// `c` has a meaning to the shell: a quote, an expansion, a redirection, a list or pipe operator or a glob.
+fn is_shell_special(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '"'
+            | '$'
+            | '`'
+            | '*'
+            | '?'
+            | '['
+            | ']'
+            | '<'
+            | '>'
+            | '|'
+            | '&'
+            | ';'
+            | '('
+            | ')'
+            | '\\'
+            | '\n'
+            | '~'
+            | '{'
+            | '}'
+            | '!'
+            | '#'
+    )
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// transpiler-stdlib-v1 "capture() produces $(...) command substitution in assignment context": the test
+    /// that sends a `capture()` command string to `sh -c` instead of an argv. Every shell metacharacter in
+    /// the list (and the quotes that the `grep -c 'runs-on'` bug came from) is special, no ASCII letter, digit,
+    /// space, `-`, `_`, `.` or `/` is, so a plain argv such as `ls -la /tmp` keeps the fast path.
+    #[kani::proof]
+    fn verify_plain_words_stay_plain_and_metacharacters_are_special() {
+        let c: char = kani::any();
+        if c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                ' ' | '-' | '_' | '.' | '/' | '=' | ',' | ':' | '@' | '+' | '%'
+            )
+        {
+            assert!(!is_shell_special(c));
+        }
+        if matches!(
             c,
             '\'' | '"'
                 | '$'
@@ -49,8 +98,11 @@ fn needs_shell_interpretation(command: &str) -> bool {
                 | '}'
                 | '!'
                 | '#'
-        )
-    })
+        ) {
+            assert!(is_shell_special(c));
+        }
+        assert!(is_shell_special('\'') && is_shell_special('"') && is_shell_special('|'));
+    }
 }
 
 impl IrConverter {
