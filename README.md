@@ -260,16 +260,12 @@ says what its score means.
 
 A release needs at least 95% line coverage (`make coverage-gate`).
 
-bashrs uses Popperian falsification -- tests attempt to disprove
-functionality rather than confirm it. A passing test means the
-falsification attempt failed.
+Falsification tests for `purify` and Makefile line preservation run
+against real shells (`bash` and `sh`) and property-generated inputs:
 
 ```console
-# 130-point transpiler falsification checklist
-cargo test -p bashrs --test transpiler_tcode_tests
-
-# 30-point Dockerfile falsification checklist
-cargo test -p bashrs --test dockerfile_dcode_tests
+# Contract falsification tests for purification and Makefile line preservation
+cargo test -p bashrs --lib falsify_PURIFY_
 ```
 
 ### Performance
@@ -294,7 +290,7 @@ for privacy-preserving ML infrastructure.
 | Inference | [aprender-serve](https://crates.io/crates/aprender-serve) | LLM inference, GPU kernels |
 | Distribution | [aprender-distribute](https://crates.io/crates/aprender-distribute) | Distributed compute (CPU/GPU/Remote) |
 | Orchestration | [aprender-orchestrate](https://crates.io/crates/aprender-orchestrate) | Stack coordination and CLI |
-| Transpilers | **bashrs**, [depyler](https://crates.io/crates/depyler), [decy](https://crates.io/crates/decy) | Shell/Python/C to Rust |
+| Transpilers | **bashrs**, [depyler](https://crates.io/crates/depyler), [decy](https://crates.io/crates/decy) | Rust to Shell and Shell purification (`bashrs`); Python/C to Rust (`depyler`, `decy`) |
 | Verification | [aprender-contracts](https://crates.io/crates/aprender-contracts) | YAML contract verification |
 
 ## Documentation
