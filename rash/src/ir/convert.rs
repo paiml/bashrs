@@ -41,6 +41,7 @@ impl IrConverter {
     }
 
     pub(crate) fn convert(&self, ast: &RestrictedAst) -> Result<ShellIR> {
+        super::bool_output::refuse_printing_bool_functions(ast)?;
         let mut all_ir = Vec::new();
         self.seed_bool_functions(ast);
 

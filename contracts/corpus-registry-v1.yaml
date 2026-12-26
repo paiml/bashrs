@@ -90,7 +90,8 @@ invariants:
 - 'Bash >= 16000, Makefile >= 800, Dockerfile >= 700 entries'
 - 'load_full() is deterministic across calls'
 - 'every tier loader returns a non-empty subset of load_full()'
-- 'a deterministic 1-in-50 sample transpiles (100%) and contains its expected_output (>= 98%) through CorpusRunner'
+- 'the entries that `bashrs build` refuses are exactly REFUSED_ENTRIES, each error names the form, and they count as failed (#1387)'
+- 'a deterministic 1-in-50 sample transpiles (100% without REFUSED_ENTRIES) and contains its expected_output (>= 98%) through CorpusRunner'
 - 'B-001, M-001, D-001 carry their pinned expected_output; input mass >= 2.5 MB, expected-output mass >= 300 KB'
 
 kani_harnesses:
@@ -194,3 +195,9 @@ falsification_tests:
   prediction: 'after files, hidden files, a link and a locked folder in /tmp, and after kill -9 -1, the next script finds an empty /tmp and runs'
   test: cargo test -p bashrs --lib -- test_1408_each_script_has_an_empty_tmp test_1408_a_script_that_ends_the_sandbox_harms_no_other
   if_fails: 'Contract violation: the score of an entry depends on the entries before it'
+- id: F-CORPUS-015
+  rule: the entries that build refuses are pinned, and each error names the form
+  prediction: 'over all Bash entries: refused ids = REFUSED_ENTRIES, and every error names a nested index, a block or a bool function that prints'
+  test: cargo test -p bashrs --lib F_CORPUS_015_the_refused_entries_are_the_pinned_ones
+  procedure: cargo test -p bashrs --test corpus_registry_contract_tests F_CORPUS_015
+  if_fails: 'Contract violation: build refuses an entry that it used to translate, or an entry is on the list although it translates (#1387)'

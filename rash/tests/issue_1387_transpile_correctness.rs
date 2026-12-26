@@ -682,3 +682,57 @@ fn test_1387_no_corpus_script_contains_spurious_unknown() {
         &bad[..bad.len().min(20)]
     );
 }
+
+/// The caller tests `[ "$(build)" = true ]`, and `$(build)` holds all that `build` prints. A bool
+/// function that also prints would make that condition false for ever, without a word.
+#[test]
+fn test_1387_bool_function_that_prints_is_refused() {
+    for (label, helpers) in [
+        ("direct", "fn build() -> bool { println!(\"building\"); true }"),
+        (
+            "in a branch",
+            "fn build() -> bool { let n = 1; if n > 0 { println!(\"building\"); } true }",
+        ),
+        (
+            "in a loop",
+            "fn build() -> bool { for i in 0..2 { println!(\"{}\", i); } true }",
+        ),
+        (
+            "through a function that prints",
+            "fn log(m: &str) { println!(\"{}\", m); } fn build() -> bool { log(\"building\"); true }",
+        ),
+        (
+            "through a function whose value is dropped",
+            "fn count() -> i32 { 3 } fn build() -> bool { count(); true }",
+        ),
+    ] {
+        let src = format!("{helpers} fn main() {{ if build() {{ println!(\"deploy\"); }} }}");
+        let err = bashrs::transpile(&src, &Config::default())
+            .expect_err(label)
+            .to_string();
+        assert!(
+            err.contains("`build`") && err.contains("stdout"),
+            "{label}: the error must name the function and the reason, got: {err}"
+        );
+    }
+}
+
+/// The neighbours of the refused form still work: output to stderr, and a call as the value.
+#[test]
+fn test_1387_bool_function_that_does_not_print_to_stdout_matches_rustc() {
+    let rust_src = r#"
+fn inner(n: i32) -> bool { n > 2 }
+fn outer(n: i32) -> bool { inner(n) }
+fn show(n: i32) { println!("show {}", n); }
+fn main() {
+    if outer(3) { show(3); }
+    if outer(1) { show(1); } else { println!("no"); }
+}
+"#;
+    assert_dash_matches_rustc("quiet_bool", rust_src, &[]);
+
+    let to_stderr = "fn build() -> bool { eprintln!(\"building\"); true } \
+                     fn main() { if build() { println!(\"deploy\"); } }";
+    let script = bashrs::transpile(to_stderr, &Config::default()).expect("stderr is not the value");
+    assert!(script.contains("= true ]"), "got:\n{script}");
+}

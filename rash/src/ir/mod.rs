@@ -17,6 +17,7 @@ pub mod dockerfile_ir;
 pub mod effects;
 pub mod shell_ir;
 
+mod bool_output;
 mod convert;
 mod convert_fn;
 mod convert_stmt;

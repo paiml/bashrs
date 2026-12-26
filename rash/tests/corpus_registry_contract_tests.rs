@@ -268,11 +268,15 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
     });
     assert_eq!(results.len(), sample.len(), "every sampled entry ran");
 
+    let refused: HashSet<&str> = REFUSED_ENTRIES.into_iter().collect();
     let mut not_transpiled = Vec::new();
     let mut not_contained = Vec::new();
     for (id, transpiled, output_contains) in results {
         if !transpiled {
-            not_transpiled.push(id);
+            // F-CORPUS-015 proves that each of these is refused, and why.
+            if !refused.contains(id.as_str()) {
+                not_transpiled.push(id);
+            }
         } else if !output_contains {
             not_contained.push(id);
         }
@@ -301,6 +305,64 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
 // ============================================================================
 // F-CORPUS-010: pinned entries per format, and the corpus has mass
 // ============================================================================
+
+/// The entries that `bashrs build` refuses, because it has no translation for them (#1387): an index
+/// of an index (`a[i][j]`), a block or a closure as a value, and a bool function that also prints.
+/// Up to 8.1.0 they became scripts that did something else, and counted as passed. They stay in the
+/// corpus and count as failed. Take an entry off this list when `build` learns its form.
+const REFUSED_ENTRIES: [&str; 37] = [
+    "B-1195", "B-1197", "B-1227", "B-1228", "B-1240", "B-1280", "B-1286", "B-1383", "B-1685",
+    "B-14409", "B-14412", "B-14469", "B-14622", "B-15210", "B-15217", "B-15220", "B-15284",
+    "B-15677", "B-15683", "B-15685", "B-15686", "B-15688", "B-15689", "B-15693", "B-15697",
+    "B-15698", "B-15700", "B-15701", "B-15702", "B-15703", "B-15704", "B-15705", "B-15706",
+    "B-15707", "B-15708", "B-15709", "B-16568",
+];
+
+#[test]
+fn F_CORPUS_015_the_refused_entries_are_the_pinned_ones() {
+    let config = Config::default();
+    let entries: Vec<&CorpusEntry> = shared_full()
+        .entries
+        .iter()
+        .filter(|entry| entry.format == CorpusFormat::Bash)
+        .collect();
+    let refuse = |part: &[&CorpusEntry]| -> Vec<(String, String)> {
+        let errors = part.iter().filter_map(|entry| {
+            let error = bashrs::transpile(&entry.input, &config).err()?;
+            Some((entry.id.clone(), error.to_string()))
+        });
+        errors.collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let refused: Vec<(String, String)> = std::thread::scope(|scope| {
+        let parts: Vec<_> = entries
+            .chunks(entries.len().div_ceil(threads))
+            .map(|part| scope.spawn(|| refuse(part)))
+            .collect();
+        let part = |handle: std::thread::ScopedJoinHandle<'_, _>| handle.join().unwrap();
+        parts.into_iter().flat_map(part).collect()
+    });
+
+    let ids: Vec<&str> = refused.iter().map(|(id, _)| id.as_str()).collect();
+    let found: HashSet<&str> = ids.iter().copied().collect();
+    let pinned: HashSet<&str> = REFUSED_ENTRIES.into_iter().collect();
+    let new: Vec<_> = found.difference(&pinned).collect();
+    let gone: Vec<_> = pinned.difference(&found).collect();
+    assert!(new.is_empty(), "entries that build now refuses: {new:?}");
+    assert!(gone.is_empty(), "take these off REFUSED_ENTRIES: {gone:?}");
+
+    for (id, error) in &refused {
+        let forms = [
+            "nested index expression",
+            "block expression",
+            "prints to stdout",
+        ];
+        assert!(
+            forms.iter().any(|form| error.contains(form)),
+            "{id}: the error does not name the form: {error}"
+        );
+    }
+}
 
 #[test]
 fn F_CORPUS_010_pinned_entries_per_format_and_corpus_mass() {

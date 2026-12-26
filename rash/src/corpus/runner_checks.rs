@@ -350,8 +350,8 @@ impl CorpusRunner {
 
     /// Rules excluded from corpus D-score because they fire on valid transpiler output.
     pub(crate) const CORPUS_LINT_EXCLUSIONS: &'static [&'static str] = &[
-        "SEC001", "REL001", "SC1020", "SC1028", "SC1035", "SC1037", "SC1041", "SC1044", "SC1078",
-        "SC1140", "SC2105",
+        "SEC001", "REL001", "SC1020", "SC1028", "SC1035", "SC1041", "SC1044", "SC1078", "SC1140",
+        "SC2105",
     ];
 
     pub(crate) fn check_lint(&self, output: &str, format: CorpusFormat) -> bool {
