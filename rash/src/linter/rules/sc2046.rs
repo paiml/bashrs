@@ -59,9 +59,9 @@
 //! References:
 //! - <https://www.shellcheck.net/wiki/SC2046>
 
-use crate::linter::shell_words::{self, Expansion, ExpansionKind, ShellWord, WordRole};
+use crate::linter::quoting;
+use crate::linter::shell_words::{Expansion, ExpansionKind, Script, ShellWord, WordRole};
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
-use regex::Regex;
 
 /// Roles in which an unquoted command substitution is reportable: the shell
 /// word-splits an unquoted expansion in argument, redirect-target, or
@@ -164,37 +164,32 @@ fn word_offences(word: &ShellWord, out: &mut Vec<Offence>) {
     }
 }
 
-/// Build the SC2046 diagnostic for one offence.
-///
-/// `$(...)` gets the balanced full-text message and a fix that wraps the
-/// expansion, verbatim, in double quotes. `` `...` `` keeps its pre-existing
-/// message and fix (convert to `$(...)` form, then quote) - only the FP
-/// *context* gating changed for backticks, not this true-positive shape.
-fn make_diagnostic(o: &Offence, line: usize) -> Diagnostic {
-    let span = Span::new(line, o.col, line, o.end_col);
-    if o.backtick {
-        let inner = o
-            .text
-            .strip_prefix('`')
-            .and_then(|s| s.strip_suffix('`'))
-            .unwrap_or(&o.text);
-        let fix = Fix::new(format!("\"$({inner})\""));
-        Diagnostic::new(
-            "SC2046",
-            Severity::Warning,
-            "Quote this and use $(...) instead of backticks".to_string(),
-            span,
-        )
-        .with_fix(fix)
+/// Build the diagnostic for an offence whose columns are offsets into the source.
+fn make_diagnostic(o: &Offence, script: &Script<'_>) -> Diagnostic {
+    let (line, start) = script.position(o.col - 1);
+    let (end_line, end) = script.position(o.col - 1 + o.text.len());
+    let first_line = o.text.lines().next().unwrap_or("");
+    let is_one_line = first_line == o.text;
+    let (message, fix) = if o.backtick {
+        let inner = o.text.trim_matches('`');
+        let message = "Quote this and use $(...) instead of backticks".to_string();
+        (message, format!("\"$({inner})\""))
     } else {
-        let fix = Fix::new(format!("\"{}\"", o.text));
-        Diagnostic::new(
-            "SC2046",
-            Severity::Warning,
-            format!("Quote this to prevent word splitting: {}", o.text),
-            span,
-        )
-        .with_fix(fix)
+        let shown = if is_one_line {
+            first_line.to_string()
+        } else {
+            format!("{first_line} …")
+        };
+        let message = format!("Quote this to prevent word splitting: {shown}");
+        (message, format!("\"{}\"", o.text))
+    };
+    let span = Span::new(line, start, end_line, end);
+    let diagnostic = Diagnostic::new("SC2046", Severity::Warning, message, span);
+    // A fix replaces text in one line.
+    if is_one_line {
+        diagnostic.with_fix(Fix::new(fix))
+    } else {
+        diagnostic
     }
 }
 
@@ -230,107 +225,91 @@ fn in_for_word_list(words: &[ShellWord], idx: usize) -> bool {
         && words.iter().take(idx).skip(1).any(|w| w.literal == "in")
 }
 
-/// Collect every reportable command-substitution offence on one physical
-/// line, in ascending column order.
-/// Blank out every `(( … ))` arithmetic command on a line, keeping byte
-/// columns intact. Its operands are never word-split, so a `$(…)` inside it
-/// is not SC2046 (shellcheck: silent).
-fn arith_command_end(chars: &[char], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (j, &c) in chars.iter().enumerate().skip(start) {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(j);
-                }
+/// Byte ranges of the arithmetic commands `(( … ))`: nothing is split there.
+fn arithmetic_commands(source: &str) -> Vec<std::ops::Range<usize>> {
+    let regions = quoting::QuotedRegions::analyze(source);
+    let mut out = Vec::new();
+    let mut base = 0;
+    for (n, line) in source.split('\n').enumerate() {
+        for (at, _) in line.match_indices("((") {
+            if regions.is_literal(n + 1, at + 1) {
+                continue;
             }
+            if let Some(end) = closing_parenthesis(source.as_bytes(), base + at) {
+                out.push(base + at..end);
+            }
+        }
+        base += line.len() + 1;
+    }
+    out
+}
+
+/// The index of the `)` that closes the `(` at `open`.
+fn closing_parenthesis(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, b) in bytes.iter().enumerate().skip(open) {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
             _ => {}
+        }
+        if depth == 0 {
+            return Some(at);
         }
     }
     None
 }
 
-fn mask_arith_commands(line: &str) -> String {
-    let mut chars: Vec<char> = line.chars().collect();
-    let mut i = 0;
-    while i + 1 < chars.len() {
-        let is_open = chars[i] == '(' && chars[i + 1] == '(';
-        let is_expansion = i > 0 && (chars[i - 1] == '$' || chars[i - 1] == '(');
-        match arith_command_end(&chars, i) {
-            Some(e) if is_open && !is_expansion => {
-                chars[i..=e].iter_mut().for_each(|c| *c = ' ');
-                i = e + 1;
-            }
-            _ => i += 1,
-        }
-    }
-    chars.into_iter().collect()
-}
-
-fn scan_line(line: &str) -> Vec<Offence> {
-    let mut offences: Vec<Offence> = Vec::new();
-    let masked = mask_arith_commands(line);
-    for cmd in shell_words::simple_commands(&masked) {
-        let head = cmd.words.first().map(|w| w.literal.as_str()).unwrap_or("");
+/// Every unquoted command substitution of a command that the shell splits into words.
+fn command_offences(words: &[ShellWord]) -> Vec<Offence> {
+    let mut offences = Vec::new();
+    let head = words.first().map(|w| w.literal.as_str()).unwrap_or("");
+    let decl = DECLARATION_BUILTINS.contains(&head);
+    let test = words
+        .iter()
+        .position(|w| w.role == WordRole::Reserved && w.raw == "[[");
+    for (idx, word) in words.iter().enumerate() {
         // `[[ … ]]` never word-splits its operands.
-        if head == "[[" {
+        if test.is_some_and(|at| at < idx) {
+            break;
+        }
+        // `export A=$(cmd)`: declaration builtins take assignment
+        // arguments that are not word-split (shellcheck: no SC2046).
+        if decl && idx > 0 && is_assignment_arg(&word.raw) {
             continue;
         }
-        let decl = DECLARATION_BUILTINS.contains(&head);
-        for (idx, word) in cmd.words.iter().enumerate() {
-            // `export A=$(cmd)`: declaration builtins take assignment
-            // arguments that are not word-split (shellcheck: no SC2046).
-            if decl && idx > 0 && is_assignment_arg(&word.raw) {
-                continue;
-            }
-            if is_reportable(&cmd.words, idx) {
-                word_offences(word, &mut offences);
-            }
+        if is_reportable(words, idx) {
+            word_offences(word, &mut offences);
         }
     }
-    offences.retain(|o| !is_bare_array_value(line, o));
-    offences.sort_by_key(|o| o.col);
     offences
 }
 
-/// `NAME=(` at the end of the text before an offence.
-static ARRAY_OPEN: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\w+\s*=\s*\(\s*$").unwrap());
-
-/// bashrs#677: an offence that is the whole value of an array assignment,
-/// `NAME=( $(cmd) )`. The `(` ends the simple command in `shell_words`, so the
-/// substitution reads as a command name. ShellCheck 0.8.0 reports only SC2207
-/// for this shape, so it is not SC2046. Any other element next to it still is.
-fn is_bare_array_value(line: &str, o: &Offence) -> bool {
-    let before = line.get(..o.col.saturating_sub(1)).unwrap_or("");
-    let after = line.get(o.end_col.saturating_sub(1)..).unwrap_or("");
-    ARRAY_OPEN.is_match(before) && after.trim_start().starts_with(')')
+/// `a=( $(cmd) )`, the value of an array.
+fn is_bare_array_value(source: &str, o: &Offence) -> bool {
+    let before = source.get(..o.col.saturating_sub(1)).unwrap_or("");
+    let after = source.get(o.end_col.saturating_sub(1)..).unwrap_or("");
+    let list = before.trim_end().strip_suffix('(');
+    list.is_some_and(|b| b.trim_end().ends_with('=')) && after.trim_start().starts_with(')')
 }
 
-/// Check for unquoted command substitutions (SC2046).
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-    // GH-236: a heredoc body (quoted or not) is never word-split; an
-    // unquoted body expands `$(cmd)` but keeps the result as text.
-    let heredoc = crate::linter::quoting::heredoc_body_lines(source);
+    let script = Script::new(source);
+    let arithmetic = arithmetic_commands(source);
+    let is_arithmetic = |o: &Offence| arithmetic.iter().any(|range| range.contains(&o.col));
 
-    for (line_idx, line) in source.lines().enumerate() {
-        let line_num = line_idx + 1;
-
-        if heredoc.contains(&line_num) {
-            continue;
-        }
-
-        // Skip comments
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-
-        for o in &scan_line(line) {
-            result.add(make_diagnostic(o, line_num));
-        }
+    let mut offences: Vec<Offence> = script
+        .code()
+        .flat_map(|c| command_offences(c.words()))
+        .filter(|o| !is_arithmetic(o) && !is_bare_array_value(source, o))
+        .collect();
+    offences.sort_by_key(|o| o.col);
+    for o in &mut offences {
+        // The view blanks comments and here-documents; the fix must keep them.
+        let text = source.get(o.col - 1..(o.end_col - 1).min(source.len()));
+        o.text = text.unwrap_or("").to_string();
+        result.add(make_diagnostic(o, &script));
     }
 
     result
@@ -407,6 +386,58 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    /// Nothing is split in `(( … ))`. The range is found on any line, ends at its own
+    /// parenthesis, and `((` in a string opens none.
+    #[test]
+    fn test_1446_sc2046_arithmetic_commands() {
+        let lines = |code: &str| {
+            let spans = check(code).diagnostics.into_iter().map(|d| d.span);
+            spans
+                .map(|s| (s.start_line, s.start_col))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines("ls\n(( $(a) > 1 ))"), []);
+        assert_eq!(
+            lines("ls -l\nif (( 1 +\n  ((2)) + $(a) )); then b $(c); fi"),
+            [(3, 27)]
+        );
+        assert_eq!(lines("(( $(a) ))\nb $(c)"), [(2, 3)]);
+        assert_eq!(lines("a $(b); (( $(c) )); d $(e)"), [(1, 3), (1, 23)]);
+        assert_eq!(lines("a \"((\" $(b) \"))\""), [(1, 8)]);
+        assert_eq!(lines("ls\na '((' $(b)"), [(2, 8)]);
+        assert_eq!(lines("a $(b)\n((x"), [(1, 3)]);
+    }
+
+    #[test]
+    fn test_1446_sc2046_the_fix_keeps_the_text() {
+        let found = |code: &str| {
+            let d = check(code).diagnostics.pop().expect("a finding");
+            (d.message, d.fix.map(|f| f.replacement))
+        };
+        let (message, fix) = found("ls\na $(b -c)d");
+        assert_eq!(message, "Quote this to prevent word splitting: $(b -c)");
+        assert_eq!(fix.as_deref(), Some("\"$(b -c)\""));
+        assert_eq!(found("a `b -c`").1.as_deref(), Some("\"$(b -c)\""));
+        // Two lines: the message has the first, and there is no fix for one line.
+        let (message, fix) = found("a $(b\nc)");
+        assert_eq!(message, "Quote this to prevent word splitting: $(b …");
+        assert_eq!(fix, None);
+    }
+
+    #[test]
+    fn test_1446_sc2046_words_that_are_not_split() {
+        let count = |code: &str| check(code).diagnostics.len();
+        assert_eq!(count("a=( $(b) )"), 0);
+        assert_eq!(count("a=($(b))"), 0);
+        assert_eq!(count("a=(x $(b))"), 1);
+        assert_eq!(count("a=($(b) x)"), 1);
+        assert_eq!(count("($(b))"), 1);
+        assert_eq!(count("[[ $(b) = 1 ]]"), 0);
+        assert_eq!(count("a $(b) [[ x"), 1);
+        assert_eq!(count("export a=$(b)"), 0);
+        assert_eq!(count("a b=$(c)"), 1);
     }
 
     /// shellcheck 0.8.0 never reports SC2046 on a `for NAME in WORDS` word
@@ -665,7 +696,7 @@ mod tests_pmat250 {
     fn test_PMAT255_pmat250_uses_shell_words_substitutions_field() {
         // Confirms the new field is actually what feeds SC2046's offences,
         // not a coincidence of some other path.
-        let cmds = shell_words::simple_commands("echo $(date)");
+        let cmds = crate::linter::shell_words::simple_commands("echo $(date)");
         let word = cmds[0]
             .words
             .iter()

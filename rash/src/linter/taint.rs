@@ -1232,7 +1232,7 @@ fn function_header(line: &str) -> Option<String> {
 }
 
 /// Index of the line closing the function opened at `start`.
-fn function_end(lines: &[&str], start: usize) -> usize {
+pub(crate) fn function_end(lines: &[&str], start: usize) -> usize {
     let last = lines.len().saturating_sub(1);
     let cap = (start + FUNCTION_BODY_CAP).min(last);
     let mut depth: i32 = 0;

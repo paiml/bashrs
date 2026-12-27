@@ -306,10 +306,21 @@ pub fn get_var_pattern() -> Regex {
     Regex::new(r#"(?m)(?P<pre>[^"']|^)\$(?:\{(?P<brace>[A-Za-z_][A-Za-z0-9_]*)\}|(?P<simple>[A-Za-z_][A-Za-z0-9_]*|[1-9]))"#).unwrap()
 }
 
+/// Whether the expansion at a column of a line is quoted, where the view of the whole file knows
+/// (#1457). Elsewhere the quotes on the line are counted.
+pub type KnownQuoting = std::collections::HashMap<usize, bool>;
+
 /// True if the variable sits in a context where SC2086 does not apply.
-fn is_exempt_context(line: &str, dollar_pos: usize, var_end: usize, is_arithmetic: bool) -> bool {
+fn is_exempt_context(
+    line: &str,
+    dollar_pos: usize,
+    var_end: usize,
+    is_arithmetic: bool,
+    known: &KnownQuoting,
+) -> bool {
+    let quoted = known.get(&(dollar_pos + 1)).copied();
     (is_arithmetic && is_in_arithmetic_context(line, dollar_pos, var_end))
-        || is_already_quoted(line, dollar_pos, var_end)
+        || quoted.unwrap_or_else(|| is_already_quoted(line, dollar_pos, var_end))
         || is_in_double_bracket_context(line, dollar_pos, var_end)
         || case_subject_range(line).is_some_and(|(s, e)| dollar_pos >= s && dollar_pos < e)
 }
@@ -590,7 +601,7 @@ pub fn find_unquoted_vars(
     pattern: &Regex,
     cstyle_vars: &HashSet<String>,
 ) -> Vec<UnquotedVar> {
-    find_unquoted_vars_in(line, pattern, cstyle_vars, Some(""))
+    find_unquoted_vars_in(line, pattern, cstyle_vars, Some(""), &KnownQuoting::new())
 }
 
 /// Find unquoted variables in a line that may go on with the one before it; `prior`: see
@@ -600,6 +611,7 @@ fn find_unquoted_vars_in(
     pattern: &Regex,
     cstyle_vars: &HashSet<String>,
     prior: Option<&str>,
+    known: &KnownQuoting,
 ) -> Vec<UnquotedVar> {
     let mut result = Vec::new();
     if should_skip_line(line) {
@@ -627,7 +639,7 @@ fn find_unquoted_vars_in(
         if is_backslash_escaped(line, dollar_pos) || in_for_in_word_list(line, dollar_pos) {
             continue;
         }
-        if is_exempt_context(line, dollar_pos, var_end, is_arithmetic)
+        if is_exempt_context(line, dollar_pos, var_end, is_arithmetic, known)
             || is_command_name_word(line, dollar_pos, var_end, is_braced, prior)
             || cstyle_vars.contains(var_name)
         {
@@ -946,13 +958,14 @@ impl LogicalLines {
         heredoc_body: bool,
         pattern: &Regex,
         cstyle_vars: &HashSet<String>,
+        known: &KnownQuoting,
     ) -> Vec<UnquotedVar> {
         let prior = match (self.continued, self.unjudged) {
             (false, _) => Some(""),
             (true, false) => Some(self.joined.as_str()),
             (true, true) => None,
         };
-        let mut found = find_unquoted_vars_in(line, pattern, cstyle_vars, prior);
+        let mut found = find_unquoted_vars_in(line, pattern, cstyle_vars, prior, known);
         if heredoc_body {
             return found;
         }

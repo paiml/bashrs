@@ -19,80 +19,44 @@
 //
 // Impact: Warning - likely a typo or missing syntax
 
+use crate::linter::shell_words::{Script, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
-pub fn check(source: &str) -> LintResult {
-    let mut result = LintResult::new();
-
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-        let trimmed = line.trim_start();
-
-        if trimmed.starts_with('#') {
-            continue;
-        }
-
-        check_literal_braces(trimmed, line_num, line, &mut result);
-    }
-
-    result
-}
-
-/// Commands where a lone brace argument is suspicious
 const OUTPUT_COMMANDS: &[&str] = &["echo", "printf", "cat", "print"];
 
-fn check_literal_braces(trimmed: &str, line_num: usize, line: &str, result: &mut LintResult) {
-    for cmd in OUTPUT_COMMANDS {
-        // Check for `echo {` or `echo }` patterns
-        if let Some(rest) = trimmed.strip_prefix(cmd) {
-            if !rest.starts_with(char::is_whitespace) {
+/// Report a lone `{` or `}` that is an argument. The `{` in `printf x || { exit 1; }` opens a
+/// group: it stands where a command name stands (#1468).
+pub fn check(source: &str) -> LintResult {
+    let mut result = LintResult::new();
+    let script = Script::new(source);
+
+    for c in script.code() {
+        let Some(name) = c
+            .command
+            .name
+            .as_deref()
+            .filter(|n| OUTPUT_COMMANDS.contains(n))
+        else {
+            continue;
+        };
+        for w in c.words() {
+            if w.role != WordRole::Argument || !matches!(w.raw.as_str(), "{" | "}") {
                 continue;
             }
-            let args = rest.trim_start();
-            check_args_for_literal_braces(args, cmd, line_num, line, result);
-        }
-    }
-}
-
-fn check_args_for_literal_braces(
-    args: &str,
-    cmd: &str,
-    line_num: usize,
-    line: &str,
-    result: &mut LintResult,
-) {
-    // Split arguments on whitespace and check each
-    for arg in args.split_whitespace() {
-        // Skip if it's a brace expansion like {a,b} or {1..5}
-        if arg.contains(',') || arg.contains("..") {
-            continue;
-        }
-        // Skip if it's a parameter expansion like ${var}
-        if arg.contains("${") {
-            continue;
-        }
-        // Skip if the brace is quoted
-        if arg.starts_with('"') || arg.starts_with('\'') {
-            continue;
-        }
-        // Skip if it's a redirect
-        if arg.starts_with('>') || arg.starts_with('<') {
-            continue;
-        }
-
-        // Flag lone `{` or `}` as an argument
-        if arg == "{" || arg == "}" {
+            let (line, _) = script.position(w.col - 1);
             result.add(Diagnostic::new(
                 "SC1083",
                 Severity::Warning,
                 format!(
                     "SC1083: This {} is literal in {}. Check expression (missing `;`?) or quote it",
-                    arg, cmd
+                    w.raw, name
                 ),
-                Span::new(line_num, 1, line_num, line.len() + 1),
+                Span::new(line, 1, line, script.line(line).len() + 1),
             ));
         }
     }
+
+    result
 }
 
 #[cfg(test)]
@@ -195,5 +159,16 @@ mod tests {
         let code = "grep {";
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// The finding covers the line of the brace, also when the brace starts or ends it.
+    #[test]
+    fn test_1468_sc1083_span() {
+        let result = check("ls\necho \\\n{\nls");
+        let spans: Vec<Span> = result.diagnostics.iter().map(|d| d.span).collect();
+        assert_eq!(spans, [Span::new(3, 1, 3, 2)]);
+        let result = check("ls\necho ab }\nls");
+        let spans: Vec<Span> = result.diagnostics.iter().map(|d| d.span).collect();
+        assert_eq!(spans, [Span::new(2, 1, 2, 10)]);
     }
 }

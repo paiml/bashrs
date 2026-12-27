@@ -45,18 +45,20 @@ fn is_unescaped_quote(chars: &[char], pos: usize) -> bool {
     is_quote(chars[pos]) && !is_escaped_quote(chars, pos)
 }
 
-/// Find unescaped quote position inside backtick expression
-fn find_unescaped_quote_in_backticks(chars: &[char], start: usize) -> Option<usize> {
-    let mut i = start + 1; // Skip opening backtick
-
+/// The first unescaped quote in the backticks that open at `start`, and the index past the
+/// backtick that closes them.
+fn scan_backticks(chars: &[char], start: usize) -> (Option<usize>, usize) {
+    let mut quote = None;
+    let mut i = start + 1;
     while i < chars.len() && chars[i] != '`' {
-        if is_unescaped_quote(chars, i) {
-            return Some(i);
+        if chars[i] == '\\' {
+            i += 1;
+        } else if quote.is_none() && is_unescaped_quote(chars, i) {
+            quote = Some(i);
         }
         i += 1;
     }
-
-    None
+    (quote, i + 1)
 }
 
 /// Create diagnostic for unescaped quote in backticks
@@ -90,27 +92,16 @@ pub fn check(source: &str) -> LintResult {
         let mut i = 0;
 
         while i < chars.len() {
-            if chars[i] == '`' {
-                let backtick_start = i;
-
-                // Check for unescaped quotes inside backticks
-                if let Some(quote_pos) = find_unescaped_quote_in_backticks(&chars, backtick_start) {
-                    let diagnostic =
-                        create_backtick_quote_diagnostic(line_num, backtick_start, quote_pos);
-                    result.add(diagnostic);
-
-                    // Skip to end of this backtick expression
-                    i = quote_pos + 1;
-                    while i < chars.len() && chars[i] != '`' {
-                        i += 1;
+            match chars[i] {
+                '\\' => i += 2,
+                '`' => {
+                    let (quote, end) = scan_backticks(&chars, i);
+                    if let Some(quote) = quote {
+                        result.add(create_backtick_quote_diagnostic(line_num, i, quote));
                     }
+                    i = end;
                 }
-
-                if i < chars.len() && chars[i] == '`' {
-                    i += 1; // Skip closing backtick
-                }
-            } else {
-                i += 1;
+                _ => i += 1,
             }
         }
     }
@@ -200,5 +191,26 @@ b=`echo "y"`
         let result = check(code);
         // Quotes outside backticks are OK
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_1446_sc2036_pairs_of_backticks() {
+        let columns = |code: &str| {
+            let spans = check(code).diagnostics.into_iter().map(|d| d.span);
+            spans.map(|s| (s.start_col, s.end_col)).collect::<Vec<_>>()
+        };
+        assert_eq!(columns("a=`b 'c'`"), [(3, 7)]);
+        assert_eq!(columns("`b`'c'`d`"), []);
+        assert_eq!(columns("`b``c 'd'`"), [(4, 8)]);
+        assert_eq!(columns("`b 'c' 'd'` `'e'`"), [(1, 5), (13, 15)]);
+        // An escaped backtick opens nothing and closes nothing.
+        assert_eq!(columns("a \\` 'c' `d`"), []);
+        assert_eq!(columns("a \\\\`b 'c'`"), [(5, 9)]);
+        assert_eq!(columns("ab \\x`c 'd'`"), [(6, 10)]);
+        assert_eq!(columns("`a \\`b\\` 'c'`"), [(1, 11)]);
+        // Never closed.
+        assert_eq!(columns("a `b 'c"), [(3, 7)]);
+        assert_eq!(columns("a `b \\"), []);
+        assert_eq!(columns("a `"), []);
     }
 }

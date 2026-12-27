@@ -18,6 +18,7 @@
 #![allow(dead_code)]
 #![allow(unused_variables)]
 
+pub mod arrays;
 pub mod autofix;
 pub mod citl;
 pub mod code_namespace;
@@ -31,6 +32,7 @@ pub mod make_preprocess;
 pub mod output;
 pub mod quoted_segments;
 pub mod quoting;
+mod read_command;
 pub mod rule_registry;
 pub(crate) mod rule_registry_data_1;
 pub(crate) mod rule_registry_data_2;

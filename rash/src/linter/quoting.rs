@@ -98,6 +98,32 @@ struct Heredoc {
     depth: usize,
 }
 
+/// What one physical line is to the shell, for readers of the whole file (#1456).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LineLayout {
+    /// The line continues the one before it: a quote, a substitution, a `\`, `|`, `&&` or
+    /// a here-document is still open where it starts.
+    pub(crate) joins: bool,
+    /// The line ends in a `\` that continues it.
+    pub(crate) continued: bool,
+    /// 0-based byte offset of the `#` that starts a comment.
+    pub(crate) comment: Option<usize>,
+    pub(crate) heredoc: HeredocLine,
+}
+
+/// The part of a here-document that a line is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum HeredocLine {
+    #[default]
+    None,
+    /// A body line that the shell expands.
+    Expands,
+    /// A body line behind a quoted delimiter.
+    Literal,
+    /// The line with the delimiter.
+    End,
+}
+
 /// Column ranges, per line, that are inside a string literal.
 ///
 /// Columns are 1-indexed byte offsets within the line, matching the spans the
@@ -123,6 +149,8 @@ pub struct QuotedRegions {
     heredoc_body: std::collections::HashSet<usize>,
     /// A quote opened and never closed. See [`unterminated_quote`].
     unterminated: Option<UnterminatedQuote>,
+    /// Indexed by `line - 1`.
+    layout: Vec<LineLayout>,
 }
 
 impl QuotedRegions {
@@ -132,10 +160,12 @@ impl QuotedRegions {
         let mut per_line = Vec::new();
         let mut inert_per_line = Vec::new();
         let mut any = false;
+        let mut layout: Vec<LineLayout> = Vec::new();
 
         for (idx, line) in source.lines().enumerate() {
             scanner.line_no = idx + 1;
             let ranges = coalesce(&scanner.scan_line(line));
+            layout.push(scanner.layout);
             any |= !ranges.is_empty();
             per_line.push(ranges);
             inert_per_line.push(coalesce(&scanner.inert));
@@ -162,8 +192,19 @@ impl QuotedRegions {
             discard_from(&mut inert_per_line, line, col);
             any = per_line.iter().any(|ranges| !ranges.is_empty());
         }
+        // The same fail-safe for the layout: nothing after a construct that never closes is
+        // read as a part of it.
+        let open_line = scanner.construct_open_at;
+        let heredoc_line = scanner.body.as_ref().map(|open| open.body_start - 1);
+        if let Some(line) = open_line.into_iter().chain(heredoc_line).min() {
+            layout
+                .iter_mut()
+                .skip(line)
+                .for_each(|l| *l = LineLayout::default());
+        }
 
         Self {
+            layout,
             per_line,
             any,
             inert_per_line,
@@ -199,8 +240,12 @@ impl QuotedRegions {
         &self.quoted_heredoc
     }
 
+    pub(crate) fn layout(&self) -> &[LineLayout] {
+        &self.layout
+    }
+
     /// The literal ranges on a 1-indexed line, in ascending order.
-    fn ranges_for(&self, line: usize) -> &[(usize, usize)] {
+    pub(crate) fn ranges_for(&self, line: usize) -> &[(usize, usize)] {
         line.checked_sub(1)
             .and_then(|i| self.per_line.get(i))
             .map_or(&[], Vec::as_slice)
@@ -375,6 +420,11 @@ pub const QUOTE_SENSITIVE_RULES: &[&str] = &[
     // bashrs#1382. All 37 findings of this rule on 673 real scripts were an `exit 0`
     // in the text of a here-document or in an awk program.
     "SC2317", // Unreachable code after exit/return
+    // #1446, #1449. Quotes, backticks, globs and `=` in a '...' program for awk, jq or grep
+    // belong to that program. The quote characters of the shell itself stay visible.
+    "SC2036", // Quotes in backticks (BRS0002)
+    "SC2053", // Quote the right side of = in [ ]
+    "SC2062", // Quote the grep pattern
 ];
 
 /// Should a diagnostic from `code` be dropped when it lands inside a literal?
@@ -522,7 +572,10 @@ pub fn mask_inert(source: &str) -> String {
 }
 
 /// Replace every byte inside `ranges_for(line)` with filler.
-fn render_masked<'r>(source: &str, ranges_for: impl Fn(usize) -> &'r [(usize, usize)]) -> String {
+pub(crate) fn render_masked<'r>(
+    source: &str,
+    ranges_for: impl Fn(usize) -> &'r [(usize, usize)],
+) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(source.len());
     for (idx, line) in source.split('\n').enumerate() {
         if idx > 0 {
@@ -662,6 +715,12 @@ struct Scanner {
     /// subset of the literal mask: `"..."` and an unquoted heredoc body are
     /// literal but still expand `$name`, so they are not inert (bashrs#362).
     inert: Vec<bool>,
+    /// What the line being scanned is, see [`LineLayout`].
+    layout: LineLayout,
+    /// The last line of code ended in `|` or `&&`: the command goes on.
+    operator_open: bool,
+    /// The line on which the outermost construct that is open now (not a `case`) began.
+    construct_open_at: Option<usize>,
 }
 
 impl Scanner {
@@ -670,11 +729,15 @@ impl Scanner {
         let bytes = line.as_bytes();
         let mut marks = vec![false; bytes.len()];
         self.inert = vec![false; bytes.len()];
-        self.continued = false;
+        self.layout = LineLayout {
+            joins: self.construct_open_at.is_some() || self.continued || self.operator_open,
+            ..LineLayout::default()
+        };
 
         if self.consume_heredoc_body(line, &mut marks) {
             return marks;
         }
+        self.continued = false;
 
         let mut i = 0;
         while i < bytes.len() {
@@ -697,7 +760,24 @@ impl Scanner {
         if self.body.is_none() && !self.continued && depth_closed {
             self.body = self.take_pending();
         }
+        self.end_code_line(line);
         marks
+    }
+
+    /// Record what the line that was just scanned leaves open for the next one.
+    fn end_code_line(&mut self, line: &str) {
+        self.layout.continued = self.continued;
+        let code = line.get(..self.layout.comment.unwrap_or(line.len()));
+        let code = code.unwrap_or(line).trim_end();
+        // A blank line or a comment does not end `a |`.
+        if !code.is_empty() {
+            self.operator_open = code.ends_with('|') || code.ends_with("&&");
+        }
+        if self.stack.iter().all(|c| *c == Ctx::Case) {
+            self.construct_open_at = None;
+        } else if self.construct_open_at.is_none() {
+            self.construct_open_at = Some(self.line_no);
+        }
     }
 
     /// If a heredoc body is open, mark the whole line and check for its
@@ -712,10 +792,17 @@ impl Scanner {
         } else {
             line
         };
+        self.layout.joins = true;
         if candidate.trim_end() == doc.delim {
+            self.layout.heredoc = HeredocLine::End;
             self.body = self.take_pending();
             return true;
         }
+        self.layout.heredoc = if doc.quoted {
+            HeredocLine::Literal
+        } else {
+            HeredocLine::Expands
+        };
 
         if doc.quoted {
             self.quoted_heredoc.insert(self.line_no);
@@ -1012,6 +1099,7 @@ impl Scanner {
         // whether a redirection has a command, then saw a command that was not
         // there. Same rule the quote characters already follow: the delimiter
         // is a boundary, not content.
+        self.layout.comment = Some(i);
         marks[i + 1..].iter_mut().for_each(|m| *m = true);
         self.inert[i + 1..].iter_mut().for_each(|m| *m = true);
         bytes.len()
@@ -1435,6 +1523,10 @@ mod tests {
             ("SC2105", sc2105::check),
             ("SC2242", sc2242::check),
             ("SC2317", sc2317::check),
+            // #1446, #1449
+            ("SC2036", sc2036::check),
+            ("SC2053", sc2053::check),
+            ("SC2062", sc2062::check),
             ("SC2111", sc2111::check),
             ("SC2122", sc2122::check),
             ("SC2188", sc2188::check),

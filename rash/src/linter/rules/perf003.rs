@@ -20,6 +20,7 @@
 //! grep pattern <<< "$VAR"
 //! ```
 
+use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -34,7 +35,10 @@ pub fn check(source: &str) -> LintResult {
     // Match: echo $VAR | cmd  or  echo "$VAR" | cmd  or  echo "text" | cmd
     let pattern = &*PATTERN;
 
-    for (line_num, line) in source.lines().enumerate() {
+    // A pipe in a string that is only printed is text (#1452). Matching reads the masked
+    // text; the message and the fix quote the source.
+    let masked = mask_data_strings(source, Traps::Code);
+    for ((line_num, original), line) in source.lines().enumerate().zip(masked.lines()) {
         let trimmed = line.trim_start();
 
         // Skip comments
@@ -44,7 +48,7 @@ pub fn check(source: &str) -> LintResult {
 
         for cap in pattern.captures_iter(line) {
             let full_match = cap.get(0).unwrap();
-            let var_part = cap.get(1).unwrap().as_str().trim();
+            let var_part = original.get(cap.get(1).unwrap().range()).unwrap_or("").trim();
             let command = cap.get(2).unwrap().as_str();
 
             let start_col = full_match.start() + 1;

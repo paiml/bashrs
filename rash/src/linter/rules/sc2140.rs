@@ -17,55 +17,48 @@
 //
 // Impact: Syntax error or unexpected word splitting
 
+use crate::linter::arrays::is_name;
+use crate::linter::shell_words::{parts, PartKind, Script, ShellWord};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use regex::Regex;
 
-static MALFORMED_QUOTES: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: "string1"word"string2" where word is unquoted between quoted parts
-    // Matches: "foo"bar"baz" (malformed - unquoted word between quotes)
-    // Matches: "Hello "World"" (malformed - unquoted word with empty string after)
-    // May match: "foo""bar""baz" but we filter this in check() logic
-    Regex::new(r#""[^"]*"[a-zA-Z_][a-zA-Z0-9_]*"[^"]*""#).unwrap()
-});
+/// The byte ranges of `w.raw` of the form `"a"b"c"`: a name between two strings. An empty first
+/// string (`""b"c"`) is a common way to split a word on purpose.
+///
+/// The parts come from one shell word (#1449). Pairs of `"` on a line can be the end of one
+/// string and the start of the next.
+fn split_words(w: &ShellWord) -> Vec<(usize, usize)> {
+    let parts = parts(w);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some([a, b, c]) = parts.get(at..at + 3) {
+        let name = w.raw.get(b.from..b.to).unwrap_or("");
+        let is_split = a.kind == PartKind::Double
+            && b.kind == PartKind::Literal
+            && c.kind == PartKind::Double
+            && a.to - a.from > 2
+            && is_name(name);
+        if is_split {
+            out.push((a.from, c.to));
+        }
+        at += if is_split { 3 } else { 1 };
+    }
+    out
+}
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let script = Script::new(source);
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-
-        // Check for malformed quote patterns
-        for mat in MALFORMED_QUOTES.find_iter(line) {
-            let matched = mat.as_str();
-
-            // Skip if this is proper concatenation like ""bar""
-            // Pattern: two adjacent quotes at the start mean empty string before the word
-            // This indicates: "foo""bar" not "foo"bar"
-            if matched.starts_with(r#""""#) {
-                // Starts with "" - proper concatenation
-                continue;
-            }
-
-            // Skip if it looks like proper separate arguments (space between quotes)
-            if matched.contains("\" \"") {
-                continue;
-            }
-
-            let start_col = mat.start() + 1;
-            let end_col = mat.end() + 1;
-
-            let diagnostic = Diagnostic::new(
+    for w in script.code().flat_map(|c| c.words()) {
+        for (from, to) in split_words(w) {
+            let (line, col) = script.position(w.col - 1 + from);
+            let (end_line, end_col) = script.position(w.col - 1 + to);
+            result.add(Diagnostic::new(
                 "SC2140",
                 Severity::Warning,
                 "Word is split between quotes. Use proper quoting or concatenation".to_string(),
-                Span::new(line_num, start_col, line_num, end_col),
-            );
-
-            result.add(diagnostic);
+                Span::new(line, col, end_line, end_col),
+            ));
         }
     }
 
@@ -153,5 +146,31 @@ var="foo"bar"baz"
         let result = check(code);
         // Escaped quotes inside string are OK
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    /// Only `"…"name"…"` is a split word, and the finding covers it exactly.
+    #[test]
+    fn test_1449_sc2140_the_three_parts() {
+        let found = |code: &str| {
+            let spans = check(code).diagnostics.into_iter().map(|d| d.span);
+            spans.collect::<Vec<_>>()
+        };
+        for code in [
+            r#"x 'a'b"c""#,
+            r#"x "a"$b"c""#,
+            r#"x "a"b'c'"#,
+            r#"x "a"b$c"#,
+            r#"x "a"/b"c""#,
+            r#"x "a""b""c""#,
+            r#"x ""b"c""#,
+            r#"x y""b"c""#,
+            r#"x "a"b"#,
+        ] {
+            assert_eq!(found(code), [], "{code}");
+        }
+        assert_eq!(found("x\ny z\"a\"b\"c\""), [Span::new(2, 4, 2, 11)]);
+        assert_eq!(found("x \"a\"b\"\""), [Span::new(1, 3, 1, 9)]);
+        let two = found(r#"x "a"b"c"d"e"f"g""#);
+        assert_eq!(two, [Span::new(1, 3, 1, 10), Span::new(1, 11, 1, 18)]);
     }
 }

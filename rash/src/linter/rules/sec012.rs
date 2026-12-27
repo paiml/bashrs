@@ -47,24 +47,18 @@
 //! - Different security requirements per use case
 //! - Requires understanding of data source trust model
 
+use crate::linter::shell_words::Script;
 use crate::linter::LintResult;
 use crate::linter::{Diagnostic, Severity, Span};
 
-/// Does `code` hold `eval` as a whole shell word: preceded by the line start, a
-/// blank or a command separator (`;` `|` `&` `(` `` ` `` `{` `!`), and followed by
-/// a blank or the line end? That covers every wrapper (`if`, `command`,
-/// `builtin`, `sudo`, `env`, `nice`, `timeout`, ...) without a list to fall out of
-/// date. A substring test read `.eval_count` in a jq program as the builtin
-/// (bashrs#375); a word test does not, because `eval` there is part of a word.
-fn has_eval_command(code: &str) -> bool {
-    code.match_indices("eval").any(|(i, _)| {
-        let starts_word = code[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_whitespace() || ";|&(`{!".contains(c));
-        let ends_word = code[i + 4..].chars().next().is_none_or(char::is_whitespace);
-        starts_word && ends_word
-    })
+/// The 1-based lines on which the shell runs `eval` (#1472: not `client.sh eval`).
+fn eval_lines(source: &str) -> std::collections::HashSet<usize> {
+    let script = Script::new(source);
+    let words = script.commands().iter().flat_map(|c| c.words());
+    words
+        .filter(|w| super::sec001::is_eval_command(w))
+        .map(|w| script.position(w.col - 1).0)
+        .collect()
 }
 
 const EVAL_JQ: &str = "Unsafe deserialization: eval with jq can execute arbitrary code from JSON - validate data before eval or use safer parsing";
@@ -160,6 +154,7 @@ pub fn check(source: &str) -> LintResult {
     // (1-based) that assigned them and the message an eval of them earns.
     let mut tainted: Vec<(String, usize, &'static str)> = Vec::new();
 
+    let eval_lines = eval_lines(source);
     for (line_num, line) in source.lines().enumerate() {
         // Strip comments
         let trimmed = line.trim();
@@ -167,7 +162,7 @@ pub fn check(source: &str) -> LintResult {
             .find('#')
             .map_or(trimmed, |pos| &trimmed[..pos])
             .trim();
-        let (eval, source) = (has_eval_command(code_only), is_source(code_only));
+        let (eval, source) = (eval_lines.contains(&(line_num + 1)), is_source(code_only));
         let span = Span::new(line_num + 1, 1, line_num + 1, line.len());
         let mut fired = false;
 

@@ -24,11 +24,15 @@
 //! bash install.sh
 //! ```
 
+use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 /// Check for unsafe curl/wget usage
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // #1452: a pipe that is only printed or passed on runs nothing.
+    let masked = mask_data_strings(source, Traps::Code);
+    let source = masked.as_str();
 
     for (line_num, line) in source.lines().enumerate() {
         let trimmed = line.trim();

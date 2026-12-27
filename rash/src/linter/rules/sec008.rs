@@ -26,6 +26,7 @@
 //! ./install.sh
 //! ```
 
+use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 /// Check if a line is a comment
@@ -69,6 +70,9 @@ fn create_curl_pipe_diagnostic(line_num: usize, pipe_col: usize, line_len: usize
 /// Check for curl/wget piped to shell
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // #1452: a pipe that is only printed or passed on runs nothing.
+    let masked = mask_data_strings(source, Traps::Code);
+    let source = masked.as_str();
 
     for (line_num, line) in source.lines().enumerate() {
         if is_comment_line(line) {

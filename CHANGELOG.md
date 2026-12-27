@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Lint rules read the commands of a script, not its lines** (#1456). Eleven reports had one cause: a rule took text for a command. The rules below now share one view of the whole file. It knows strings and here-documents of several lines, `case` patterns, pipelines, and strings that run later, as in `sh -c '…'`. Contract `.pmat-work/1456`.
+  - `awk`, `jq` and `grep` programs in `'…'` are text for SC2036, SC2046, SC2053, SC2062 and SC2140 (#1446, #1449).
+  - A pipe to `sh` that is only printed is no SEC008, SEC015 or PERF003 (#1452). A command in a `trap` is no REL001 (#1451).
+  - `read` and `eval` count only as commands, not as words in a message or as arguments (#1454, #1462, #1472). This is for SC2162, BRS0023, REL003, SEC001 and SEC012.
+  - SC2086 knows quotes in quotes: `"$(echo "$a/$b")"` is quoted, `"$(echo $a/$b)"` is not (#1457). A `{` that opens a group is no SC1083 (#1468).
+- **SC2198 needs an array** (#1447). It went by the name: `ids` and `files` were arrays, whatever the script put in them.
+- **BRS0019 reports `case` patterns** (#1453). It reported the word after `case`, which needs no quotes.
+
+### Added
+
+- **SEC001 finds `eval` in backticks**, and SC2086 finds an unquoted variable in `"$(…)"`. Both were missed before (#1456).
+
 ## [8.2.0] - 2026-12-27
 
 `bashrs build` now prints the text of your program as written, and refuses three forms that became a wrong script without an error (#1387, #1463). `bashrs lint` no longer skips a script that it cannot read (#1393).
