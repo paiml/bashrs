@@ -24,6 +24,8 @@
 //! # Or validate input before use
 //! ```
 
+use crate::linter::constants::Constants;
+use crate::linter::shell_words::Script;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 /// Database commands that are SQL injection vectors
@@ -37,13 +39,18 @@ const SQL_KEYWORDS: &[&str] = &[
 /// Check for SQL injection vulnerabilities in database commands
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let script = Script::new(source);
+    let constants = Constants::new(&script);
+    let base = source.as_ptr() as usize;
 
     for (line_num, line) in source.lines().enumerate() {
+        let offset = line.as_ptr() as usize - base;
         // Look for database commands
         for db_cmd in DB_COMMANDS {
             if let Some(cmd_col) = find_command(line, db_cmd) {
                 // Check if this line contains SQL query construction with variables
-                if contains_sql_with_variable(line) {
+                // and one of them is no constant of the script (#1470).
+                if contains_sql_with_variable(line) && !constants.proves(&script, line, offset) {
                     let span = Span::new(line_num + 1, cmd_col + 1, line_num + 1, line.len());
 
                     let diag = Diagnostic::new(

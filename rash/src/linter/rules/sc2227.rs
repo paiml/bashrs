@@ -3,8 +3,8 @@ use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
 static REDIRECT_BEFORE_PIPE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: command > file | other_command (but not >>)
-    Regex::new(r"[^|>]+>\s*\S+\s*\|").unwrap()
+    // Match: command > file | other_command (but not >>, and `||` is no pipe: #1448)
+    Regex::new(r"[^|>]+>\s*[^\s|]+\s*\|(?:[^|]|$)").unwrap()
 });
 
 pub fn check(source: &str) -> LintResult {

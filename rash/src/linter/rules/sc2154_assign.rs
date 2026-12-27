@@ -220,6 +220,16 @@ fn mapfile_target(rest: &[&str]) -> Option<String> {
     None
 }
 
+/// The variable that `printf -v name …` sets. Only the first word can be the option.
+fn printf_target(rest: &[&str]) -> Option<String> {
+    let target = match rest.first()?.strip_prefix("-v")? {
+        "" => rest.get(1)?,
+        attached => attached,
+    };
+    let name = target.split('[').next().unwrap_or(target);
+    is_name(name).then(|| name.to_string())
+}
+
 /// Is `w` a bare, valid variable name?
 fn is_name(w: &str) -> bool {
     w.as_bytes()
@@ -270,6 +280,12 @@ fn classify(word: &str, in_declaration: bool, rest: &[&str]) -> Step {
     // collapsed to a placeholder.
     if matches!(word, "mapfile" | "readarray") {
         if let Some(name) = mapfile_target(rest) {
+            return Step::Assigns(name);
+        }
+    }
+    // `printf -v name format`: #1466.
+    if word == "printf" {
+        if let Some(name) = printf_target(rest) {
             return Step::Assigns(name);
         }
     }

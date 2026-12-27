@@ -373,3 +373,13 @@ falsification_tests:
   prediction: 'a pipe to sh stays visible in `sh -c`, `eval`, `trap`, an assignment, an array, a word list, a here-string for bash, and in the output of a block or function that is piped to a shell or a file'
   test: cargo test -p bashrs --lib test_1452_code_is_not_masked
   if_fails: 'Contract violation: SEC008 or SEC015 is silent on a download that a shell runs'
+- id: F-LCX-026
+  rule: SEC009, SEC010 and SEC020 are silent about a variable only if the file proves its value (GH-1469, GH-1470)
+  prediction: 'they still report a value that comes from an argument, a `read`, a name reference, a trap or a function, and one whose assignment may not run or comes too late'
+  test: cargo test -p bashrs --lib test_1469_other_ways_to_write_a_name
+  if_fails: 'Contract violation: a security rule is silent on a value that somebody else can choose'
+- id: F-LCX-027
+  rule: a `case` is a check only if it always runs, exits for every other value, and nothing changes the value later (GH-1471)
+  prediction: 'SEC010 still reports the variable when an arm, a loop or a function can give it another value'
+  test: cargo test -p bashrs --lib test_1471_a_value_that_can_change
+  if_fails: 'Contract violation: SEC010 is silent on a path that the caller chooses'

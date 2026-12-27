@@ -212,7 +212,7 @@ pub(crate) fn register(registry: &mut HashMap<&'static str, RuleMetadata>) {
         "SC2026",
         RuleMetadata {
             id: "SC2026",
-            name: "Word splitting occurs in the variable",
+            name: "This word is outside of quotes",
             compatibility: ShellCompatibility::Universal,
         },
     );

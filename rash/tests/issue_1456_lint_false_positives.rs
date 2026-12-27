@@ -163,6 +163,55 @@ fn test_1447_sc2198_needs_a_real_array() {
 }
 
 #[test]
+fn test_1448_sc2297_redirect_and_pipe() {
+    quiet(
+        "SC2297",
+        &[
+            "#!/bin/sh\ncommand -v pv > /dev/null || { echo \"pv is not installed\" >&2; exit 1; }\n",
+            "#!/bin/sh\nprintf x | cat > /dev/null 2>&1\n",
+            "#!/bin/sh\na | b; c < f\n",
+            "#!/bin/bash\na | diff - <(sort f)\n",
+            "#!/bin/bash\na | while read -r l; do b < \"$l\"; done\n",
+        ],
+    );
+    fires(
+        "SC2297",
+        &[
+            "#!/bin/sh\ncat file | grep pattern < input",
+            "#!/bin/bash\ncat file | grep pattern <<< text",
+            "#!/bin/sh\na || b | sort < f",
+        ],
+    );
+    // The same misreading of `||`, on the same line of the report.
+    quiet(
+        "BRS0018",
+        &["#!/bin/sh\ncommand -v pv > /dev/null || { echo \"no pv\" >&2; exit 1; }\n"],
+    );
+    fires("BRS0018", &["#!/bin/sh\necho a > f | cat"]);
+}
+
+#[test]
+fn test_1450_sc2295_is_about_patterns() {
+    quiet(
+        "SC2295",
+        &[
+            "#!/bin/sh\nlab=$1\nstarter=${LAB_STARTER:-$lab/starter}\necho \"$starter\"\n",
+            "#!/bin/sh\necho \"${1#\"$HOME\"}\" \"${1%.sh}\" \"${#1}\"\n",
+            "#!/bin/bash\necho \"${1/$HOME/x}\"\n",
+        ],
+    );
+    fires(
+        "SC2295",
+        &[
+            "#!/bin/sh\np=$1\necho \"${2#$p}\"",
+            "#!/bin/sh\np=$1\nx=${p##${HOME}/}",
+            "#!/bin/sh\np=$1\nx=${p%%$(date)}",
+            "#!/bin/sh\np=$1\necho \"${p%\"$2\"$3}\"",
+        ],
+    );
+}
+
+#[test]
 fn test_1451_rel001_trap_string() {
     quiet(
         "REL001",
@@ -300,6 +349,61 @@ fn test_1457_sc2086_quotes_nested_in_a_substitution() {
 }
 
 #[test]
+fn test_1458_sc2026_equals_signs() {
+    quiet(
+        "SC2026",
+        &[
+            "#!/bin/sh\nffprobe -of csv=p=0 \"$1\"\n",
+            "#!/bin/sh\necho 'a'\"b\"'c' 'd'-'e' 'f' g 'h'\n",
+        ],
+    );
+    fires(
+        "SC2026",
+        &[
+            "#!/bin/sh\nalias l='ls -l 'foo' bar'",
+            "#!/bin/sh\necho 'a 'b' c'",
+        ],
+    );
+}
+
+#[test]
+fn test_1459_sc2320_assignment() {
+    quiet(
+        "SC2320",
+        &[
+            "#!/bin/sh\na=$1\necho \"$a\"\n",
+            "#!/bin/sh\nPATH=$1:$2 cmd\n",
+            "#!/bin/sh\nawk '{ x = $1 }' f\n",
+        ],
+    );
+    fires(
+        "SC2320",
+        &["#!/bin/sh\ncmd --out=$1", "#!/bin/sh\n[ a = $1 ]"],
+    );
+    fires("SC2086", &["#!/bin/sh\ncmd $1"]);
+}
+
+#[test]
+fn test_1460_perf002_needs_a_constant_substitution() {
+    quiet(
+        "PERF002",
+        &[
+            "#!/bin/sh\nfor n in 1 2 3; do\n  name=$(printf 'cell-%03d' \"$n\")\n  echo \"$name\"\ndone\n",
+            "#!/bin/sh\nwhile read -r l; do\n  x=$(echo \"${l%x}\")\ndone < f\n",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  x=$(echo \"$1\")\n  shift\ndone\n",
+            "#!/bin/sh\nfor n in 1 2; do\n  m=$n\n  x=$(echo \"$m\")\ndone\n",
+        ],
+    );
+    fires(
+        "PERF002",
+        &[
+            "#!/bin/sh\nfor n in 1 2 3; do\n  today=$(date +%F); done",
+            "#!/bin/sh\nd=$1\nfor n in 1 2; do\n  x=$(echo \"$d\" '$n'); done",
+        ],
+    );
+}
+
+#[test]
 fn test_1462_1472_eval_as_an_argument() {
     let argument = &[
         "#!/bin/sh\nyq eval \".a\" file.yaml\n",
@@ -356,6 +460,46 @@ fn test_1462_eval_in_a_string_for_eval() {
 }
 
 #[test]
+fn test_1466_sc2154_printf_v() {
+    quiet(
+        "SC2154",
+        &[
+            "#!/bin/bash\nprintf -v m '%02d' 5\necho \"$m\"\n",
+            "#!/bin/bash\nprintf -vm '%02d' 5\necho \"$m\"\n",
+            "#!/bin/bash\nprintf -v m[1] '%02d' 5\necho \"${m[1]}\"\n",
+        ],
+    );
+    fires(
+        "SC2154",
+        &[
+            "#!/bin/bash\nprintf '%s' -v m\necho \"$m\"",
+            "#!/bin/bash\necho printf -v m x\necho \"$m\"",
+        ],
+    );
+}
+
+#[test]
+fn test_1467_sc2153_default_value() {
+    quiet(
+        "SC2153",
+        &[
+            "#!/bin/sh\nout=${OUT:-.}\necho \"$out\"\n",
+            "#!/bin/sh\nout=${OUT:?set OUT}\necho \"$out\"\n",
+            "#!/bin/sh\nout=${OUT-.}\necho \"$out\"\n",
+            "#!/bin/sh\n: \"${OUT:=.}\"\nout=$OUT\necho \"$out\"\n",
+        ],
+    );
+    fires(
+        "SC2153",
+        &[
+            "#!/bin/sh\nout=1\necho \"$OUT\"",
+            "#!/bin/sh\nout=1\necho \"${OUT}\"",
+            "#!/bin/sh\nout=1\necho \"${OUT%.x}\"",
+        ],
+    );
+}
+
+#[test]
 fn test_1468_sc1083_brace_group() {
     quiet(
         "SC1083",
@@ -375,6 +519,114 @@ fn test_1468_sc1083_brace_group() {
 }
 
 #[test]
+fn test_1469_sec020_exec_beside_the_script() {
+    quiet(
+        "SEC020",
+        &[
+            "#!/bin/bash\nA=$(cd \"$(dirname \"$0\")\" && pwd)\nexec \"$A/bin/tool\" --port \"$1\"\n",
+            "#!/bin/bash\nA=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd -P)\"\nexec \"${A}/bin/tool\" \"$@\"\n",
+            "#!/bin/sh\nT=/usr/bin/env\nexec \"$T\" \"$@\"\n",
+            "#!/bin/sh\n# A comment that is longer than the next lines.\nT=/bin/x; exec \"$T\"\n",
+        ],
+    );
+    fires(
+        "SEC020",
+        &[
+            "#!/bin/sh\nexec \"$1\"",
+            "#!/bin/sh\nexec \"$@\"",
+            "#!/bin/sh\nexec \"$TOOL\" x",
+            // The value comes from itself, or something else can write it.
+            "#!/bin/sh\nA=$A\nexec \"$A/x\"",
+            "#!/bin/sh\nA=/opt\ndeclare \"$1\"\nexec \"$A/x\"",
+            "#!/bin/sh\nA=/opt\ntrap 'A=$1' EXIT\nexec \"$A/x\"",
+            "#!/bin/sh\nA=/opt\nexec \"$A/$1\"",
+            "#!/bin/sh\nA=/opt\nA=$1\nexec \"$A/tool\"",
+            "#!/bin/sh\nA=$(cat f)\nexec \"$A\"",
+            "#!/bin/sh\nA=/opt\nread -r A\nexec \"$A\"",
+            "#!/bin/sh\nA=$(cd \"$1\" && pwd)\nexec \"$A/tool\"",
+            // Where the caller stands, not where the script is.
+            "#!/bin/sh\nA=$(pwd)\nexec \"$A/tool\"",
+            "#!/bin/sh\nA=$(realpath .)\nexec \"$A/tool\"",
+            "#!/bin/sh\nA=$(cd .. && pwd)\nexec \"$A/tool\"",
+            "#!/bin/sh\nA=/opt\n[ -n \"$1\" ] && A=$1\nexec \"$A/tool\"",
+            "#!/bin/sh\nA=/opt; eval \"A=$1\"\nexec \"$A/tool\"",
+        ],
+    );
+}
+
+#[test]
+fn test_1470_sec009_constant() {
+    quiet(
+        "SEC009",
+        &[
+            "#!/bin/bash\nn=5\nsqlite3 my.db \"select x from t where n < $n\"\n",
+            "#!/bin/bash\n# A comment that is longer than the query, so that only its place in the file counts.\n# And one more line.\nn=5\nsqlite3 my.db \"select x from t where n < $n\"\n",
+        ],
+    );
+    fires(
+        "SEC009",
+        &[
+            "#!/bin/bash\nsqlite3 my.db \"select x from t where a = '$1'\"",
+            "#!/bin/bash\nn=$1\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\ndeclare -n r=n; r=$1\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\ndeclare \"n=$1\"\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\nsqlite3 my.db \"select x from t limit $n offset $m\"",
+            "#!/bin/bash\nn=5\nfor n in \"$@\"; do\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\nprintf -v n %s \"$1\"\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=${N:-5}\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\n((n=$1))\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\ngetopts a: n\nsqlite3 my.db \"select x from t limit $n\"",
+            "#!/bin/bash\nn=5\nsqlite3 my.db \"select x from t limit $(cat f)\"",
+        ],
+    );
+}
+
+/// The use comes first; the constant comes too late.
+#[test]
+fn test_1469_a_later_constant_proves_nothing() {
+    let source = "#!/bin/sh\nexec \"$A/x\"\nA=/opt\nls\n";
+    assert_eq!(lines_with("SEC020", source), [2]);
+    let source = "#!/bin/sh\nxxxx; exec \"$A\"; A=/opt; ls; ls\nls\n";
+    assert_eq!(lines_with("SEC020", source), [2]);
+    let source = "#!/bin/sh\nsqlite3 my.db \"select x from t limit $n\"\nn=5\nls\n";
+    assert_eq!(lines_with("SEC009", source), [2]);
+}
+
+#[test]
+fn test_1471_sec010_case_checked_argument() {
+    quiet(
+        "SEC010",
+        &[
+            "#!/bin/sh\nO=/srv/out\ncase $1 in 02 | 05) ;; *) exit 1 ;; esac\ncp \"$O/a-$1.png\" \"$O/b-$1.png\"\n",
+            "#!/bin/sh\ncase \"$1\" in\n  dev|prod) ;;\n  *) echo bad >&2; exit 2 ;;\nesac\ncp \"/srv/$1\" /tmp/x\n",
+            "#!/bin/sh\ncase $1 in 02) ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x; shift\n",
+        ],
+    );
+    fires(
+        "SEC010",
+        &[
+            "#!/bin/sh\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02 | 05) ;; *) echo bad ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 0*) ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; */*) ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; $2) ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; ..) ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; *) exit 1 ;; esac\ncp \"/srv/$2\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; *) exit 1 ;; esac\nshift\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; *) exit 1 ;; esac\nshift; cp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in 02) ;; *) exit 1 ;; esac\nwhile x; do cp \"/srv/$1\" /tmp/x; shift; done",
+            "#!/bin/sh\ncase $1 in 02) shift ;; *) exit 1 ;; esac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\nf=$1\ncase $f in 02) f=$2 ;; *) exit 1 ;; esac\ncp \"/srv/$f\" /tmp/x",
+            "#!/bin/sh\nif x; then\ncase $1 in\n02) ;;\n*) exit 1 ;;\nesac\nfi\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\n(\ncase $1 in\n02) ;;\n*) exit 1 ;;\nesac\n)\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in\n02) ;;\n*) x || exit 1 ;;\nesac\ncp \"/srv/$1\" /tmp/x",
+            "#!/bin/sh\ncase $1 in\n02) ;;\n*) return 1 ;;\nesac\ncp \"/srv/$1\" /tmp/x",
+        ],
+    );
+}
+
+#[test]
 fn test_1456_every_reported_position_is_in_the_script() {
     for script in PIPE_TEXT.iter().chain(PIPE_RUNS).chain([&AWK_BACKTICKS]) {
         let lines: Vec<&str> = script.lines().collect();
@@ -387,6 +639,16 @@ fn test_1456_every_reported_position_is_in_the_script() {
 
 /// `code`, `script`, and `line:start-end` of each finding of that code.
 const SPANS: &[(&str, &str, &str)] = &[
+    ("BRS0018", "ls\na > f | b\n", "2:1-10"),
+    (
+        "PERF002",
+        "ls\nfor a in 1; do\n  b $(c) `d`\ndone\n",
+        "3:5-7",
+    ),
+    ("SC2026", "ls\na 'b'c'd'\n", "2:6-7"),
+    ("SC2295", "ls\na=${b#$c}${d%%\"$e\"$f}\n", "2:7-22 2:19-22"),
+    ("SC2297", "ls\na | b < c\n", "2:1-10"),
+    ("SC2320", "ls\na b=$1\n", "2:1-7"),
     ("BRS0002", "ls\na=`b 'c'`\n", "2:3-7"),
     (
         "BRS0019",

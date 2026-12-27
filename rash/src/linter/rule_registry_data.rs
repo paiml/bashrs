@@ -144,7 +144,7 @@ const RULES: &[(&str, &str, ShellCompatibility)] = &[
     ("SC2023", "Brace expansion doesn't happen in [[ ]]", ShellCompatibility::Universal),
     ("SC2024", "sudo only affects the command, not the redirection", ShellCompatibility::Universal),
     ("SC2025", "Note: set -e only affects the current shell", ShellCompatibility::Universal),
-    ("SC2026", "Word splitting occurs in the variable", ShellCompatibility::Universal),
+    ("SC2026", "This word is outside of quotes", ShellCompatibility::Universal),
     ("SC2027", "Quote or escape $ in double quotes", ShellCompatibility::Universal),
     ("SC2028", "echo may not expand \\n (use printf)", ShellCompatibility::Universal),
     ("SC2029", "Variables must be local in remote SSH command", ShellCompatibility::Universal),

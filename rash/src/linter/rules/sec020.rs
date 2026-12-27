@@ -7,6 +7,8 @@
 //! Catches: `bash -c "$var"`, `exec "$var"`, `xargs sh`, `ssh ... "$cmd"`,
 //! `su -c "$cmd"`, `perl -e "$code"`, `awk '{system(...)}'`
 
+use crate::linter::constants::Constants;
+use crate::linter::shell_words::Script;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -38,6 +40,19 @@ static RE_ENV_INTERP: LazyLock<regex::Regex> =
 /// Check for dangerous command execution patterns.
 pub fn check(source: &str) -> LintResult {
     let mut diagnostics = Vec::new();
+    let script = Script::new(source);
+    let constants = Constants::new(&script);
+    let base = source.as_ptr() as usize;
+    // The program that `exec` starts is what the caller must not choose; an argument
+    // of a fixed program is not a command (#1469).
+    let runs_unproven_path = |line: &str| {
+        let offset = line.as_ptr() as usize - base;
+        RE_EXEC_VAR.find_iter(line).any(|m| {
+            let path = m.as_str().find('"').unwrap_or(0);
+            let text = m.as_str().get(path..).unwrap_or("");
+            !constants.proves(&script, text, offset + m.start() + path)
+        })
+    };
 
     for (line_num, line) in source.lines().enumerate() {
         let ln = line_num + 1;
@@ -51,7 +66,7 @@ pub fn check(source: &str) -> LintResult {
             ));
         }
 
-        if RE_EXEC_VAR.is_match(line) {
+        if runs_unproven_path(line) {
             diagnostics.push(Diagnostic::new(
                 "SEC020",
                 Severity::Warning,

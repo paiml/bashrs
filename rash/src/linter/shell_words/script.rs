@@ -78,6 +78,7 @@ struct Parsed {
     line_starts: Vec<usize>,
     commands: Vec<ScriptCommand>,
     patterns: Vec<ShellWord>,
+    cases: Vec<(usize, usize)>,
     functions: HashSet<String>,
 }
 
@@ -92,12 +93,14 @@ impl Parsed {
             reader.read_chunk(source, &line_starts, &chunk);
         }
         let (commands, patterns) = (reader.commands, reader.patterns);
+        let cases = reader.closed_cases;
         Self {
             source: source.to_string(),
             regions,
             line_starts,
             commands,
             patterns,
+            cases,
             functions,
         }
     }
@@ -157,6 +160,11 @@ impl<'a> Script<'a> {
             .commands
             .iter()
             .filter(|c| c.reach == Reach::Code)
+    }
+
+    /// Each `case … esac` in the code: the byte offsets of its start and its end.
+    pub fn cases(&self) -> &[(usize, usize)] {
+        &self.parsed.cases
     }
 
     /// The words of `case` patterns.
@@ -426,7 +434,9 @@ struct Reader<'f> {
     commands: Vec<ScriptCommand>,
     patterns: Vec<ShellWord>,
     blocks: Vec<u32>,
-    cases: Vec<Case>,
+    /// The open `case`s, and the byte offsets where they start.
+    cases: Vec<(Case, usize)>,
+    closed_cases: Vec<(usize, usize)>,
     last_block: u32,
     pipeline: u32,
 }
@@ -446,6 +456,7 @@ impl<'f> Reader<'f> {
             patterns: Vec::new(),
             blocks: Vec::new(),
             cases: Vec::new(),
+            closed_cases: Vec::new(),
             last_block: 0,
             pipeline: 0,
         }
@@ -519,7 +530,7 @@ impl<'f> Reader<'f> {
                 Tok::Word(w) => {
                     let raw = text.text.get(w.start..w.end).unwrap_or("");
                     let first = start;
-                    start = self.read_word(&text, start, k, raw, place);
+                    start = self.read_word(&text, start..k, raw, place, (before, stage));
                     if start != first {
                         (before, stage) = (Link::Other, 0);
                     }
@@ -555,14 +566,18 @@ impl<'f> Reader<'f> {
     fn read_word(
         &mut self,
         text: &Text<'_>,
-        start: usize,
-        k: usize,
+        std::ops::Range { start, end: k }: std::ops::Range<usize>,
         raw: &str,
         place: Place,
+        (before, stage): (Link, u32),
     ) -> usize {
-        match self.cases.last().copied() {
+        let at = match text.toks.get(k) {
+            Some(Tok::Word(w)) => text.base + w.start,
+            _ => text.base,
+        };
+        match self.cases.last().map(|(state, _)| *state) {
             Some(Case::Pattern) if raw == "esac" => {
-                self.close_case();
+                self.close_case(at + raw.len(), place);
                 k + 1
             }
             Some(Case::Pattern) => {
@@ -570,18 +585,18 @@ impl<'f> Reader<'f> {
                 k + 1
             }
             Some(Case::Word) if raw == "in" => {
-                let ends = (Link::Other, Link::Other, 0);
+                let ends = (before, Link::Other, stage);
                 self.emit(text, start..k, place, ends);
                 self.set_case(Case::Pattern);
                 k + 1
             }
             Some(Case::Body) if raw == "esac" && starts_command(text, start, k) => {
-                self.close_case();
+                self.close_case(at + raw.len(), place);
                 k + 1
             }
             _ => {
                 if raw == "case" && starts_command(text, start, k) {
-                    self.cases.push(Case::Word);
+                    self.cases.push((Case::Word, at));
                     self.open_block();
                 }
                 start
@@ -590,7 +605,7 @@ impl<'f> Reader<'f> {
     }
 
     fn pass_separator(&mut self, toks: &[Tok], k: usize, b: u8) {
-        match (self.cases.last(), b) {
+        match (self.cases.last().map(|(state, _)| state), b) {
             (Some(Case::Pattern), b')') => {
                 self.set_case(Case::Body);
                 self.next_branch();
@@ -606,13 +621,15 @@ impl<'f> Reader<'f> {
     }
 
     fn set_case(&mut self, state: Case) {
-        if let Some(case) = self.cases.last_mut() {
+        if let Some((case, _)) = self.cases.last_mut() {
             *case = state;
         }
     }
 
-    fn close_case(&mut self) {
-        self.cases.pop();
+    fn close_case(&mut self, end: usize, place: Place) {
+        let start = self.cases.pop().map(|(_, start)| start);
+        let start = start.filter(|_| place.reach == Reach::Code);
+        self.closed_cases.extend(start.map(|start| (start, end)));
         self.blocks.pop();
     }
 

@@ -118,7 +118,7 @@ fn test_batch17_parameter_expansion_universal() {
             "Expansions inside ${} need to be quoted separately",
         ),
         ("SC2296", "Parameter expansions can't be nested"),
-        ("SC2297", "Redirect before pipe"),
+        ("SC2297", "An input redirection replaces the piped input"),
         ("SC2298", "Useless use of cat before pipe"),
         ("SC2299", "Parameter expansion only allows literals here"),
         ("SC2300", "Use ${var:?} for required environment variables"),

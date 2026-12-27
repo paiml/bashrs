@@ -27,103 +27,165 @@
 //! done
 //! ```
 
-use crate::linter::shell_words;
+use crate::linter::quoting::mask_inert;
+use crate::linter::shell_words::{Reach, Script, ScriptCommand, WordRole};
+use crate::linter::arrays::is_name;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
+use std::collections::HashSet;
 
-fn is_loop_header(trimmed: &str) -> bool {
-    trimmed.starts_with("for ") || trimmed.starts_with("while ") || trimmed.starts_with("until ")
+/// A loop: the blocks around the commands of its body, and what changes in it.
+struct Loop {
+    body: Vec<u32>,
+    /// The substitution that the loop itself is in.
+    parent: Option<usize>,
+    changed: Changed,
 }
 
-fn is_do_line(trimmed: &str) -> bool {
-    trimmed == "do" || trimmed.ends_with("; do") || trimmed.ends_with(";do")
+impl Loop {
+    fn starting_at(script: &Script<'_>, at: usize) -> Option<Self> {
+        let commands = script.commands().get(at..)?;
+        let header = commands.first().filter(|c| is_loop_header(c))?;
+        // `do` closes the block of the header and opens that of the body.
+        let depth = header.blocks.len();
+        let (own, around) = header.blocks.split_last()?;
+        let is_body = |c: &&ScriptCommand| {
+            c.blocks.starts_with(around) && c.blocks.get(depth - 1).is_some_and(|b| b != own)
+        };
+        let first = commands.iter().find(is_body)?;
+        let body = first.blocks.get(..depth)?.to_vec();
+        let last = commands.iter().rposition(|c| c.blocks.starts_with(&body))?;
+        Some(Self {
+            changed: Changed::by(script, commands.get(..=last)?),
+            parent: header.parent,
+            body,
+        })
+    }
+
+    /// Only outermost substitutions count: `$(f "$n" "$(date)")` cannot move as a whole.
+    fn runs(&self, c: &ScriptCommand) -> bool {
+        c.parent == self.parent && c.blocks.starts_with(&self.body)
+    }
 }
 
-fn is_loop_exit(trimmed: &str) -> bool {
-    trimmed == "done" || trimmed.starts_with("done ") || trimmed.starts_with("done;")
+fn is_loop_header(c: &ScriptCommand) -> bool {
+    let is_loop = |raw: &str| matches!(raw, "for" | "while" | "until" | "select");
+    let mut words = c.words().iter();
+    c.reach == Reach::Code && words.any(|w| w.role == WordRole::Reserved && is_loop(&w.raw))
 }
 
-/// 1-indexed byte column of the first real `$( … )` / `` ` … ` `` command
-/// substitution marker on `line`, or `None` when there isn't one.
-///
-/// ## Lexer-context history (PMAT-257, GH-313)
-///
-/// The original implementation matched the raw substring `"$("` anywhere on
-/// the line. `$((...))` arithmetic expansion *starts with* `$(`, so `line.find
-/// ("$(")` also matched it — but arithmetic expansion forks no subshell; the
-/// shell evaluates it in-process. This now goes through
-/// [`crate::linter::shell_words`], the same word/role analysis SC2046,
-/// SEC002 and IDEM002 use: `ShellWord::substitutions` never contains an entry
-/// for `$((...))` (the lexer special-cases and skips the whole balanced span
-/// without recording it), so only a genuine command substitution is found.
-/// The lexer also stops at an unquoted `#`, so a substitution written inside
-/// a trailing comment is never picked up either — the old manual
-/// quote-parity scan for that case is no longer needed.
-fn first_command_substitution_col(line: &str) -> Option<usize> {
-    shell_words::simple_commands(line)
-        .into_iter()
-        .flat_map(|c| c.words.into_iter().flat_map(|w| w.substitutions))
-        .map(|e| e.col)
-        .min()
+/// The names that change from one pass of a loop to the next (#1460).
+struct Changed {
+    names: HashSet<String>,
+    /// `shift` or `set` runs in the loop: `$1`, `$#` and `$@` change.
+    parameters: bool,
 }
 
-/// Look for a real `$(...)` / `` `...` `` command substitution on `line`
-/// (never `$((...))` arithmetic) and, if found, add a PERF002 diagnostic to
-/// `result`.
-fn check_line_for_subst(result: &mut LintResult, line_num: usize, line: &str) {
-    let Some(col) = first_command_substitution_col(line) else {
-        return;
-    };
+/// Parameters with a new value each time they are read, or after each command.
+const NEVER_CONSTANT: &[&str] = &[
+    "RANDOM", "SRANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "?", "!",
+];
 
-    let span = Span::new(line_num + 1, col, line_num + 1, col + 2);
-    let diagnostic = Diagnostic::new(
+impl Changed {
+    /// What `commands` change, from the header of a loop to its last command.
+    fn by(script: &Script<'_>, commands: &[ScriptCommand]) -> Self {
+        let mut out = Self {
+            names: HashSet::new(),
+            parameters: false,
+        };
+        commands.iter().for_each(|c| out.add(c));
+        let line_of = |c: Option<&ScriptCommand>| c.map_or(1, |c| script.position(c.start()).0);
+        let lines = line_of(commands.first())..=line_of(commands.last());
+        // `((n++))` and `$((n = 1))` write; `$((n + 1))` only reads.
+        let arithmetic = lines.filter_map(|n| script.line(n).split_once("(("));
+        let writes = |text: &str| ["=", "++", "--"].iter().any(|op| text.contains(op));
+        for (_, text) in arithmetic.filter(|(_, text)| writes(text)) {
+            out.names.extend(names(text).map(str::to_string));
+        }
+        out
+    }
+
+    fn add(&mut self, c: &ScriptCommand) {
+        const WRITERS: &[&str] = &[
+            "for", "select", "read", "mapfile", "readarray", "getopts", "printf", "let",
+        ];
+        let is_writer = c.words().iter().any(|w| WRITERS.contains(&w.raw.as_str()));
+        for w in c.words() {
+            let target = w.raw.split(['=', '[', '+']).next().unwrap_or("");
+            if is_name(target) && (is_writer || w.raw.contains('=')) {
+                self.names.insert(target.to_string());
+            }
+        }
+        self.parameters |= c.is_named("shift") || c.is_named("set");
+    }
+
+    fn is_used_in(&self, text: &str) -> bool {
+        // Arithmetic reads a name without a `$`.
+        if text.contains("((") && names(text).any(|n| self.names.contains(n)) {
+            return true;
+        }
+        text.match_indices('$').any(|(at, _)| {
+            let rest = text.get(at + 1..).unwrap_or("");
+            let rest = rest.strip_prefix('{').unwrap_or(rest);
+            let is_name_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            // `${#n}` and `${!n}`, but not `$#` and `$!`.
+            let named = rest.strip_prefix(['#', '!']);
+            let rest = named.filter(|n| n.starts_with(is_name_char)).unwrap_or(rest);
+            let end = rest.find(|c: char| !is_name_char(c));
+            let name = rest.get(..end.unwrap_or(rest.len())).unwrap_or("");
+            let special = rest.get(..1).unwrap_or("");
+            let is_parameter = matches!(special, "@" | "*" | "#") || matches!(name.as_bytes(), [b'1'..=b'9', ..]);
+            self.names.contains(name)
+                || NEVER_CONSTANT.contains(&name)
+                || (name.is_empty() && NEVER_CONSTANT.contains(&special))
+                || (self.parameters && is_parameter)
+        })
+    }
+}
+
+fn names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|n| is_name(n))
+}
+
+fn report(result: &mut LintResult, line: usize, col: usize) {
+    let span = Span::new(line, col, line, col + 2);
+    result.add(Diagnostic::new(
         "PERF002",
         Severity::Warning,
         "Command substitution inside loop body forks a subshell each iteration. Consider moving outside the loop.",
         span,
-    );
-    result.add(diagnostic);
+    ));
 }
 
-/// Update loop-tracking state for one line. Returns the (possibly updated)
-/// `(in_loop_body, loop_depth)` pair.
-fn track_loop_state(trimmed: &str, in_loop_body: bool, loop_depth: i32) -> (bool, i32) {
-    let mut in_loop_body = in_loop_body || is_loop_header(trimmed);
-    let mut loop_depth = loop_depth + i32::from(is_loop_header(trimmed));
-    if is_loop_exit(trimmed) {
-        loop_depth = (loop_depth - 1).max(0);
-        in_loop_body = loop_depth > 0;
-    }
-    (in_loop_body, loop_depth)
-}
-
-/// Check for command substitution inside loop bodies
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let script = Script::new(source);
+    // `$n` in `'...'` is text.
+    let masked = mask_inert(source);
+    let commands = script.commands();
+    let loops = (0..commands.len()).filter_map(|at| Loop::starting_at(&script, at));
+    let loops: Vec<Loop> = loops.collect();
 
-    let mut in_loop_body = false;
-    let mut loop_depth: i32 = 0;
-
-    for (line_num, line) in source.lines().enumerate() {
-        let trimmed = line.trim();
-
-        // Skip comments
-        if trimmed.starts_with('#') {
+    let mut found: Vec<usize> = Vec::new();
+    for c in script.code() {
+        // The last one that starts is the innermost.
+        let Some(inner) = loops.iter().rev().find(|l| l.runs(c)) else {
             continue;
+        };
+        for e in c.words().iter().flat_map(|w| &w.substitutions) {
+            let text = masked.get(e.col - 1..e.end_col - 1).unwrap_or(&e.text);
+            if !inner.changed.is_used_in(text) {
+                found.push(e.col - 1);
+            }
         }
-
-        (in_loop_body, loop_depth) = track_loop_state(trimmed, in_loop_body, loop_depth);
-
-        if !(in_loop_body && loop_depth > 0) {
-            continue;
-        }
-        // Skip the loop control line itself (for ... in $(cmd) is fine).
-        if is_loop_header(trimmed) || is_do_line(trimmed) {
-            continue;
-        }
-
-        check_line_for_subst(&mut result, line_num, line);
     }
-
+    // One report for a line.
+    found.sort_unstable();
+    let mut places: Vec<_> = found.iter().map(|at| script.position(*at)).collect();
+    places.dedup_by_key(|(line, _)| *line);
+    for (line, col) in places {
+        report(&mut result, line, col);
+    }
     result
 }
 
@@ -189,66 +251,175 @@ mod tests {
         assert_eq!(result.diagnostics.len(), 1);
     }
 
+    fn first_col(line: &str) -> Option<usize> {
+        let result = check(&format!("for i in a; do\n{line}\ndone"));
+        result.diagnostics.first().map(|d| d.span.start_col)
+    }
+
     // The column is the 1-indexed byte offset of the `$` or backtick that opens
     // the substitution. Expected values are traced through the lexer in
     // shell_words.rs.
     #[test]
     fn test_perf002_first_subst_col_is_dollar_byte_plus_one() {
-        assert_eq!(first_command_substitution_col("echo $(date)"), Some(6));
+        assert_eq!(first_col("echo $(date)"), Some(6));
         // `é` is two bytes, so the `$` sits at byte index 3 and column 4.
-        assert_eq!(first_command_substitution_col("é $(date)"), Some(4));
+        assert_eq!(first_col("é $(date)"), Some(4));
     }
 
     #[test]
     fn test_perf002_first_subst_col_is_backtick_byte_plus_one() {
-        assert_eq!(first_command_substitution_col("echo `date`"), Some(6));
-        assert_eq!(first_command_substitution_col("echo hi `a` `b`"), Some(9));
+        assert_eq!(first_col("echo `date`"), Some(6));
+        assert_eq!(first_col("echo hi `a` `b`"), Some(9));
     }
 
     #[test]
     fn test_perf002_first_subst_col_leftmost_marker_and_double_quotes() {
         // Two markers on the line: the leftmost one is reported.
-        assert_eq!(first_command_substitution_col("echo hi $(a) $(b)"), Some(9));
+        assert_eq!(first_col("echo hi $(a) $(b)"), Some(9));
         // A marker inside double quotes is still a command substitution.
-        assert_eq!(first_command_substitution_col("echo \"x $(date)\""), Some(9));
+        assert_eq!(first_col("echo \"x $(date)\""), Some(9));
     }
 
     #[test]
     fn test_perf002_first_subst_col_none_for_non_substitutions() {
         // `$((...))` is arithmetic expansion, not a command substitution.
-        assert_eq!(first_command_substitution_col("echo $((1+2))"), None);
+        assert_eq!(first_col("echo $((1+2))"), None);
         // Inside single quotes the `$(` is literal text.
-        assert_eq!(first_command_substitution_col("echo '$(date)'"), None);
+        assert_eq!(first_col("echo '$(date)'"), None);
         // A `#` that starts a word begins a comment, so the `$(` after it is ignored.
-        assert_eq!(first_command_substitution_col("echo hi # $(date)"), None);
+        assert_eq!(first_col("echo hi # $(date)"), None);
     }
 
-    // is_loop_exit: each clause is checked on a match and on a near miss.
     #[test]
-    fn test_PERF002_is_loop_exit_clauses_and_boundaries() {
-        // Bare `done`; `donex` is one character past the keyword.
-        assert!(is_loop_exit("done"));
-        assert!(!is_loop_exit("donex"));
-        // `done` followed by a space (redirect or word).
-        assert!(is_loop_exit("done > out.txt"));
-        assert!(!is_loop_exit("donex > out.txt"));
-        // `done` followed by a semicolon.
-        assert!(is_loop_exit("done; echo hi"));
-        assert!(!is_loop_exit("donex; echo hi"));
-        // Case-sensitive, and `done` must start the line.
-        assert!(!is_loop_exit("Done"));
-        assert!(!is_loop_exit("echo done"));
+    fn test_perf002_span() {
+        let span = check("for a in b; do\n  c $(d)\ndone").diagnostics.remove(0).span;
+        assert_eq!((span.start_line, span.start_col), (2, 5));
+        assert_eq!((span.end_line, span.end_col), (2, 7));
     }
 
-    // is_do_line: the bare `do`, `; do` and `;do` forms, and near misses.
+    fn lines(source: &str) -> Vec<usize> {
+        let found = check(source).diagnostics.into_iter();
+        found.map(|d| d.span.start_line).collect()
+    }
+
+    /// `done` closes a loop only as a command, and `do` opens a body only as one.
     #[test]
-    fn test_PERF002_is_do_line_clauses_and_boundaries() {
-        assert!(is_do_line("do"));
-        assert!(is_do_line("while true; do"));
-        assert!(is_do_line("for f in a b;do"));
-        assert!(!is_do_line("undo"));
-        assert!(!is_do_line("do;"));
-        assert!(!is_do_line("echo do now"));
+    fn test_PERF002_where_a_loop_ends() {
+        for (body, expected) in [
+            ("done", vec![]),
+            ("done > out.txt", vec![]),
+            ("done; echo hi", vec![]),
+            ("done | sort", vec![]),
+            ("donex", vec![4]),
+            ("donex > out.txt", vec![4]),
+            ("Done", vec![4]),
+            ("echo done", vec![4]),
+            ("echo '\ndone\n'", vec![6]),
+        ] {
+            let source = format!("while a; do\n  b\n{body}\nx=$(date)\n");
+            assert_eq!(lines(&source), expected, "{source}");
+        }
+        for header in [
+            "for f in $(ls)\ndo",
+            "for f in $(ls); do",
+            "for f in $(ls);do",
+            "while a $(b)\ndo",
+            "until a $(b); do",
+            "select f in $(ls); do",
+            "for ((i = $(a); i < 3; i++)); do",
+            "if a; then for f in $(ls); do",
+        ] {
+            let at = header.lines().count() + 1;
+            let source = format!("{header}\nx=$(date)\ndone");
+            assert_eq!(lines(&source), [at], "{source}");
+        }
+    }
+
+    /// What makes a substitution differ from one pass to the next.
+    #[test]
+    fn test_1460_perf002_what_changes() {
+        let is_reported = |line: &str, used: &str| {
+            let source = format!("while a; do\n{line}\nx=$(b {used})\ndone");
+            !lines(&source).is_empty()
+        };
+        for (line, used) in [
+            ("n=1", "$n"),
+            ("n=1", "${n}"),
+            ("n=1", "${#n}"),
+            ("n=1", "${!n}"),
+            ("n=1", "\"${n%x}\""),
+            ("n+=1", "$n"),
+            ("n[0]=1", "$n"),
+            ("read -r n", "$n"),
+            ("printf -v n x", "$n"),
+            ("export n=1", "$n"),
+            ("((n_1++))", "$n_1"),
+            ("d=$((n--))", "$n"),
+            ("d=$((n = 1))", "$n"),
+            ("n=1", "$((n + 1))"),
+            ("shift", "$1"),
+            ("shift", "\"$@\""),
+            ("shift", "$*"),
+            ("shift", "$#"),
+            ("shift", "${#}"),
+            ("shift", "${@:2}"),
+            ("set -- c", "${9}"),
+            (":", "$RANDOM"),
+            (":", "${SECONDS}"),
+            (":", "$?"),
+            (":", "$!"),
+        ] {
+            assert!(!is_reported(line, used), "{line}: {used}");
+        }
+        for (line, used) in [
+            (":", "$n"),
+            (":", "$1"),
+            (":", "$#"),
+            ("n=1", "n"),
+            ("n=1", "$m"),
+            ("n=1", "$n1"),
+            ("n=1", "'$n'"),
+            ("n=1", "$((1 + 1))"),
+            ("n=1", "$((m + 1))"),
+            ("d=$((n + 1))", "$n"),
+            ("echo n", "$n"),
+            ("((m++))", "$n"),
+            ("(m; n)", "$n"),
+            ("shift", "$0"),
+            ("shift", "$n"),
+            ("shift", "$$"),
+        ] {
+            assert!(is_reported(line, used), "{line}: {used}");
+        }
+        // Arithmetic counts on every line of the loop, and only there.
+        let source = "((n++))\nfor a in b; do\nx=$(b $n)\ndone\n((n++))";
+        assert_eq!(lines(source), [3]);
+        assert!(lines("while ((n++)); do\nx=$(b $n)\ndone").is_empty());
+        assert!(lines("for a in b; do\nx=$(b $n)\n((n++))\ndone").is_empty());
+    }
+
+    /// `tzselect` has a loop header whose `done` stands behind other text. The old stack of
+    /// lines took all that follows for a loop.
+    #[test]
+    fn test_1460_perf002_loops_are_blocks() {
+        let one_line = "for a in b; do c; done\nx=$(date)";
+        assert!(lines(one_line).is_empty());
+        let behind = "while a; do\n b\nc; done\nx=$(date)";
+        assert!(lines(behind).is_empty());
+        let printed = "echo '\nfor a in b; do\n'\nx=$(date)";
+        assert!(lines(printed).is_empty());
+        let unclosed = "for a in b\nx=$(date)";
+        assert!(lines(unclosed).is_empty());
+        assert_eq!(lines("for a in b; do x=$(date); done"), [1]);
+        assert_eq!(lines("x=$(for a in b; do c $(date); done)"), [1]);
+        // The innermost loop counts: `$a` is the same on each of its passes.
+        let nested = "for a in b; do\n for c in d; do\n  x=$(e $a)\n  y=$(e $c)\n done\n z=$(e $a)\ndone";
+        assert_eq!(lines(nested), [3]);
+        // Two loops one after the other: what the second changes is constant in the first.
+        let two = "for a in b; do\n x=$(e $c)\ndone\nfor c in d; do\n x=$(e $c)\n x=$(e $a)\ndone";
+        assert_eq!(lines(two), [2, 6]);
+        // One report for a line.
+        assert_eq!(lines("for a in b; do\nx=$(c)$(d); y=$(e)\ndone"), [2]);
     }
 
     // A substitution after the loop closes is outside the loop body.

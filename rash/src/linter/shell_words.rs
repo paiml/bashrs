@@ -822,7 +822,7 @@ fn is_descriptor(word: &[u8]) -> bool {
 /// `NAME[1]=` or `NAME[1]+=`. A valid NAME contains no quote and no `$`, so
 /// matching on `raw` is exact: `FOO=$X` -> `Some("FOO")`,
 /// `myapp=myapp:$V` -> `Some("myapp")`, `-d'='` -> `None`, `"docker"` -> `None`.
-fn assignment_name(raw: &str) -> Option<&str> {
+pub(crate) fn assignment_name(raw: &str) -> Option<&str> {
     let (name, rest) = split_name(raw)?;
     let rest = match rest.strip_prefix('[') {
         Some(subscript) => after_subscript(subscript)?,

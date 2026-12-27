@@ -213,7 +213,8 @@ const PAYLOADS: &[Payload] = &[
     },
     Payload {
         code: "SC2297",
-        bare: "cat file | sort > output\n",
+        // Since #1448 the rule means an input redirection that replaces the piped input.
+        bare: "cat file | sort < other\n",
         quoted: "f=x\nawk '\n    { if (oi < 0 || n <= oi) next }\n' \"$f\"\n",
         found_at: "infra/machines/clean-room/coverage-on-tag-census.sh:93 (bashrs#364)",
     },

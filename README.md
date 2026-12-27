@@ -97,7 +97,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bashrs = "8.1"
+bashrs = "8.3"
 ```
 
 ## Quick Start
@@ -250,7 +250,7 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,333 pass |
+| Library tests | 17,367 pass |
 | `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
 | Rust and build-file corpus | of 18,814 entries, 18,777 transpile, same bytes each time, and 37 are refused |
 
