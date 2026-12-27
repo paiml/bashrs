@@ -79,7 +79,7 @@ impl ProofInspector {
         before: &AbstractState,
         after: &AbstractState,
     ) -> StateTransformation {
-        let mut env_changes = HashMap::new();
+        let mut env_changes = BTreeMap::new();
 
         // Check for environment changes
         for (key, value) in &after.env {

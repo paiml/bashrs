@@ -4,14 +4,14 @@
 //! specify the semantics of both rash AST and POSIX shell commands.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Abstract representation of the system state
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbstractState {
     /// Environment variables (name -> value mapping)
-    pub env: HashMap<String, String>,
+    pub env: BTreeMap<String, String>,
 
     /// Current working directory
     pub cwd: PathBuf,
@@ -27,7 +27,7 @@ pub struct AbstractState {
 
     /// Abstract filesystem representation (path -> content)
     /// For simplicity, we only track directories and text files
-    pub filesystem: HashMap<PathBuf, FileSystemEntry>,
+    pub filesystem: BTreeMap<PathBuf, FileSystemEntry>,
 }
 
 /// Entry in the abstract filesystem
@@ -41,12 +41,12 @@ pub enum FileSystemEntry {
 
 impl Default for AbstractState {
     fn default() -> Self {
-        let mut filesystem = HashMap::new();
+        let mut filesystem = BTreeMap::new();
         // Initialize with root directory
         filesystem.insert(PathBuf::from("/"), FileSystemEntry::Directory);
 
         Self {
-            env: HashMap::new(),
+            env: BTreeMap::new(),
             cwd: PathBuf::from("/"),
             stdout: Vec::new(),
             stderr: Vec::new(),

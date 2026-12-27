@@ -22,7 +22,7 @@
 //! 4. Update purifier to use permission-aware operations
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Enhanced filesystem entry with Unix metadata
@@ -91,7 +91,7 @@ impl EnhancedFileSystemEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnhancedState {
     /// Environment variables (name -> value mapping)
-    pub env: HashMap<String, String>,
+    pub env: BTreeMap<String, String>,
 
     /// Current working directory
     pub cwd: PathBuf,
@@ -106,7 +106,7 @@ pub struct EnhancedState {
     pub exit_code: i32,
 
     /// Enhanced filesystem with permissions and ownership
-    pub filesystem: HashMap<PathBuf, EnhancedFileSystemEntry>,
+    pub filesystem: BTreeMap<PathBuf, EnhancedFileSystemEntry>,
 
     /// Current effective user ID (EUID)
     /// Used for permission checks
@@ -123,7 +123,7 @@ pub struct EnhancedState {
 
 impl Default for EnhancedState {
     fn default() -> Self {
-        let mut filesystem = HashMap::new();
+        let mut filesystem = BTreeMap::new();
 
         // Initialize with root directory (owned by root, mode 0755)
         filesystem.insert(
@@ -136,7 +136,7 @@ impl Default for EnhancedState {
         );
 
         Self {
-            env: HashMap::new(),
+            env: BTreeMap::new(),
             cwd: PathBuf::from("/"),
             stdout: Vec::new(),
             stderr: Vec::new(),

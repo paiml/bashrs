@@ -2,12 +2,12 @@ impl ProofInspector {
 
     /// Compare environment variables
     fn compare_environments(
-        rash_env: &HashMap<String, String>,
-        posix_env: &HashMap<String, String>,
+        rash_env: &BTreeMap<String, String>,
+        posix_env: &BTreeMap<String, String>,
     ) -> EnvComparison {
-        let mut rash_only = HashMap::new();
-        let mut posix_only = HashMap::new();
-        let mut different_values = HashMap::new();
+        let mut rash_only = BTreeMap::new();
+        let mut posix_only = BTreeMap::new();
+        let mut different_values = BTreeMap::new();
 
         for (key, value) in rash_env {
             match posix_env.get(key) {
@@ -48,8 +48,8 @@ impl ProofInspector {
 
     /// Compare filesystems
     fn compare_filesystems(
-        rash_fs: &HashMap<std::path::PathBuf, crate::formal::FileSystemEntry>,
-        posix_fs: &HashMap<std::path::PathBuf, crate::formal::FileSystemEntry>,
+        rash_fs: &BTreeMap<std::path::PathBuf, crate::formal::FileSystemEntry>,
+        posix_fs: &BTreeMap<std::path::PathBuf, crate::formal::FileSystemEntry>,
     ) -> FilesystemComparison {
         let mut differences = Vec::new();
 
