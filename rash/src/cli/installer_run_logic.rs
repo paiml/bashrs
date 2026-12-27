@@ -1,4 +1,3 @@
-use super::installer_limits::unsupported;
 use crate::models::{Error, Result};
 use std::path::Path;
 
@@ -13,9 +12,6 @@ pub(crate) fn installer_run_command(
     checkpoint_dir: Option<&Path>,
     dry_run: bool,
     diff: bool,
-    hermetic: bool,
-    verify_signatures: bool,
-    parallel: bool,
     trace: bool,
     trace_file: Option<&Path>,
 ) -> Result<()> {
@@ -23,18 +19,6 @@ pub(crate) fn installer_run_command(
         self, CheckpointStore, ExecutionMode, ExecutorConfig, InstallerProgress, ProgressRenderer,
         StepExecutor, TerminalRenderer,
     };
-
-    for (option, is_set) in [
-        ("--hermetic", hermetic),
-        ("--verify-signatures", verify_signatures),
-    ] {
-        if is_set {
-            return Err(unsupported(&format!(
-                "`{option}`: bashrs does not download artifacts or check signatures yet"
-            )));
-        }
-    }
-    crate::cli::no_effect::warn(&[("--parallel", parallel)]);
 
     let trace = trace || trace_file.is_some();
 

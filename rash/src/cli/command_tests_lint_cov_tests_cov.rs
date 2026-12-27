@@ -274,30 +274,3 @@ fn test_cov_lint_with_bashrsignore() {
     let _ = lint_command(opts);
 }
 
-/// Test lint_command with devcontainer profile.
-#[test]
-fn test_cov_lint_devcontainer_profile() {
-    let dir = TempDir::new().unwrap();
-    let file = dir.path().join("Dockerfile");
-    fs::write(&file, "FROM ubuntu:22.04\nRUN apt-get update\n").unwrap();
-
-    let inputs = vec![file];
-    let opts = LintCommandOptions {
-        inputs: &inputs,
-        format: LintFormat::Human,
-        fix: false,
-        fix_assumptions: false,
-        output: None,
-        no_ignore: true,
-        ignore_file_path: None,
-        quiet: false,
-        level: crate::cli::args::LintLevel::Info,
-        ignore_rules: None,
-        exclude_rules: None,
-        citl_export_path: None,
-        profile: crate::cli::args::LintProfileArg::DevContainer,
-        ci: true,
-        fail_on: crate::cli::args::LintLevel::Error,
-    };
-    let _ = lint_command(opts);
-}

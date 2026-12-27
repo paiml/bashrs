@@ -15,30 +15,6 @@ fn main() {
         .arg(input_file.path())
         .arg("--output")
         .arg(&output_file)
-        .arg("--self-extracting")
-        .assert()
-        .success();
-}
-
-#[test]
-fn test_CLI_007_compile_with_runtime_dash() {
-    let rust_code = r#"
-fn main() {
-    println!("Hello");
-}
-"#;
-
-    let input_file = create_temp_rust_file(rust_code);
-    let output_dir = TempDir::new().expect("Failed to create temp dir");
-    let output_file = output_dir.path().join("binary");
-
-    bashrs_cmd()
-        .arg("compile")
-        .arg(input_file.path())
-        .arg("--output")
-        .arg(&output_file)
-        .arg("--runtime")
-        .arg("dash")
         .assert()
         .success();
 }

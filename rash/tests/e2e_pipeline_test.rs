@@ -231,7 +231,6 @@ fn echo(msg: &str) {}
         .arg(input_file.to_str().unwrap())
         .arg("-o")
         .arg(output_file.to_str().unwrap())
-        .arg("--self-extracting")
         .output()
         .expect("Failed to run bashrs compile");
 
@@ -255,103 +254,6 @@ fn echo(msg: &str) {}
         use std::os::unix::fs::PermissionsExt;
         let permissions = metadata.permissions();
         assert!(permissions.mode() & 0o111 != 0, "Script not executable");
-    }
-}
-
-#[test]
-fn test_e2e_verification_levels() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-
-    let source = r#"
-fn main() {
-    let x = 1 + 2;
-}
-"#;
-
-    let input_file = temp_dir.path().join("verify_test.rs");
-    fs::write(&input_file, source).expect("Failed to write source");
-
-    // Test different verification levels
-    let levels = vec!["none", "basic", "strict", "paranoid"];
-
-    for level in levels {
-        let output_file = temp_dir.path().join(format!("verify_{}.sh", level));
-
-        let build_output = bashrs_cmd()
-            .arg("--verify")
-            .arg(level)
-            .arg("build")
-            .arg(input_file.to_str().unwrap())
-            .arg("-o")
-            .arg(output_file.to_str().unwrap())
-            .output()
-            .unwrap_or_else(|_| panic!("Failed to build with verify={}", level));
-
-        if !build_output.status.success() {
-            eprintln!("Build with verify={} failed (may be expected)", level);
-            continue;
-        }
-
-        assert!(
-            output_file.exists(),
-            "Output not created for verify={}",
-            level
-        );
-    }
-}
-
-#[test]
-fn test_e2e_target_dialects() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-
-    let source = r#"
-fn main() {
-    let msg = "Dialect test";
-    echo(msg);
-}
-
-fn echo(msg: &str) {}
-"#;
-
-    let input_file = temp_dir.path().join("dialect_test.rs");
-    fs::write(&input_file, source).expect("Failed to write source");
-
-    // Test different target dialects
-    let dialects = vec!["posix", "bash", "dash", "ash"];
-
-    for dialect in dialects {
-        let output_file = temp_dir.path().join(format!("target_{}.sh", dialect));
-
-        let build_output = bashrs_cmd()
-            .arg("--target")
-            .arg(dialect)
-            .arg("build")
-            .arg(input_file.to_str().unwrap())
-            .arg("-o")
-            .arg(output_file.to_str().unwrap())
-            .output()
-            .unwrap_or_else(|_| panic!("Failed to build with target={}", dialect));
-
-        assert!(
-            build_output.status.success(),
-            "Build failed for target={}:\nstderr: {}",
-            dialect,
-            String::from_utf8_lossy(&build_output.stderr)
-        );
-
-        assert!(
-            output_file.exists(),
-            "Output not created for target={}",
-            dialect
-        );
-
-        // Verify shebang matches dialect
-        let content = fs::read_to_string(&output_file).expect("Failed to read output");
-        assert!(
-            content.starts_with("#!/bin/sh"),
-            "Invalid shebang for {}",
-            dialect
-        );
     }
 }
 

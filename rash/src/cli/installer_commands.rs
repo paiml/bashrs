@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 // Extracted submodules for installer subcommands
-#[path = "installer_golden_logic.rs"]
-mod installer_golden_logic;
+#[path = "installer_audit_logic.rs"]
+mod installer_audit_logic;
 #[path = "installer_limits.rs"]
 mod installer_limits;
 #[path = "installer_logic.rs"]
@@ -58,9 +58,6 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             checkpoint_dir,
             dry_run,
             diff,
-            hermetic,
-            verify_signatures,
-            parallel,
             trace,
             trace_file,
         } => {
@@ -70,17 +67,9 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
                 checkpoint_dir.as_deref(),
                 dry_run,
                 diff,
-                hermetic,
-                verify_signatures,
-                parallel,
                 trace,
                 trace_file.as_deref(),
             )
-        }
-
-        InstallerCommands::Resume { path, .. } => {
-            info!("Resuming installer from: {}", path.display());
-            installer_logic::installer_resume_command(&path)
         }
 
         InstallerCommands::Validate { path } => {
@@ -99,13 +88,9 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             Ok(())
         }
 
-        InstallerCommands::Test {
-            path,
-            matrix,
-            coverage,
-        } => {
+        InstallerCommands::Test { path } => {
             info!("Testing installer: {}", path.display());
-            installer_logic::installer_test_command(&path, matrix.as_deref(), coverage)
+            installer_logic::installer_test_command(&path)
         }
 
         InstallerCommands::Lock {
@@ -122,16 +107,6 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             installer_logic::installer_graph_command(&path, format)
         }
 
-        InstallerCommands::GoldenCapture { path, trace } => {
-            info!("Capturing golden trace: {}", trace);
-            installer_golden_logic::installer_golden_capture_command(&path, &trace)
-        }
-
-        InstallerCommands::GoldenCompare { path, trace } => {
-            info!("Comparing against golden trace: {}", trace);
-            installer_golden_logic::installer_golden_compare_command(&path, &trace)
-        }
-
         InstallerCommands::Audit {
             path,
             format,
@@ -140,7 +115,7 @@ pub(crate) fn handle_installer_command(command: InstallerCommands) -> Result<()>
             ignore,
         } => {
             info!("Auditing installer at {}", path.display());
-            installer_golden_logic::installer_audit_command(
+            installer_audit_logic::installer_audit_command(
                 &path,
                 format,
                 security_only,

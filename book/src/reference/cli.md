@@ -241,7 +241,6 @@ bashrs inspect <INPUT> [OPTIONS]
 
 - `--format <FORMAT>` - Output format: `markdown`, `json`, `html` (default: `markdown`)
 - `-o, --output <FILE>` - Output file (defaults to stdout)
-- `--detailed` - Has no effect yet
 
 ### Examples
 
@@ -285,9 +284,6 @@ bashrs compile <RUST_SOURCE> --output <FILE>
 ### Options
 
 - `-o, --output <FILE>` - Where to write the script (required)
-- `--self-extracting` - Has no effect: the output is always a self-extracting script
-- `--runtime <RUNTIME>`, `--container-format <FORMAT>` - Have no effect yet
-- `--container` - Refused: a container image cannot be built yet
 
 ### Example
 
@@ -780,14 +776,8 @@ Starts interactive REPL for bash script analysis and debugging.
 ### Usage
 
 ```bash
-bashrs repl [OPTIONS]
+bashrs repl
 ```
-
-### Options
-
-- `--debug` - No effect yet, prints a warning
-- `--sandboxed` - Refused: the REPL has no sandbox, and this option never restricted a command
-- `--max-memory <MB>`, `--timeout <SECS>`, `--max-depth <DEPTH>` - No effect, print a warning
 
 ### Examples
 
@@ -1028,7 +1018,6 @@ bashrs explain-error <ERROR> [OPTIONS]
 ### Options
 
 - `-c, --command <CMD>` - Command that produced the error (improves accuracy)
-- `--shell <SHELL>` - Shell type: `bash`, `sh`, `zsh` (default: `bash`)
 - `--format <FORMAT>` - Output format: `human`, `json` (default: `human`)
 - `--detailed` - Show confidence scores and related patterns
 
@@ -1207,18 +1196,6 @@ have an effect, because they change what a script does. Use `bashrs purify` to q
 
 These options come before the command:
 
-### Verification Level
-```bash
---verify <LEVEL>
-```
-Has no effect yet, except that `build --emit-proof` writes it down. The levels are `none`, `basic`, `strict` (default) and `paranoid`.
-
-### Target Shell Dialect
-```bash
---target <DIALECT>
-```
-Has no effect yet: every script is POSIX sh, which also runs in `bash`, `dash` and `ash`.
-
 ### Validation Level
 ```bash
 --validation <LEVEL>
@@ -1229,7 +1206,6 @@ Has no effect yet: every script is POSIX sh, which also runs in `bash`, `dash` a
 - `paranoid` - Maximum validation
 
 ### Other Global Options
-- `--strict` - Has no effect yet. `purify`, `audit`, `format` and others have a `--strict` of their own, which comes after the command
 - `-v, --verbose` - Enable verbose debug output
 
 ### Examples

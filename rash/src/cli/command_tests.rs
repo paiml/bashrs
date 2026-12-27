@@ -1,8 +1,7 @@
 use super::*;
 use crate::cli::args::{
-    AuditOutputFormat, CompileRuntime, ContainerFormatArg, CoverageOutputFormat, LintProfileArg,
-    MutateFormat, PlaybookFormat, ReportFormat, ScoreOutputFormat, SimulateFormat,
-    TestOutputFormat,
+    AuditOutputFormat, CoverageOutputFormat, LintProfileArg, MutateFormat, PlaybookFormat,
+    ReportFormat, ScoreOutputFormat, SimulateFormat, TestOutputFormat,
 };
 use crate::models::{ShellDialect, VerificationLevel};
 use crate::validation::ValidationLevel;

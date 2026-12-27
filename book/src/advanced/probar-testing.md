@@ -24,8 +24,6 @@ bashrs simulate script.sh --format json | jq -e .is_deterministic
 
 - `--format <FORMAT>` - `human` (default), `json`, or `trace`, which lists the scanned lines
 - `--trace` - Also print the steps of the scan
-- `--verify` - Has no effect on the result: it adds a line that says that the script was not run
-- `--seed <N>`, `--mock-externals` - Have no effect, because the script is not run
 
 To replace such patterns, use [`bashrs purify`](../concepts/purification.md).
 
@@ -42,8 +40,6 @@ It counts the places that a mutation test could change, such as a condition, an 
 - `--count <N>` - How many of them to count at most (default: 10)
 - `--show-survivors` - List the places. It works with the `human` format only
 - `--format <FORMAT>` - `human` (default), `json` or `csv`
-- `--config <FILE>` - Has no effect yet
-- `-o, --output <DIR>` - Refused, because no mutant files are written
 
 ## `bashrs playbook` - Read a Playbook File
 
@@ -64,8 +60,6 @@ The command prints the version, the machine and its first state. It fails if the
 
 ### Options
 
-- `--run` - Refused without `--dry-run`, because no step can be run yet
-- `--dry-run` - Prints the same as without it, marked as a dry run
 - `--format <FORMAT>` - `human` (default), `json` or `junit`
 - `--verbose` - Print the first state once more
 

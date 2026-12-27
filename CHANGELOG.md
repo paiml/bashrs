@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before. `rash-mcp` is a real MCP server now, and is published with the same version.
 
+**This release removes 37 options, three commands and two values that did nothing or were always refused (#1419). A script that still uses one stops with exit status 2.** The table is under "Removed".
+
 ### What was measured
 
 - 499 shell scripts from a Debian system and this repository: 28,697 findings with 8.2.0, 25,639 now. Where ShellCheck has the same rule, one finding that it shares was lost: SC2086 on a variable whose only value is `/usr/lib/jvm`.
@@ -16,7 +18,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 56 attacks, each a real defect written to slip through the change: all are reported. 8.2.0 missed 9 of them.
 - `bashrs corpus run`: 18,814 entries, 18,777 pass and 37 are refused, 84.7 points, the same as 8.2.0 in each part. The output of 12 entries differs, by #1293 and #1294 below.
 - Mutation testing on the changed lines: 1,139 of 1,169 mutants are caught (97%).
-- 17,773 library tests pass, 406 more. Most of them were in files that were never compiled (#1384).
+- 17,753 library tests pass, 386 more than before this release. Most of them were in files that were never compiled (#1384).
+
+### Removed
+
+- **Options and commands that did nothing, or were always refused** (#1419). This is a breaking change: a script that still has one of them stops with exit status 2. Leave the option out. Where it was accepted, the result stays the same, except for the fields named below the table.
+
+| Command | Removed |
+|---|---|
+| all, before the command | `--target`, `--verify`, `--strict` |
+| `inspect` | `--detailed` |
+| `compile` | `--runtime`, `--self-extracting`, `--container`, `--container-format` |
+| `lint` | `--graded` |
+| `repl` | `--debug`, `--sandboxed`, `--max-memory`, `--timeout`, `--max-depth` |
+| `explain-error` | `--shell` |
+| `mutate` | `--config`, `--output` |
+| `simulate` | `--seed`, `--mock-externals`, `--verify` |
+| `playbook` | `--run`, `--dry-run` |
+| `corpus label` | `--format` |
+| `dockerfile purify` | `--report`, `--format`, `--skip-bash-purify` |
+| `dockerfile profile` | `--workload`, `--duration` |
+| `dockerfile size-check` | `--verify`, `--docker-verify` |
+| `dockerfile full-validate` | `--graded`, `--runtime` |
+| `installer run` | `--hermetic`, `--verify-signatures`, `--parallel` |
+| `installer test` | `--matrix`, `--coverage` |
+| `installer audit` | `--format sarif` |
+| `installer` | the commands `resume`, `golden-capture` and `golden-compare` |
+| `lint`, `score`, `dockerfile …` | `--profile dev-container`, which was the same as `standard` |
+
+The output of `simulate` no longer has `seed`, `mock_externals` and `verify`, and that of `playbook` no longer has `dry_run`. Options of the same name in other commands stay, such as `purify --verify` and `audit --strict`.
 
 ### Changed
 
@@ -47,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`mkdir("-p", dir)` gives one `-p`** (#1293).
 - **The page of `bashrs showcase` starts** (#1486). In 8.2.0 it showed the first example only, because `wasm-opt` 108 had damaged it. A test of the library finds that now.
 - **`cargo test` works in the package from crates.io** (#1399). The tests that need the repository are no longer in it.
+- **`inspect --format json` prints the same bytes each time** (#1488). The order of its keys changed from run to run.
 
 ### Added
 

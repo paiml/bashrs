@@ -122,18 +122,6 @@ pub enum InstallerCommands {
         #[arg(long)]
         diff: bool,
 
-        /// Refused: bashrs does not download or lock artifacts yet
-        #[arg(long)]
-        hermetic: bool,
-
-        /// Refused: bashrs does not check signatures yet
-        #[arg(long)]
-        verify_signatures: bool,
-
-        /// Has no effect: the steps run one after the other
-        #[arg(long)]
-        parallel: bool,
-
         /// Enable OpenTelemetry tracing
         #[arg(long)]
         trace: bool,
@@ -141,17 +129,6 @@ pub enum InstallerCommands {
         /// Export traces to file (JSON format), turns on --trace
         #[arg(long)]
         trace_file: Option<PathBuf>,
-    },
-
-    /// Refused: bashrs cannot resume an installer yet
-    Resume {
-        /// Installer directory
-        #[arg(value_name = "PATH")]
-        path: PathBuf,
-
-        /// Has no effect
-        #[arg(long)]
-        from: Option<String>,
     },
 
     /// Validate installer without executing
@@ -166,14 +143,6 @@ pub enum InstallerCommands {
         /// Installer directory
         #[arg(value_name = "PATH")]
         path: PathBuf,
-
-        /// Refused: bashrs cannot test on other platforms yet
-        #[arg(long)]
-        matrix: Option<String>,
-
-        /// Has no effect
-        #[arg(long)]
-        coverage: bool,
     },
 
     /// Write installer.lock with the date and locale. Refused if there are artifacts
@@ -202,28 +171,6 @@ pub enum InstallerCommands {
         format: InstallerGraphFormat,
     },
 
-    /// Save the outline of the steps as a trace, without running them
-    GoldenCapture {
-        /// Installer directory
-        #[arg(value_name = "PATH")]
-        path: PathBuf,
-
-        /// Trace name
-        #[arg(long)]
-        trace: String,
-    },
-
-    /// Compare the outline of the steps with a saved trace, without running them
-    GoldenCompare {
-        /// Installer directory
-        #[arg(value_name = "PATH")]
-        path: PathBuf,
-
-        /// Trace name to compare against
-        #[arg(long)]
-        trace: String,
-    },
-
     /// Audit installer.toml for security, quality and best practices
     ///
     /// It looks for `curl … | sh` and `eval` in the script of each step, and in the scripts of
@@ -237,7 +184,7 @@ pub enum InstallerCommands {
 
         /// Output format (human, json)
         #[arg(long, value_enum, default_value = "human")]
-        format: AuditOutputFormat,
+        format: InstallerAuditFormat,
 
         /// Security-only audit
         #[arg(long)]

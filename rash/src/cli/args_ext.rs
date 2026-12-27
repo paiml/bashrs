@@ -75,10 +75,6 @@ pub enum CommandsExt {
         #[arg(short = 'c', long)]
         command: Option<String>,
 
-        /// Has no effect yet
-        #[arg(long, default_value = "bash")]
-        shell: String,
-
         /// Output format
         #[arg(long, value_enum, default_value = "human")]
         format: ExplainErrorFormat,
@@ -96,10 +92,6 @@ pub enum CommandsExt {
         #[arg(value_name = "FILE")]
         input: PathBuf,
 
-        /// Refused without --dry-run: no step can be run yet
-        #[arg(long)]
-        run: bool,
-
         /// Output format
         #[arg(long, value_enum, default_value = "human")]
         format: PlaybookFormat,
@@ -107,10 +99,6 @@ pub enum CommandsExt {
         /// Print the first state once more
         #[arg(long)]
         verbose: bool,
-
-        /// Print what is printed without it, marked as a dry run
-        #[arg(long)]
-        dry_run: bool,
     },
 
     /// Count the places in a script that a mutation test could change
@@ -120,10 +108,6 @@ pub enum CommandsExt {
         /// Shell script to mutate
         #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Has no effect yet
-        #[arg(long)]
-        config: Option<PathBuf>,
 
         /// Output format
         #[arg(long, value_enum, default_value = "human")]
@@ -136,10 +120,6 @@ pub enum CommandsExt {
         /// List the places; only for the human format
         #[arg(long)]
         show_survivors: bool,
-
-        /// Refused: no mutant files are written
-        #[arg(short, long)]
-        output: Option<PathBuf>,
     },
 
     /// Scan a script for patterns that differ from run to run: $RANDOM, $$, $PPID, date, mktemp
@@ -149,18 +129,6 @@ pub enum CommandsExt {
         /// Shell script to scan
         #[arg(value_name = "FILE")]
         input: PathBuf,
-
-        /// Has no effect: the script is not run
-        #[arg(long, default_value = "42")]
-        seed: u64,
-
-        /// Verify determinism by scanning for non-deterministic patterns (the script is not executed)
-        #[arg(long)]
-        verify: bool,
-
-        /// Has no effect: the script is not run
-        #[arg(long)]
-        mock_externals: bool,
 
         /// Output format
         #[arg(long, value_enum, default_value = "human")]

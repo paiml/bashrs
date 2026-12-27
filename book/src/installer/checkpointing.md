@@ -38,8 +38,7 @@ ln -sfn /opt/my-app/bin/app /usr/local/bin/app
 command_succeeds = "app --version"
 ```
 
-`[step.checkpoint]` with its `rollback` and `state_files` has no effect yet, and
-`bashrs installer resume` is refused.
+`[step.checkpoint]` with its `rollback` and `state_files` has no effect yet.
 
 ## Next Steps
 

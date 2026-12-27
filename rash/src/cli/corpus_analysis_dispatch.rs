@@ -170,12 +170,7 @@ pub(super) fn handle_corpus_analysis_pipeline_ops(
         CorpusAnalysisPipelineCommands::EvalBenchmark { predictions, json } => {
             super::corpus_ssb_commands::corpus_eval_benchmark(predictions, json)
         }
-        CorpusAnalysisPipelineCommands::Label {
-            input,
-            output,
-            format,
-        } => {
-            crate::cli::no_effect::warn(&[("--format", format != "json")]);
+        CorpusAnalysisPipelineCommands::Label { input, output } => {
             super::corpus_config_commands::corpus_label(input, output)
         }
         CorpusAnalysisPipelineCommands::LabelAudit { limit } => {

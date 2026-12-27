@@ -6,18 +6,10 @@ use std::path::Path;
 /// Mutation testing for shell scripts (Popper Falsification)
 pub(crate) fn mutate_command(
     input: &Path,
-    config: Option<&Path>,
     format: MutateFormat,
     count: usize,
     show_survivors: bool,
-    output: Option<&Path>,
 ) -> Result<()> {
-    // #789: no mutant files are written, so refuse rather than claim they were.
-    if output.is_some() {
-        return Err(Error::Validation(
-            "--output is not implemented: no mutant files are written".to_string(),
-        ));
-    }
     if !input.exists() {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -25,29 +17,17 @@ pub(crate) fn mutate_command(
         )));
     }
 
-    if let Some(config) = config {
-        fs::metadata(config).map_err(|e| {
-            Error::Validation(format!("cannot read --config {}: {e}", config.display()))
-        })?;
-    }
     let is_human = matches!(format, MutateFormat::Human);
-    crate::cli::no_effect::warn(&[
-        ("--config", config.is_some()),
-        ("--show-survivors", show_survivors && !is_human),
-    ]);
+    crate::cli::no_effect::warn(&[("--show-survivors", show_survivors && !is_human)]);
 
     let content = fs::read_to_string(input)?;
     let (mutants_generated, mutant_locations) = mutate_find_mutations(&content, count);
 
     // #788: no mutant is run, so no kill count, rate or pass verdict is computed or printed.
     match format {
-        MutateFormat::Human => mutate_human(
-            input,
-            config,
-            mutants_generated,
-            show_survivors,
-            &mutant_locations,
-        ),
+        MutateFormat::Human => {
+            mutate_human(input, mutants_generated, show_survivors, &mutant_locations)
+        }
         MutateFormat::Json => mutate_json(input, mutants_generated),
         MutateFormat::Csv => mutate_csv(input, mutants_generated),
     }
@@ -89,7 +69,6 @@ pub(crate) fn mutate_find_mutations(
 /// the counts is measured and no pass or fail verdict is printed.
 pub(crate) fn mutate_human(
     input: &Path,
-    config: Option<&Path>,
     mutants_generated: usize,
     show_survivors: bool,
     mutant_locations: &[(usize, String, String)],
@@ -98,9 +77,6 @@ pub(crate) fn mutate_human(
     println!("║                    MUTATION TESTING                          ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
     println!("║  Script: {:<52} ║", input.display());
-    if let Some(cfg) = config {
-        println!("║  Config: {:<52} ║", cfg.display());
-    }
     println!("║  Mutation sites matched: {:<36} ║", mutants_generated);
     println!("║  Mutants Killed: {:<44} ║", "not measured");
     println!("║  Mutants Survived: {:<42} ║", "not measured");

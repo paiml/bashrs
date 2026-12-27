@@ -63,26 +63,6 @@ pub enum ClassifyFormat {
     Dockerfile,
 }
 
-/// Runtime options for compilation
-#[derive(Clone, Debug, ValueEnum)]
-pub enum CompileRuntime {
-    /// Dash shell (180KB)
-    Dash,
-    /// Busybox (900KB)
-    Busybox,
-    /// Minimal interpreter (50KB)
-    Minimal,
-}
-
-/// Container format options
-#[derive(Clone, Debug, ValueEnum)]
-pub enum ContainerFormatArg {
-    /// OCI format
-    Oci,
-    /// Docker format
-    Docker,
-}
-
 /// Output format for inspection reports
 #[derive(Clone, Debug, ValueEnum)]
 pub enum InspectionFormat {
@@ -156,8 +136,17 @@ pub enum AuditOutputFormat {
     Human,
     /// JSON format
     Json,
-    /// Refused: not implemented yet
+    /// SARIF, for GitHub Code Scanning
     Sarif,
+}
+
+/// Output format of `installer audit`
+#[derive(Clone, Debug, ValueEnum)]
+pub enum InstallerAuditFormat {
+    /// Human-readable format
+    Human,
+    /// JSON format
+    Json,
 }
 
 /// Output format for coverage results
@@ -193,48 +182,6 @@ pub enum LintProfileArg {
     Standard,
     /// Coursera Labs image validation (single port, 10GB limit, HEALTHCHECK required)
     Coursera,
-    /// Same as standard: there are no rules for it yet
-    DevContainer,
-}
-
-impl ValueEnum for VerificationLevel {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[
-            VerificationLevel::None,
-            VerificationLevel::Basic,
-            VerificationLevel::Strict,
-            VerificationLevel::Paranoid,
-        ]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(match self {
-            VerificationLevel::None => clap::builder::PossibleValue::new("none"),
-            VerificationLevel::Basic => clap::builder::PossibleValue::new("basic"),
-            VerificationLevel::Strict => clap::builder::PossibleValue::new("strict"),
-            VerificationLevel::Paranoid => clap::builder::PossibleValue::new("paranoid"),
-        })
-    }
-}
-
-impl ValueEnum for ShellDialect {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[
-            ShellDialect::Posix,
-            ShellDialect::Bash,
-            ShellDialect::Dash,
-            ShellDialect::Ash,
-        ]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(match self {
-            ShellDialect::Posix => clap::builder::PossibleValue::new("posix"),
-            ShellDialect::Bash => clap::builder::PossibleValue::new("bash"),
-            ShellDialect::Dash => clap::builder::PossibleValue::new("dash"),
-            ShellDialect::Ash => clap::builder::PossibleValue::new("ash"),
-        })
-    }
 }
 
 impl ValueEnum for ValidationLevel {

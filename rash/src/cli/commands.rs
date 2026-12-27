@@ -1,6 +1,6 @@
 #[cfg(feature = "oracle")]
 use crate::cli::args::ExplainErrorFormat;
-use crate::cli::args::{CompileRuntime, ContainerFormatArg, InspectionFormat};
+use crate::cli::args::InspectionFormat;
 #[cfg(feature = "oracle")]
 use crate::cli::logic::extract_exit_code;
 use crate::cli::logic::{is_shell_script_file, normalize_shell_script};
@@ -15,7 +15,6 @@ use crate::cli::logic::{
 };
 use crate::cli::{Cli, Commands, CommandsExt};
 use crate::models::{Config, Error, Result};
-use crate::models::{ShellDialect, VerificationLevel};
 use crate::validation::ValidationLevel;
 use crate::{check, transpile};
 use std::fs;
@@ -270,28 +269,10 @@ pub fn execute_command(cli: Cli) -> Result<()> {
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|e| Error::Internal(format!("Failed to initialize logging: {e}")))?;
 
-    super::no_effect::warn(&[
-        ("--target", cli.target != ShellDialect::Posix),
-        ("--verify", cli.verify != VerificationLevel::Strict),
-        ("bashrs --strict <COMMAND>", cli.strict),
-    ]);
-
-    dispatch_command(
-        cli.command,
-        cli.target,
-        cli.verify,
-        cli.validation,
-        cli.strict,
-    )
+    dispatch_command(cli.command, cli.validation)
 }
 
-fn dispatch_command(
-    command: Commands,
-    target: ShellDialect,
-    verify: VerificationLevel,
-    validation: ValidationLevel,
-    strict: bool,
-) -> Result<()> {
+fn dispatch_command(command: Commands, validation: ValidationLevel) -> Result<()> {
     match command {
         // Core transpilation commands
         Commands::Build { .. }
@@ -299,7 +280,7 @@ fn dispatch_command(
         | Commands::Init { .. }
         | Commands::Verify { .. }
         | Commands::Inspect { .. }
-        | Commands::Compile { .. } => dispatch_core(command, target, verify, validation, strict),
+        | Commands::Compile { .. } => dispatch_core(command, validation),
 
         // Analysis and transformation commands
         Commands::Lint { .. }
@@ -309,7 +290,7 @@ fn dispatch_command(
         | Commands::Fix { .. }
         | Commands::Classify { .. }
         | Commands::Parse { .. }
-        | Commands::Format { .. } => dispatch_analysis(command, target, verify, validation, strict),
+        | Commands::Format { .. } => dispatch_analysis(command),
 
         // Quality and testing commands
         Commands::Test { .. }
@@ -352,7 +333,7 @@ fn dispatch_command(
         Commands::Corpus { command: cmd } => corpus_core_cmds::handle_corpus_command(cmd),
 
         // Interactive, misc, and generation commands
-        Commands::Repl { .. }
+        Commands::Repl
         | Commands::Ext(CommandsExt::Playbook { .. })
         | Commands::Ext(CommandsExt::GenerateAdversarial { .. }) => dispatch_interactive(command),
 
@@ -371,13 +352,7 @@ fn dispatch_command(
 }
 
 /// Dispatch core transpilation commands (Build, Check, Init, Verify, Inspect, Compile).
-fn dispatch_core(
-    command: Commands,
-    target: ShellDialect,
-    verify: VerificationLevel,
-    validation: ValidationLevel,
-    strict: bool,
-) -> Result<()> {
+fn dispatch_core(command: Commands, validation: ValidationLevel) -> Result<()> {
     match command {
         Commands::Build {
             input,
@@ -386,12 +361,10 @@ fn dispatch_core(
             no_optimize,
         } => {
             let config = Config {
-                target,
-                verify,
                 emit_proof,
                 optimize: !no_optimize,
                 validation_level: Some(validation),
-                strict_mode: strict,
+                ..Config::default()
             };
             build_command(&input, &output, config)
         }
@@ -400,38 +373,23 @@ fn dispatch_core(
         Commands::Verify {
             rust_source,
             shell_script,
-        } => verify_command(&rust_source, &shell_script, target, verify),
+        } => verify_command(&rust_source, &shell_script),
         Commands::Inspect {
             input,
             format,
             output,
-            detailed,
-        } => inspect_command(&input, format, output.as_deref(), detailed),
+        } => inspect_command(&input, format, output.as_deref()),
         Commands::Compile {
             rust_source,
             output,
-            runtime,
-            self_extracting,
-            container,
-            container_format,
         } => {
             let config = Config {
-                target,
-                verify,
                 emit_proof: false,
                 optimize: true,
                 validation_level: Some(validation),
-                strict_mode: strict,
+                ..Config::default()
             };
-            handle_compile(
-                &rust_source,
-                &output,
-                runtime,
-                self_extracting,
-                container,
-                container_format,
-                &config,
-            )
+            handle_compile(&rust_source, &output, &config)
         }
         _ => unreachable!("dispatch_core called with non-core command"),
     }

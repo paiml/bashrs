@@ -1,4 +1,6 @@
-use super::args::{AuditOutputFormat, LintFormat, LintProfileArg, MakeOutputFormat, ReportFormat};
+use super::args::{
+    InstallerAuditFormat, LintFormat, LintProfileArg, MakeOutputFormat, ReportFormat,
+};
 use clap::{Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -307,21 +309,9 @@ pub enum DockerfileCommands {
         #[arg(long)]
         dry_run: bool,
 
-        /// Has no effect
-        #[arg(long)]
-        report: bool,
-
-        /// Has no effect
-        #[arg(long, value_enum, default_value = "human")]
-        format: ReportFormat,
-
         /// Don't add USER directive (for special cases)
         #[arg(long)]
         skip_user: bool,
-
-        /// Has no effect: RUN commands are purified as without it
-        #[arg(long)]
-        skip_bash_purify: bool,
     },
 
     /// Lint Dockerfile for issues (existing functionality)
@@ -365,14 +355,6 @@ pub enum DockerfileCommands {
         #[arg(long)]
         cpu: bool,
 
-        /// Has no effect: no script is run
-        #[arg(long, value_name = "SCRIPT")]
-        workload: Option<PathBuf>,
-
-        /// Has no effect
-        #[arg(long, default_value = "", hide_default_value = true)]
-        duration: String,
-
         /// Apply platform-specific constraints (coursera)
         #[arg(long, value_enum)]
         profile: Option<LintProfileArg>,
@@ -407,14 +389,6 @@ pub enum DockerfileCommands {
         /// Detect common size bloat patterns
         #[arg(long)]
         detect_bloat: bool,
-
-        /// Has no effect: no image is built
-        #[arg(long)]
-        verify: bool,
-
-        /// Has no effect: no image is built
-        #[arg(long)]
-        docker_verify: bool,
 
         /// Apply platform-specific size constraints (coursera = 10GB)
         #[arg(long, value_enum)]
@@ -452,14 +426,6 @@ pub enum DockerfileCommands {
         /// Include size verification
         #[arg(long)]
         size_check: bool,
-
-        /// Has no effect yet
-        #[arg(long)]
-        graded: bool,
-
-        /// Has no effect yet: no container is run
-        #[arg(long)]
-        runtime: bool,
 
         /// Exit with an error if the validation fails. A warning then makes it fail, too
         #[arg(long)]

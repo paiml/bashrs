@@ -304,28 +304,8 @@ echo "Verifying installation..."
     Ok(())
 }
 
-fn demo_test_matrix(temp_dir: &Path) -> Result<()> {
-    print_section("6. Container Test Matrix");
-
-    let project_path = temp_dir.join("my-app-installer");
-    let project_str = project_path.to_string_lossy();
-
-    print_info("Running test matrix across platforms:");
-    let output = run_bashrs(&[
-        "installer",
-        "test",
-        &project_str,
-        "--matrix",
-        "ubuntu:22.04,debian:12,alpine:3.19",
-    ])?;
-    println!("{}", output);
-
-    print_success("Test matrix execution planned");
-    Ok(())
-}
-
 fn demo_keyring() -> Result<()> {
-    print_section("7. Keyring Management (Ed25519 Signatures)");
+    print_section("6. Keyring Management (Ed25519 Signatures)");
 
     print_info("Initializing keyring:");
     let output = run_bashrs(&["installer", "keyring", "init"])?;
@@ -347,7 +327,6 @@ fn main() -> Result<()> {
     println!("  • installer.toml validation");
     println!("  • Dependency graph visualization");
     println!("  • Dry-run execution");
-    println!("  • Container test matrix");
     println!("  • Keyring management");
 
     // Create temp directory for demos
@@ -362,7 +341,6 @@ fn main() -> Result<()> {
     demo_installer_graph(temp_path)?;
     demo_installer_dry_run(temp_path)?;
     demo_complex_installer(temp_path)?;
-    demo_test_matrix(temp_path)?;
     demo_keyring()?;
 
     print_header("Demo Complete");

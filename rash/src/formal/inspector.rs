@@ -6,7 +6,7 @@
 use crate::formal::semantics::{posix_semantics, rash_semantics};
 use crate::formal::{AbstractState, FormalEmitter, TinyAst};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Detailed verification report containing all intermediate proof artifacts
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,7 +50,7 @@ pub struct AnnotatedAst {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StateTransformation {
     /// Environment variable changes
-    pub env_changes: HashMap<String, EnvChange>,
+    pub env_changes: BTreeMap<String, EnvChange>,
     /// Working directory change
     pub cwd_change: Option<CwdChange>,
     /// Filesystem changes
@@ -140,9 +140,9 @@ pub struct EquivalenceAnalysis {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvComparison {
     pub matches: bool,
-    pub rash_only: HashMap<String, String>,
-    pub posix_only: HashMap<String, String>,
-    pub different_values: HashMap<String, (String, String)>,
+    pub rash_only: BTreeMap<String, String>,
+    pub posix_only: BTreeMap<String, String>,
+    pub different_values: BTreeMap<String, (String, String)>,
 }
 
 /// Working directory comparison

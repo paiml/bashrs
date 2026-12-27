@@ -96,16 +96,6 @@ fn test_1430_comply_report_has_no_grade_for_nothing() {
 #[test]
 fn test_1430_docker_options_say_that_nothing_is_built() {
     let folder = folder_with(&[("Dockerfile", "FROM ubuntu:24.04\nRUN apt-get update\n")]);
-    for option in ["--verify", "--docker-verify"] {
-        bashrs(
-            folder.path(),
-            &["dockerfile", "size-check", "Dockerfile", option],
-        )
-        .success()
-        .stderr(predicate::str::contains(format!(
-            "`{option}` has no effect"
-        )));
-    }
     bashrs(
         folder.path(),
         &["dockerfile", "profile", "Dockerfile", "--full"],

@@ -1,4 +1,3 @@
-use crate::models::{ShellDialect, VerificationLevel};
 use crate::validation::ValidationLevel;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -23,18 +22,9 @@ pub fn command_with_paiml_help() -> clap::Command {
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
-    /// Has no effect yet, except that `build --emit-proof` writes it down
-    #[arg(long, default_value = "strict")]
-    pub verify: VerificationLevel,
-    /// Has no effect yet: every script is POSIX sh
-    #[arg(long, default_value = "posix")]
-    pub target: ShellDialect,
     /// ShellCheck-compatible validation level
     #[arg(long, default_value = "minimal")]
     pub validation: ValidationLevel,
-    /// Has no effect yet
-    #[arg(long)]
-    pub strict: bool,
     /// Enable verbose output
     #[arg(short, long)]
     pub verbose: bool,
@@ -118,9 +108,6 @@ pub enum Commands {
         /// Output file (defaults to stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Has no effect yet
-        #[arg(long)]
-        detailed: bool,
     },
     // Playground feature removed in v1.0 - will be moved to separate rash-playground crate in v1.1
     /// Write a program as one self-extracting shell script
@@ -132,18 +119,6 @@ pub enum Commands {
         /// Where to write the script
         #[arg(short, long)]
         output: PathBuf,
-        /// Has no effect yet: the script runs in the shell of the system
-        #[arg(long, value_enum, default_value = "dash")]
-        runtime: CompileRuntime,
-        /// Has no effect: the output is always a self-extracting script
-        #[arg(long)]
-        self_extracting: bool,
-        /// Refused: a container image cannot be built yet
-        #[arg(long)]
-        container: bool,
-        /// Has no effect yet
-        #[arg(long, value_enum, default_value = "oci")]
-        container_format: ContainerFormatArg,
     },
     /// Lint shell scripts or Rust source for safety issues
     Lint {
@@ -186,9 +161,6 @@ pub enum Commands {
         /// Lint profile for specialized validation (standard, coursera, devcontainer)
         #[arg(long, value_enum, default_value = "standard")]
         profile: LintProfileArg,
-        /// Has no effect
-        #[arg(long)]
-        graded: bool,
         /// CI mode: suppress colors, emit GitHub Actions annotations
         #[arg(long)]
         ci: bool,
@@ -402,27 +374,7 @@ pub enum Commands {
     },
 
     /// Interactive REPL: run, purify, lint, parse and explain commands
-    Repl {
-        /// Has no effect yet
-        #[arg(long)]
-        debug: bool,
-
-        /// Refused: the REPL has no sandbox, and this option never restricted a command
-        #[arg(long)]
-        sandboxed: bool,
-
-        /// Has no effect: nothing limits the memory of a command
-        #[arg(long)]
-        max_memory: Option<usize>,
-
-        /// Has no effect: nothing limits the time of a command
-        #[arg(long)]
-        timeout: Option<u64>,
-
-        /// Has no effect: nothing limits the recursion of a command
-        #[arg(long)]
-        max_depth: Option<usize>,
-    },
+    Repl,
 
     /// Terminal User Interface with multi-panel layout (NEW)
     #[cfg(feature = "tui")]

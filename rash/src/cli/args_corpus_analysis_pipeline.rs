@@ -69,10 +69,6 @@ pub enum CorpusAnalysisPipelineCommands {
         /// Output JSONL file (labeled entries)
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
-
-        /// Has no effect: the output is always JSONL
-        #[arg(long, default_value = "json")]
-        format: String,
     },
 
     /// Audit safety label accuracy (SSC v11 S5.3, C-LABEL-001)

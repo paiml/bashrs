@@ -48,8 +48,7 @@ fn test_issue_006_exit_0_warnings_only() {
     // ARRANGE: Script with warning (SC2086 - unquoted variable)
     // This should produce WARNING, not ERROR
     let bash_code = r#"#!/bin/bash
-var="test"
-echo $var
+echo $1
 "#;
 
     let mut file = NamedTempFile::new().unwrap();
@@ -124,8 +123,7 @@ echo $y  # WARNING (unquoted variable)
 fn test_issue_006_exit_1_errors_and_warnings() {
     // ARRANGE: Script with both errors and warnings
     let bash_code = r#"#!/bin/bash
-var="test"
-echo $var  # WARNING (unquoted variable)
+echo $1  # WARNING (unquoted variable)
 
 > error.log  # ERROR (SC2188: Redirection without command)
 "#;
@@ -186,8 +184,7 @@ fn test_issue_006_ci_cd_warnings_pass() {
     // ARRANGE: Typical CI/CD script with minor warnings
     let bash_code = r#"#!/bin/bash
 # CI/CD deployment script
-VERSION="1.0.0"
-echo $VERSION  # WARNING: unquoted variable
+echo $1  # WARNING: unquoted variable
 deploy_to_production
 "#;
 

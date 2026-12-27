@@ -83,8 +83,7 @@ fn test_property_safe_fixes_are_idempotent() {
     fs::write(
         &script,
         r#"#!/bin/bash
-variable="test"
-echo $variable
+echo $1
 "#,
     )
     .unwrap();

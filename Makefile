@@ -62,7 +62,7 @@ kaizen: ## Continuous improvement cycle: analyze, benchmark, optimize, validate
 		hyperfine --warmup 5 --min-runs 10 --export-json "$$D/perf-current.json" \
 			'./target/release/bashrs build examples/installer.rs -o /dev/null' \
 			'./target/release/bashrs check examples/simple.rs' \
-			'./target/release/bashrs verify examples/hello.rs --verify basic' || true; \
+			'./target/release/bashrs check examples/hello.rs' || true; \
 		if [ -f .kaizen/perf-baseline.json ]; then \
 			echo "Comparing with baseline..."; \
 		else \

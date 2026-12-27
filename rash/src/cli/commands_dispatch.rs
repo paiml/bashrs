@@ -1,10 +1,6 @@
 /// Dispatch analysis and transformation commands (Lint, Purify, SafetyCheck, Classify, Format).
 fn dispatch_analysis(
     command: Commands,
-    _target: ShellDialect,
-    _verify: VerificationLevel,
-    _validation: ValidationLevel,
-    _strict: bool,
 ) -> Result<()> {
     match command {
         Commands::Lint {
@@ -21,11 +17,9 @@ fn dispatch_analysis(
             exclude,
             citl_export,
             profile,
-            graded,
             ci,
             fail_on,
         } => {
-            crate::cli::no_effect::warn(&[("--graded", graded)]);
             lint_command(LintCommandOptions {
                 inputs: &input,
                 format,
@@ -187,27 +181,15 @@ fn dispatch_quality(command: Commands) -> Result<()> {
         }
         Commands::Ext(CommandsExt::Mutate {
             input,
-            config,
             format,
             count,
             show_survivors,
-            output,
-        }) => mutate_command(
-            &input,
-            config.as_deref(),
-            format,
-            count,
-            show_survivors,
-            output.as_deref(),
-        ),
+        }) => mutate_command(&input, format, count, show_survivors),
         Commands::Ext(CommandsExt::Simulate {
             input,
-            seed,
-            verify,
-            mock_externals,
             format,
             trace,
-        }) => simulate_command(&input, seed, verify, mock_externals, format, trace),
+        }) => simulate_command(&input, format, trace),
         Commands::Gate {
             action: Some(crate::cli::args::GateAction::Build { contract, output }),
             ..
@@ -225,20 +207,12 @@ fn dispatch_quality(command: Commands) -> Result<()> {
 /// Dispatch interactive and misc commands (Repl, Playbook, GenerateAdversarial, ExplainError).
 fn dispatch_interactive(command: Commands) -> Result<()> {
     match command {
-        Commands::Repl {
-            debug,
-            sandboxed,
-            max_memory,
-            timeout,
-            max_depth,
-        } => handle_repl_command(debug, sandboxed, max_memory, timeout, max_depth),
+        Commands::Repl => handle_repl_command(),
         Commands::Ext(CommandsExt::Playbook {
             input,
-            run,
             format,
             verbose,
-            dry_run,
-        }) => playbook_command(&input, run, format, verbose, dry_run),
+        }) => playbook_command(&input, format, verbose),
         Commands::Ext(CommandsExt::GenerateAdversarial {
             output,
             seed,
@@ -258,10 +232,9 @@ fn dispatch_interactive(command: Commands) -> Result<()> {
         Commands::Ext(CommandsExt::ExplainError {
             error,
             command,
-            shell,
             format,
             detailed,
-        }) => explain_error_command(&error, command.as_deref(), &shell, format, detailed),
+        }) => explain_error_command(&error, command.as_deref(), format, detailed),
         _ => unreachable!("dispatch_interactive called with non-interactive command"),
     }
 }
@@ -275,13 +248,10 @@ fn dispatch_interactive(command: Commands) -> Result<()> {
 fn explain_error_command(
     error: &str,
     command: Option<&str>,
-    shell: &str,
     format: ExplainErrorFormat,
     detailed: bool,
 ) -> Result<()> {
     use bashrs_oracle::{ErrorFeatures, Oracle};
-
-    crate::cli::no_effect::warn(&[("--shell", shell != "bash")]);
 
     // Load or train the oracle (cached model for performance)
     let oracle = Oracle::load_or_train()
