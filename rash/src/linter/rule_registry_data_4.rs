@@ -286,7 +286,7 @@ fn register_batch_c(registry: &mut HashMap<&'static str, RuleMetadata>) {
         "SC2297",
         RuleMetadata {
             id: "SC2297",
-            name: "Redirect before pipe",
+            name: "An input redirection replaces the piped input",
             compatibility: ShellCompatibility::Universal, // POSIX shell pipeline ordering
         },
     );

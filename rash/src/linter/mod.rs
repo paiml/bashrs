@@ -20,8 +20,10 @@
 
 pub mod arrays;
 pub mod autofix;
+mod case_guard;
 pub mod citl;
 pub mod code_namespace;
+pub mod constants;
 pub mod diagnostic;
 pub mod docker_profiler;
 pub mod embedded;

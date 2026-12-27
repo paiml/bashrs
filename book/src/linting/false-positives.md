@@ -257,6 +257,47 @@ variable in a substitution in double quotes, `"$(dirname $file)"` (SC2086).
 - **SC2198** needs a declaration. `ids=$1; [ -n "$ids" ]` is a string, whatever its name (#1447).
 - **BRS0019** reports `case $x in $y)`, where `$y` is read as a pattern. The word after `case` is
   neither split nor expanded to file names (POSIX 2.9.4.3), so it needs no quotes (#1453).
+- **SC2295** is about patterns. `${v#$p}` reads `$p` as a glob; `${v:-$d}` does not (#1450).
+- **BRS0018** and **SC2297** need a pipe: `||` is none, and `cat f | sort > out` is ordinary
+  shell. SC2297 reports `cat f | sort < other`, where the piped input is lost (#1448).
+- **SC2026** reports a word right after a single-quoted string, `'ls 'foo' bar'`. The shell does
+  not split `a=b=c` (#1458).
+- **SC2320** reports `dd if=$1`, an argument. The value in `file=$1` is not split (#1459).
+- **PERF002** reports a substitution that gives the same text on each pass of the loop. One that
+  reads a name the loop changes cannot move out of it, and the loop ends at its `done`, also
+  when that stands behind other text (#1460).
+- **SC2153** accepts `${OUT:-.}`: the script says that `OUT` may be unset (#1467).
+- **SC2154** knows that `printf -v name` sets `name` (#1466).
+
+### A constant is not an input
+
+SEC009, SEC010 and SEC020 are about values that somebody else can choose. They now accept a
+value that the file proves constant (#1469, #1470, #1471):
+
+```bash
+here=$(cd "$(dirname "$0")" && pwd)
+exec "$here/tool" "$@"            # SEC020: the program is beside the script
+
+table=users
+psql -c "SELECT * FROM $table"    # SEC009: one constant value
+
+case $1 in
+    02 | 05) ;;
+    *) exit 1 ;;
+esac
+cp "$1" out/                      # SEC010: only `02` and `05` come this far
+```
+
+For a constant, each assignment in the file must be constant, one must always run before the
+use, and nothing else may write the name: no `read`, no `eval`, no `printf -v`, no loop, no
+`declare "$1"`. `$(pwd)` alone is no proof, because the caller chooses it.
+
+For the `case`, it must stand at the top level and always run, each pattern but the last must
+be a plain name, and the last must be `*` and `exit`. It proves nothing when an arm, a loop or
+a function can change the value: with `shift` in a later loop, SEC010 reports `$1` again.
+
+Otherwise the finding stays. One thing is not checked: a file that `source` reads can change a
+constant.
 
 ## Overview
 

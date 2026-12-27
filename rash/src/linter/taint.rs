@@ -20,6 +20,8 @@
 //! fixpoint, no worklist, no path sensitivity. Guard and validator recognition
 //! are two bounded pre-passes. See `KNOWN LIMITATIONS` at the bottom.
 
+use crate::linter::case_guard::checked_names;
+use crate::linter::shell_words::Script;
 use std::collections::{HashMap, HashSet};
 
 /// Maximum number of lines scanned looking for a guard block's closer.
@@ -225,7 +227,15 @@ pub fn analyze(source: &str) -> TaintMap {
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
     let in_function = function_body_lines(&lines);
     let validators = collect_validator_functions(&lines);
-    let untaints = guard_untaints(&lines, &in_function);
+    let mut untaints = guard_untaints(&lines, &in_function);
+    for (idx, name) in checked_names(&Script::new(source)) {
+        // `$1` in a function is another `$1`.
+        let is_parameter = positional_taint(&name).is_some();
+        let is_used = |l: &usize| lines.get(*l).is_some_and(|l| var_names(l).contains(&name));
+        if !(is_parameter && in_function.iter().any(is_used)) {
+            untaints.entry(idx).or_default().push(name);
+        }
+    }
     let blocks = block_ids(&lines, &heredoc_body);
 
     let mut ctx = Ctx::default();
@@ -237,6 +247,7 @@ pub fn analyze(source: &str) -> TaintMap {
         apply_line(&mut ctx, line, idx + 1, blocks.get(idx).copied().flatten());
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
+        apply_parameter_change(&mut ctx, line, idx + 1);
     }
 
     TaintMap {
@@ -257,6 +268,26 @@ fn apply_validator_call(
             true
         }
         None => false,
+    }
+}
+
+/// `shift` and `set --` put a new value into `$1`: a check of the old one proves nothing.
+fn apply_parameter_change(ctx: &mut Ctx, line: &str, from: usize) {
+    let code = code_only(line);
+    let changes = |s: &str| matches!(command_word(s), Some(("shift" | "set", _)));
+    if !statements(&code).any(changes) {
+        return;
+    }
+    // In `shift; cp "$1" x` it counts for this line too.
+    let code = bare_code(line);
+    let mut behind = statements(&code).skip_while(|s| !changes(s)).skip(1);
+    let is_used = behind.any(|s| s.contains('$'));
+    let from = if is_used { from - 1 } else { from };
+    let checked: Vec<String> = ctx.current.keys().cloned().collect();
+    for name in checked {
+        if let Some(kind) = positional_taint(&name) {
+            ctx.set(name, kind, from);
+        }
     }
 }
 

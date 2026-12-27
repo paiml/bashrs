@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.3.0] - 2026-12-27
+
+`bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before.
+
+### What was measured
+
+- 499 shell scripts from a Debian system and this repository: 28,697 findings with 8.2.0, 25,931 now. Where ShellCheck has the same rule, no finding that it shares was lost, except two of SC2086 on assignment lines.
+- SEC010, SEC011 and DET002, the rules that found real defects, report the same places as before.
+- 56 attacks, each a real defect written to slip through the change: all are reported. 8.2.0 missed 9 of them.
+- `bashrs corpus run`: 18,814 entries, 18,777 pass and 37 are refused, 84.7 points, the same as 8.2.0 in each part. This release does not change what `build` and `purify` write.
+- Mutation testing on the changed lines: 1,139 of 1,169 mutants are caught (97%).
+- 17,367 library tests pass.
+
+### Changed
+
+- **Three rules report another defect than before** (#1448, #1453, #1458): SC2297, BRS0019 and SC2026, below. A baseline that counts them has to be written again.
+
 ### Fixed
 
 - **Lint rules read the commands of a script, not its lines** (#1456). Eleven reports had one cause: a rule took text for a command. The rules below now share one view of the whole file. It knows strings and here-documents of several lines, `case` patterns, pipelines, and strings that run later, as in `sh -c '…'`. Contract `.pmat-work/1456`.
@@ -16,10 +33,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - SC2086 knows quotes in quotes: `"$(echo "$a/$b")"` is quoted, `"$(echo $a/$b)"` is not (#1457). A `{` that opens a group is no SC1083 (#1468).
 - **SC2198 needs an array** (#1447). It went by the name: `ids` and `files` were arrays, whatever the script put in them.
 - **BRS0019 reports `case` patterns** (#1453). It reported the word after `case`, which needs no quotes.
+- **SC2295 is about patterns** (#1450): `${v#$p}`, not `${v:-$d}`.
+- **SC2297 and BRS0018 need a pipe** (#1448). `||` is none. SC2297 now reports input that is piped and then replaced, `cat f | sort < other`, not every output redirection at the end of a pipe.
+- **SC2026 reports a word right after a single-quoted string** (#1458), `'ls 'foo' bar'`, as ShellCheck does, not each word with two `=`.
+- **SC2320 reports arguments** (#1459), not the value of an assignment, which is not split.
+- **PERF002 needs a substitution that can leave the loop** (#1460). One that reads a name the loop changes cannot. A loop now ends where the shell ends it. Before, a `done` behind other text left the rest of the file in the loop.
+- **SC2153 accepts a variable with a default** (#1467), and **SC2154 knows `printf -v`** (#1466).
+- **SEC009, SEC010 and SEC020 accept a constant** (#1469, #1470, #1471): a program beside the script, a value that every assignment in the file proves constant, a parameter that a `case` compares with fixed names. In doubt the finding stays.
+- **SEC010 knows that `shift` and `set` change `$1`** (#1471). A check of the old value cleared the new one.
 
 ### Added
 
 - **SEC001 finds `eval` in backticks**, and SC2086 finds an unquoted variable in `"$(…)"`. Both were missed before (#1456).
+- **SC2295 finds a pattern in double quotes**, `"${v#$p}"` (#1450), and **PERF002 finds a loop on one line** (#1460).
+
+### Known to be wrong
+
+- A file that `source` reads can change a constant. SEC009, SEC010 and SEC020 do not look into it.
+- SC2086 does not look at lines that start with an assignment (`x=1 cmd $y`).
+- SEC010 checks a guard of the form `case $x in *..*) exit` less strictly than the new one: it also accepts it in a branch that may not run.
 
 ## [8.2.0] - 2026-12-27
 

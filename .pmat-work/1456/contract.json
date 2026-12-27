@@ -11,14 +11,16 @@
     "DATA-001: a quoted string is data only when it is an argument of a command that does not run its arguments, whose output does not reach a shell or a file; the strings of sh -c, eval, ssh, su, trap, alias, of a command whose name is not known, of an assignment, and of a function that evaluates its arguments stay visible to the security rules",
     "FP-001: every script in the covered tickets is free of the reported finding",
     "TP-001: every touched rule keeps a must-still-fire test on the defect it exists for",
-    "SEC-001: SEC009 and SEC020 stay silent only on a value that every assignment in the file proves constant (or the script's own directory); an unknown, partly constant or external value is still reported"
+    "SEC-001: SEC009 and SEC020 stay silent only on a value that every assignment in the file proves constant (or the script's own directory); an unknown, partly constant or external value is still reported",
+    "GUARD-001: SEC010 accepts a `case` as a check only if it stands at the top level and always runs, its last arm is `*` and exits for certain, each other pattern is a literal name, and no command in an arm, a loop or a function can give the variable another value",
+    "LOOP-001: PERF002 takes the body of a loop from the blocks of the script view, not from the lines"
   ],
   "changed_meaning": {
     "SC2198": "reports an array the file really declares, or an [@] expansion, in [ ]; a variable name is no evidence",
     "SC2295": "reports an unquoted expansion in the pattern of ${v#p}, ${v##p}, ${v%p}, ${v%%p} (ShellCheck's SC2295)",
     "SC2297": "reports an input redirection that replaces piped input; an output redirection on the last command of a pipeline is ordinary shell",
     "BRS0019": "reports an unquoted expansion in a case PATTERN; the case word is neither split nor globbed (POSIX 2.9.4.3)",
-    "SC2026": "reports a literal between two single-quoted parts of one word (ShellCheck's SC2026); a word is never split at ="
+    "SC2026": "reports letters and digits right after a single-quoted part of a word (ShellCheck's SC2026); a word is never split at ="
   },
   "done_test": "cargo test -p bashrs --test issue_1456_lint_false_positives"
 }

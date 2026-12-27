@@ -17,7 +17,7 @@ use regex::Regex;
 use std::collections::HashSet;
 
 static VAR_ASSIGNMENT: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)=").unwrap());
+    std::sync::LazyLock::new(|| Regex::new(r"([A-Za-z_][A-Za-z0-9_]*):?=").unwrap());
 
 static VAR_REFERENCE: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?").unwrap());
@@ -47,6 +47,16 @@ fn extract_assigned_variables(source: &str) -> HashSet<String> {
 }
 
 /// Check if variable is a common environment variable
+fn handles_unset(line: &str, name_end: usize) -> bool {
+    let rest = line.get(name_end..).unwrap_or("");
+    let is_braced = line
+        .get(..name_end)
+        .and_then(|t| t.rfind('$').and_then(|at| t.get(at + 1..)))
+        .is_some_and(|t| t.starts_with('{'));
+    let op = rest.strip_prefix(':').unwrap_or(rest);
+    is_braced && op.starts_with(['-', '=', '?', '+'])
+}
+
 fn is_env_variable(var_name: &str) -> bool {
     const ENV_VARS: &[&str] = &[
         "PATH", "HOME", "USER", "SHELL", "PWD", "OLDPWD", "LANG", "LC_ALL", "TERM", "EDITOR",
@@ -91,6 +101,10 @@ pub fn check(source: &str) -> LintResult {
         for cap in VAR_REFERENCE.captures_iter(line) {
             if let Some(var) = cap.get(1) {
                 let var_name = var.as_str();
+                // `${OUT:-.}` says that OUT may be unset: it is meant (#1467).
+                if handles_unset(line, var.end()) {
+                    continue;
+                }
 
                 // Skip if already assigned or is environment variable
                 if assigned_vars.contains(var_name) || is_env_variable(var_name) {

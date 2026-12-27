@@ -152,7 +152,7 @@ const RULES_EXT: &[(&str, &str, ShellCompatibility)] = &[
     ("SC2294", "Use arithmetic expansion ((...)) for simple assignments", ShellCompatibility::Universal),
     ("SC2295", "Expansions inside ${} need to be quoted separately", ShellCompatibility::Universal),
     ("SC2296", "Parameter expansions can't be nested", ShellCompatibility::Universal),
-    ("SC2297", "Redirect before pipe", ShellCompatibility::Universal),
+    ("SC2297", "An input redirection replaces the piped input", ShellCompatibility::Universal),
     ("SC2298", "Useless use of cat before pipe", ShellCompatibility::Universal),
     ("SC2299", "Parameter expansion only allows literals here", ShellCompatibility::Universal),
     ("SC2300", "Use ${var:?} for required environment variables", ShellCompatibility::Universal),

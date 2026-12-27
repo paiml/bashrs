@@ -189,7 +189,7 @@ fn test_1456_text_in_a_given_string_keeps_its_place() {
 fn test_1456_pipelines() {
     assert_eq!(
         links("a | case x in b) c | d ;; e) f ;; esac"),
-        ["a0!", "|case0", "c0!", "|d1!", "f0"]
+        ["a0!", "|case1!", "c0!", "|d1!", "f0"]
     );
     assert_eq!(links("a | b | c"), ["a0!", "|b1!", "|c2!"]);
     assert_eq!(links("a |& b"), ["a0!", "|b1!"]);
