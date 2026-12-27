@@ -12,9 +12,8 @@ pub(crate) fn skip(bytes: &[u8], start: usize) -> Option<usize> {
         let next = bytes.get(i + 1).copied();
         i += step(&mut closers, b, next);
         if closers.is_empty() {
-            let is_escape = b == b'\\' && i == start + 2;
-            let is_unit = is_escape || i > start + 1;
-            return is_unit.then_some(i.min(bytes.len()));
+            // One byte that opened nothing is a plain byte.
+            return (i > start + 1).then_some(i.min(bytes.len()));
         }
     }
     (i > start).then_some(bytes.len())

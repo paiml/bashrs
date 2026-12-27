@@ -118,8 +118,7 @@ fn check_line(line_num: usize, line: &str, code: &str, result: &mut LintResult) 
         if Some(full.start()) == cond || preceded_by_sudo(line, full.start()) {
             continue;
         }
-        let end = full.end();
-        if !has_or_handler(&line[end..]) {
+        if !has_or_handler(&line[full.start()..]) {
             result.add(build_diagnostic(line_num, line, &cap));
         }
     }

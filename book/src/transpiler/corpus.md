@@ -66,7 +66,7 @@ CorpusEntry::new(
 - `rust_source`: The Rust code to transpile
 - `expected_contains`: A line that must appear in the generated shell output (used for B1 containment and B2 exact match)
 
-## Score of v8.2.0 and v8.3.0
+## Score of v8.2.0 to v8.3.1
 
 | Dimension | Entries that pass | Points |
 |-----------|-------------------|--------|
@@ -79,7 +79,7 @@ CorpusEntry::new(
 | F: Metamorphic | 18,709 | 5.0 of 5 |
 | G: Cross-shell | 18,721 | 5.0 of 5 |
 
-The two releases have the same score. These are 84.7 of 85 points. The other 15
+The three releases have the same score. These are 84.7 of 85 points. The other 15
 are for coverage, and a normal run does not measure it. Without an `lcov.info`, the command looks for a test named
 after each entry. In a checkout of this repository it finds none and gives 0
 points, so it prints 84.7. Outside a checkout it cannot look and gives all 15,

@@ -33,19 +33,9 @@ use crate::linter::nesting;
 ///    with `[-z: command not found`.
 pub fn openers(line: &str) -> Vec<usize> {
     let bytes = line.as_bytes();
-    // The regex in `[[ $x =~ (…)\  ]]` is no command (#1477).
-    let doubles: Vec<(usize, usize)> = double_openers(line)
-        .into_iter()
-        .filter_map(|open| double_close_of(line, open).map(|close| (open, close)))
-        .collect();
     command_positions(line)
         .into_iter()
         .filter(|&i| bytes[i] == b'[' && bytes.get(i + 1) != Some(&b'['))
-        .filter(|&i| {
-            !doubles
-                .iter()
-                .any(|&(open, close)| open < i && i <= close + 1)
-        })
         .filter(|&i| encloses_blank(line, i))
         .collect()
 }
@@ -56,8 +46,8 @@ fn encloses_blank(line: &str, open: usize) -> bool {
     if bytes.get(open + 1).is_some_and(u8::is_ascii_whitespace) {
         return true;
     }
-    let has_blank = |close: usize| bytes[open + 1..close].iter().any(u8::is_ascii_whitespace);
-    let first_end = (open + 1..bytes.len()).find(|&j| bytes[j] == b']' && closes_word(bytes, j));
+    let has_blank = |close: usize| bytes[open..close].iter().any(u8::is_ascii_whitespace);
+    let first_end = (open..bytes.len()).find(|&j| bytes[j] == b']' && closes_word(bytes, j));
     // `[a-z]foo` is a glob, whatever stands behind it.
     let own_end = closers(line, open + 1).first().copied();
     first_end.is_some_and(has_blank) && own_end.is_some_and(has_blank)
@@ -143,7 +133,7 @@ pub fn double_openers(line: &str) -> Vec<usize> {
 /// followed by `*`, not by a blank.
 pub fn double_close_of(line: &str, open: usize) -> Option<usize> {
     let bytes = line.as_bytes();
-    closers(line, open + 2)
+    closers(line, open)
         .into_iter()
         .find(|&j| bytes.get(j + 1) == Some(&b']') && closes_word(bytes, j + 1))
 }
@@ -155,12 +145,12 @@ pub fn double_close_of(line: &str, open: usize) -> Option<usize> {
 /// found: there the `]` is followed by end of line.
 pub fn close_of(line: &str, open: usize) -> Option<usize> {
     let bytes = line.as_bytes();
-    closers(line, open + 1)
+    closers(line, open)
         .into_iter()
         .find(|&j| closes_word(bytes, j))
 }
 
-/// Byte offset of every `]` from `from` on that closes no `[` of its own word and stands in no
+/// Byte offset of every `]` from `from` on, up to a `;`, that closes no `[` of its own word and stands in no
 /// quotes and no expansion: `$((a[$i]))`, `F[1]` and `[!0-9]*` have none (#1478, #1479, #1484).
 pub fn closers(line: &str, from: usize) -> Vec<usize> {
     let bytes = line.as_bytes();
@@ -198,7 +188,7 @@ pub fn glued_closers(line: &str) -> Vec<usize> {
         if !starts_word(open) || !is_blank(open + 1) {
             continue;
         }
-        let of_test = closers(line, open + 1);
+        let of_test = closers(line, open);
         let glued = of_test.into_iter().take_while(|&at| !is_blank(at - 1));
         out.extend(glued.filter(|&at| bytes.get(at + 1) != Some(&b']') && bytes[at - 1] != b']'));
     }

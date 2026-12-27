@@ -13,7 +13,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 # The version of this folder, so that the server and the command line give the same answers (#1406).
-bashrs = { version = "8.3.0", path = "../rash", default-features = false, features = ["minimal"] }
+bashrs = { version = "8.3.1", path = "../rash", default-features = false, features = ["minimal"] }
 pmcp = { version = "2.27.3", features = ["schema-generation"] }
 schemars = "1"
 serde.workspace = true
