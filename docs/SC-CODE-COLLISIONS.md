@@ -82,7 +82,7 @@ unchanged; only the label moves.
 | `SC2223` | This default assignment may cause DoS due to globbing. Quote it. | Use 'function name' or 'name()' but not both for POSIX compatibility | `BRS0016` |
 | `SC2224` | This mv has no destination. Check the arguments. | Function '{}' was already defined on line {} | `BRS0017` |
 | `SC2227` | Redirection applies to the find command itself. Rewrite to work per action (or move to end). | Redirection before pipe applies to first command only. Reorder if this is unexpected | `BRS0018` |
-| `SC2231` | Quote expansions in this for loop glob to prevent wordsplitting, e.g. "$dir"/*.txt . | Quote variables in case expressions to prevent glob expansion | `BRS0019` |
+| `SC2231` | Quote expansions in this for loop glob to prevent wordsplitting, e.g. "$dir"/*.txt . | An unquoted expansion in a `case` pattern is read as a glob. Quote it to match the text (the word after `case` needs no quotes, #1453) | `BRS0019` |
 | `SC2233` | Remove superfluous (..) around condition to avoid subshell overhead. | Spaces around operators are fine in arithmetic but unusual. Consider removing for consistency | `BRS0020` |
 | `SC2266` | Use \|\| for logical OR. Single \| will pipe. | Prefer [[ ]] over [ ] for regex/glob matching | `BRS0021` |
 | `SC2268` | Avoid x-prefix in comparisons as it no longer serves a purpose. | Avoid unnecessary subshells for simple assignments | `BRS0022` |

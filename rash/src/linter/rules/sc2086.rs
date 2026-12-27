@@ -2,8 +2,9 @@
 // All logic extracted to sc2086_logic.rs
 
 use super::sc2086_logic::*;
-use crate::linter::shell_words::{self, Expansion, ShellWord, WordRole};
+use crate::linter::shell_words::{self, Expansion, PartKind, Script, ShellWord, WordRole};
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
+use std::collections::HashMap;
 
 /// bashrs#679: an unquoted `${NAME<op>WORD}` whose WORD holds an unquoted command
 /// substitution (`${x:-$(date)}`) is word-split with the whole expansion. ShellCheck 0.8.0
@@ -74,6 +75,42 @@ fn is_case_pattern(line: &str, e: &Expansion) -> bool {
     after.starts_with(')') && (before.is_empty() || before.ends_with(" in"))
 }
 
+fn is_open_string(w: &ShellWord) -> bool {
+    let last = shell_words::parts(w).pop();
+    last.is_some_and(|p| {
+        let text = w.raw.get(p.from..p.to).unwrap_or("");
+        p.kind == PartKind::Double && (text.len() < 2 || !text.ends_with('"'))
+    })
+}
+
+/// By line, the quoting of the expansions that the view of the whole file knows.
+///
+/// Counting the quotes on a line fails for quotes in quotes: a substitution starts its own
+/// quoting (POSIX 2.6.3), so in `"$(echo "$b/$c")"` both variables are quoted, and in
+/// `"$(echo $b/$c)"` neither is (#1457).
+fn known_quoting(source: &str) -> HashMap<usize, KnownQuoting> {
+    let script = Script::new(source);
+    let mut out: HashMap<usize, KnownQuoting> = HashMap::new();
+    for c in script.code() {
+        // In a string that never closes, nothing is known.
+        for w in c.words().iter().filter(|w| !is_open_string(w)) {
+            // Only an argument is split. For any other word the scanner decides as before.
+            let is_split =
+                w.role == WordRole::Argument && !w.raw.contains('=') && c.parent.is_some();
+            for e in w.expansions.iter().filter(|e| e.quoted || is_split) {
+                let (line, col) = script.position(e.col - 1);
+                out.entry(line).or_default().insert(col, e.quoted);
+            }
+        }
+    }
+    // The shell does not split a case pattern (POSIX 2.9.4.3). BRS0019 reports it as a glob.
+    for e in script.case_patterns().iter().flat_map(|w| &w.expansions) {
+        let (line, col) = script.position(e.col - 1);
+        out.entry(line).or_default().insert(col, true);
+    }
+    out
+}
+
 /// Compiled once per process, not once per script.
 static VAR_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(get_var_pattern);
 
@@ -84,9 +121,12 @@ pub fn check(source: &str) -> LintResult {
     let mut cstyle_vars = get_cstyle_for_loop_vars(source);
     cstyle_vars.extend(get_integer_literal_vars(source));
     let body = super::sc2086_heredoc::body_command_substitution_bytes(source);
+    let known = known_quoting(source);
+    let unknown = KnownQuoting::new();
     let mut lines = LogicalLines::default();
     for (line_num, line) in source.lines().enumerate() {
         let subst = body.get(&(line_num + 1));
+        let known = known.get(&(line_num + 1)).unwrap_or(&unknown);
         for e in default_cmdsub_expansions(line) {
             if subst.is_some_and(|s| !s.contains(&(e.col - 1))) {
                 continue;
@@ -104,7 +144,7 @@ pub fn check(source: &str) -> LintResult {
                 .with_fix(Fix::new(format!("\"{}\"", e.text))),
             );
         }
-        for uv in lines.unquoted_vars(line, subst.is_some(), &VAR_PATTERN, &cstyle_vars) {
+        for uv in lines.unquoted_vars(line, subst.is_some(), &VAR_PATTERN, &cstyle_vars, known) {
             if subst.is_some_and(|s| !s.contains(&(uv.col - 1))) {
                 continue;
             }
@@ -824,5 +864,39 @@ mod continuation_lexer_tests_1259 {
         // A tab does separate words.
         let script = format!("{HEAD}echo\ta \\\n  $b\n");
         assert_eq!(sc2086_at(&script), vec![(5, 3)]);
+    }
+}
+
+#[cfg(test)]
+mod nested_quoting_tests_1457 {
+    use super::check;
+
+    /// Line and column of every finding.
+    fn found(source: &str) -> Vec<(usize, usize)> {
+        let spans = check(source).diagnostics.into_iter().map(|d| d.span);
+        spans.map(|s| (s.start_line, s.start_col)).collect()
+    }
+
+    #[test]
+    fn a_substitution_starts_its_own_quoting() {
+        assert_eq!(found("ls\na \"$(b \"$c/$d\")\""), []);
+        assert_eq!(found("ls\na \"$(b $c/$d)\""), [(2, 8), (2, 11)]);
+        assert_eq!(found("a \"$(b $c\"\")\""), [(1, 8)]);
+        assert_eq!(found("a \"$(b \\\n  $c)\""), [(2, 3)]);
+    }
+
+    /// Only an argument is split: not a value, a word of `[[ … ]]` or a case word.
+    #[test]
+    fn words_that_are_not_split() {
+        assert_eq!(found("a \"$(b=$c; local d=$e; [[ $f = g ]])\""), []);
+        assert_eq!(found("a \"$(case $b in c) d ;; esac)\""), []);
+        assert_eq!(found("local a=$b\nexport c=$d"), []);
+    }
+
+    /// A case pattern is not split, wherever it stands on the line. Its body is.
+    #[test]
+    fn case_patterns() {
+        assert_eq!(found("case a in\n  b|$c) d $e ;;\nesac"), [(2, 11)]);
+        assert_eq!(found("case a in\n$b|c) d ;;\n$c) d ;;\nesac"), []);
     }
 }

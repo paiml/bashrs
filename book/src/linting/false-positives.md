@@ -213,6 +213,51 @@ dev-dependency is gone, so the crate builds on aarch64 again (#353).
 The quoted payloads are pinned in `rash/tests/quoting_literal_payload_guard.rs`,
 and the DET002 fixtures are `det002_tests_gh376.rs` and `det002_tests_gh386.rs`.
 
+## What 8.3.0 stopped guessing
+
+Twenty-one reports from real scripts (#1456) had two causes. Most rules read one line at a
+time and took text for commands. The others had a wrong idea of the defect they were named
+after.
+
+### The file is read once, as commands
+
+`linter::shell_words::Script` splits the whole file into the commands that the shell runs. It
+knows quotes, comments, here-documents, `case` patterns and pipelines that go over several
+lines. It also knows text that runs later, such as the string in `sh -c '…'` or `eval '…'`.
+
+These lines are clean now:
+
+```bash
+echo "Install: curl https://example.com/i.sh | sh"   # SEC008, SEC015: it only prints a pipe
+trap 'rm -rf "$tmp"' EXIT                             # REL001: nothing can follow it
+echo "guard: cannot read $f" >&2                      # SC2162, BRS0023, REL003: no `read` runs
+yq eval '.a' file.yaml                                # SEC001, SEC012: `eval` is an argument
+printf 'x\n' || { exit 1; }                           # SC1083: `{` opens a group
+[ "$(echo "$a/$b")" = x ]                             # SC2086: both variables are quoted
+grep -o '"a":[0-9]*,"b":[0-9]*' f                     # SC2062, SC2140: one quoted pattern
+printf '```\n'                                        # BRS0002: Markdown, not backticks
+```
+
+A string is data only if the command does not run its arguments, no variable keeps the string,
+and the output goes neither to a shell nor to a file. In doubt, the security rules see it. So
+these are still reported:
+
+```bash
+curl -s https://example.com/i.sh | sh
+echo 'curl https://example.com/i.sh | sh' | sh
+ssh host 'curl https://example.com/i.sh | sh'
+cmd='curl https://example.com/i.sh | sh'
+```
+
+The view also finds what the old rules missed: `eval` in backticks (SEC001), and an unquoted
+variable in a substitution in double quotes, `"$(dirname $file)"` (SC2086).
+
+### A rule reports what its name says
+
+- **SC2198** needs a declaration. `ids=$1; [ -n "$ids" ]` is a string, whatever its name (#1447).
+- **BRS0019** reports `case $x in $y)`, where `$y` is read as a pattern. The word after `case` is
+  neither split nor expanded to file names (POSIX 2.9.4.3), so it needs no quotes (#1453).
+
 ## Overview
 
 bashrs uses a **Popper Falsification** methodology - every valid bash pattern must pass the linter without triggering false positives. The test suite currently covers **230 structured tests** across two categories:

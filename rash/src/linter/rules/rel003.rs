@@ -21,65 +21,28 @@
 //! read -t 30 -p "Enter value: " val
 //! ```
 
+use crate::linter::read_command::read_commands;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use regex::Regex;
-
-/// Check for read without -t timeout
-static READ_PATTERN: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\bread\b").unwrap());
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let lines: Vec<&str> = source.lines().collect();
 
-    // Match: read at start of command, possibly with flags, but not -t
-    let read_pattern = &*READ_PATTERN;
-
-    for (line_num, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-
-        // Skip comments
-        if trimmed.starts_with('#') {
+    for read in read_commands(source) {
+        let line = lines.get(read.line - 1).copied().unwrap_or("");
+        // A loop or a pipe feeds this `read`; it does not wait for a person.
+        let is_fed = line.trim_start().starts_with("while")
+            || line.contains("| read")
+            || line.contains("|read");
+        if read.flags.contains('t') || is_fed {
             continue;
         }
-
-        // Skip lines inside here-docs (very simplified check)
-        if trimmed.starts_with("<<") {
-            continue;
-        }
-
-        if let Some(m) = read_pattern.find(line) {
-            let after = &line[m.end()..];
-
-            // Must be followed by space, end of line, or flags
-            if !after.is_empty() && !after.starts_with(' ') && !after.starts_with('\t') {
-                continue;
-            }
-
-            // Check if -t is already present
-            if after.contains(" -t ") || after.contains(" -t") || after.starts_with(" -t") {
-                continue;
-            }
-
-            // Check if it's a while read loop (reading from pipe is OK)
-            if trimmed.starts_with("while")
-                || trimmed.contains("| read")
-                || trimmed.contains("|read")
-            {
-                continue;
-            }
-
-            let start_col = m.start() + 1;
-            let end_col = m.end() + 1;
-
-            let diagnostic = Diagnostic::new(
-                "REL003",
-                Severity::Info,
-                "`read` without `-t` timeout may block indefinitely. Consider adding `-t <seconds>`.",
-                Span::new(line_num + 1, start_col, line_num + 1, end_col),
-            );
-
-            result.add(diagnostic);
-        }
+        result.add(Diagnostic::new(
+            "REL003",
+            Severity::Info,
+            "`read` without `-t` timeout may block indefinitely. Consider adding `-t <seconds>`.",
+            Span::new(read.line, read.col, read.line, read.col + 4),
+        ));
     }
 
     result

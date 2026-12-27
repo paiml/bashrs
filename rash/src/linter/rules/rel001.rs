@@ -21,6 +21,7 @@
 //! rm -rf /var/cache/app || { echo "Failed to clean cache" >&2; exit 1; }
 //! ```
 
+use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -30,6 +31,9 @@ static DESTRUCTIVE_PATTERN: std::sync::LazyLock<Regex> =
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // #1451: no `|| exit 1` can follow a command in a trap.
+    let masked = mask_data_strings(source, Traps::Data);
+    let source = masked.as_str();
 
     // Check if set -e is active (global error checking)
     let has_set_e = source.lines().any(|line| {

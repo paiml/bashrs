@@ -1,109 +1,58 @@
-// SC2198: Arrays don't work as scalars in comparisons. Use ${array[0]} or ${array[@]}
+// SC2198: Arrays don't work as operands in [ ]
 //
-// When testing arrays with [ ], only the first element is checked. This is rarely
-// the intended behavior. Use [[ ]] with ${array[@]} or explicitly access elements.
+// `[ ]` compares strings. An array without an index is only its first element there, and
+// "${array[@]}" is as many words as the array has.
 //
-// Examples:
+// Only a declaration makes a name an array (#1447): `ids=$1; [ -n "$ids" ]` is a string.
+//
+// Examples (after `array=(a b)`):
 // Bad:
-//   [ -n $array ]              # Only checks first element
-//   [ $items = "test" ]        # Only compares first element
+//   [ -n "$array" ]            # Only checks the first element
+//   [ -n "${array[@]}" ]       # Too many arguments
 //
 // Good:
 //   [ -n "${array[0]}" ]       # Explicitly check first element
-//   [[ -n ${array[@]} ]]       # Check if array has any elements
-//   [ ${#array[@]} -gt 0 ]     # Check array length
+//   [ "${#array[@]}" -gt 0 ]   # Check array length
 
+use crate::linter::arrays;
+use crate::linter::shell_words::{Expansion, Script, ScriptCommand};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use regex::Regex;
+use std::collections::HashSet;
 
-static ARRAY_IN_TEST: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: $var, ${var}, ${var[...]}, etc.
-    // Capture the variable name and optionally any subscript
-    Regex::new(r"\$\{?([a-z_][a-z0-9_]*)(\[[^\]]*\])?\}?").unwrap()
-});
-
-static SINGLE_BRACKET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match [ ... ] (we'll manually skip [[ ... ]] in check logic)
-    Regex::new(r"\[([^\]]+)\]").unwrap()
-});
-
-/// Check if line should be checked (has single brackets, not double)
-fn should_check_line(line: &str) -> bool {
-    line.contains('[') && !line.contains("[[")
+fn is_single_bracket(c: &ScriptCommand) -> bool {
+    c.is_named("[") || c.is_named("test")
 }
 
-/// Check if variable name looks like an array (heuristic)
-fn looks_like_array(var_name: &str) -> bool {
-    var_name.ends_with('s')
-        || var_name.contains("array")
-        || var_name.contains("list")
-        || var_name.contains("items")
-}
-
-/// Check if variable usage has array subscript or is length check
-fn has_array_access_or_length_check(subscript: Option<&str>, bracket_text: &str) -> bool {
-    subscript.is_some() || bracket_text.contains('#')
-}
-
-/// Create diagnostic for array used as scalar in test
-fn create_array_in_test_diagnostic(
-    line_num: usize,
-    start_col: usize,
-    end_col: usize,
-    var_name: &str,
-) -> Diagnostic {
-    Diagnostic::new(
-        "SC2198",
-        Severity::Warning,
-        format!(
-            "Arrays don't work as scalars in [ ]. Use [ -n \"${{{}[0]}}\" ] for first element or [[ ]] with ${{{}[@]}}",
-            var_name, var_name
-        ),
-        Span::new(line_num, start_col, line_num, end_col),
-    )
+/// `$x` or `${x}` of an array, or `${x[@]}` of anything.
+fn is_array_operand(e: &Expansion, arrays: &HashSet<String>) -> bool {
+    let body = e.text.trim_start_matches(['$', '{']).trim_end_matches('}');
+    match body.strip_prefix(e.name.as_str()) {
+        Some("") => arrays.contains(&e.name),
+        Some(rest) => rest.starts_with("[@]"),
+        None => false,
+    }
 }
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let script = Script::new(source);
+    let arrays = arrays::declared(&script);
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-
-        if line.trim_start().starts_with('#') || !should_check_line(line) {
+    for c in script.code().filter(|c| is_single_bracket(c)) {
+        let mut operands = c.words().iter().flat_map(|w| &w.expansions);
+        let Some(e) = operands.find(|e| is_array_operand(e, &arrays)) else {
             continue;
-        }
-
-        // Extract [ ] blocks
-        for bracket_match in SINGLE_BRACKET.find_iter(line) {
-            let bracket_text = bracket_match.as_str();
-
-            // Skip [[ ]] (only want single brackets)
-            if bracket_text.starts_with("[[") {
-                continue;
-            }
-
-            // Look for array-like variable names
-            for cap in ARRAY_IN_TEST.captures_iter(bracket_text) {
-                let var_name = cap.get(1).unwrap().as_str();
-                let subscript = cap.get(2).map(|m| m.as_str());
-
-                // Skip if has explicit array access or length check
-                if has_array_access_or_length_check(subscript, bracket_text) {
-                    continue;
-                }
-
-                // Check if variable name looks like an array
-                if looks_like_array(var_name) {
-                    let start_col = line.find(bracket_text).unwrap_or(0) + 1;
-                    let end_col = start_col + bracket_text.len();
-
-                    let diagnostic =
-                        create_array_in_test_diagnostic(line_num, start_col, end_col, var_name);
-                    result.add(diagnostic);
-                    break; // Only warn once per [ ] block
-                }
-            }
-        }
+        };
+        let (line, start) = script.position(e.col - 1);
+        result.add(Diagnostic::new(
+            "SC2198",
+            Severity::Warning,
+            format!(
+                "Arrays don't work as scalars in [ ]. Use [ -n \"${{{0}[0]}}\" ] for first element or [ \"${{#{0}[@]}}\" -gt 0 ] for any",
+                e.name
+            ),
+            Span::new(line, start, line, start + e.text.len()),
+        ));
     }
 
     result
@@ -115,7 +64,7 @@ mod tests {
 
     #[test]
     fn test_sc2198_array_in_test() {
-        let code = r#"[ -n $items ]"#;
+        let code = "items=(a b)\n[ -n $items ]";
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(result.diagnostics[0].code, "SC2198");
@@ -125,14 +74,14 @@ mod tests {
 
     #[test]
     fn test_sc2198_array_comparison() {
-        let code = r#"[ $files = "test" ]"#;
+        let code = "files=(a b)\n[ $files = \"test\" ]";
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
     }
 
     #[test]
     fn test_sc2198_array_empty_check() {
-        let code = r#"[ -z $paths ]"#;
+        let code = "declare -a paths\n[ -z $paths ]";
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
     }
@@ -145,15 +94,16 @@ mod tests {
     }
 
     #[test]
-    fn test_sc2198_with_at_ok() {
+    fn test_sc2198_with_at() {
+        // As many operands as the array has elements: `[: too many arguments`.
         let code = r#"[ -n "${items[@]}" ]"#;
         let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
+        assert_eq!(result.diagnostics.len(), 1);
     }
 
     #[test]
     fn test_sc2198_double_bracket_ok() {
-        let code = r#"[[ -n $items ]]"#;
+        let code = "items=(a b)\n[[ -n $items ]]";
         let result = check(code);
         // Double brackets handle arrays better
         assert_eq!(result.diagnostics.len(), 0);
@@ -176,20 +126,23 @@ mod tests {
 
     #[test]
     fn test_sc2198_multiple_arrays() {
-        let code = r#"
-[ -n $files ] && [ -n $paths ]
-"#;
+        let code = "files=(a)\npaths=(b)\n[ -n $files ] && [ -n $paths ]\n";
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 2);
     }
 
+    /// #1447. A name says nothing about the type.
     #[test]
-    fn test_sc2198_array_name_patterns() {
-        let code = r#"
-[ $my_array ]
-[ $data_list ]
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 2);
+    fn test_1447_sc2198_names_are_no_declarations() {
+        let code = "ids=$1\n[ -n \"$ids\" ]\n[ $my_array ]\n[ $data_list ]\n[ -z $paths ]\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+        let declared = format!("my_array=(a)\nreadarray -t data_list < f\nread -ra ids\n{code}");
+        let result = check(&declared);
+        let lines: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|d| d.span.start_line)
+            .collect();
+        assert_eq!(lines, [5, 6, 7]);
     }
 }

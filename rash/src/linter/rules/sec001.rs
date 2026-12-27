@@ -22,66 +22,42 @@
 //! # Or use explicit command construction with validation
 //! ```
 
+use crate::linter::shell_words::{Script, ShellWord, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
-/// Check whether `eval` at the given column is a standalone command (word boundaries).
-fn is_standalone_eval(line: &str, col: usize) -> bool {
-    let before_ok = if col == 0 {
-        true
-    } else {
-        let char_before = line.chars().nth(col - 1);
-        matches!(char_before, Some(' ' | '\t' | ';' | '&' | '|' | '('))
-    };
-
-    let after_idx = col + 4; // "eval" is 4 chars
-    let after_ok = if after_idx >= line.len() {
-        true
-    } else {
-        let char_after = line.chars().nth(after_idx);
-        matches!(char_after, Some(' ' | '\t' | '"' | '\'' | ';'))
-    };
-
-    before_ok && after_ok
+/// The `eval` that the shell runs: the word stands where a command name stands (#1462).
+/// Quoting it (`\\eval`, `'eval'`) changes nothing; as an argument it is only a word.
+pub(crate) fn is_eval_command(w: &ShellWord) -> bool {
+    w.literal == "eval"
+        && w.expansions.is_empty()
+        && w.substitutions.is_empty()
+        && matches!(w.role, WordRole::Reserved | WordRole::CommandName)
 }
 
-/// Check whether this eval is a safe POSIX variable indirection pattern:
-/// `$(eval "printf '%s' ...")` is common for dynamic array access in POSIX sh.
+/// `$(eval printf …)`, the POSIX way to read a variable whose name is in a variable.
 fn is_safe_eval_indirection(line: &str, col: usize) -> bool {
-    let before_ctx = if col >= 2 { &line[..col] } else { "" };
-    before_ctx.ends_with("$(") && line[col..].contains("printf")
+    let before = line.get(..col).unwrap_or("");
+    before.ends_with("$(") && line.get(col..).is_some_and(|rest| rest.contains("printf"))
 }
 
-/// Check for command injection via eval
 #[contract("linter-security-rules-v1", equation = "security_detection")]
 pub fn check(source: &str) -> LintResult {
     if source.is_empty() { return LintResult::new(); }
     let mut result = LintResult::new();
+    let script = Script::new(source);
 
-    for (line_num, line) in source.lines().enumerate() {
-        if let Some(col) = line.find("eval") {
-            if !is_standalone_eval(line, col) {
-                continue;
-            }
-            if is_safe_eval_indirection(line, col) {
-                continue;
-            }
-
-            let span = Span::new(
-                line_num + 1,
-                col + 1,
-                line_num + 1,
-                col + 5, // "eval" is 4 chars, +1 for 1-indexed
-            );
-
-            let diag = Diagnostic::new(
-                "SEC001",
-                Severity::Error,
-                "Command injection risk via eval - manual review required",
-                span,
-            );
-
-            result.add(diag);
+    let words = script.commands().iter().flat_map(|c| c.words());
+    for word in words.filter(|w| is_eval_command(w)) {
+        let (line, col) = script.position(word.col - 1);
+        if is_safe_eval_indirection(script.line(line), col - 1) {
+            continue;
         }
+        result.add(Diagnostic::new(
+            "SEC001",
+            Severity::Error,
+            "Command injection risk via eval - manual review required",
+            Span::new(line, col, line, col + word.raw.len()),
+        ));
     }
 
     result
@@ -250,31 +226,14 @@ mod tests {
         // Test ensures boundary condition is handled correctly
     }
 
+    /// Where a command name can stand, `eval` is one; part of a longer word it is not.
     #[test]
-    fn test_is_standalone_eval_separator_before() {
-        // Column 0 has no byte before it, so the leading check passes.
-        assert!(is_standalone_eval("eval", 0));
-        // ';' and '(' before eval are separators; 'x' is not.
-        assert!(is_standalone_eval("a;eval", 2));
-        assert!(is_standalone_eval("(eval", 1));
-        assert!(!is_standalone_eval("xeval", 1));
-    }
-
-    #[test]
-    fn test_is_standalone_eval_after_length_boundary() {
-        // "eval" ends exactly at the line end (index 4 == len), so the trailing check passes.
-        assert!(is_standalone_eval("eval", 0));
-        // One byte after eval, at index 4 < len 5: 'x' is not a separator or quote.
-        assert!(!is_standalone_eval("evalx", 0));
-        // A double quote after eval is accepted.
-        assert!(is_standalone_eval("eval\"", 0));
-    }
-
-    #[test]
-    fn test_is_standalone_eval_offset_uses_eval_width() {
-        // "eval" at column 3 of "ls eval x": the byte at index 7 is ' '.
-        assert!(is_standalone_eval("ls eval x", 3));
-        // Same column in "ls evalx": the byte at index 7 is 'x'.
-        assert!(!is_standalone_eval("ls evalx", 3));
+    fn test_1462_sec001_command_position() {
+        for code in ["eval $x", "a;eval $x", "(eval $x)", "a && eval $x", "a | eval $x"] {
+            assert_eq!(check(code).diagnostics.len(), 1, "{code}");
+        }
+        for code in ["xeval $x", "evalx $x", "ls evalx", "ls eval x", "cat medieval.txt"] {
+            assert_eq!(check(code).diagnostics.len(), 0, "{code}");
+        }
     }
 }

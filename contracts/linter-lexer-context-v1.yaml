@@ -358,3 +358,18 @@ falsification_tests:
   prediction: for each sample source, mask_literals(s) has len(s) bytes and the same newlines, and every byte is either the original or the filler x; code outside any literal is unchanged
   test: cargo test -p bashrs --lib falsify_LCX_022_mask_preserves_length_and_code_bytes
   if_fails: 'Contract violation: masking shifts offsets or alters code, so a masked rule reports a wrong position or reads changed code'
+- id: F-LCX-023
+  rule: the view of the whole file is total, and each word of it is the text of the source at the position it reports (GH-1456)
+  prediction: 'for 2,000 random sequences of quotes, substitutions, here-documents and `case` words, every word is the slice of the source at its column, except for the blank that stands for a line continuation'
+  test: cargo test -p bashrs --lib prop_1456_words_are_slices_of_the_source
+  if_fails: 'Contract violation: a rule that reads commands reports a wrong position, or its fix replaces the wrong text'
+- id: F-LCX-024
+  rule: a quote, a substitution or a here-document that never closes does not hide the lines after it (GH-1456)
+  prediction: 'the command on the line after the open construct is still found'
+  test: cargo test -p bashrs --lib test_1456_fail_safe
+  if_fails: 'Contract violation: one unbalanced quote silences the security rules for the rest of the file'
+- id: F-LCX-025
+  rule: a string is data only if no shell runs it, nothing keeps it and no file receives it (GH-1452)
+  prediction: 'a pipe to sh stays visible in `sh -c`, `eval`, `trap`, an assignment, an array, a word list, a here-string for bash, and in the output of a block or function that is piped to a shell or a file'
+  test: cargo test -p bashrs --lib test_1452_code_is_not_masked
+  if_fails: 'Contract violation: SEC008 or SEC015 is silent on a download that a shell runs'

@@ -1,31 +1,22 @@
 // SC2269: Use read -r to preserve backslashes
+use crate::linter::read_command::read_commands;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use regex::Regex;
-
-static READ_WITHOUT_R: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\bread\s+").unwrap());
-
-static READ_WITH_R: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\bread\s+-[a-z]*r").unwrap());
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-        if line.trim_start().starts_with('#') {
+    let lines: Vec<&str> = source.lines().collect();
+    for read in read_commands(source) {
+        // `read` alone waits for a key; there is no value to mangle.
+        if read.flags.contains('r') || !read.has_arguments {
             continue;
         }
-
-        // Check if 'read' is present without '-r' flag
-        if READ_WITHOUT_R.is_match(line) && !READ_WITH_R.is_match(line) {
-            let diagnostic = Diagnostic::new(
-                "SC2269",
-                Severity::Warning,
-                "Use 'read -r' to prevent backslash interpretation".to_string(),
-                Span::new(line_num, 1, line_num, line.len() + 1),
-            );
-            result.add(diagnostic);
-        }
+        let len = lines.get(read.line - 1).map_or(0, |l| l.len());
+        result.add(Diagnostic::new(
+            "SC2269",
+            Severity::Warning,
+            "Use 'read -r' to prevent backslash interpretation".to_string(),
+            Span::new(read.line, 1, read.line, len + 1),
+        ));
     }
     result
 }

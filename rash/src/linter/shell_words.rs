@@ -31,6 +31,13 @@
 //! `'x'` and `"x"` into the same token (erasing the single-vs-double distinction
 //! this analysis is built on) and returns `Err` on unterminated strings.
 
+mod data_strings;
+mod parts;
+mod script;
+pub use data_strings::{mask_data_strings, Traps};
+pub(crate) use parts::{parts, PartKind};
+pub use script::{unquoted, Reach, Script, ScriptCommand};
+
 /// Where a word sits inside its simple command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordRole {
@@ -292,6 +299,8 @@ enum Quote {
     Bare,
     Single,
     Double,
+    /// `$'...'`, where `\'` does not close the string.
+    Ansi,
 }
 
 #[derive(Default)]
@@ -309,10 +318,10 @@ struct RawWord {
 
 enum Tok {
     Word(RawWord),
-    /// A control operator: `;`, `&`, `|`, newline, `(`, `)`.
-    Sep,
-    /// A redirection operator: `<` or `>`.
-    Redir,
+    /// A control operator: `;`, `&`, `|`, newline, `(`, `)`, with its byte offset.
+    Sep(u8, usize),
+    /// A redirection operator: `<` or `>`, with its byte offset.
+    Redir(u8, usize),
 }
 
 struct WordLexer<'a> {
@@ -360,6 +369,7 @@ impl<'a> WordLexer<'a> {
             Quote::Bare => self.step_bare(b),
             Quote::Single => self.step_single(b),
             Quote::Double => self.step_double(b),
+            Quote::Ansi => self.step_ansi(b),
         }
     }
 
@@ -383,7 +393,7 @@ impl<'a> WordLexer<'a> {
     fn bare_separator(&mut self, b: u8) -> bool {
         match b {
             b' ' | b'\t' | b'\r' => self.emit_sep(None),
-            b';' | b'&' | b'|' | b'\n' | b'(' | b')' => self.emit_sep(Some(Tok::Sep)),
+            b';' | b'&' | b'|' | b'\n' | b'(' | b')' => self.emit_sep(Some(Tok::Sep(b, self.i))),
             b'<' | b'>' => self.redirection(b),
             _ => false,
         }
@@ -400,7 +410,7 @@ impl<'a> WordLexer<'a> {
         if word.is_some_and(is_descriptor) {
             self.cur = None;
         }
-        self.emit_sep(Some(Tok::Redir));
+        self.emit_sep(Some(Tok::Redir(b, self.i)));
         match self.bytes.get(self.i) {
             Some(b'&') => self.i += 1,
             Some(b'|') if b == b'>' => self.i += 1,
@@ -443,6 +453,21 @@ impl<'a> WordLexer<'a> {
 
     fn step_single(&mut self, b: u8) {
         if b == b'\'' {
+            self.quote = Quote::Bare;
+        } else {
+            self.push_literal(b);
+        }
+        self.i += 1;
+    }
+
+    fn step_ansi(&mut self, b: u8) {
+        if b == b'\\' {
+            self.push_literal(b);
+            self.i += 1;
+            if let Some(&next) = self.bytes.get(self.i) {
+                self.push_literal(next);
+            }
+        } else if b == b'\'' {
             self.quote = Quote::Bare;
         } else {
             self.push_literal(b);
@@ -510,6 +535,10 @@ impl<'a> WordLexer<'a> {
                 self.push_brace(d, end);
                 self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()));
                 self.i = end + 1;
+            }
+            (Some(b'\''), _) if self.quote == Quote::Bare => {
+                self.quote = Quote::Ansi;
+                self.i += 2;
             }
             (Some(&c), _) if is_name_byte(c) => self.read_name(d),
             _ => {
@@ -706,6 +735,10 @@ fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
     let mut depth = 1usize;
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
+        if b == b'$' && bytes.get(i + 1) == Some(&b'\'') {
+            i = skip_ansi(bytes, i + 1);
+            continue;
+        }
         if b == b'\'' || b == b'"' {
             i = skip_quoted(bytes, i, b);
             continue;
@@ -740,6 +773,19 @@ fn skip_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
             return i + 1;
         }
         i += 1;
+    }
+    bytes.len()
+}
+
+/// Byte index just past the `'` that closes the `$'...'` whose `'` is at `start`.
+fn skip_ansi(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\\' => i += 2,
+            b'\'' => return i + 1,
+            _ => i += 1,
+        }
     }
     bytes.len()
 }
@@ -1010,11 +1056,11 @@ fn build_commands(text: &str, base: usize, toks: &[Tok], out: &mut Vec<SimpleCom
     let mut exec_host = false;
     for tok in toks {
         match tok {
-            Tok::Sep => {
+            Tok::Sep(..) => {
                 st.finish(out);
                 exec_host = false;
             }
-            Tok::Redir => st.redirect = true,
+            Tok::Redir(..) => st.redirect = true,
             Tok::Word(w) => {
                 let word = to_shell_word(text, base, w);
                 let split = exec_host && is_exec_predicate(&word);

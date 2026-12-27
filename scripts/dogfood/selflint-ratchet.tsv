@@ -11,11 +11,10 @@
 2	examples/deployment/original.sh
 4	examples/deployment/test.sh
 1	examples/docker-entrypoint/original.sh
-1	examples/docker-entrypoint/test.sh
 1	examples/factorial.sh
 4	examples/shellcheck-phase2-demo.sh
 5	rash/benches/fixtures/small_simple.sh
-14	rash/examples/repl/02_security_audit.sh
+9	rash/examples/repl/02_security_audit.sh
 3	rash/examples/repl/03_purification_workflow.sh
 2	rash/examples/repl/05_script_loading.sh
 2	rash/examples/repl/06_cicd_pipeline.sh
