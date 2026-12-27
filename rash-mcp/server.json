@@ -1,27 +1,22 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.paiml/rash",
-  "displayName": "Rash MCP Server",
-  "description": "Transpile Rust code to POSIX-compliant shell scripts with formal correctness guarantees",
-  "version": "0.1.0",
-  "homepage": "https://github.com/paiml/bashrs",
-  "sourceUrl": "https://github.com/paiml/bashrs/tree/main/rash-mcp",
-  "icon": "https://raw.githubusercontent.com/paiml/bashrs/main/rash-mcp/icon.png",
-  "author": {
-    "name": "PAIML Team",
-    "email": "team@paiml.com",
-    "url": "https://github.com/paiml"
+  "title": "bashrs",
+  "description": "Lint, purify and transpile shell scripts, Makefiles and Dockerfiles. Runs no script.",
+  "version": "8.3.0",
+  "websiteUrl": "https://paiml.github.io/bashrs/reference/mcp-server.html",
+  "repository": {
+    "url": "https://github.com/paiml/bashrs",
+    "source": "github",
+    "subfolder": "rash-mcp"
   },
-  "license": "MIT",
-  "readme": "https://raw.githubusercontent.com/paiml/bashrs/main/rash-mcp/README.md",
-  "categories": ["development-tools", "code-generation"],
-  "tags": ["rust", "shell", "bash", "transpiler", "posix", "verification"],
-  "deployment": {
-    "type": "package",
-    "package": {
-      "type": "cargo",
-      "name": "rash-mcp",
-      "binaryName": "rash-mcp"
+  "packages": [
+    {
+      "registryType": "cargo",
+      "registryBaseUrl": "https://crates.io",
+      "identifier": "rash-mcp",
+      "version": "8.3.0",
+      "transport": { "type": "stdio" }
     }
-  }
+  ]
 }

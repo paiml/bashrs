@@ -1207,8 +1207,6 @@ clean-coverage: coverage-clean ## Alias for coverage-clean (ruchy pattern)
 # Mutation Testing Targets (Toyota Way: Automated Workaround)
 mutants: ## Run full mutation testing analysis (automated workspace fix)
 	@echo "🧬 Running full mutation testing analysis..."
-	@echo "⚙️  rash-mcp is already excluded in Cargo.toml; no manifest rewrite"
-	@: # Cargo.toml is not rewritten: rash-mcp is excluded, not a member (#722)
 	@:
 	@echo "🧪 Running mutation tests on bashrs package..."
 	@cargo mutants --test-package bashrs --no-times || true
@@ -1500,3 +1498,8 @@ showcase-e2e:
 wasm-canary:
 	@$(MAKE) showcase-e2e SHOWCASE_ONLY=chrome
 wasm-canary-all wasm-bench: showcase-e2e
+
+# What the page shows comes from `page.rs`. The rest runs in a browser only, where `showcase-e2e` tests it.
+.PHONY: wasm-mutation
+wasm-mutation: ## Mutation test of the code behind the browser page
+	cargo mutants --file bashrs-showcase/src/page.rs --test-package bashrs-showcase --no-shuffle

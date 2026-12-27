@@ -1,0 +1,16 @@
+{
+  "ticket": "1399",
+  "contract": "the package passes its own tests",
+  "covers_tickets": [
+    "1399"
+  ],
+  "claim": "`cargo test` compiles and passes in the extracted package of `bashrs`.",
+  "obligations": [
+    "PKG-001: the package has no test that needs a file of the repository",
+    "PKG-002: in a checkout, all of those tests still run with the library tests"
+  ],
+  "done_test": [
+    "cargo package -p bashrs, extract it, cargo test there",
+    "cargo test -p bashrs --lib test_1399"
+  ]
+}

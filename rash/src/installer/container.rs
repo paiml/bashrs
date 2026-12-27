@@ -358,3 +358,7 @@ pub struct ResourceLimits {
 }
 
 include!("container_default.rs");
+
+#[cfg(test)]
+#[path = "container_tests.rs"]
+mod container_tests;

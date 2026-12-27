@@ -392,3 +392,7 @@ impl InstallerProgress {
 }
 
 include!("progress_terminalrenderer.rs");
+
+#[cfg(test)]
+#[path = "progress_tests.rs"]
+mod progress_tests;

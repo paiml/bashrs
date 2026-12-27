@@ -6,8 +6,9 @@ members = [
     "bashrs-oracle",
     "bashrs-wasm",
     "bashrs-showcase",
+    "rash-mcp",
 ]
-exclude = ["fuzz", "bashrs-showcase/e2e", "rash-mcp", "target/", ".profraw", ".profdata", ".vscode/", ".idea/", ".pmat", "proptest-regressions"]
+exclude = ["fuzz", "bashrs-showcase/e2e", "target/", ".profraw", ".profdata", ".vscode/", ".idea/", ".pmat", "proptest-regressions"]
 resolver = "2"
 
 [package]

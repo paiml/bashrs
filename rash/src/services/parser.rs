@@ -10,6 +10,7 @@ use syn::{
 
 /// Parse Rust source code into a RestrictedAst
 pub fn parse(input: &str) -> Result<RestrictedAst> {
+    super::nesting::check(input)?;
     let file: File = syn::parse_str(input)?;
 
     let mut functions = Vec::new();

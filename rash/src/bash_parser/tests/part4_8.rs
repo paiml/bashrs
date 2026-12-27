@@ -6,13 +6,14 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_tokenizes;
 
 /// Helper: tokenize input and assert tokens are non-empty.
 /// Accepts parse errors gracefully (parser may not support all constructs yet).
 #[test]
 fn test_VAR_001_home_common_patterns() {
     assert_tokenizes(
-        VAR_001_HOME_COMMON_PATTERNS_INPUT,
+        super::part4_7::VAR_001_HOME_COMMON_PATTERNS_INPUT,
         "HOME patterns should tokenize",
     );
 }

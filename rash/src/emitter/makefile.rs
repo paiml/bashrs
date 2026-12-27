@@ -81,6 +81,7 @@ fn is_output(name: &str) -> bool {
 ///
 /// `emit_makefile` itself does not refuse them: 110 of the 1,049 Makefile entries of the corpus
 /// have such parts.
+#[cfg(any(test, feature = "clap"))]
 pub(crate) fn left_out(ast: &RestrictedAst) -> Vec<String> {
     let Some(main) = ast.functions.iter().find(|f| f.name == ast.entry_point) else {
         return vec!["a program without `main`".to_string()];
@@ -93,6 +94,7 @@ pub(crate) fn left_out(ast: &RestrictedAst) -> Vec<String> {
     parts.filter_map(|stmt| left_out_part(stmt, raw)).collect()
 }
 
+#[cfg(any(test, feature = "clap"))]
 fn left_out_part(stmt: &Stmt, raw: bool) -> Option<String> {
     let part = match stmt {
         Stmt::Let { name, value, .. } => {
@@ -112,6 +114,7 @@ fn left_out_part(stmt: &Stmt, raw: bool) -> Option<String> {
     Some(part.to_string())
 }
 
+#[cfg(any(test, feature = "clap"))]
 fn left_out_call(name: &str, args: &[Expr], raw: bool) -> Option<String> {
     let shown = name.trim_start_matches("rash_");
     if is_output(name) {
@@ -128,6 +131,7 @@ fn left_out_call(name: &str, args: &[Expr], raw: bool) -> Option<String> {
 }
 
 /// Can `resolve_concat_expr` give the text of the expression?
+#[cfg(any(test, feature = "clap"))]
 fn is_plain_text(expr: &Expr) -> bool {
     match expr {
         Expr::Variable(_) => true,

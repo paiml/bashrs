@@ -1,6 +1,8 @@
 #[allow(clippy::expect_used)] // Parser uses expect() for internal invariants
 pub mod parser;
 
+mod nesting;
+
 #[cfg(test)]
 mod tests;
 

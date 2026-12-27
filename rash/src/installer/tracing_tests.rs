@@ -80,7 +80,7 @@ fn test_TRACING_COV_007_attribute_value_special_chars_and_constructors() {
     let val = AttributeValue::string("line1\nline2\t\"quoted\"");
     let json = val.to_json();
     assert!(json.contains("\\n") && json.contains("\\t") && json.contains("\\\""));
-    assert_eq!(AttributeValue::float(3.14).to_json(), "3.14");
+    assert_eq!(AttributeValue::float(2.75).to_json(), "2.75");
     assert_eq!(AttributeValue::bool(false).to_json(), "false");
     assert!(matches!(AttributeValue::string("x"), AttributeValue::String(s) if s == "x"));
     assert!(matches!(AttributeValue::int(99), AttributeValue::Int(99)));

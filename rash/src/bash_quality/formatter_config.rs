@@ -69,6 +69,7 @@ impl Default for FormatterConfig {
 
 impl FormatterConfig {
     /// The settings a TOML text turns on that `bashrs format` does not use
+    #[cfg(any(test, feature = "clap"))]
     pub(crate) fn unused_settings(toml_str: &str) -> Vec<&'static str> {
         let table: toml::Table = toml::from_str(toml_str).unwrap_or_default();
         let is_on = |name: &&str| table.get(*name).and_then(toml::Value::as_bool) == Some(true);
@@ -207,6 +208,7 @@ impl FormatterConfig {
     }
 
     /// Match only basename patterns (patterns without path separators) against a file name.
+    #[cfg(any(test, feature = "clap"))]
     pub(crate) fn should_ignore_basename(&self, name: &str) -> bool {
         self.ignore_patterns.iter().any(|p| {
             !p.contains(['/', '\\']) && glob::Pattern::new(p).is_ok_and(|g| g.matches(name))
@@ -221,6 +223,7 @@ impl FormatterConfig {
     }
 
     /// The first of the `ignore_patterns` that is not a pattern, with the reason.
+    #[cfg(any(test, feature = "clap"))]
     pub(crate) fn invalid_ignore_pattern(&self) -> Option<String> {
         self.ignore_patterns.iter().find_map(|pattern| {
             let error = glob::Pattern::new(&Self::normalize_ignore_pattern(pattern)).err()?;

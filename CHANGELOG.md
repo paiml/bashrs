@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`rash-mcp` is a real MCP server** (#1418, #1406). It gives an AI client the tools `lint`, `purify`, `transpile` and `installer_check` over stdin and stdout, each with an input and an output schema. It runs no script and touches no file. No line and no text ends it. Version 1.0.0 printed an example and ended. The crate has the version of the workspace now, and every check of the workspace covers it. The book has a chapter.
+
 ### Changed
 
 - **`build` refuses a Rust path that no shell command can have as its name** (#1294). `foo::bar("x")` became the command `foo::bar x`, and the build reported success. It is an error now, and names the call. `String::new()`, `Box::new(x)`, `std::env::args()` and `process::exit(n)` have their exact value in the shell.
@@ -17,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SC2086 is silent where the shell has nothing to split** (#1291): in a `[[ … ]]` or a `for` list of several lines, and for a variable that holds only plain text everywhere in the file, `pid=/var/run/x.pid`.
 - **A `\` at the end of a line joins two halves of a word** (#1287) for all rules. A `#` that continues a word is no comment.
 - **`mkdir("-p", dir)` gives one `-p`** (#1293).
+- **`build` refuses a program that is nested deeper than 64 levels** (#1418). It overflowed the stack before, and the process was aborted.
+- **`cargo test` works in the package from crates.io** (#1399). The tests that need the repository are no longer in it.
+
+### Internal
+
+- 236 source files belonged to no module, so their tests never ran (#1384). They are connected or deleted, and a test fails when it happens again. `notify` is no longer a dependency: the only code that used it was never compiled.
+- `Makefile.wasm`, which built a feature that no longer exists, is gone, and `make wasm-mutation` is new (#1400).
 
 ## [8.3.0] - 2026-12-27
 

@@ -266,3 +266,7 @@ test_property_determinism() {{
 }
 
 // Tests in bash_transpiler test modules
+
+#[cfg(test)]
+#[path = "test_generator_tests_generator.rs"]
+mod test_generator_tests_generator;

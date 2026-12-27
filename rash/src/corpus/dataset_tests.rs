@@ -211,7 +211,7 @@ fn test_export_jsonl_multiple_rows() {
     ];
     let output = export_jsonl(&rows);
     assert_eq!(output.lines().count(), 2);
-    assert!(output.lines().nth(0).unwrap().contains("B-001"));
+    assert!(output.lines().next().unwrap().contains("B-001"));
     assert!(output.lines().nth(1).unwrap().contains("M-001"));
 }
 

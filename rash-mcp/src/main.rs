@@ -1,48 +1,54 @@
-mod handlers;
+//! `rash-mcp`: the bashrs MCP server over stdin and stdout.
+#![forbid(unsafe_code)]
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("Rash MCP Server v0.1.0");
-    println!("Rust-to-Shell transpiler as MCP tool");
-    println!();
-    println!("Available tools:");
-    println!("  transpile(source, optimize?, strict?) - Transpile Rust code to POSIX shell");
-    println!();
-    println!("Example:");
-    println!(r#"  {{ "source": "fn main() {{ let x = 42; }}" }}"#);
-    println!();
-    println!("Ready for MCP client connections!");
+use std::process::ExitCode;
 
-    // Demonstrate handler works
-    let handler = handlers::transpile::TranspileHandler;
-    let input = handlers::transpile::TranspileInput {
-        source: r#"
-            fn main() {
-                println!("Hello from Rash MCP!");
-            }
-        "#
-        .to_string(),
-        optimize: false,
-        strict: false,
-    };
+use rash_mcp::stdio::stdio;
 
-    match pforge_runtime::Handler::handle(&handler, input).await {
-        Ok(result) => {
-            println!("Test transpilation successful!");
-            println!("Generated shell script:");
-            println!("{}", "=".repeat(60));
-            println!("{}", result.shell_script);
-            println!("{}", "=".repeat(60));
+const HELP: &str = "\
+The bashrs MCP server. It speaks the Model Context Protocol over stdin and stdout
+and ends when stdin closes. An MCP client starts it, for example:
+
+    claude mcp add bashrs -- rash-mcp
+
+Usage: rash-mcp [--help | --version]
+";
+
+fn main() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    match arguments.as_slice() {
+        [] => serve(),
+        [one] if one == "--help" || one == "-h" => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("Test transpilation failed: {}", e);
+        [one] if one == "--version" || one == "-V" => {
+            println!("rash-mcp {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        [first, ..] => {
+            eprintln!("rash-mcp: unexpected argument {first:?}\n\n{HELP}");
+            ExitCode::from(2)
         }
     }
+}
 
-    // In production, you would:
-    // 1. Create HandlerRegistry and register TranspileHandler
-    // 2. Create McpServer with config
-    // 3. Run server.run().await for stdio transport
-
-    Ok(())
+/// Only protocol messages go to stdout. What went wrong goes to stderr.
+fn serve() -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build();
+    let served = runtime.map_err(pmcp::Error::from).and_then(|runtime| {
+        let served = runtime.block_on(async { rash_mcp::server()?.run(stdio()).await });
+        // A read of stdin or a tool that still runs must not keep the process.
+        runtime.shutdown_background();
+        served
+    });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rash-mcp: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -1,0 +1,15 @@
+{
+  "ticket": "1384",
+  "contract": "every source file belongs to a module",
+  "covers_tickets": [
+    "1384"
+  ],
+  "claim": "Each tracked .rs file under src/ of the packages rash, rash-runtime, rash-mcp, bashrs-oracle, bashrs-wasm and bashrs-showcase is reached from a crate root by `mod`, `#[path]` or `include!`.",
+  "obligations": [
+    "TREE-001: a file that no module names fails the test, with its path",
+    "TREE-002: a test with a name that no compiled file had is connected, or removed with a reason in the commit"
+  ],
+  "done_test": [
+    "cargo test -p bashrs --test module_tree_contract_tests"
+  ]
+}

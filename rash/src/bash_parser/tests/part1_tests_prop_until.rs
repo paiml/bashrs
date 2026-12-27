@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod property_tests {
-    use super::*;
     use crate::bash_parser::ast::*;
+    use crate::bash_parser::*;
     use proptest::prelude::*;
 
     // Property: All Until loops must be transformed to While loops

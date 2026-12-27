@@ -15,5 +15,5 @@
     "TOOLCHAIN-005: `make contracts` exits non-zero when `pv --version` is not V or `pv --version` itself fails"
   ],
   "falsification": "tests/contracts_toolchain.rs runs the same checker over planted inputs (loose requirements, a path, git or other-registry dependency, a second or duplicate locked block, the facade, a malformed TOOLCHAIN, malformed metadata) and each must be reported; TOOLCHAIN-005 is exercised by running the Makefile version check with a fake pv; TOOLCHAIN-001 parity by running both readers over the same planted files",
-  "out_of_scope": "manifests outside the workspace (fuzz, rash-mcp, build_support/differential); the `source` of a locked block; the scheduled bump job (#1233); running pv in CI (#1236)"
+  "out_of_scope": "manifests outside the workspace (fuzz, build_support/differential; rash-mcp is inside since #1406); the `source` of a locked block; the scheduled bump job (#1233); running pv in CI (#1236)"
 }

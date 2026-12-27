@@ -356,3 +356,7 @@ impl Span {
 }
 
 include!("tracing_spanevent.rs");
+
+#[cfg(test)]
+#[path = "tracing_tests.rs"]
+mod tracing_tests;

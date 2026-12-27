@@ -1,0 +1,26 @@
+{
+  "ticket": "1418",
+  "contract": "rash-mcp is a server that no input ends",
+  "covers_tickets": [
+    "1406",
+    "1418"
+  ],
+  "claim": "`rash-mcp` speaks the Model Context Protocol over stdin and stdout. Every tool that it lists can be called, answers as its output schema says, and calls the same code as the command `bashrs`.",
+  "obligations": [
+    "MCP-001: every listed tool can be called, and its result is valid against the output schema that it is listed with",
+    "MCP-002: stdout has protocol messages only, one on each line",
+    "MCP-003: no line and no text ends the server; a line that is no message gets the JSON-RPC error of its kind",
+    "MCP-004: a tool that cannot do its work answers `isError: true` with the reason",
+    "MCP-005: every request that is not cancelled gets one answer, also after stdin is closed, for at most 30 seconds",
+    "MCP-006: no tool runs a script, reads or writes a file, or opens a connection",
+    "MCP-007: the same text gives the same bytes",
+    "MCP-008: the version, name and command in server.json are those of the crate",
+    "NEST-001: `build` and `transpile` refuse a program nested deeper than 64 levels with an error; they do not overflow the stack"
+  ],
+  "decision": "pmcp, without pforge-runtime: pforge 0.2.3 sends the error of a handler as a protocol error, which a model does not see, lists no output schema, and needs serde_yaml, which is not maintained. The rule of pforge that every listed tool is callable is MCP-001. The transport is our own, because the one of pmcp 2.27.3 ends the server at the first line that it cannot read.",
+  "removed": "The installer tools `scaffold`, `suggest` and others of the old handler. Nothing could reach them, and they proposed `curl … | sh`, which the linter of bashrs reports.",
+  "done_test": [
+    "cargo test -p rash-mcp",
+    "cargo test -p bashrs --lib test_1418"
+  ]
+}

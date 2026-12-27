@@ -17,6 +17,7 @@ use std::path::PathBuf;
 fn main() {
     // Allow kani cfg for verification
     println!("cargo::rustc-check-cfg=cfg(kani)");
+    println!("cargo::rustc-check-cfg=cfg(repo_checkout)");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support/binding_yaml.rs");
     println!("cargo:rerun-if-changed=build_support/binding_check.rs");
@@ -54,6 +55,8 @@ fn enforce_bindings() {
     match binding_check::check_repo(repo_root) {
         binding_check::Verdict::NotARepository => {}
         binding_check::Verdict::Bound { watched, env, .. } => {
+            // GH-1399: the tests of `tests/` that `src/lib.rs` loads are not in the package.
+            println!("cargo:rustc-cfg=repo_checkout");
             for path in watched {
                 println!("cargo:rerun-if-changed={}", path.display());
             }

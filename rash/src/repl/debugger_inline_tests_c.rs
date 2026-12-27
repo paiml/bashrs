@@ -2,81 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use crate::repl::debugger::*;
-
-// ===== UNIT TESTS (RED PHASE) =====
-
-/// Test: REPL-008-001-001 - Create debug session from script
-    #[test]
-    fn prop_filter_env_matches_prefix(
-        prefix in "[A-Z_]{1,5}"
-    ) {
-        let script = "echo test";
-        let session = DebugSession::new(script);
-
-        let filtered = session.filter_env(&prefix);
-
-        // All results must start with prefix
-        for (name, _) in &filtered {
-            prop_assert!(
-                name.starts_with(&prefix),
-                "Variable {} should start with prefix {}",
-                name,
-                prefix
-            );
-        }
-
-        // Verify sorted order
-        let mut sorted = filtered.clone();
-        sorted.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
-        prop_assert_eq!(filtered.clone(), sorted, "filter_env should return sorted results");
-
-        // Verify determinism
-        let second_filtered = session.filter_env(&prefix);
-        prop_assert_eq!(filtered, second_filtered, "filter_env should be deterministic");
-    }
-
-// ===== REPL-009-003: Call Stack Tracking Property Tests =====
-
-// Property: Call stack depth equals number of pushes minus pops
-proptest! {
-    #[test]
-    fn prop_call_stack_depth_correct(
-        num_pushes in 0usize..10,
-        num_pops in 0usize..10
-    ) {
-        let script = "echo test";
-        let mut session = DebugSession::new(script);
-
-        // Initially has 1 frame (<main>)
-        prop_assert_eq!(session.call_stack().len(), 1);
-
-        // Push N frames
-        for i in 0..num_pushes {
-            session.push_frame(format!("func{}", i), i);
-        }
-
-        // Stack depth should be 1 + num_pushes
-        let depth_after_push = session.call_stack().len();
-        prop_assert_eq!(depth_after_push, 1 + num_pushes);
-
-        // Pop M times (min(num_pops, num_pushes))
-        let actual_pops = std::cmp::min(num_pops, num_pushes);
-        for _ in 0..actual_pops {
-            session.pop_frame();
-        }
-
-        // Stack depth should be 1 + num_pushes - actual_pops
-        let expected_depth = 1 + num_pushes - actual_pops;
-        let final_depth = session.call_stack().len();
-        prop_assert_eq!(final_depth, expected_depth);
-
-        // Try to pop more than available - should never go below 1
-        for _ in 0..100 {
-            session.pop_frame();
-        }
-        prop_assert_eq!(session.call_stack().len(), 1, "Stack should never go below 1 (main frame)");
-    }
-}
+use proptest::prelude::*;
 
 // ===== REPL-010-001: Compare Original vs Purified Property Tests =====
 
@@ -389,4 +315,3 @@ proptest! {
         );
     }
 }
-} // mod property_tests

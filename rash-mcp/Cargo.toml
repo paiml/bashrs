@@ -1,36 +1,32 @@
 [package]
 name = "rash-mcp"
-version = "1.0.0"
-edition = "2021"
-authors = ["PAIML Team"]
-description = "MCP server for Rash (Rust-to-Shell transpiler)"
-license = "MIT"
-repository = "https://github.com/paiml/bashrs"
-keywords = ["shell", "bash", "transpiler", "rust", "mcp"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/paiml/bashrs/tree/main/rash-mcp"
+description = "MCP server for bashrs: lint, purify and transpile shell scripts over stdio"
+keywords = ["mcp", "shell", "bash", "linter", "transpiler"]
 categories = ["command-line-utilities", "development-tools"]
 
-# Local lint configuration for rash-mcp (pre-existing technical debt, not using workspace lints)
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unreachable_pub = "allow"  # MCP handlers use pub for Handler trait impl
-rust_2018_idioms = { level = "warn", priority = -1 }
-
-[lints.clippy]
-useless_format = "allow"  # String literals in format! are intentional for readability
-expect_used = "allow"  # Handler implementations use expect for required fields
-
 [dependencies]
-bashrs = { version = "7.0.1", path = "../rash" }  # Use path for workspace dev, version for publish
-pforge-runtime = "0.1.4"
-# Use workspace dependencies for version unification (Issue #57)
+# The version of this folder, so that the server and the command line give the same answers (#1406).
+bashrs = { version = "8.3.0", path = "../rash", default-features = false, features = ["minimal"] }
+pmcp = { version = "2.27.3", features = ["schema-generation"] }
+schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
-anyhow.workspace = true
-thiserror.workspace = true
-# MCP-specific dependencies
-schemars = "0.8"
-async-trait = "0.1"
-toml = "0.8"
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+assert_cmd = "2.2"
+jsonschema = { version = "0.60", default-features = false }
+predicates = "3.1"
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

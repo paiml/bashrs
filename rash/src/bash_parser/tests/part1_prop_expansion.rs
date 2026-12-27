@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod prop_expansion_tests {
-    use super::*;
     use crate::bash_parser::ast::*;
+    use crate::bash_parser::*;
     use proptest::prelude::*;
 
     // Property: Glob patterns are preserved

@@ -6,6 +6,7 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_parses;
 
 /// Helper: parse a script and return whether parsing succeeded.
 /// Used by documentation tests that only need to verify parsability.
@@ -17,7 +18,7 @@ while IFS= read -r line; do
 done < file.txt
 "#;
 
-    let _ = parse_script_ok(transformation_example);
+    assert_parses(transformation_example, "the example parses");
 }
 
 #[test]
@@ -69,7 +70,7 @@ while IFS= read -r line; do
 done < /var/log/huge.log
 "#;
 
-    let _ = parse_script_ok(efficient_posix);
+    assert_parses(efficient_posix, "the POSIX form parses");
 }
 
 // ============================================================================

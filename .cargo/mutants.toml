@@ -6,7 +6,7 @@
 #        make mutation-file FILE=path/to/file.rs (single file ~5min)
 #        make mutants-quick     (changed files ~10min)
 
-# Test only the main rash package (exclude rash-mcp which has external deps)
+# Test only the main rash package. For the server: cargo mutants -p rash-mcp --test-package rash-mcp
 test_package = ["bashrs"]
 
 # Increase timeout for property tests (they can be slow)

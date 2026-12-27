@@ -51,49 +51,17 @@ cargo mutants -- --lib
 
 ---
 
-## Workspace Configuration Issue
+## Other Packages
 
-**Problem**: The `rash-mcp` workspace member has an external dependency (`pforge-runtime`) that causes mutation testing to fail when copying the workspace.
-
-**Error**:
-```
-error: failed to load manifest for workspace member /tmp/cargo-mutants-rash-xxx/rash-mcp
-failed to read `/tmp/pforge/crates/pforge-runtime/Cargo.toml`: No such file or directory
-```
-
-### Workaround 1: Manual File-by-File Testing
-
-Test core modules individually:
+`.cargo/mutants.toml` tests with the package `bashrs` only. Name the package for the others:
 
 ```bash
-# Test IR module
-cargo mutants --file rash/src/ir/mod.rs -- --lib
+# The MCP server
+cargo mutants -p rash-mcp --test-package rash-mcp
 
-# Test stdlib
-cargo mutants --file rash/src/stdlib.rs -- --lib
-
-# Test emitter
-cargo mutants --file rash/src/emitter/posix.rs -- --lib
+# The browser page
+make wasm-mutation
 ```
-
-### Workaround 2: Temporary Workspace Modification
-
-For comprehensive testing, temporarily remove `rash-mcp` from workspace:
-
-```bash
-# 1. Edit Cargo.toml - remove "rash-mcp" from members
-# 2. Run full mutation suite
-cargo mutants -- --lib
-
-# 3. Restore Cargo.toml
-git restore Cargo.toml
-```
-
-### Workaround 3: Dedicated CI Job
-
-Create a CI job that runs mutation testing in a clean environment without workspace dependencies.
-
----
 
 ## Running Mutation Tests
 
@@ -249,9 +217,8 @@ Kill rate: 74.5%
 
 ### Short Term
 
-1. **Resolve Workspace Issue**: Fix `rash-mcp` dependency or move it out of workspace
-2. **CI Integration**: Add mutation testing to GitHub Actions
-3. **Baseline Tracking**: Store mutation baselines for regression detection
+1. **CI Integration**: Add mutation testing to GitHub Actions
+2. **Baseline Tracking**: Store mutation baselines for regression detection
 
 ### Long Term
 

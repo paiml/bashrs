@@ -69,6 +69,7 @@ mod pmat257_cov_tests {
 
     /// The program each `command: >` block in a pipeline file starts, and each
     /// one that follows `&&` at the end of a line.
+    #[cfg(repo_checkout)]
     fn pipeline_programs(yaml: &str) -> Vec<&str> {
         let mut programs = Vec::new();
         let mut starts_program = false;
@@ -81,6 +82,8 @@ mod pmat257_cov_tests {
         programs
     }
 
+    // The pipeline file is in the repository, not in the package (#1399).
+    #[cfg(repo_checkout)]
     #[test]
     fn test_ISSUE_1365_precheck_covers_every_program_the_pipeline_runs() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../configs/pipeline/ssc.yaml");

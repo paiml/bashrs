@@ -538,3 +538,7 @@ impl StepExecutor {
 }
 
 include!("executor_default.rs");
+
+#[cfg(test)]
+#[path = "executor_tests.rs"]
+mod executor_tests;

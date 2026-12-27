@@ -712,3 +712,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test_generator_tests_makefile.rs"]
+mod test_generator_tests_makefile;

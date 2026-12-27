@@ -730,7 +730,7 @@ cargo mutants --file rash/src/linter/rules/det001.rs -- --test det001
 ```
 
 **Configuration**: `.cargo/mutants.toml`
-- Test package: bashrs only (excludes rash-mcp)
+- Test package: bashrs only (for the server: `cargo mutants -p rash-mcp --test-package rash-mcp`)
 - Timeout multiplier: 2.0x (for property tests)
 - Excludes: tests/*, benches/*, *_test.rs
 

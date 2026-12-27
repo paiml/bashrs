@@ -6,6 +6,7 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_parses;
 
 /// Helper: assert that BashParser handles the input without panicking.
 /// Accepts both successful parses and parse errors (documentation tests
@@ -47,7 +48,7 @@ for i in 1 2 3 4 5; do
 done
 "#;
 
-    assert_parses_without_panic(common_mistakes, "Common $! mistakes documented");
+    assert_parses(common_mistakes, "Common $! mistakes documented");
 }
 
 #[test]
@@ -168,7 +169,7 @@ echo {a..z}
 echo {foo,bar,baz}
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         brace_expansion,
         "Brace expansion is bash extension, NOT SUPPORTED",
     );
@@ -196,7 +197,7 @@ while [ $i -le 10 ]; do
 done
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         sequence_expansion,
         "POSIX alternatives: seq, for loop, while loop",
     );
@@ -226,7 +227,7 @@ for item in $items; do
 done
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         comma_expansion,
         "POSIX alternatives: explicit lists, for loops",
     );
@@ -319,7 +320,7 @@ for x in a b; do
 done
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         purification_examples,
         "Purification strategy: seq, explicit lists, nested loops",
     );
@@ -362,7 +363,7 @@ for i in 1 2 3 4 5; do
 done
 "#;
 
-    assert_parses_without_panic(common_uses, "Common use cases with POSIX alternatives");
+    assert_parses(common_uses, "Common use cases with POSIX alternatives");
 }
 
 #[test]
@@ -471,7 +472,7 @@ for x in a b; do
 done
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         comparison_example,
         "Brace expansion comparison and purification documented",
     );

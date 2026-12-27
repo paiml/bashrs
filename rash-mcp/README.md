@@ -1,114 +1,60 @@
-# Rash MCP Server
+# rash-mcp
 
-MCP (Model Context Protocol) server for Rash - the Rust-to-Shell transpiler.
+The [Model Context Protocol](https://modelcontextprotocol.io) server of
+[bashrs](https://github.com/paiml/bashrs). An AI client can lint, purify and
+transpile shell scripts with it, before it hands them to you.
 
-## Features
+- mcp-name: io.github.paiml/rash
 
-- **Transpile Tool**: Convert Rust code to POSIX-compliant shell scripts
-- **Type-safe**: Strongly typed inputs and outputs using JSON Schema
-- **Async execution**: Built on tokio for efficient async processing
-- **Zero-boilerplate**: Powered by pforge framework
+## Install
 
-## Installation
-
-```bash
-cargo build --release -p rash-mcp
-```
-
-## Usage
-
-### Standalone Demo
+From a checkout of the repository:
 
 ```bash
-cargo run -p rash-mcp
+cargo install --path rash-mcp
 ```
 
-### As MCP Server
-
-The server exposes one tool:
-
-#### `transpile`
-
-Transpiles Rust source code to POSIX shell script.
-
-**Input**:
-```json
-{
-  "source": "fn main() { println!(\"Hello, World!\"); }",
-  "optimize": false,
-  "strict": false
-}
+```bash
+claude mcp add bashrs -- rash-mcp
 ```
 
-**Output**:
-```json
-{
-  "shell_script": "#!/bin/sh\n...",
-  "warnings": []
-}
+Version 1.0.0 on crates.io is no server. It prints an example and ends.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `lint` | Finds defects in a shell script, Makefile or Dockerfile, with a fix where there is one |
+| `purify` | Turns bash into POSIX sh that gives the same result on each run and can run twice |
+| `transpile` | Turns a program in a small subset of Rust into POSIX sh |
+| `installer_check` | Validates and audits the text of a bashrs `installer.toml` |
+
+Every tool has an input schema and an output schema. None of them runs a script,
+reads or writes a file, or opens a network connection. The same text gives the
+same answer.
+
+The [chapter in the book](https://paiml.github.io/bashrs/reference/mcp-server.html)
+has the details.
+
+## Try it without a client
+
+```bash
+cargo run -p rash-mcp --example session
 ```
 
-**Parameters**:
-- `source` (string, required): Rust source code to transpile
-- `optimize` (boolean, optional): Enable optimizations (default: false)
-- `strict` (boolean, optional): Enable strict mode (default: false)
+## How it is built
 
-## Examples
-
-### Basic Transpilation
-
-```rust
-fn main() {
-    let x = 42;
-}
-```
-
-Generates:
-```sh
-#!/bin/sh
-main() {
-    x=42
-}
-main "$@"
-```
-
-### With println! Macro
-
-```rust
-fn main() {
-    println!("Hello, MCP!");
-}
-```
-
-Generates:
-```sh
-#!/bin/sh
-rash_println() {
-    printf '%s\n' "$1"
-}
-main() {
-    rash_println 'Hello, MCP!'
-}
-main "$@"
-```
-
-## Testing
+- [pmcp](https://crates.io/crates/pmcp) speaks the protocol and makes the schemas
+  from the Rust types.
+- `src/stdio.rs` is the transport. The one of pmcp 2.27.3 ends the server at the
+  first line that it cannot read.
+- Each call runs on a thread of its own. A panic or a deeply nested text ends
+  that call, not the server.
 
 ```bash
 cargo test -p rash-mcp
 ```
 
-## Architecture
-
-- **Handler**: `TranspileHandler` implements pforge `Handler` trait
-- **Runtime**: Uses `pforge-runtime` for MCP protocol
-- **Transpiler**: Delegates to `bashrs` crate
-
-## Development
-
-Built using EXTREME TDD:
-1. RED: Write failing test
-2. GREEN: Make it pass
-3. REFACTOR: Clean up
-
-All 3 handler tests passing (100% coverage of critical paths).
+```bash
+cargo mutants -p rash-mcp --test-package rash-mcp
+```

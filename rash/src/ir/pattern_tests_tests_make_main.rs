@@ -1,4 +1,3 @@
-
 use crate::ast::restricted::{BinaryOp, Function, Literal, MatchArm, Parameter, Pattern, Type};
 use crate::ast::{Expr, RestrictedAst, Stmt};
 use crate::ir::{from_ast, shell_ir::ShellIR};

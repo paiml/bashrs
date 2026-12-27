@@ -317,3 +317,7 @@ impl IrConverter {
 }
 
 include!("pattern_methods.rs");
+
+#[cfg(test)]
+#[path = "pattern_tests_tests_make_main.rs"]
+mod pattern_tests;

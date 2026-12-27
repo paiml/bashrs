@@ -108,12 +108,12 @@ if [ "$to" = "$cur" ]; then
 fi
 is_newer "$to" "$cur" || refuse "target $to is older than the current version $cur"
 
-# The workspace manifests: the root and one level down, without the two
-# directories that are outside the workspace.
+# The workspace manifests: the root and one level down, without fuzz,
+# which is outside the workspace.
 manifests=
 for m in "$root"/Cargo.toml "$root"/*/Cargo.toml; do
     case "$m" in
-        "$root"/fuzz/Cargo.toml | "$root"/rash-mcp/Cargo.toml) continue ;;
+        "$root"/fuzz/Cargo.toml) continue ;;
         *"
 "*) refuse "a directory under --root holds a line break in its name" ;;
     esac
