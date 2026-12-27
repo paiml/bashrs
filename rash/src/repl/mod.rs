@@ -230,3 +230,11 @@ mod help_coverage_tests;
 #[cfg(test)]
 #[path = "purifier_coverage_tests.rs"]
 mod purifier_coverage_tests;
+
+#[cfg(test)]
+#[path = "debugger_inline_tests_b.rs"]
+mod debugger_inline_tests_b;
+
+#[cfg(test)]
+#[path = "debugger_inline_tests_c.rs"]
+mod debugger_inline_tests_c;

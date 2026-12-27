@@ -134,7 +134,10 @@ fn test_pmat211_lint_clean_shell_no_errors() {
         .iter()
         .filter(|d| d.severity >= Severity::Warning)
         .collect();
-    assert!(serious.is_empty(), "Clean script should have no warnings/errors");
+    assert!(
+        serious.is_empty(),
+        "Clean script should have no warnings/errors"
+    );
 }
 
 #[test]
@@ -163,7 +166,10 @@ fn test_pmat214_code_action_safe_fix() {
     let url = Url::parse("file:///tmp/test.sh").unwrap();
 
     let action = to_code_action(&diag, &url);
-    assert!(action.is_some(), "Should produce a code action for safe fix");
+    assert!(
+        action.is_some(),
+        "Should produce a code action for safe fix"
+    );
 
     if let Some(CodeActionOrCommand::CodeAction(ca)) = action {
         assert!(ca.title.contains("SC2086"));
@@ -183,8 +189,8 @@ fn test_pmat214_code_action_safe_with_assumptions() {
         "mkdir -p",
         vec!["Directory permissions are standard".into()],
     );
-    let diag = BashDiag::new("IDEM001", Severity::Warning, "Non-idempotent mkdir", span)
-        .with_fix(fix);
+    let diag =
+        BashDiag::new("IDEM001", Severity::Warning, "Non-idempotent mkdir", span).with_fix(fix);
     let url = Url::parse("file:///tmp/test.sh").unwrap();
 
     let action = to_code_action(&diag, &url);
@@ -200,12 +206,14 @@ fn test_pmat214_code_action_safe_with_assumptions() {
 fn test_pmat214_no_code_action_for_unsafe_fix() {
     let span = Span::new(1, 1, 1, 10);
     let fix = Fix::new_unsafe(vec!["Replace with safe alternative".into()]);
-    let diag =
-        BashDiag::new("DET001", Severity::Error, "Non-deterministic", span).with_fix(fix);
+    let diag = BashDiag::new("DET001", Severity::Error, "Non-deterministic", span).with_fix(fix);
     let url = Url::parse("file:///tmp/test.sh").unwrap();
 
     let action = to_code_action(&diag, &url);
-    assert!(action.is_none(), "Unsafe fixes should NOT produce code actions");
+    assert!(
+        action.is_none(),
+        "Unsafe fixes should NOT produce code actions"
+    );
 }
 
 #[test]
@@ -215,7 +223,10 @@ fn test_pmat214_no_code_action_without_fix() {
     let url = Url::parse("file:///tmp/test.sh").unwrap();
 
     let action = to_code_action(&diag, &url);
-    assert!(action.is_none(), "Diagnostics without fixes should not produce code actions");
+    assert!(
+        action.is_none(),
+        "Diagnostics without fixes should not produce code actions"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -225,8 +236,14 @@ fn test_pmat214_no_code_action_without_fix() {
 #[test]
 fn test_pmat214_ranges_overlap_same() {
     let r = Range {
-        start: Position { line: 1, character: 0 },
-        end: Position { line: 1, character: 10 },
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 10,
+        },
     };
     assert!(ranges_overlap(&r, &r));
 }
@@ -234,12 +251,24 @@ fn test_pmat214_ranges_overlap_same() {
 #[test]
 fn test_pmat214_ranges_overlap_partial() {
     let a = Range {
-        start: Position { line: 1, character: 0 },
-        end: Position { line: 1, character: 10 },
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 10,
+        },
     };
     let b = Range {
-        start: Position { line: 1, character: 5 },
-        end: Position { line: 1, character: 15 },
+        start: Position {
+            line: 1,
+            character: 5,
+        },
+        end: Position {
+            line: 1,
+            character: 15,
+        },
     };
     assert!(ranges_overlap(&a, &b));
 }
@@ -247,12 +276,24 @@ fn test_pmat214_ranges_overlap_partial() {
 #[test]
 fn test_pmat214_ranges_no_overlap() {
     let a = Range {
-        start: Position { line: 1, character: 0 },
-        end: Position { line: 1, character: 5 },
+        start: Position {
+            line: 1,
+            character: 0,
+        },
+        end: Position {
+            line: 1,
+            character: 5,
+        },
     };
     let b = Range {
-        start: Position { line: 3, character: 0 },
-        end: Position { line: 3, character: 10 },
+        start: Position {
+            line: 3,
+            character: 0,
+        },
+        end: Position {
+            line: 3,
+            character: 10,
+        },
     };
     assert!(!ranges_overlap(&a, &b));
 }
@@ -409,10 +450,7 @@ fn test_pmat221_hover_content_basic() {
     };
     let content = format_hover_content(&diag);
     assert!(content.contains("SC2086"), "Should contain rule code");
-    assert!(
-        content.contains("Double quote"),
-        "Should contain message"
-    );
+    assert!(content.contains("Double quote"), "Should contain message");
     assert!(content.contains("Warning"), "Should contain severity");
     assert!(
         content.contains("shellcheck disable=SC2086"),
@@ -435,6 +473,8 @@ fn test_pmat221_hover_content_with_fix() {
         fix: Some(Fix {
             replacement: "FIXED_SEED=42".to_string(),
             safety_level: FixSafetyLevel::Safe,
+            assumptions: Vec::new(),
+            suggested_alternatives: Vec::new(),
         }),
     };
     let content = format_hover_content(&diag);

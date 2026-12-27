@@ -92,7 +92,7 @@ cd ~/Downloads
 // DOCUMENTATION: Common HOME patterns in POSIX scripts
 // 1. cd "$HOME", 2. Home subdirectories, 3. Check home exists
 // 4. Save/restore directory, 5. Portable home reference, 6. User-specific files
-const VAR_001_HOME_COMMON_PATTERNS_INPUT: &str = r#"
+pub(super) const VAR_001_HOME_COMMON_PATTERNS_INPUT: &str = r#"
 # Pattern 1: Change to home directory
 cd "$HOME"
 cd  # Equivalent (no args)

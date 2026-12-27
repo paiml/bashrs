@@ -370,3 +370,7 @@ pub fn split_and_validate(rows: Vec<ClassificationRow>, expected_classes: u8) ->
 }
 
 include!("dataset_fmt.rs");
+
+#[cfg(test)]
+#[path = "dataset_tests.rs"]
+mod dataset_tests;

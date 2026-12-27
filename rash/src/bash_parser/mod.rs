@@ -116,3 +116,7 @@ mod parser_main_tests_p8;
 #[cfg(test)]
 #[path = "parser_main_tests_p9.rs"]
 mod parser_main_tests_p9;
+
+#[cfg(test)]
+#[path = "codegen_coverage_tests.rs"]
+mod codegen_coverage_tests;

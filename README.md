@@ -91,6 +91,16 @@ dependencies. Same input always produces identical output.
 cargo install bashrs
 ```
 
+### MCP server
+
+[`rash-mcp`](rash-mcp/README.md) gives an AI client the tools `lint`, `purify`,
+`transpile` and `installer_check`. From a checkout:
+
+```console
+cargo install --path rash-mcp
+claude mcp add bashrs -- rash-mcp
+```
+
 ### Library
 
 Add to your `Cargo.toml`:

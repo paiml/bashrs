@@ -1,0 +1,21 @@
+{
+  "ticket": "1294",
+  "contract": "a Rust path is never the name of a shell command",
+  "covers_tickets": [
+    "1293",
+    "1294"
+  ],
+  "yaml": "contracts/linter-lexer-context-v1.yaml",
+  "claim": "`build` lowers the Rust paths that have an exact meaning in the shell and refuses every other call with `::` in its name, with an error that has the name.",
+  "obligations": [
+    "PATH-001: no generated script calls a command with `::` in its name",
+    "PATH-002: String::new, String::from, Box::new, std::env::args and process::exit have the value or the effect that they have in Rust",
+    "PATH-003: a refused call is an error of the build, not a script that fails when it runs",
+    "MKDIR-001: `mkdir` has one `-p`, also if the input gives it"
+  ],
+  "decision": "Refuse, as #305 does for unknown methods. Measured on the corpus before the change: 12 entries had such a call.",
+  "done_test": [
+    "cargo test -p bashrs --lib test_1293",
+    "cargo test -p bashrs --lib test_1294"
+  ]
+}

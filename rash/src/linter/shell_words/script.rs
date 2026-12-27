@@ -228,12 +228,19 @@ fn chunks(source: &str, regions: &QuotedRegions, line_starts: &[usize]) -> Vec<C
         push_code(&mut chunk.text, line, layout);
         // `lines` drops the `\r` of a `\r\n`.
         let next = line_starts.get(n + 1).copied().unwrap_or(source.len());
+        let start = line_starts.get(n).copied().unwrap_or(source.len());
         let end = next - chunk.base;
         while chunk.text.len() + 1 < end {
             chunk.text.push(' ');
         }
         if chunk.base + chunk.text.len() < source.len() {
-            chunk.text.push(if layout.continued { ' ' } else { '\n' });
+            let is_joined = layout.continued && line.len() + 1 == next - start;
+            if is_joined && chunk.text.pop().is_some() {
+                // The lexer drops a `\` before a line break, which joins two halves of a word.
+                chunk.text.push('\\');
+            }
+            let is_break = is_joined || !layout.continued;
+            chunk.text.push(if is_break { '\n' } else { ' ' });
         }
     }
     out

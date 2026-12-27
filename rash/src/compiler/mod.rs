@@ -290,3 +290,7 @@ mod tests {
         assert_eq!(decompressed, original);
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod self_extracting_tests;

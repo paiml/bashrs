@@ -64,7 +64,7 @@ my_func "world"
 
 ## Current Workaround
 
-Rules are commented out in `rash/src/linter/rules/mod.rs`:
+SC2120 runs. SC2119 has no code any more: its first version never ran and was removed in #1384 (`git log -- rash/src/linter/rules/sc2119.rs`). When this was written, the rules were commented out in `rash/src/linter/rules/mod.rs`:
 
 ```rust
 // pub mod sc2119;  // TODO: Requires AST parsing for proper function analysis (has false positives)

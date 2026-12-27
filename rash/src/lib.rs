@@ -137,6 +137,8 @@ pub mod ir;
 pub mod kani_bounded;
 /// Shell script linting with ShellCheck-equivalent rules
 pub mod linter;
+#[cfg(feature = "lsp")]
+pub mod lsp;
 /// Makefile parsing and purification
 pub mod make_parser;
 pub mod models;
@@ -182,22 +184,34 @@ mod coverage_integration_tests;
 // tests under tests/ are compiled into this target so that job runs them.
 // Each of those files loads build_support/binding_{check,yaml}.rs itself, as it must when it
 // is built as its own test target, so here the two files are loaded once per test file.
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[allow(clippy::duplicate_mod)]
 #[path = "../tests/build_binding_check.rs"]
 mod build_binding_check;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[allow(clippy::duplicate_mod)]
 #[path = "../tests/build_binding_yaml.rs"]
 mod build_binding_yaml;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[allow(clippy::duplicate_mod)]
 #[path = "../tests/build_contract_conditions.rs"]
 mod build_contract_conditions;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[allow(clippy::duplicate_mod)]
 #[path = "../tests/build_contract_macros.rs"]
 mod build_contract_macros;
+
+// GH-1399: `build.rs` sets `repo_checkout` beside `contracts/`. Without it none of these tests
+// would run, so a checkout that lost it has to fail.
+#[cfg(test)]
+#[test]
+fn test_1399_a_checkout_runs_the_repository_tests() {
+    let contracts = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/binding.yaml");
+    assert_eq!(
+        cfg!(repo_checkout),
+        std::path::Path::new(contracts).exists()
+    );
+}
 
 // CE-6 (#1237): the contract falsification tests under tests/ are compiled into this
 // target too, so `ci / test` runs the test every `falsification_tests[].test` names.
@@ -205,43 +219,46 @@ mod build_contract_macros;
 // source file build here and as its own test target.
 #[cfg(test)]
 extern crate self as bashrs;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/corpus_registry_contract_tests.rs"]
 mod corpus_registry_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/dogfood_selflint_ratchet_contract_tests.rs"]
 mod dogfood_selflint_ratchet_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/encoder_roundtrip_contract_tests.rs"]
 mod encoder_roundtrip_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/linter_coverage_contract_tests.rs"]
 mod linter_coverage_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/linter_det_idem_contract_tests.rs"]
 mod linter_det_idem_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/linter_docker_make_contract_tests.rs"]
 mod linter_docker_make_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/linter_security_contract_tests.rs"]
 mod linter_security_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
+#[path = "../tests/module_tree_contract_tests.rs"]
+mod module_tree_contract_tests;
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/parse_json_contract_tests.rs"]
 mod parse_json_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/parser_soundness_contract_tests.rs"]
 mod parser_soundness_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/property_falsification_tests.rs"]
 mod property_falsification_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/purification_contract_tests.rs"]
 mod purification_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/transpiler_core_contract_tests.rs"]
 mod transpiler_core_contract_tests;
-#[cfg(test)]
+#[cfg(all(test, repo_checkout))]
 #[path = "../tests/transpiler_stdlib_contract_tests.rs"]
 mod transpiler_stdlib_contract_tests;
 

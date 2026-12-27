@@ -491,7 +491,19 @@ impl<'a> WordLexer<'a> {
         }
     }
 
+    /// A `\` before a line break: the shell removes both (POSIX 2.2.1).
+    fn joins_lines(&mut self) -> bool {
+        let is_joined = self.bytes.get(self.i + 1) == Some(&b'\n');
+        if is_joined {
+            self.i += 2;
+        }
+        is_joined
+    }
+
     fn escape_bare(&mut self) {
+        if self.joins_lines() {
+            return;
+        }
         self.start_word();
         match self.bytes.get(self.i + 1) {
             Some(&nb) => {
@@ -503,6 +515,9 @@ impl<'a> WordLexer<'a> {
     }
 
     fn escape_double(&mut self) {
+        if self.joins_lines() {
+            return;
+        }
         // Inside `"…"` a backslash only escapes `$`, backtick, `"` and `\`.
         match self.bytes.get(self.i + 1) {
             Some(&nb) if matches!(nb, b'$' | b'`' | b'"' | b'\\') => {
@@ -535,6 +550,10 @@ impl<'a> WordLexer<'a> {
                 self.push_brace(d, end);
                 self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()));
                 self.i = end + 1;
+            }
+            // `$[ … ]`, the old spelling of `$(( … ))` in bash.
+            (Some(b'['), _) if find_close(self.bytes, d + 1, b'[', b']') < self.bytes.len() => {
+                self.i = find_close(self.bytes, d + 1, b'[', b']') + 1;
             }
             (Some(b'\''), _) if self.quote == Quote::Bare => {
                 self.quote = Quote::Ansi;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# publish-from-tag.sh -- publish bashrs-oracle, then bashrs, to crates.io from
-# a clean checkout of a release tag.
+# publish-from-tag.sh -- publish bashrs-oracle, bashrs, then rash-mcp, to
+# crates.io from a clean checkout of a release tag.
 #
 # WHY (PMAT-255, PMAT-253 phase 5): the v7.0.4 release (2026-09-10, GitHub
 # Actions run 34495173909) failed `cargo package -p bashrs --locked` on
@@ -41,10 +41,9 @@ set -uo pipefail
 CRATES_SPARSE_INDEX="${CRATES_SPARSE_INDEX:-https://index.crates.io}"
 USER_AGENT="bashrs-publish-from-tag (https://github.com/paiml/bashrs)"
 
-# Dependency order: bashrs-oracle before bashrs. Both share the workspace
-# version (rash/Cargo.toml and bashrs-oracle/Cargo.toml both set
-# `version.workspace = true`), so one version read covers both crates.
-CRATES=(bashrs-oracle bashrs)
+# Dependency order: bashrs needs bashrs-oracle, and rash-mcp needs bashrs (#1418).
+# All set `version.workspace = true`, so one version read covers them.
+CRATES=(bashrs-oracle bashrs rash-mcp)
 
 die() {
   printf '%s\n' "$*" >&2

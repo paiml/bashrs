@@ -614,7 +614,8 @@ fn find_unquoted_vars_in(
     known: &KnownQuoting,
 ) -> Vec<UnquotedVar> {
     let mut result = Vec::new();
-    if should_skip_line(line) {
+    let is_skipped = should_skip_line(line);
+    if is_skipped && !known.values().any(|quoted| !quoted) {
         return result;
     }
     let is_arithmetic = line_has_arithmetic_markers(line);
@@ -639,8 +640,13 @@ fn find_unquoted_vars_in(
         if is_backslash_escaped(line, dollar_pos) || in_for_in_word_list(line, dollar_pos) {
             continue;
         }
+        // An argument, says the view of the whole file, whatever the line looks like.
+        let is_argument = known.get(&col) == Some(&false);
+        if is_skipped && !is_argument {
+            continue;
+        }
         if is_exempt_context(line, dollar_pos, var_end, is_arithmetic, known)
-            || is_command_name_word(line, dollar_pos, var_end, is_braced, prior)
+            || (!is_argument && is_command_name_word(line, dollar_pos, var_end, is_braced, prior))
             || cstyle_vars.contains(var_name)
         {
             continue;

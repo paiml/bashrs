@@ -120,7 +120,7 @@ impl IrConverter {
             // became `$(std::env::var X)`, a command that does not exist.
             "env" | "env_var_or" | "std::env::var" => self.convert_env_call_to_value(name, args),
             "arg" => Self::convert_arg_call(args),
-            "args" => Ok(ShellValue::Arg { position: None }),
+            "args" | "std::env::args" => Ok(ShellValue::Arg { position: None }),
             "arg_count" => Ok(ShellValue::ArgCount),
             "exit_code" => Ok(ShellValue::ExitCode),
             // GH-148: capture("cmd arg1 arg2") → $(cmd arg1 arg2);
@@ -131,11 +131,16 @@ impl IrConverter {
             "glob" => self.convert_glob_call(args),
             "__format_concat" => self.convert_format_concat(args),
             "__if_expr" if args.len() == 3 => self.convert_expr_to_value(&args[1]),
-            "String::from" if args.len() == 1 => self.convert_expr_to_value(&args[0]),
+            // GH-1294: these have an exact value in the shell. A box is what it holds.
+            "String::new" if args.is_empty() => Ok(ShellValue::String(String::new())),
+            "String::from" | "Box::new" if args.len() == 1 => self.convert_expr_to_value(&args[0]),
             // GH-293: array_len/array_join operate on the *elements* of a
             // local array literal, not on a scalar "$name" that is never
             // assigned for an array.
             "array_len" | "array_join" => self.convert_array_stdlib_call(name, args),
+            _ if name.contains("::") => Err(crate::models::Error::IrGeneration(format!(
+                "Unsupported call `{name}(...)`: a Rust path is not the name of a shell command"
+            ))),
             _ => self.convert_regular_fn_call(name, args),
         }
     }

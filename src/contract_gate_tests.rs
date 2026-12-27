@@ -383,13 +383,16 @@ fn string_value(pair: &syn::MetaNameValue) -> Option<String> {
 }
 
 /// The value of a `cfg` predicate in a default host `cargo test --lib`, or `None`
-/// when this reader does not know it. Known: `test` is on, `target_arch = "wasm32"`
-/// is off, `feature = "x"` is on exactly when a default build enables `x`, and
+/// when this reader does not know it. Known: `test` is on, and so is `repo_checkout`,
+/// which `rash/build.rs` sets wherever `contracts/` is; `target_arch = "wasm32"` is off, `feature = "x"` is on exactly when a default build enables `x`, and
 /// `all`, `any` and `not` over those. Nothing else is known (`kani`, `unix`,
 /// `debug_assertions`, `target_os`, ...).
 fn cfg_value(pred: &Meta, enabled: &[String]) -> Option<bool> {
     match pred {
-        Meta::Path(path) => path.is_ident("test").then_some(true),
+        Meta::Path(path) => {
+            let is_on = path.is_ident("test") || path.is_ident("repo_checkout");
+            is_on.then_some(true)
+        }
         Meta::NameValue(pair) => cfg_pair(pair, enabled),
         Meta::List(list) => cfg_list(list, enabled),
     }
@@ -1722,6 +1725,7 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
     let on = |attr: &str| attribute_is_on(attr, &enabled);
     for attr in [
         "#[cfg(test)]",
+        "#[cfg(all(test, repo_checkout))]",
         "#[allow(dead_code)]",
         "#[cfg(feature = \"on\")]",
         "#[cfg(any(feature = \"off\", feature = \"on\"))]",
@@ -1740,6 +1744,7 @@ fn test_CE_006_attribute_reader_treats_what_it_cannot_read_as_off() {
         "#[cfg(target_arch = \"wasm32\")]",
         "#[cfg(kani)]",
         "#[cfg(not(test))]",
+        "#[cfg(not(repo_checkout))]",
         "#[cfg(not(unix))]",
         "#[cfg(windows)]",
         "#[cfg(target_os = \"linux\")]",

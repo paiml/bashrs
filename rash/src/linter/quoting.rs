@@ -710,6 +710,9 @@ struct Scanner {
     /// The line being scanned ends in an unescaped `\`: it continues on the
     /// next physical line.
     continued: bool,
+    /// That `\` stands right after a word, so a `#` at the start of the next line is part of the
+    /// word and opens no comment (#1287).
+    word_open: bool,
     /// Per-byte mask for the line being scanned: text that can never EXPAND —
     /// `'...'`, `$'...'`, a comment, a quoted-delimiter heredoc body. A strict
     /// subset of the literal mask: `"..."` and an unquoted heredoc body are
@@ -733,6 +736,7 @@ impl Scanner {
             joins: self.construct_open_at.is_some() || self.continued || self.operator_open,
             ..LineLayout::default()
         };
+        self.word_open &= self.continued;
 
         if self.consume_heredoc_body(line, &mut marks) {
             return marks;
@@ -936,6 +940,7 @@ impl Scanner {
         match bytes[i] {
             b'\\' => {
                 self.continued = i + 1 == bytes.len();
+                self.word_open = self.is_in_word(bytes, i);
                 i + 2
             }
             b'\'' => {
@@ -1083,14 +1088,18 @@ impl Scanner {
         }
     }
 
+    /// Whether the byte before `i`, in the logical line, belongs to a word.
+    fn is_in_word(&self, bytes: &[u8], i: usize) -> bool {
+        match i.checked_sub(1).and_then(|p| bytes.get(p)) {
+            None => self.word_open,
+            Some(b) => !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'('),
+        }
+    }
+
     /// `#` starts a comment only at the start of a word — `${#v}` and `a#b` do
     /// not. The rest of the line is then text.
     fn maybe_comment(&mut self, bytes: &[u8], i: usize, marks: &mut [bool]) -> usize {
-        let starts_word = match i.checked_sub(1).map(|p| bytes[p]) {
-            None => true,
-            Some(b) => b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b'('),
-        };
-        if !starts_word {
+        if self.is_in_word(bytes, i) {
             return i + 1;
         }
         // GH-272: from `i + 1`, NOT `i`. The `#` is the boundary that says a

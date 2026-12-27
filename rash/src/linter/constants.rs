@@ -15,11 +15,16 @@ struct Binding {
     offset: usize,
     blocks: Vec<u32>,
     always_runs: bool,
+    /// The names in a value of plain text, `/var/${x}.pid`. `None` if the value has anything that
+    /// the shell may split or expand to file names.
+    parts: Option<Vec<String>>,
 }
 
 /// The names whose every binding in the file is a constant.
 pub struct Constants {
     bindings: HashMap<String, Vec<Binding>>,
+    /// The script sets `IFS` to something that can be part of a plain value: `IFS=/`.
+    splits_text: bool,
 }
 
 /// Commands that write to the names in their arguments.
@@ -47,6 +52,7 @@ impl Constants {
     pub fn new(script: &Script<'_>) -> Self {
         let mut out = Self {
             bindings: HashMap::new(),
+            splits_text: false,
         };
         // `eval` may assign anything.
         let evals = |c: &ScriptCommand| c.words().iter().any(|w| w.literal == "eval");
@@ -62,9 +68,10 @@ impl Constants {
         for (at, c) in script.commands().iter().enumerate() {
             unproven.extend(written_names(c));
             for w in c.words().iter().filter(|w| is_assignment(c, w)) {
-                let Some((name, _)) = w.raw.split_once('=') else {
+                let Some((name, value)) = w.raw.split_once('=') else {
                     continue;
                 };
+                out.splits_text |= name == "IFS" && splits_text(value);
                 if !is_name(name) || is_list(script, w) {
                     unproven.insert(target_name(&w.raw));
                     continue;
@@ -80,6 +87,7 @@ impl Constants {
                         always_runs: !c.guarded
                             && c.reach == Reach::Code
                             && (c.command.name.is_none() || w.role != WordRole::AssignPrefix),
+                        parts: names_in_text(value),
                     });
             }
         }
@@ -156,6 +164,26 @@ impl Constants {
             .any(|b| b.always_runs && b.offset < offset && blocks.starts_with(&b.blocks))
     }
 
+    /// Is `$name` at `offset` always one word, with no blank and no `*`, whatever runs before?
+    pub fn is_whole(&self, script: &Script<'_>, name: &str, offset: usize) -> bool {
+        !self.splits_text && self.is_text(name, 0) && self.is_proven(script, name, offset)
+    }
+
+    /// Is every value of `name` plain text, and every value of the names in it?
+    fn is_text(&self, name: &str, depth: usize) -> bool {
+        // `a=$b` with `b=$a` would never end.
+        const MAX_DEPTH: usize = 8;
+        let is_text = |b: &Binding| {
+            let mut parts = b.parts.iter().flatten();
+            b.parts.is_some() && parts.all(|part| self.is_text(part, depth + 1))
+        };
+        depth < MAX_DEPTH
+            && self
+                .bindings
+                .get(name)
+                .is_some_and(|b| b.iter().all(is_text))
+    }
+
     /// Is every expansion in `text`, which stands at `offset`, always a constant?
     pub fn proves(&self, script: &Script<'_>, text: &str, offset: usize) -> bool {
         !text.contains('`')
@@ -167,6 +195,41 @@ impl Constants {
                 name.is_some_and(|name| self.is_proven(script, name, offset + at))
             })
     }
+}
+
+fn is_text(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_-./:@%+,=".contains(c)
+}
+
+/// `x` for `/var/run/${x}.pid`, with or without double quotes. `None` for the empty value, which
+/// is no word at all, and for all that is more than plain text and names.
+fn names_in_text(value: &str) -> Option<Vec<String>> {
+    let inner = ['"', '\''].iter().find_map(|q| {
+        let rest = value.strip_prefix(*q)?;
+        rest.strip_suffix(*q)
+    });
+    let mut rest = inner.unwrap_or(value);
+    if rest.is_empty() || (value.starts_with('\'') && rest.contains('$')) {
+        return None;
+    }
+    let mut names = Vec::new();
+    while let Some((text, tail)) = rest.split_once('$') {
+        if !text.chars().all(is_text) {
+            return None;
+        }
+        let name = expanded_name(tail)?;
+        let braces = if tail.starts_with('{') { 2 } else { 0 };
+        rest = tail.get(name.len() + braces..)?;
+        names.push(name.to_string());
+    }
+    rest.chars().all(is_text).then_some(names)
+}
+
+/// Can this value of `IFS` split a value of plain text? `$'\n\t'` cannot, `:` can.
+fn splits_text(ifs: &str) -> bool {
+    let blanks = ["\\n", "\\t", "\\r"];
+    let rest = blanks.iter().fold(ifs.to_string(), |t, b| t.replace(b, ""));
+    rest.contains(is_text)
 }
 
 /// `NAME` in `NAME…` or in `{NAME}…`; `None` for anything that is more than a plain name.

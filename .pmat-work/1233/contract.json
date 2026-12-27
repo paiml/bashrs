@@ -4,7 +4,7 @@
   "claim": "scripts/contracts-bump.sh moves the one version in contracts/TOOLCHAIN and every exact aprender-family pin in the workspace manifests from the current version to a newer one, all or nothing, and re-resolves the lockfile. A scheduled workflow runs it against the newest published version and opens a pull request; it never merges and never runs on a pull request.",
   "inputs": {
     "toolchain": "contracts/TOOLCHAIN, one `version = X.Y.Z` line (the grammar of CE-1, #1232)",
-    "manifests": "Cargo.toml and */Cargo.toml under the root, except fuzz/ and rash-mcp/ (outside the workspace)",
+    "manifests": "Cargo.toml and */Cargo.toml under the root, except fuzz/ (outside the workspace; rash-mcp/ is inside since #1406)",
     "target": "`--to X.Y.Z`, three decimal numbers without leading zeros",
     "cargo": "the command in $CARGO (default `cargo`), used only for `update --workspace`"
   },

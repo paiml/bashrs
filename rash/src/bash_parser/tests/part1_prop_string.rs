@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod prop_string_tests {
-    use super::*;
     use crate::bash_parser::ast::*;
+    use crate::bash_parser::*;
     use proptest::prelude::*;
 
     // Property: String length expansion preserves variable name

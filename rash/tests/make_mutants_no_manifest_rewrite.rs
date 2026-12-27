@@ -1,6 +1,6 @@
 //! #722 (master #595): no mutation target may rewrite Cargo.toml.
-//! `rash-mcp` is listed under `exclude`, not `members`, so the sed never matched,
-//! and an interrupted run left Cargo.toml.mutants-backup behind.
+//! The sed for `rash-mcp` never matched, and an interrupted run left
+//! Cargo.toml.mutants-backup behind.
 
 use std::path::Path;
 
@@ -18,7 +18,7 @@ fn make_never_rewrites_cargo_toml_for_mutants() {
     );
     assert!(
         !mk.contains("s/\"rash-mcp\",//"),
-        "mutation targets must not sed Cargo.toml; rash-mcp is excluded, not a member"
+        "mutation targets must not sed Cargo.toml"
     );
     assert!(
         mk.contains("cargo mutants --file 'rash/src/ir/mod.rs'"),

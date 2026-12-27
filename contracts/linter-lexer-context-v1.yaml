@@ -383,3 +383,13 @@ falsification_tests:
   prediction: 'SEC010 still reports the variable when an arm, a loop or a function can give it another value'
   test: cargo test -p bashrs --lib test_1471_a_value_that_can_change
   if_fails: 'Contract violation: SEC010 is silent on a path that the caller chooses'
+- id: F-LCX-028
+  rule: a backslash before a line break joins the two lines, and a `#` that continues a word opens no comment (GH-1287)
+  prediction: 'the two halves of a word are one word, and the words after them keep their places'
+  test: cargo test -p bashrs --lib test_1287_joined_lines_are_one_word
+  if_fails: 'Contract violation: a rule sees a comment or a second word where the shell sees one word'
+- id: F-LCX-029
+  rule: SC2086 is silent about an unquoted value only if the file proves that the shell has nothing to split in it (GH-1291)
+  prediction: 'it still reports an empty value, one with a blank or a glob, one that may not be set yet, one that an argument, `read`, `for` or `eval` can set, and each of them under an `IFS` that splits plain text'
+  test: cargo test -p bashrs --lib test_1291_a_value_that_may_split
+  if_fails: 'Contract violation: SC2086 is silent on a value that the shell splits'

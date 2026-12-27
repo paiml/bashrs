@@ -6,6 +6,7 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_parses;
 
 /// Helper: assert that BashParser handles the input without panicking.
 /// Accepts both successful parses and parse errors (documentation tests
@@ -32,7 +33,7 @@ if cmd; then
 fi
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         clobbering_issue,
         "$? clobbering behavior is POSIX-compliant",
     );
@@ -256,7 +257,7 @@ fi
 # echo "${PIPESTATUS[@]}"  # bashrs doesn't support this
 "#;
 
-    assert_parses_without_panic(comparison_example, "$? comparison documented");
+    assert_parses(comparison_example, "$? comparison documented");
 }
 
 // Summary:
@@ -282,7 +283,7 @@ echo "Process ID: $$"
 echo "Script PID: $$"
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         process_id,
         "$$ is POSIX-compliant but NON-DETERMINISTIC (must purify)",
     );

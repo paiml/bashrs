@@ -1,0 +1,20 @@
+{
+  "ticket": "1291",
+  "contract": "SC2086 reports the words that the shell splits",
+  "covers_tickets": [
+    "1287",
+    "1291"
+  ],
+  "yaml": "contracts/linter-lexer-context-v1.yaml",
+  "claim": "SC2086 asks the shared view of the script which word is an argument, whatever its line looks like. It is silent where the shell does not split, and where the file proves that the value has nothing to split. No severity is lowered and no file is excluded.",
+  "obligations": [
+    "JOIN-001: a backslash before a line break joins two lines (POSIX 2.2.1); the halves of a word are one word, a `#` that continues a word opens no comment, and no position moves",
+    "SPLIT-001: words between `[[` and `]]`, over any number of lines, and the list of a `for` are not reported; a substitution inside them is judged on its own",
+    "ARG-001: an argument is reported behind `x=1 cmd` and inside `x=$(\u2026)`, on a line that starts with an assignment",
+    "WHOLE-001: a variable is silent as one word only if every binding of the name in the file is non-empty plain text without a blank or a glob character, one of them always runs before the use, and the script sets no IFS that can split plain text"
+  ],
+  "done_test": [
+    "cargo test -p bashrs --lib test_1291",
+    "cargo test -p bashrs --lib test_1287"
+  ]
+}

@@ -11,6 +11,15 @@ use super::shell_ir;
 use super::{Effect, EffectSet, IrConverter, ShellIR, ShellValue};
 use crate::models::Result;
 
+/// `-p`, `--parents`, or `p` in a cluster of the options without a value (`-pv`).
+fn is_parents_option(arg: &ShellValue) -> bool {
+    let ShellValue::String(text) = arg else {
+        return false;
+    };
+    let cluster = text.strip_prefix('-').unwrap_or("");
+    text == "--parents" || (cluster.contains('p') && cluster.chars().all(|c| "pv".contains(c)))
+}
+
 impl IrConverter {
     fn convert_args(&self, args: &[crate::ast::Expr]) -> Result<Vec<ShellValue>> {
         args.iter().map(|a| self.convert_expr_to_value(a)).collect()
@@ -41,11 +50,13 @@ impl IrConverter {
                 Ok(ShellIR::Noop)
             }
             // GH-148: exit(N) / std::process::exit(N) → exit N
-            "exit" | "std::process::exit" => self.convert_exit_call(args),
+            "exit" | "process::exit" | "std::process::exit" => self.convert_exit_call(args),
             // GH-148: mkdir(path) → mkdir -p path (idempotent)
             "mkdir" => {
-                let mut cmd_args = vec![ShellValue::String("-p".to_string())];
-                cmd_args.extend(self.convert_args(args)?);
+                let mut cmd_args = self.convert_args(args)?;
+                if !cmd_args.iter().any(is_parents_option) {
+                    cmd_args.insert(0, ShellValue::String("-p".to_string()));
+                }
                 Ok(ShellIR::Exec {
                     cmd: shell_ir::Command {
                         program: "mkdir".to_string(),
@@ -71,6 +82,14 @@ impl IrConverter {
                 },
                 effects: self.analyze_command_effects(name),
             }),
+            // GH-1294: no command has a Rust path as its name. The value is not used.
+            _ if name.contains("::") => match self.convert_fn_call_to_value(name, args)? {
+                ShellValue::CommandSubst(cmd) => Ok(ShellIR::Exec {
+                    effects: self.analyze_command_effects(&cmd.program),
+                    cmd,
+                }),
+                _ => Ok(ShellIR::Noop),
+            },
             // Regular and stdlib function calls
             _ => {
                 let program = if crate::stdlib::is_stdlib_function(name) {

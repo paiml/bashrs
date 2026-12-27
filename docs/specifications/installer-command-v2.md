@@ -1501,6 +1501,8 @@ bashrs installer golden-diff ./my-installer --trace install-v1
 
 ### Integration with rash-mcp
 
+> **Not built.** `rash-mcp` has the tool `installer_check`, which validates and audits an `installer.toml`. The tools that generate one were never reachable and are removed (#1418): they proposed `curl … | sh`, which the linter of bashrs reports.
+
 Leverage the existing `rash-mcp` server for AI-assisted installer authoring.
 
 ```rust

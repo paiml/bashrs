@@ -103,10 +103,7 @@ fn to_lsp_diagnostic(diag: &crate::linter::Diagnostic) -> Diagnostic {
 }
 
 /// Convert a bashrs Fix into an LSP CodeAction.
-fn to_code_action(
-    diag: &crate::linter::Diagnostic,
-    uri: &Url,
-) -> Option<CodeActionOrCommand> {
+fn to_code_action(diag: &crate::linter::Diagnostic, uri: &Url) -> Option<CodeActionOrCommand> {
     let fix = diag.fix.as_ref()?;
 
     // Only offer code actions for Safe and SafeWithAssumptions fixes
@@ -362,7 +359,11 @@ fn format_hover_content(diag: &crate::linter::Diagnostic) -> String {
                 crate::linter::FixSafetyLevel::SafeWithAssumptions => "Safe (with assumptions)",
                 crate::linter::FixSafetyLevel::Unsafe => "Unsafe",
             };
-            content.push_str(&format!("**Fix** ({}): `{}`\n\n", safety, truncate(&fix.replacement, 80)));
+            content.push_str(&format!(
+                "**Fix** ({}): `{}`\n\n",
+                safety,
+                truncate(&fix.replacement, 80)
+            ));
         }
     }
 

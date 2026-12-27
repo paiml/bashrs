@@ -6,6 +6,7 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_parses;
 
 /// Helper: assert that BashParser handles the input without panicking.
 /// Accepts both successful parses and parse errors (documentation tests
@@ -99,7 +100,7 @@ for i in 1 2 3; do
 done
 "#;
 
-    assert_parses_without_panic(common_mistakes, "Common $$ mistakes documented");
+    assert_parses(common_mistakes, "Common $$ mistakes documented");
 }
 
 // DOCUMENTATION: $$ comparison (POSIX vs Bash vs bashrs)
@@ -127,7 +128,7 @@ trap "rm -f /tmp/lock.$$" EXIT
 # echo "Actual PID: $BASHPID"
 "#;
 
-    assert_parses_without_panic(
+    assert_parses(
         comparison_example,
         "$$ comparison and purification strategy documented",
     );

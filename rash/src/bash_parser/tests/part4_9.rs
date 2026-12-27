@@ -6,6 +6,7 @@ use super::super::lexer::Lexer;
 use super::super::parser::BashParser;
 use super::super::semantic::SemanticAnalyzer;
 use super::super::*;
+use super::assert_tokenizes;
 
 /// Helper: tokenize input and assert tokens are non-empty.
 /// Accepts parse errors gracefully (parser may not support all constructs yet).

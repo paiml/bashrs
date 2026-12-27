@@ -187,9 +187,13 @@ fn test_CE_002_bump_newer_version_rewrites_only_the_pins() {
         read("rash/Cargo.toml"),
         MEMBER_MANIFEST.replace("=0.82.0", "=0.83.1")
     );
-    // Manifests outside the workspace are not touched.
+    // A manifest outside the workspace is not touched.
     assert_eq!(read("fuzz/Cargo.toml"), OUTSIDE_MANIFEST);
-    assert_eq!(read("rash-mcp/Cargo.toml"), OUTSIDE_MANIFEST);
+    // This one was outside of it until #1406.
+    assert_eq!(
+        read("rash-mcp/Cargo.toml"),
+        OUTSIDE_MANIFEST.replace("=0.82.0", "=0.83.1")
+    );
     let calls = cargo_calls(root);
     assert_eq!(calls.lines().count(), 1, "one cargo call: {calls}");
     assert!(
@@ -269,11 +273,9 @@ fn test_CE_002_bump_tree_without_a_pin_is_refused() {
     let dir = plant(TOOLCHAIN, 0);
     let root = dir.path();
     fs::write(root.join("Cargo.toml"), "[package]\nname = \"specs\"\n").unwrap();
-    fs::write(
-        root.join("rash/Cargo.toml"),
-        "[dependencies]\nserde = \"=0.82.0\"\n",
-    )
-    .unwrap();
+    for member in ["rash/Cargo.toml", "rash-mcp/Cargo.toml"] {
+        fs::write(root.join(member), "[dependencies]\nserde = \"=0.82.0\"\n").unwrap();
+    }
     let before = snapshot(root);
     refused(bump(root, "0.83.0"));
     assert_eq!(snapshot(root), before);
@@ -641,7 +643,7 @@ fn test_CE_002_bump_committed_manifests_are_all_rewritten() {
     for file in &copied {
         let before = fs::read_to_string(repo().join(file)).unwrap();
         let after = fs::read_to_string(root.join(file)).unwrap();
-        let outside = file.starts_with("fuzz/") || file.starts_with("rash-mcp/");
+        let outside = file.starts_with("fuzz/");
         let old = format!("\"={cur}\"");
         let want = match outside {
             true => before.clone(),

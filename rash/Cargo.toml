@@ -12,6 +12,10 @@ homepage.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# These tests read files of the repository (workflows, contracts, the book), so they cannot run in
+# the published crate (#1399). The unit tests in `src` can. `build.rs` sets the cfg
+# `repo_checkout` for the ones that `src/lib.rs` loads from here.
+exclude = ["/tests/"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -19,8 +23,8 @@ rustdoc-args = ["--generate-link-to-definition"]
 
 # GH-233 dogfood: declares every interface this crate ships, so "we have no
 # HTTP/MCP surface" is an enforced fact rather than an assumption. bashrs is
-# CLI-only — `--help` advertises no mcp/serve/http subcommand. MCP and HTTP
-# surfaces for this project live in the separate rash-mcp crate.
+# CLI-only — `--help` advertises no mcp/serve/http subcommand. The MCP server
+# is the separate rash-mcp crate, over stdio. No crate here serves HTTP.
 [package.metadata.transports]
 cli = { e2e = "cli_integration" }
 
@@ -69,10 +73,6 @@ entrenar = { package = "aprender-train", version = "=0.82.0", optional = true } 
 aprender-update = { version = "=0.82.0", optional = true }  # Sovereign self-update check and `update` subcommand (#377, EPIC aprender#4232)
 aprender-contracts-macros = "=0.82.0"  # #[contract] on every function contracts/binding.yaml binds (CE-4, #1235)
 
-# Watch mode dependencies (file system watching)
-notify = { version = "8.2", optional = true }  # Cross-platform filesystem notifications
-notify-debouncer-mini = { version = "0.7", optional = true }  # Debounced file events
-
 # LSP dependencies (Language Server Protocol)
 tower-lsp = { version = "0.20", optional = true }  # LSP server framework
 
@@ -113,7 +113,7 @@ pretty-errors = []
 lsp = ["tower-lsp", "tokio"]  # Language Server Protocol for editor integration (Sprint 8)
 completions = []
 showcase = ["clap", "flate2"]  # `bashrs showcase`: the browser page of purify (#1361)
-watch = ["notify", "notify-debouncer-mini"]  # File watching with debounced re-runs (World-Class Linter Spec)
+watch = []  # Turns nothing on: no command watches files. The name stays for builds that ask for it.
 oracle = ["bashrs-oracle"]  # ML-powered error classification and fix suggestions
 ml = ["aprender", "entrenar"]  # SSC tokenizer validation, CodeBERT encoder, and ML classifier integration
 tui = ["ratatui", "crossterm"]  # Terminal UI with multi-panel layout

@@ -73,14 +73,22 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --version
 ```
 
-**wasm-pack** - For WebAssembly development (if working on WASM features):
-```bash
-# Install from crates.io
-cargo install wasm-pack
+**For the browser page** (`bashrs showcase`, only if you change it) - `make showcase-bundle` builds it. It needs:
 
-# Verify installation
-wasm-pack --version
+- the target `wasm32-unknown-unknown`
+- `wasm-bindgen-cli`, in the version of `wasm-bindgen` in `Cargo.lock`
+- `wasm-opt`, from [binaryen](https://github.com/WebAssembly/binaryen)
+- `jq`, and `yq` by [mikefarah](https://github.com/mikefarah/yq)
+
+```bash
+rustup target add wasm32-unknown-unknown
+
+# Take the version from Cargo.lock
+cargo install wasm-bindgen-cli --version "$(cargo pkgid wasm-bindgen | sed 's/.*[@#]//')"
 ```
+
+`make wasm-canary` tests the page in Chrome, and `make wasm-canary-all` in three browsers.
+`make wasm-mutation` checks its tests with [cargo-mutants](https://mutants.rs).
 
 ## Clone the Repository
 
@@ -102,7 +110,7 @@ Rash uses a Cargo workspace with multiple crates:
 bashrs/
 ├── rash/              # Core library (parser, linter, transpiler)
 ├── rash-runtime/      # Runtime library for generated scripts
-├── rash-mcp/          # Transpile handler for an MCP server, which does not exist yet
+├── rash-mcp/          # MCP server: lint, purify, transpile, installer_check
 ├── book/              # mdbook documentation
 ├── examples/          # Example scripts and usage
 ├── scripts/           # Development scripts
@@ -123,8 +131,8 @@ bashrs/
   - POSIX-compliant shell functions
   - Helper utilities for generated scripts
 
-- **rash-mcp** - Handler that transpiles Rust to shell, for a Model Context Protocol server:
-  - The program only prints an example and ends, there is no server yet
+- **rash-mcp** - Server for the Model Context Protocol, over stdin and stdout:
+  - Four tools that call the library. See [MCP Server](../reference/mcp-server.md)
 
 ## Initial Build
 

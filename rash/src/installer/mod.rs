@@ -403,3 +403,7 @@ fn falsify_rollback_completeness() {{
 "#
     )
 }
+
+#[cfg(test)]
+#[path = "from_bash_tests.rs"]
+mod from_bash_tests;
