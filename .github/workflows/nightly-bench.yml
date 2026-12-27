@@ -17,5 +17,8 @@ jobs:
     with:
       repo: ${{ github.event.repository.name }}
       run_benchmarks: true
+      # The tests of this repo start these three programs, and the image has none of them
+      # (ci.yml asks for shellcheck too). Without them `test` and `coverage` fail every night.
+      extra_pkgs: shellcheck jq make
     secrets: inherit
 
