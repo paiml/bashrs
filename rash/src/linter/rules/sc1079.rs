@@ -3,6 +3,7 @@
 //! Detects closing double quote immediately followed by an alphanumeric
 //! character, like `"foo"bar`, which is likely a quoting mistake.
 
+use crate::linter::nesting;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 /// Check for suspicious end quotes followed by alphanumeric characters
@@ -24,53 +25,55 @@ pub fn check(source: &str) -> LintResult {
 }
 
 fn check_line(line: &str, line_num: usize, result: &mut LintResult) {
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut in_double_quote = false;
-    let mut in_single_quote = false;
-
-    let mut i = 0;
-    while i < len {
-        // Track single quotes (outside double quotes)
-        if bytes[i] == b'\'' && !in_double_quote {
-            in_single_quote = !in_single_quote;
-            i += 1;
-            continue;
-        }
-
-        if in_single_quote {
-            i += 1;
-            continue;
-        }
-
-        // Handle escaped characters inside double quotes
-        if in_double_quote && bytes[i] == b'\\' && i + 1 < len {
-            i += 2;
-            continue;
-        }
-
-        if bytes[i] == b'"' {
-            if in_double_quote {
-                // Closing quote - check what follows
-                if i + 1 < len && bytes[i + 1].is_ascii_alphanumeric() {
-                    // Skip known patterns like "$var"s (pluralizing) which is intentional
-                    // but flag other cases
-                    let diagnostic = Diagnostic::new(
-                        "SC1079",
-                        Severity::Warning,
-                        "This is actually an end quote, but it looks suspicious. Did you mean to concatenate?",
-                        Span::new(line_num, i + 1, line_num, i + 3),
-                    );
-                    result.add(diagnostic);
-                }
-                in_double_quote = false;
-            } else {
-                in_double_quote = true;
-            }
-        }
-
-        i += 1;
+    // The second look knows that `"$(cat "f")"` is one string (#1475).
+    if suspicious_quotes(line, false).is_empty() {
+        return;
     }
+    for at in suspicious_quotes(line, true) {
+        result.add(Diagnostic::new(
+            "SC1079",
+            Severity::Warning,
+            "This is actually an end quote, but it looks suspicious. Did you mean to concatenate?",
+            Span::new(line_num, at + 1, line_num, at + 3),
+        ));
+    }
+}
+
+/// The byte offset of each `"` that ends a string and has a letter or digit behind it. With
+/// `nested`, the quotes inside `$( … )` and `${ … }` of a string are read on their own.
+fn suspicious_quotes(line: &str, nested: bool) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut parts = vec![(0, bytes.len())];
+    while let Some((from, to)) = parts.pop() {
+        let mut quote = None;
+        let mut i = from;
+        while i < to {
+            let b = bytes[i];
+            let next = bytes.get(i + 1).copied().unwrap_or(b' ');
+            let opens = quote == Some(b'"') && b == b'$' && matches!(next, b'(' | b'{');
+            if nested && opens {
+                let end = nesting::skip(bytes, i).unwrap_or(to).min(to);
+                parts.push((i + 2, end));
+                i = end;
+                continue;
+            }
+            match (quote, b) {
+                (Some(b'"'), b'\\') => i += 1,
+                (Some(q), _) if q == b => {
+                    quote = None;
+                    if b == b'"' && next.is_ascii_alphanumeric() {
+                        out.push(i);
+                    }
+                }
+                (None, b'"' | b'\'') => quote = Some(b),
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out.sort_unstable();
+    out
 }
 
 #[cfg(test)]

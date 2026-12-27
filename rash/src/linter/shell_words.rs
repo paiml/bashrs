@@ -34,7 +34,7 @@
 mod data_strings;
 mod parts;
 mod script;
-pub use data_strings::{mask_data_strings, Traps};
+pub use data_strings::{mask_data_strings, mask_text, Traps};
 pub(crate) use parts::{parts, PartKind};
 pub use script::{unquoted, Reach, Script, ScriptCommand};
 

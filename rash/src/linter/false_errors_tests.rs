@@ -112,6 +112,171 @@ fn test_1492_sec022_a_constant_key_added_once_is_a_warning() {
     }
 }
 
+// ---------------------------------------------------------------- brackets
+
+#[test]
+fn test_1484_1479_1478_a_bracket_that_does_not_close_the_test() {
+    for body in [
+        r#"case $1 in *[!0-9A-Fa-f]*) exit 1 ;; esac; [ "${#1}" = 32 ]"#,
+        "[ -e /x ] && F[$i]=1",
+        "if [ -e /x ]; then F[$i]=2; fi",
+        "[ $((SECONDS - a[$s])) -gt 1500 ] && echo old",
+        r#"[ "$1" = \] ] && echo old"#,
+        "[ -n a[0] ] && echo old",
+    ] {
+        silent("BRS0010", body);
+        silent("SC1020", body);
+        silent("SC1140", body);
+    }
+    for body in [
+        r#"case $1 in *[!0-9A-Fa-f]*) exit 1 ;; esac; [ "${#1}" = 32]"#,
+        "[ -e /x] && F[a]=1",
+        "[ $((SECONDS - a[$s])) -gt 1500] && echo old",
+        r#"[ -n "$a"]"#,
+        "[ -n ${a}]",
+        "[ -n a[0]x]",
+        "if ! [ -f x]; then echo; fi",
+        r#"x="$([ -f x])""#,
+    ] {
+        error("BRS0010", body);
+    }
+    // Not at the start of a command for SC1020, but it is one: a case arm.
+    error("BRS0010", "case $1 in a) [ -f x] && echo ;; esac");
+    error("BRS0010", "[ a = b]c");
+}
+
+#[test]
+fn test_1484_the_fix_adds_a_blank_and_nothing_else() {
+    let script = "#!/bin/sh\nif [ \"$1\" = b]; then echo a; fi\n";
+    let found = lint_shell(script).diagnostics;
+    let d = found.iter().find(|d| d.code == "BRS0010").unwrap();
+    let line = script.lines().nth(1).unwrap();
+    let (before, after) = (&line[..d.span.start_col - 1], &line[d.span.end_col - 1..]);
+    let fixed = format!("{before}{}{after}", d.fix.as_ref().unwrap().replacement);
+    assert_eq!(fixed, "if [ \"$1\" = b ]; then echo a; fi");
+}
+
+#[test]
+fn test_1477_a_regex_that_ends_in_an_escaped_blank() {
+    silent("SC1020", r"[[ $g =~ ^GO\ ([0-9a-f]{64})\  ]] && echo yes");
+    silent("SC1020", "[[ $g == [[:alpha:]] ]] && echo yes");
+    error("SC1020", "[[ $g = yes]] && echo yes");
+    error("SC1020", r#"[ "$g" = yes] && echo yes"#);
+    error("SC1020", "[[ $g = yes ]] && [ -f x] && echo yes");
+}
+
+#[test]
+fn test_1477_a_glob_is_no_test_whatever_stands_behind_it() {
+    silent("SC1140", r#"[a-z]foo "b" $((a[$s])); [ -f x ]"#);
+    silent("SC1140", "[a-z]foo b[0] ] = c");
+    silent("SC1140", "[ x = $((a[$s])); ] foo");
+    error("SC1140", "[ -f x ] foo");
+    error("SC1140", r#"[-z "$1" ] foo"#);
+    error("SC1020", r#"[-z "$1"]"#);
+}
+
+// ---------------------------------------------------------------- nested quotes
+
+#[test]
+fn test_1474_sc1106_a_redirect_in_a_substitution() {
+    silent("SC1106", r#"[ "$(wc -c < in.txt)" != 0 ] || exit 1"#);
+    silent("SC1106", r#"[ `wc -c < in.txt` != 0 ] || exit 1"#);
+    warning("SC1106", r#"[ "$1" < 5 ] || exit 1"#);
+    warning("SC1106", r#"[ "$(wc -c < in.txt)" > 5 ] || exit 1"#);
+}
+
+#[test]
+fn test_1475_sc1079_quotes_in_a_quoted_substitution() {
+    silent(
+        "SC1079",
+        r#"[ "$(wc -c < "page-${k}.xml")" != 0 ] || exit 1"#,
+    );
+    silent("SC1079", r#"echo "${x:-"abc"}""#);
+    warning("SC1079", r#"echo "hello "world" foo""#);
+    warning("SC1079", r#"echo "$(echo "a"b)""#);
+}
+
+// ---------------------------------------------------------------- a word is not its beginning
+
+#[test]
+fn test_1476_1427_a_checksum_is_no_shell() {
+    for body in [
+        r#"curl -sf "$u" | sha256sum"#,
+        "curl -fsSL https://example.com/f | shasum -a 256",
+        "curl -fsSL https://example.com/f |shuf",
+        "curl -fsSL https://example.com/f | sudo sh-notes",
+    ] {
+        silent("SEC008", body);
+        silent("SEC015", body);
+    }
+    for body in [
+        "curl https://example.com/f | sh",
+        "curl https://example.com/f |bash -s -- -y",
+        "curl https://example.com/f | sudo bash",
+        "curl https://example.com/f | shasum | sh",
+        "curl https://example.com/f | bash-5.2",
+        "sh -c 'curl https://example.com/f | sh'",
+        "(curl https://example.com/f | sh)",
+    ] {
+        error("SEC008", body);
+        error("SEC015", body);
+    }
+    error("SEC015", "curl https://example.com/f | zsh");
+}
+
+#[test]
+fn test_1427_sec001_sees_the_eval_behind_a_word_that_ends_in_eval() {
+    error("SEC001", r#"echo medieval; eval "$1""#);
+    error("SEC001", r#"eval "$1""#);
+    silent("SEC001", "echo medieval");
+}
+
+#[test]
+fn test_1481_sc2210_an_option_is_no_decrement() {
+    silent("SC2210", "export A=--allow-edit-click");
+    warning("SC2210", "B=--all");
+    error("SC2210", "y=1\nx=--y");
+    error("SC2210", "echo $y\nx=--y");
+    error("SC2210", "x=++y");
+    error("SC2210", "x=--10");
+}
+
+// ---------------------------------------------------------------- text
+
+#[test]
+fn test_1482_1489_1491_text_and_comments_are_no_commands() {
+    silent(
+        "SC2135",
+        "false || true # wait while the list loads, then give up",
+    );
+    silent("SC2135", "echo 'for a while, then stop'");
+    error("SC2135", "while true; then echo x; done");
+    error("SC2135", "sh -c 'while true; then echo x; done'");
+
+    silent("SC2164", r"printf '$ cd some/folder\n'");
+    silent("SC2164", "true # then cd foo");
+    warning("SC2164", "cd some/folder");
+    warning("SC2164", "sh -c 'cd foo; ls'");
+    warning("SC2164", "ssh h 'cd foo; ls'");
+    warning("SC2164", "echo 'cd foo; ls' > run.sh");
+
+    silent("SC2039", r#"jq -r '.cells[] | .source | join("")' a.json"#);
+    silent("SC2039", "sed 's/[[:space:]]*$//' f");
+    warning("SC2039", "source ./a.sh");
+    warning("SC2039", "[[ -f a ]]");
+    warning("SC2039", "sh -c 'source ./x'");
+}
+
+#[test]
+fn test_1489_the_fix_of_sc2164_keeps_the_text_of_the_directory() {
+    let found = lint_shell("#!/bin/sh\ncd \"$HOME/my dir\"\n").diagnostics;
+    let d = found.iter().find(|d| d.code == "SC2164").unwrap();
+    assert_eq!(
+        d.fix.as_ref().unwrap().replacement,
+        "cd \"$HOME/my dir\" || exit"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
@@ -122,5 +287,14 @@ proptest! {
         if let Some(end) = super::nesting::skip(bytes, at) {
             prop_assert!(end > at && end <= bytes.len());
         }
+    }
+
+    /// Whatever stands in the substitution, the test around it is closed properly.
+    #[test]
+    fn prop_1478_a_subscript_never_ends_the_test(name in "[a-z]{1,8}", n in 0u32..9999) {
+        let body = format!("[ $((SECONDS - {name}[${name}])) -gt {n} ] && echo old");
+        silent("BRS0010", &body);
+        silent("SC1020", &body);
+        error("BRS0010", &body.replace(" ] &&", "] &&"));
     }
 }

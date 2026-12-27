@@ -7,13 +7,41 @@
 use crate::linter::shell_assignments::assignments;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
-/// `++y` / `--y`: a C-style prefix operator applied to a word.
-fn is_prefix_operator(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    matches!(bytes.get(..2), Some(b"++" | b"--"))
-        && bytes
-            .get(2)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+/// How sure is it that `value` is meant as `++y` / `--y`, a C-style prefix operator?
+///
+/// `--all` is most often an option (#1481). It is an operator for certain only if the script has
+/// a variable of that name. `--allow-edit` is no name at all.
+fn severity(source: &str, value: &str) -> Option<Severity> {
+    let is_name = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let starts_word = |t: &str| t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if let Some(operand) = value.strip_prefix("++") {
+        return starts_word(operand).then_some(Severity::Error);
+    }
+    let operand = value
+        .strip_prefix("--")
+        .filter(|t| starts_word(t) && is_name(t))?;
+    let is_number = operand.starts_with(|c: char| c.is_ascii_digit());
+    let is_operator = is_number || is_variable(source, operand);
+    Some(if is_operator {
+        Severity::Error
+    } else {
+        Severity::Warning
+    })
+}
+
+/// Does the script use `name` as a variable: `$name`, `${name…}`, `name=…` or in `(( … ))`?
+fn is_variable(source: &str, name: &str) -> bool {
+    let in_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let lines = source.lines().filter(|l| !l.trim_start().starts_with('#'));
+    lines.into_iter().any(|line| {
+        line.match_indices(name).any(|(at, _)| {
+            let before = line.get(..at).unwrap_or("");
+            let after = line.get(at + name.len()..).unwrap_or("");
+            let is_word = !before.ends_with(in_name) && !after.starts_with(in_name);
+            let is_assigned = after.starts_with(['=', '+']) && !before.ends_with('-');
+            is_word && (before.ends_with(['$', '{']) || is_assigned || line.contains("(("))
+        })
+    })
 }
 
 pub fn check(source: &str) -> LintResult {
@@ -29,18 +57,19 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        if assignments(line)
+        let found = assignments(line);
+        let mut severities: Vec<Severity> = found
             .iter()
-            .any(|a| is_prefix_operator(&a.value))
-        {
-            let diagnostic = Diagnostic::new(
+            .filter_map(|a| severity(source, &a.value))
+            .collect();
+        severities.sort();
+        if let Some(severity) = severities.pop() {
+            result.add(Diagnostic::new(
                 "SC2210",
-                Severity::Error,
-                "Prefix operators (++/--) only work in arithmetic context. Use x=$((y + 1))"
-                    .to_string(),
+                severity,
+                "Prefix operators (++/--) only work in arithmetic context. Use x=$((y + 1))",
                 Span::new(line_num, 1, line_num, line.len() + 1),
-            );
-            result.add(diagnostic);
+            ));
         }
     }
     result

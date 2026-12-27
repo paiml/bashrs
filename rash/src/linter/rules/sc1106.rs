@@ -16,6 +16,7 @@
 //   [ $a -ge $b ]     # Greater than or equal
 //   [[ $x < $y ]]     # OK in [[ ]] (lexicographic comparison)
 
+use crate::linter::nesting;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -45,7 +46,7 @@ pub fn check(source: &str) -> LintResult {
         // Look for single bracket test with < or >
         // We do a simpler approach: find [ ... ] then check for < > inside
         if let Some(bracket_content) = extract_single_bracket_content(line) {
-            for (offset, ch) in bracket_content.content.char_indices() {
+            for (offset, ch) in operators(&bracket_content.content) {
                 if ch == '<' || ch == '>' {
                     // Check it's surrounded by whitespace (an operator, not part of a word)
                     let before_ok =
@@ -73,6 +74,23 @@ pub fn check(source: &str) -> LintResult {
     }
 
     result
+}
+
+/// The characters outside quotes and expansions: the `<` in `"$(wc -c < f)"` redirects the input
+/// of `wc` and is no operand of `[` (#1474).
+fn operators(content: &str) -> Vec<(usize, char)> {
+    let mut end = 0;
+    let mut out = Vec::new();
+    for (at, ch) in content.char_indices() {
+        if at < end {
+            continue;
+        }
+        match nesting::skip(content.as_bytes(), at) {
+            Some(next) => end = next,
+            None => out.push((at, ch)),
+        }
+    }
+    out
 }
 
 struct BracketContent {

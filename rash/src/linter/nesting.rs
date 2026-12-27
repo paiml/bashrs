@@ -20,6 +20,22 @@ pub(crate) fn skip(bytes: &[u8], start: usize) -> Option<usize> {
     (i > start).then_some(bytes.len())
 }
 
+/// Does the line pipe into one of `shells`, perhaps by `sudo`? The whole word counts: `sha256sum`,
+/// `shasum` and `shuf` are no shells (#1476, #1427), `bash-5.2` is one.
+pub(crate) fn pipes_into(line: &str, shells: &[&str]) -> bool {
+    line.split('|').skip(1).any(|stage| {
+        let stage = stage.strip_prefix(' ').unwrap_or(stage);
+        let stage = stage.strip_prefix("sudo ").unwrap_or(stage);
+        let is_name = |c: char| c.is_alphanumeric() || "_-./+".contains(c);
+        shells.iter().any(|shell| {
+            stage.strip_prefix(shell).is_some_and(|rest| {
+                let mut tail = rest.chars().take_while(|c| is_name(*c));
+                tail.all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+            })
+        })
+    })
+}
+
 /// Read one byte, or two that belong together, and return their number.
 fn step(closers: &mut Vec<u8>, b: u8, next: Option<u8>) -> usize {
     let top = closers.last().copied();

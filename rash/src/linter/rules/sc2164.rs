@@ -27,6 +27,7 @@
 //!
 //! Add || exit to cd command
 
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -78,9 +79,9 @@ fn has_or_handler(rest: &str) -> bool {
     rest.contains("||")
 }
 
-fn build_diagnostic(line_num: usize, cap: &regex::Captures<'_>) -> Diagnostic {
+fn build_diagnostic(line_num: usize, line: &str, cap: &regex::Captures<'_>) -> Diagnostic {
     let full_match = cap.get(0).unwrap();
-    let directory = cap.get(1).unwrap().as_str();
+    let directory = line.get(cap.get(1).unwrap().range()).unwrap_or("");
     let start_col = full_match.start() + 1;
     let end_col = full_match.end() + 1;
 
@@ -106,19 +107,20 @@ fn preceded_by_sudo(line: &str, at: usize) -> bool {
     }
 }
 
-fn check_line(line_num: usize, line: &str, result: &mut LintResult) {
+/// `code` is `line` with filler in place of text that no shell runs (#1489).
+fn check_line(line_num: usize, line: &str, code: &str, result: &mut LintResult) {
     if is_skipped_line(line) {
         return;
     }
     let cond = condition_cd_offset(line);
-    for cap in PATTERN.captures_iter(line) {
+    for cap in PATTERN.captures_iter(code) {
         let full = cap.get(0).unwrap();
         if Some(full.start()) == cond || preceded_by_sudo(line, full.start()) {
             continue;
         }
         let end = full.end();
         if !has_or_handler(&line[end..]) {
-            result.add(build_diagnostic(line_num, &cap));
+            result.add(build_diagnostic(line_num, line, &cap));
         }
     }
 }
@@ -126,8 +128,9 @@ fn check_line(line_num: usize, line: &str, result: &mut LintResult) {
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
     // Simple detection; negative-lookahead improvement tracked by PMAT-249.
-    for (idx, line) in source.lines().enumerate() {
-        check_line(idx + 1, line, &mut result);
+    let masked = mask_text(source);
+    for ((idx, line), code) in source.lines().enumerate().zip(masked.lines()) {
+        check_line(idx + 1, line, code, &mut result);
     }
     result
 }

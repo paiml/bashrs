@@ -24,6 +24,7 @@
 //! bash install.sh
 //! ```
 
+use crate::linter::nesting::pipes_into;
 use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
@@ -91,25 +92,7 @@ fn is_pipe_to_shell(line: &str) -> bool {
         return false;
     }
 
-    // Check for pipe to shell patterns
-    let shell_targets = [
-        "| sh",
-        "| bash",
-        "| zsh",
-        "| dash",
-        "| ksh",
-        "|sh",
-        "|bash",
-        "|zsh",
-        "|dash",
-        "|ksh",
-        "| sudo sh",
-        "| sudo bash",
-        "|sudo sh",
-        "|sudo bash",
-    ];
-
-    shell_targets.iter().any(|target| line.contains(target))
+    pipes_into(line, &["sh", "bash", "zsh", "dash", "ksh"])
 }
 
 /// Check if curl/wget uses --insecure or -k flag

@@ -26,6 +26,7 @@
 //! ./install.sh
 //! ```
 
+use crate::linter::nesting::pipes_into;
 use crate::linter::shell_words::{mask_data_strings, Traps};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
@@ -41,12 +42,7 @@ fn has_curl_or_wget(line: &str) -> bool {
 
 /// Check if line pipes to shell
 fn is_piped_to_shell(line: &str) -> bool {
-    line.contains("| sh")
-        || line.contains("| bash")
-        || line.contains("|sh")
-        || line.contains("|bash")
-        || line.contains("| sudo sh")
-        || line.contains("| sudo bash")
+    pipes_into(line, &["sh", "bash"])
 }
 
 /// Create diagnostic for curl/wget piped to shell

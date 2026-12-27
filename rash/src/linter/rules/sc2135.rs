@@ -29,6 +29,7 @@ mod before;
 #[path = "sc2135_scan.rs"]
 mod scan;
 
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -340,10 +341,12 @@ pub fn check(source: &str) -> LintResult {
     // ending. `raw` is the line the recognizer sees; `line` is the same text
     // `lines()` gives, so detection and columns are unchanged.
     let mut before = before::Before::default();
+    // #1482: `# wait while it loads, then go on` is no loop. The patterns look at this copy.
+    let masked = mask_text(source);
 
-    for (line_num, raw) in source.split('\n').enumerate() {
+    for ((line_num, raw), code) in source.split('\n').enumerate().zip(masked.split('\n')) {
         let line_num = line_num + 1;
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = code.strip_suffix('\r').unwrap_or(code);
         // The loop on this line is judged against the lines before it. This
         // line's own status only affects the lines after it.
         let allow_loops = before.is_clear();
@@ -375,7 +378,7 @@ pub fn check(source: &str) -> LintResult {
         // Check for while ... then
         loop_then(
             &mut result,
-            (line_num, raw),
+            (line_num, raw, line),
             allow_loops,
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
@@ -384,7 +387,7 @@ pub fn check(source: &str) -> LintResult {
         // Check for for ... then
         loop_then(
             &mut result,
-            (line_num, raw),
+            (line_num, raw, line),
             allow_loops,
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
@@ -394,11 +397,12 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
-/// Adds the `kw ... then` finding for `raw` (line `line_num`), unless the
-/// earlier lines allow suppression and the whole line parses as one loop.
+/// Adds the `kw ... then` finding for `raw` (line `line_num`), unless the earlier lines allow
+/// suppression and the whole line parses as one loop. The loop word must stand in `code`, the
+/// line without text; its `then` may be text, because such a loop is broken as well.
 fn loop_then(
     result: &mut LintResult,
-    (line_num, raw): (usize, &str),
+    (line_num, raw, code): (usize, &str, &str),
     allow_loops: bool,
     (kw, pattern): (&str, &Regex),
     message: &str,
@@ -407,7 +411,10 @@ fn loop_then(
     if !pattern.is_match(line) || (allow_loops && !reported(raw, kw)) {
         return;
     }
-    if let Some(mat) = pattern.find(line) {
+    let is_code = |at: usize| code.get(at..).is_some_and(|rest| rest.starts_with(kw));
+    let mut starts = line.match_indices(kw).filter(|(at, _)| is_code(*at));
+    let found = starts.find_map(|(at, _)| pattern.find_at(line, at).filter(|m| m.start() == at));
+    if let Some(mat) = found {
         let start_col = mat.start() + 1;
         let end_col = mat.end() + 1;
 
