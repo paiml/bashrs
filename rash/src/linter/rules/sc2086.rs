@@ -85,7 +85,8 @@ fn is_open_string(w: &ShellWord) -> bool {
 }
 
 /// The byte columns of the words that the shell does not split although no quotes hold them:
-/// between `[[` and `]]`, and the list of a `for`, which is split on purpose (#1291).
+/// between `[[` and `]]`, the subject of a `case`, and the list of a `for`, which is split on
+/// purpose (#1291).
 ///
 /// `&&` in a `[[ … ]]` ends a command for the scanner, so the words up to `]]` can be in several.
 fn unsplit_words(script: &Script<'_>) -> HashSet<usize> {
@@ -101,6 +102,8 @@ fn unsplit_words(script: &Script<'_>) -> HashSet<usize> {
         if starts("for") && words.get(2).is_some_and(|w| w.raw == "in") {
             out.extend(words.iter().skip(3).map(|w| w.col));
         }
+        let subjects = words.windows(2).filter(|pair| is_case_keyword(&pair[0]));
+        out.extend(subjects.map(|pair| pair[1].col));
         if starts("[[") {
             open.insert(c.parent, Vec::new());
         }
@@ -127,11 +130,12 @@ fn known_quoting(source: &str) -> HashMap<usize, KnownQuoting> {
     let constants = Constants::new(&script);
     let mut out: HashMap<usize, KnownQuoting> = HashMap::new();
     for c in script.code() {
-        // Read alone, `x=1 cmd $y` looks like an assignment.
+        // Read alone, `x=1 cmd $y` looks like an assignment, and so does `x=1; cmd $y`.
         let is_known = c.parent.is_some()
-            || c.words()
-                .first()
-                .is_some_and(|w| w.role == WordRole::AssignPrefix);
+            || c.words().first().is_some_and(|w| {
+                let (line, _) = script.position(w.col - 1);
+                w.role == WordRole::AssignPrefix || should_skip_line(script.line(line))
+            });
         // In a string that never closes, nothing is known.
         for w in c.words().iter().filter(|w| !is_open_string(w)) {
             // Only an argument is split. For any other word the scanner decides as before.

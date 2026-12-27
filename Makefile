@@ -1502,4 +1502,4 @@ wasm-canary-all wasm-bench: showcase-e2e
 # What the page shows comes from `page.rs`. The rest runs in a browser only, where `showcase-e2e` tests it.
 .PHONY: wasm-mutation
 wasm-mutation: ## Mutation test of the code behind the browser page
-	cargo mutants --file bashrs-showcase/src/page.rs --test-package bashrs-showcase --no-shuffle
+	cargo mutants -p bashrs-showcase --file bashrs-showcase/src/page.rs --test-package bashrs-showcase --no-shuffle

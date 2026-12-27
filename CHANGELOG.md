@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **SC2086 finds arguments on lines that start with an assignment** (#1291): `x=$(cat $f)` and `LC_ALL=C sort $f`. It missed them before.
+- **SC2086 finds arguments on lines that start with an assignment** (#1291): `x=$(cat $f)`, `LC_ALL=C sort $f` and `x=1; cat $f`. It missed them before.
 - **SC2086 is silent where the shell has nothing to split** (#1291): in a `[[ … ]]` or a `for` list of several lines, and for a variable that holds only plain text everywhere in the file, `pid=/var/run/x.pid`.
 - **A `\` at the end of a line joins two halves of a word** (#1287) for all rules. A `#` that continues a word is no comment.
 - **`mkdir("-p", dir)` gives one `-p`** (#1293).

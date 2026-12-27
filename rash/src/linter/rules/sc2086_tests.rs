@@ -562,6 +562,14 @@ fn test_1291_words_that_are_split() {
         ("for i in x; do\n  echo $b; done", vec!["2:8"]),
         ("x=1 echo in in $b", vec!["1:16"]),
         ("x=1 echo in $b", vec!["1:13"]),
+        ("x=1; echo $b", vec!["1:11"]),
+        ("x=$1 && y=2 && echo a $b", vec!["1:23"]),
+        ("export x=1; echo $b; y=$b; echo \"$b\"", vec!["1:18"]),
+        ("x=1; y=$b; echo ok", vec![]),
+        (
+            "x=1; [[ -n $b ]]; for i in $b; do case $b in $b) :;; esac; done",
+            vec![],
+        ),
         ("[[ $a == x\necho $b", vec!["1:4", "2:6"]),
     ] {
         assert_eq!(places(code), expected, "{code}");
