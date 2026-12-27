@@ -31,6 +31,7 @@ pub mod embedded;
 pub mod heredoc;
 pub mod ignore_file;
 pub mod make_preprocess;
+mod nesting;
 pub mod output;
 pub mod quoted_segments;
 pub mod quoting;
@@ -64,6 +65,9 @@ pub use rules::{
 pub use shell_compatibility::ShellCompatibility;
 pub use shell_type::{detect_shell_type, ShellType};
 pub use suppression::{Suppression, SuppressionManager, SuppressionType};
+
+#[cfg(test)]
+mod false_errors_tests;
 
 #[cfg(test)]
 mod tests;

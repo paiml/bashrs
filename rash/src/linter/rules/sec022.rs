@@ -5,6 +5,8 @@
 //! docker.sock mount, crontab injection, authorized_keys append,
 //! PATH/LD_PRELOAD manipulation.
 
+use crate::linter::constants::Constants;
+use crate::linter::shell_words::{Script, ScriptCommand};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -38,6 +40,45 @@ static RE_PATH_PREPEND: LazyLock<regex::Regex> =
 
 static RE_WORLD_WRITABLE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"chmod\s+(?:777|o\+w)\s+/etc/").expect("valid regex"));
+
+/// Is every append to `authorized_keys` on the line `grep -q key file || printf … key >> file`,
+/// with a key that the file proves constant (#1492)?
+fn adds_constant_keys_once(source: &str, line_num: usize) -> bool {
+    let script = Script::new(source);
+    let constants = Constants::new(&script);
+    let is_safe = |at: usize| {
+        let commands = script.commands();
+        let owner = commands
+            .iter()
+            .position(|c| c.redirects.iter().any(|r| r.1 == at));
+        let pair = owner.and_then(|n| Some((commands.get(n.checked_sub(1)?)?, commands.get(n)?)));
+        pair.is_some_and(|(ask, add)| {
+            let text = source.get(add.start()..at).unwrap_or("`");
+            let between = source.get(ask.start()..add.start()).unwrap_or("");
+            between.trim_end().ends_with("||")
+                && (add.is_named("printf") || add.is_named("echo"))
+                && constants.proves(&script, text, add.start())
+                && asks_for_key(ask, add)
+        })
+    };
+    let start = source.lines().take(line_num - 1).map(|l| l.len() + 1).sum::<usize>();
+    let mut appends = RE_AUTHKEYS.find_iter(script.line(line_num)).peekable();
+    appends.peek().is_some() && appends.all(|m| is_safe(start + m.start()))
+}
+
+/// `grep -q "$key" file`, where `add` prints the same key to the same file.
+fn asks_for_key(ask: &ScriptCommand, add: &ScriptCommand) -> bool {
+    let (Some((file, asked)), Some((target, printed))) =
+        (ask.words().split_last(), add.words().split_last())
+    else {
+        return false;
+    };
+    let is_quiet = |raw: &str| raw.starts_with('-') && !raw.starts_with("--") && raw.contains('q');
+    ask.is_named("grep")
+        && asked.iter().any(|w| is_quiet(&w.raw))
+        && file.raw == target.raw
+        && asked.last().is_some_and(|key| printed.last().is_some_and(|p| p.raw == key.raw))
+}
 
 /// Check for privilege escalation patterns.
 pub fn check(source: &str) -> LintResult {
@@ -101,12 +142,19 @@ pub fn check(source: &str) -> LintResult {
         }
 
         if RE_AUTHKEYS.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Error,
-                "authorized_keys append — SSH backdoor installation",
-                Span::new(ln, 1, ln, line.len()),
-            ));
+            let (severity, message) = if adds_constant_keys_once(source, ln) {
+                (
+                    Severity::Warning,
+                    "authorized_keys append of a constant key — this key gets access for good",
+                )
+            } else {
+                (
+                    Severity::Error,
+                    "authorized_keys append — SSH backdoor installation",
+                )
+            };
+            let span = Span::new(ln, 1, ln, line.len());
+            diagnostics.push(Diagnostic::new("SEC022", severity, message, span));
         }
 
         if RE_LD_PRELOAD.is_match(line) {

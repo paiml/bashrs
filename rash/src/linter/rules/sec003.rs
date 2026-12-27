@@ -34,10 +34,12 @@
 //! find . -exec chmod 644 {} +
 //! ```
 
+use crate::linter::shell_words::{is_exec_predicate, Script};
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
+use std::collections::HashSet;
 
 /// Check if a line has the dangerous find -exec pattern and return a diagnostic if so
-fn check_find_exec_injection(line: &str, line_num: usize) -> Option<Diagnostic> {
+fn check_find_exec_injection(source: &str, line: &str, line_num: usize) -> Option<Diagnostic> {
     if !line.contains("find ") || !line.contains("-exec") {
         return None;
     }
@@ -47,7 +49,8 @@ fn check_find_exec_injection(line: &str, line_num: usize) -> Option<Diagnostic> 
     if !is_braces_in_shell_string(line) {
         return None;
     }
-    let col = find_braces_in_quotes(line)?;
+    let safe = braces_that_are_arguments(source, line_num + 1);
+    let col = find_braces_in_quotes(line, &safe)?;
     let span = Span::new(line_num + 1, col + 1, line_num + 1, col + 3);
     Some(
         Diagnostic::new(
@@ -65,11 +68,32 @@ pub fn check(source: &str) -> LintResult {
     if source.is_empty() { return LintResult::new(); }
     let mut result = LintResult::new();
     for (line_num, line) in source.lines().enumerate() {
-        if let Some(diag) = check_find_exec_injection(line, line_num) {
+        if let Some(diag) = check_find_exec_injection(source, line, line_num) {
             result.add(diag);
         }
     }
     result
+}
+
+/// The 0-based columns of each `{}` on a line that is a whole argument of the command that `find`
+/// runs. It is one, too, if the `find` stands in the text of `sh -c '…'` (#1492).
+fn braces_that_are_arguments(source: &str, line_num: usize) -> HashSet<usize> {
+    let script = Script::new(source);
+    let commands = script.commands();
+    let mut out = HashSet::new();
+    for (find, run) in commands.iter().zip(commands.iter().skip(1)) {
+        if !find.words().last().is_some_and(is_exec_predicate) {
+            continue;
+        }
+        for w in run.words().iter().filter(|w| w.raw == "{}") {
+            let (line, col) = script.position(w.col - 1);
+            if line == line_num {
+                let before = script.line(line).get(..col - 1).unwrap_or("");
+                out.insert(before.chars().count());
+            }
+        }
+    }
+    out
 }
 
 /// `{}` starts at `i`.
@@ -109,8 +133,8 @@ fn is_braces_in_shell_string(line: &str) -> bool {
     braces_inside(&chars, is_single_quote) || braces_inside(&chars, is_unescaped_double_quote)
 }
 
-/// Find the column position of {} inside quotes
-fn find_braces_in_quotes(line: &str) -> Option<usize> {
+/// Find the column position of a {} inside quotes that is not `safe`
+fn find_braces_in_quotes(line: &str, safe: &HashSet<usize>) -> Option<usize> {
     let mut in_single = false;
     let mut in_double = false;
     let chars: Vec<char> = line.chars().collect();
@@ -122,7 +146,7 @@ fn find_braces_in_quotes(line: &str) -> Option<usize> {
         if !in_single && is_unescaped_double_quote(&chars, i) {
             in_double = !in_double;
         }
-        if (in_single || in_double) && braces_at(&chars, i) {
+        if (in_single || in_double) && braces_at(&chars, i) && !safe.contains(&i) {
             return Some(i);
         }
     }
