@@ -2,7 +2,7 @@
 
 The corpus holds 18,814 entries in three formats: Bash, Makefile and Dockerfile. Each entry has a Rust input and a text that the generated output must contain. `bashrs corpus run` transpiles all of them and prints a score.
 
-**The score is about form, not about results.** It shows that every entry transpiles, that the output is the same each time, and that our own linter finds no error in it. It does not compare what a script does with what the Rust program does. See [What the score does not show](#what-the-score-does-not-show).
+**The score is about form, not about results.** It shows how many entries transpile, that the output is the same each time, and that our own linter finds no error in it. It does not compare what a script does with what the Rust program does. See [What the score does not show](#what-the-score-does-not-show).
 
 ## V2 Scoring System
 
@@ -66,39 +66,45 @@ CorpusEntry::new(
 - `rust_source`: The Rust code to transpile
 - `expected_contains`: A line that must appear in the generated shell output (used for B1 containment and B2 exact match)
 
-## Score of v8.0.0
+## Score of v8.2.0
 
 | Dimension | Entries that pass | Points |
 |-----------|-------------------|--------|
-| A: Transpilation | 18,814 of 18,814 | 30.0 of 30 |
-| B1: Containment | 18,792 | 10.0 of 10 |
-| B2: Exact match | 18,791 | 8.0 of 8 |
-| B3: Behavioral | 18,560 | 6.9 of 7 |
-| D: Lint clean | 18,812 | 10.0 of 10 |
-| E: Deterministic | 18,814 | 10.0 of 10 |
-| F: Metamorphic | 18,745 | 5.0 of 5 |
-| G: Cross-shell | 18,743 | 5.0 of 5 |
+| A: Transpilation | 18,777 of 18,814 | 29.9 of 30 |
+| B1: Containment | 18,755 | 10.0 of 10 |
+| B2: Exact match | 18,754 | 8.0 of 8 |
+| B3: Behavioral | 18,537 | 6.9 of 7 |
+| D: Lint clean | 18,775 | 10.0 of 10 |
+| E: Deterministic | 18,777 | 10.0 of 10 |
+| F: Metamorphic | 18,709 | 5.0 of 5 |
+| G: Cross-shell | 18,721 | 5.0 of 5 |
 
-These are 84.5 of 85 points. The other 15 are for coverage, and a normal run
+These are 84.7 of 85 points. The other 15 are for coverage, and a normal run
 does not measure it. Without an `lcov.info`, the command looks for a test named
 after each entry. In a checkout of this repository it finds none and gives 0
-points, so it prints 84.5. Outside a checkout it cannot look and gives all 15,
-so it prints 99.4 (A+). Both numbers describe the same result.
+points, so it prints 84.7. Outside a checkout it cannot look and gives all 15,
+so it prints 99.6. Both numbers describe the same result.
 
-B3 and G count the scripts that end within 2 seconds. On a busy machine fewer do:
-the same scripts gave between 18,469 and 18,562 for B3 in five runs, and a score
-of 84.4 or 84.5.
+B3 and G count the scripts that end within 2 seconds. On a busy machine fewer do,
+so the two change a little from run to run.
 
 ## What the score does not show
 
-- **Whether a script works.** We ran the 16,970 Bash scripts of v8.0.0 under
-  `dash` and looked at the errors. 520 of them (3.1%) print one, such as a syntax
+- **Whether a script works.** We ran the 16,933 Bash scripts of v8.2.0 under
+  `dash` and looked at the errors. 379 of them (2.2%) print one, such as a syntax
   error or an unknown command. The score counts them as good.
   [#1388](https://github.com/paiml/bashrs/issues/1388) is about a real check, and
-  [#1387](https://github.com/paiml/bashrs/issues/1387) about three of the causes.
-- **What ShellCheck says.** ShellCheck 0.8.0 (`-s sh`) finds an error in 84 of the
-  16,970 scripts.
+  [#1387](https://github.com/paiml/bashrs/issues/1387) about some of the causes.
+- **What ShellCheck says.** ShellCheck 0.9.0 (`-s sh`) finds an error in 6 of the
+  16,933 scripts.
 - **Anything about `purify`.** All entries start from Rust or from build files.
+
+## The refused entries (v8.2.0)
+
+`bashrs build` refuses 37 of the 16,970 Bash entries: 30 use an index into an index
+(`m[i][j]`), 6 a block as a value, and 1 has a function that returns `bool` and also prints.
+Up to 8.1.0 they transpiled, to scripts that did something else. They stay in the corpus and
+count as failed. A test pins the list, so a new refusal does not pass unseen.
 
 ## The corpus must not be empty (v7.0.2)
 
