@@ -206,8 +206,8 @@ falsification_tests:
   if_fails: 'Contract violation: a transpiled script is not POSIX-clean under shellcheck'
 kani_harnesses:
 - id: KANI-TRANSPILER_CORE-001
-  obligation: An escaped argument is one word, so user text cannot start a second word
-  property: 'forall inputs of up to 4 bytes: the escaped argument is one balanced word with no reachable shell metacharacter, so user text cannot start a second word (escaper only; variable quoting, shellcheck cleanliness, determinism and the main wrapper are not proven)'
-  bound: 4
+  obligation: All variables are double-quoted to prevent word splitting
+  property: 'forall inputs of up to 8 bytes: the escaped argument is one balanced word with no reachable shell metacharacter, so user text cannot start a second word (escaper only; shellcheck cleanliness, determinism and the main wrapper are not proven)'
+  bound: 8
   strategy: bounded_int
   harness: verify_injection_safety

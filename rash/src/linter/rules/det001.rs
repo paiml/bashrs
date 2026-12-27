@@ -22,6 +22,13 @@
 
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
 
+/// A `#` starts a comment only at the start of the line or after whitespace or `;`.
+///
+/// After any other character it is part of a word (`a#b`, `$#`), so text that follows it is still code.
+fn can_start_comment(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_whitespace() || p == ';')
+}
+
 /// Column of `$RANDOM` in the code part of `line`, ignoring comment text.
 fn find_random_outside_comment(line: &str) -> Option<usize> {
     let (mut sq, mut dq) = (false, false);
@@ -30,7 +37,7 @@ fn find_random_outside_comment(line: &str) -> Option<usize> {
         match c {
             '\'' if !dq => sq = !sq,
             '"' if !sq => dq = !dq,
-            '#' if !sq && !dq && prev.is_none_or(|p: char| p.is_whitespace() || p == ';') => return None,
+            '#' if !sq && !dq && can_start_comment(prev) => return None,
             '$' if line[i..].starts_with("$RANDOM") => return Some(i),
             _ => {}
         }
@@ -130,5 +137,29 @@ mod tests {
         let result = check(script);
 
         assert_eq!(result.diagnostics.len(), 2);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// linter-det-idem-v1 "DET rules detect all non-deterministic constructs": the comment cut-off in
+    /// `find_random_outside_comment` is `can_start_comment`. A `#` that follows any character other than
+    /// whitespace or `;` (so `$#`, `a#b`, `x#$RANDOM`) never starts a comment and cannot hide a `$RANDOM`;
+    /// a `#` at the start of the line or after whitespace or `;` always does.
+    #[kani::proof]
+    fn verify_hash_only_comments_after_a_separator() {
+        let p: char = kani::any();
+        assert!(can_start_comment(None));
+        assert!(can_start_comment(Some(' ')));
+        assert!(can_start_comment(Some('\t')));
+        assert!(can_start_comment(Some(';')));
+        if !p.is_whitespace() && p != ';' {
+            assert!(!can_start_comment(Some(p)));
+        }
+        if can_start_comment(Some(p)) {
+            assert!(p.is_whitespace() || p == ';');
+        }
     }
 }

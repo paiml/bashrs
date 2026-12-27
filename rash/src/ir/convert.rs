@@ -13,15 +13,42 @@ impl IrConverter {
         Self {
             arrays: std::cell::RefCell::new(std::collections::HashMap::new()),
             declared_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
+            bool_functions: std::cell::RefCell::new(std::collections::HashSet::new()),
+            bool_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
+            bool_arrays: std::cell::RefCell::new(std::collections::HashSet::new()),
+        }
+    }
+
+    fn seed_bool_functions(&self, ast: &RestrictedAst) {
+        let mut bool_fns = self.bool_functions.borrow_mut();
+        bool_fns.clear();
+        for function in &ast.functions {
+            if matches!(function.return_type, crate::ast::restricted::Type::Bool) {
+                bool_fns.insert(function.name.clone());
+            }
+        }
+    }
+
+    fn seed_bool_params(&self, params: &[crate::ast::restricted::Parameter]) {
+        self.bool_arrays.borrow_mut().clear();
+        let mut bv = self.bool_vars.borrow_mut();
+        bv.clear();
+        for p in params {
+            if matches!(p.param_type, crate::ast::restricted::Type::Bool) {
+                bv.insert(p.name.clone());
+            }
         }
     }
 
     pub(crate) fn convert(&self, ast: &RestrictedAst) -> Result<ShellIR> {
+        super::bool_output::refuse_printing_bool_functions(ast)?;
         let mut all_ir = Vec::new();
+        self.seed_bool_functions(ast);
 
         // Convert all user-defined functions (except main) to shell functions
         for function in &ast.functions {
             if function.name != ast.entry_point {
+                self.seed_bool_params(&function.params);
                 let params: Vec<String> = function.params.iter().map(|p| p.name.clone()).collect();
                 let mut body_stmts = Vec::new();
 
@@ -52,6 +79,9 @@ impl IrConverter {
             .find(|f| f.name == ast.entry_point)
             .ok_or_else(|| Error::IrGeneration("Entry point not found".to_string()))?;
 
+        self.bool_vars.borrow_mut().clear();
+        self.bool_arrays.borrow_mut().clear();
+
         // Convert the main function body
         for stmt in &entry_function.body {
             all_ir.push(self.convert_stmt(stmt)?);
@@ -80,6 +110,45 @@ impl IrConverter {
             }
         }
         shadows
+    }
+
+    pub(super) fn with_bool_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let saved_vars = self.bool_vars.borrow().clone();
+        let saved_arrays = self.bool_arrays.borrow().clone();
+        let result = f();
+        *self.bool_vars.borrow_mut() = saved_vars;
+        *self.bool_arrays.borrow_mut() = saved_arrays;
+        result
+    }
+
+    pub(super) fn iter_yields_bool(&self, iter: &crate::ast::Expr) -> bool {
+        match iter {
+            crate::ast::Expr::Array(elems) => elems.iter().any(|e| self.is_bool_expr(e)),
+            crate::ast::Expr::Variable(name) => self.bool_arrays.borrow().contains(name),
+            _ => false,
+        }
+    }
+
+    pub(super) fn record_bool_binding(&self, name: &str, is_bool: bool, declaration: bool) {
+        if is_bool {
+            self.bool_vars.borrow_mut().insert(name.to_string());
+        } else if declaration {
+            self.bool_vars.borrow_mut().remove(name);
+        }
+        if declaration {
+            self.bool_arrays.borrow_mut().remove(name);
+        }
+    }
+
+    pub(super) fn record_array_binding(&self, name: &str, array_is_bool: bool, declaration: bool) {
+        if array_is_bool {
+            self.bool_arrays.borrow_mut().insert(name.to_string());
+        } else if declaration {
+            self.bool_arrays.borrow_mut().remove(name);
+        }
+        if declaration {
+            self.bool_vars.borrow_mut().remove(name);
+        }
     }
 
     /// Convert a loop body with shadow-aware variable renaming.
@@ -114,10 +183,25 @@ impl IrConverter {
                     // This is the first shadow of `name` in the loop body.
                     // Convert the value expression, then replace references to `name`
                     // in the result with the saved outer value `__shadow_{name}_save`.
+                    let is_bool = self.is_bool_expr(value);
+                    let array_is_bool = matches!(
+                        value,
+                        crate::ast::Expr::Array(elems) if elems.iter().any(|e| self.is_bool_expr(e))
+                    );
                     let shell_value = self.convert_expr_to_value(value)?;
                     let save_name = format!("__shadow_{}_save", name);
                     let replaced_value =
                         Self::replace_var_refs_in_value(&shell_value, name, &save_name);
+                    if is_bool {
+                        self.bool_vars.borrow_mut().insert(name.clone());
+                    } else {
+                        self.bool_vars.borrow_mut().remove(name);
+                    }
+                    if array_is_bool {
+                        self.bool_arrays.borrow_mut().insert(name.clone());
+                    } else {
+                        self.bool_arrays.borrow_mut().remove(name);
+                    }
                     self.declared_vars.borrow_mut().insert(name.clone());
                     ir_stmts.push(ShellIR::Let {
                         name: name.clone(),
@@ -233,20 +317,21 @@ impl IrConverter {
             }
             ShellValue::DynamicArrayAccess { array, index } => {
                 let new_index = Self::replace_var_refs_in_value(index, old_name, new_name);
-                if array == old_name {
-                    ShellValue::DynamicArrayAccess {
-                        array: new_name.to_string(),
-                        index: Box::new(new_index),
-                    }
-                } else {
-                    ShellValue::DynamicArrayAccess {
-                        array: array.clone(),
-                        index: Box::new(new_index),
-                    }
+                ShellValue::DynamicArrayAccess {
+                    array: replace_name(array, old_name, new_name).to_string(),
+                    index: Box::new(new_index),
                 }
             }
             // String, TestFlag, FunctionCall, etc. — no variable references to replace
             other => other.clone(),
         }
+    }
+}
+
+fn replace_name<'a>(name: &'a str, old: &str, new: &'a str) -> &'a str {
+    if name == old {
+        new
+    } else {
+        name
     }
 }

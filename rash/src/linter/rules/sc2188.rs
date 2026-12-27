@@ -162,50 +162,42 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
-/// Kani proof harnesses for GH-211 continuation folding.
+/// Kani proof harness for GH-211 continuation folding.
 ///
 /// Contract: contracts/linter-logical-lines-v1.yaml
-/// These verify the parity equation over a bounded run of trailing backslashes,
+/// It verifies the parity equation over a bounded run of trailing backslashes,
 /// which is the part of the fix that is easy to get subtly wrong by hand.
+///
+/// The line under test is a SLICE of a constant, cut at a symbolic length. The
+/// first version built it with `format!` and `"\\".repeat(n)`; that reaches the
+/// allocator, and CBMC returned no verdict in 900 s. A slice of a constant
+/// reaches no allocation.
+///
+/// The two folding harnesses that called the whole `check()` rule
+/// (`verify_continuation_suppresses_redirect`, `verify_lone_redirect_still_detected`)
+/// were removed: with `check()` in the proof CBMC returned no verdict within
+/// 900 s for either of them. Their properties are checked exhaustively over the
+/// same bounded runs by `folding_soundness_and_precision_exhaustively_over_bounded_runs`
+/// in the `tests` module below; that is a test of those cases, not a proof.
 #[cfg(kani)]
 mod kani_proofs {
-    use super::{check, ends_with_continuation};
+    use super::ends_with_continuation;
+
+    /// Characters before the backslash run in the line under test.
+    const PREFIX: &str = "cat a ";
+    /// The prefix followed by the longest run the harness covers (8).
+    const LINE: &str = "cat a \\\\\\\\\\\\\\\\";
 
     /// KANI-LINTER_LOGICAL_LINES-001
     /// An ODD run of trailing backslashes continues the logical line; an EVEN
     /// run is an escaped literal backslash and terminates it.
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(16)]
     fn verify_continuation_parity() {
         let n: usize = kani::any();
-        kani::assume(n <= 5);
-        let line = format!("cat a {}", "\\".repeat(n));
-        assert_eq!(ends_with_continuation(&line), n % 2 == 1);
-    }
-
-    /// KANI-LINTER_LOGICAL_LINES-002 (precision)
-    /// When the previous line genuinely continues, a following redirect is
-    /// never reported as a lone redirect.
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn verify_continuation_suppresses_redirect() {
-        let n: usize = kani::any();
-        kani::assume(n >= 1 && n <= 5);
-        kani::assume(n % 2 == 1);
-        let src = format!("cat a {}\n  > out.txt\n", "\\".repeat(n));
-        assert_eq!(check(&src).diagnostics.len(), 0);
-    }
-
-    /// KANI-LINTER_LOGICAL_LINES-003 (soundness)
-    /// When the previous line does NOT continue, the redirect is still caught.
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn verify_lone_redirect_still_detected() {
-        let n: usize = kani::any();
-        kani::assume(n <= 4);
-        kani::assume(n % 2 == 0);
-        let src = format!("cat a {}\n> out.txt\n", "\\".repeat(n));
-        assert_eq!(check(&src).diagnostics.len(), 1);
+        kani::assume(n <= 8);
+        let line = &LINE[..PREFIX.len() + n];
+        assert_eq!(ends_with_continuation(line), n % 2 == 1);
     }
 }
 
@@ -321,13 +313,12 @@ mod tests {
         assert_eq!(check(code).diagnostics.len(), 0);
     }
 
-    // The Kani harnesses in `kani_proofs` above cannot currently be executed in
-    // this repo: the crate does not compile under `cfg(kani)` because of 19
-    // pre-existing errors in verifier/kani_harnesses.rs and
-    // formal/kani_harnesses.rs (hence the `|| true` on `make verify-kani`).
-    // These two tests verify the SAME bounded properties exhaustively over the
-    // same domain in plain Rust, so the contract's obligations are actually
-    // checked on every `cargo test` rather than only aspirationally.
+    // The Kani harness in `kani_proofs` above proves the parity equation. The
+    // two tests below check the same bounded run lengths in plain Rust on every
+    // `cargo test`; the second one is the only check of the whole-rule folding
+    // behaviour (the Kani harnesses that called `check()` were removed, see the
+    // note on `kani_proofs`). It covers the redirect with and without leading
+    // indentation, because the removed harness used the indented form.
 
     #[test]
     fn parity_holds_exhaustively_over_bounded_backslash_runs() {
@@ -344,12 +335,14 @@ mod tests {
     #[test]
     fn folding_soundness_and_precision_exhaustively_over_bounded_runs() {
         for n in 0..=8usize {
-            let src = format!("cat a {}\n> out.txt\n", "\\".repeat(n));
-            let got = check(&src).diagnostics.len();
-            if n % 2 == 1 {
-                assert_eq!(got, 0, "odd run ({n}) continues: redirect must be exempt");
-            } else {
-                assert_eq!(got, 1, "even run ({n}) does not continue: redirect is lone");
+            for redirect in ["> out.txt", "  > out.txt"] {
+                let src = format!("cat a {}\n{redirect}\n", "\\".repeat(n));
+                let got = check(&src).diagnostics.len();
+                if n % 2 == 1 {
+                    assert_eq!(got, 0, "odd run ({n}) continues: redirect must be exempt");
+                } else {
+                    assert_eq!(got, 1, "even run ({n}) does not continue: redirect is lone");
+                }
             }
         }
     }

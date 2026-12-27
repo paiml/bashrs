@@ -352,16 +352,15 @@ latency-gate: ## C-WASM-002 latency budgets, on the --release build they describ
 	@set -o pipefail; cargo test --release -p bashrs-wasm --test probar_shell_safety performance:: 2>&1 | tee "$${TMPDIR:-/tmp}/bashrs-latency.log"
 	@grep -qE '^test result: ok\. 5 passed' "$${TMPDIR:-/tmp}/bashrs-latency.log"
 
-corpus-score: ## Score the whole corpus, sandboxed where the sandbox exists
+corpus-score: dogfood-build ## Score the whole corpus, sandboxed where the sandbox exists
 	@echo "📊 Scoring the corpus..."
-	@cargo build -p bashrs --bin bashrs
 	@if command -v bwrap >/dev/null 2>&1; then \
 		E=$$(mktemp -d); \
 		bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --ro-bind $(PWD) $(PWD) --bind $$E $$E --chdir $$E \
-			--unshare-net --die-with-parent $(PWD)/target/debug/bashrs corpus run; \
+			--unshare-net --die-with-parent $(PWD)/target/release/bashrs corpus run; \
 	else \
 		echo "WARNING: bwrap not found, so the runner executes every Bash entry with this shell cwd, HOME and PATH (PMAT-256)"; \
-		cd $$(mktemp -d) && $(PWD)/target/debug/bashrs corpus run; \
+		cd $$(mktemp -d) && $(PWD)/target/release/bashrs corpus run; \
 	fi
 
 test-quick: test-fast ## Alias for test-fast (ruchy pattern)

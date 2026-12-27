@@ -176,11 +176,19 @@ The transpiler supports a **restricted subset** of Rust designed for shell-compa
 
 - No heap allocation (`Vec`, `HashMap`, `Box`)
 - No traits, generics, or lifetimes
-- No closures (lambda expressions are simplified)
+- No closures, except as the default of `unwrap_or_else`
 - No async/await
 - No pattern destructuring beyond match literals and wildcards
 - Integer arithmetic only (no floating point)
-- Arrays are simulated via indexed variables (`arr_0`, `arr_1`, ...)
+- Arrays are simulated via indexed variables (`arr_0`, `arr_1`, ...). An index into an index (`m[i][j]`) is refused
+- No `-> bool` function that prints to standard output. Its caller reads what it prints as its answer, so `build` refuses it and names the function. Print with `eprintln!`, or in the caller
+
+Up to 8.1.0, `build` accepted the last two forms and wrote a script that did something else. Some forms still give a wrong script without an error ([#1387](https://github.com/paiml/bashrs/issues/1387), [#1464](https://github.com/paiml/bashrs/issues/1464)):
+
+- A placeholder with a name, an index or a width: `{x}`, `{1}`, `{:>4}`. Use `{}`.
+- `let f = |x| x + 1;`. The script computes the body once, and a call of `f` fails with "not found".
+- A function that returns a number or a string and also prints. The caller gets both texts as the value.
+- `if exec("cmd")`. The script tests what the command prints, not whether it worked.
 
 ## Running the Demo
 

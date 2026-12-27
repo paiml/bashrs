@@ -157,9 +157,15 @@ pub fn run_label_audit(entries: &[(&str, &str, u8)]) -> LabelAuditReport {
 
 /// Run label audit on the first N unsafe entries from the corpus.
 pub fn run_corpus_label_audit(limit: usize) -> LabelAuditReport {
-    use crate::corpus::registry::CorpusRegistry;
+    run_label_audit_from(&crate::corpus::registry::CorpusRegistry::load_full(), limit)
+}
 
-    let registry = CorpusRegistry::load_full();
+/// The label audit over a specific registry (contract `corpus-derived-generators-v1`,
+/// equation `injection`).
+pub(crate) fn run_label_audit_from(
+    registry: &crate::corpus::registry::CorpusRegistry,
+    limit: usize,
+) -> LabelAuditReport {
     let mut unsafe_entries = Vec::new();
 
     for entry in &registry.entries {

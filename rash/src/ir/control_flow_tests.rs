@@ -256,13 +256,11 @@ fn test_not_operator() {
     let emitter = PosixEmitter::new();
     let shell_code = emitter.emit(&ir).expect("Should emit shell code");
 
-    // Should generate: if ! "$enabled"; then or if ! $enabled; then or if ! false; then
+    // Should generate: if ! [ "$enabled" = true ]; then (safe bool comparison)
     println!("NOT test generated:\n{}", shell_code);
     assert!(
-        shell_code.contains("if ! \"$enabled\"")
-            || shell_code.contains("if ! $enabled")
-            || shell_code.contains("if ! false"),
-        "NOT operator should be in if condition. Got:\n{}",
+        shell_code.contains("if ! [ \"$enabled\" = true ]"),
+        "NOT operator should compare bool against true in if condition. Got:\n{}",
         shell_code
     );
 }

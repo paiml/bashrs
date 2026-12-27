@@ -56,7 +56,7 @@
 use glob::Pattern;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Result of checking if a file should be ignored
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +83,8 @@ pub struct IgnoreFile {
     /// Issue #109: Line-specific rule ignores
     /// Key: (normalized file path, line number), Value: set of rule codes to ignore
     line_specific_ignores: HashMap<(String, usize), HashSet<String>>,
+    /// Directory containing the loaded ignore file (for relativizing paths)
+    base_dir: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -204,6 +206,16 @@ fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+fn resolve_logical_abs(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let abs_parent = match parent {
+        Some(p) => p.canonicalize().ok()?,
+        None => std::env::current_dir().ok()?.canonicalize().ok()?,
+    };
+    Some(abs_parent.join(name))
+}
+
 impl IgnoreFile {
     /// Create an empty ignore file (no patterns)
     pub fn empty() -> Self {
@@ -233,7 +245,14 @@ impl IgnoreFile {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
 
-        Ok(Some(Self::parse(&content)?))
+        let mut ignore = Self::parse(&content)?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        ignore.base_dir = parent.and_then(|p| p.canonicalize().ok()).or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|d| d.canonicalize().ok())
+        });
+        Ok(Some(ignore))
     }
 
     /// Parse ignore patterns from string content
@@ -317,7 +336,8 @@ impl IgnoreFile {
             }
 
             // Otherwise, treat as a file pattern
-            let pattern = Pattern::new(pattern_str).map_err(|e| {
+            let normalized = normalize_path(pattern_str);
+            let pattern = Pattern::new(&normalized).map_err(|e| {
                 format!(
                     "Invalid pattern on line {}: '{}' - {}",
                     line_num + 1,
@@ -370,19 +390,35 @@ impl IgnoreFile {
     ///     IgnoreResult::NotIgnored
     /// );
     /// ```
+    fn candidate_paths(&self, path: &Path) -> Vec<String> {
+        let primary = normalize_path(&path.to_string_lossy());
+        let mut candidates = vec![primary.clone()];
+        if let Some(ref base) = self.base_dir {
+            if let Some(rel) = resolve_logical_abs(path)
+                .and_then(|a| a.strip_prefix(base).ok().map(Path::to_path_buf))
+            {
+                let rel_str = normalize_path(&rel.to_string_lossy());
+                if rel_str != primary {
+                    candidates.push(rel_str);
+                }
+            }
+        }
+        candidates
+    }
+
     pub fn should_ignore(&self, path: &Path) -> IgnoreResult {
-        let path_str = path.to_string_lossy();
+        let candidates = self.candidate_paths(path);
 
         // Check exclude patterns first (negation wins)
         for pattern in &self.exclude_patterns {
-            if pattern.pattern.matches(&path_str) {
+            if candidates.iter().any(|c| pattern.pattern.matches(c)) {
                 return IgnoreResult::NotIgnored;
             }
         }
 
         // Check include patterns
         for pattern in &self.include_patterns {
-            if pattern.pattern.matches(&path_str) {
+            if candidates.iter().any(|c| pattern.pattern.matches(c)) {
                 return IgnoreResult::Ignored(pattern.original.clone());
             }
         }
@@ -458,20 +494,24 @@ impl IgnoreFile {
     /// ```
     pub fn should_ignore_rule_at(&self, rule_code: &str, file_path: &Path, line: usize) -> bool {
         let keys = keys_for(rule_code);
-        let path_str = normalize_path(&file_path.to_string_lossy());
+        let candidates = self.candidate_paths(file_path);
 
         // Check line-specific ignore first
-        let line_key = (path_str.clone(), line);
-        if let Some(rules) = self.line_specific_ignores.get(&line_key) {
-            if keys.iter().any(|k| rules.contains(k)) {
-                return true;
+        for path_str in &candidates {
+            let line_key = (path_str.clone(), line);
+            if let Some(rules) = self.line_specific_ignores.get(&line_key) {
+                if keys.iter().any(|k| rules.contains(k)) {
+                    return true;
+                }
             }
         }
 
         // Check file-specific ignore
-        if let Some(rules) = self.file_specific_ignores.get(&path_str) {
-            if keys.iter().any(|k| rules.contains(k)) {
-                return true;
+        for path_str in &candidates {
+            if let Some(rules) = self.file_specific_ignores.get(path_str) {
+                if keys.iter().any(|k| rules.contains(k)) {
+                    return true;
+                }
             }
         }
 

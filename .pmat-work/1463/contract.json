@@ -1,0 +1,12 @@
+{
+  "ticket": "1463",
+  "contract": "literal text in a built script is data",
+  "claim": "The script that bashrs build writes prints the literal text of a format string and of an env_var_or default byte for byte, as the Rust program does, or build refuses the text.",
+  "invariants": [
+    "in a double-quoted word, a backslash, a double quote, a dollar sign and a backtick of a literal are written with a backslash in front",
+    "a default inside ${name:-word} that holds one of those, a brace or a single quote is a nested double-quoted word",
+    "an expansion inside a concatenation is always inside the double quotes, so its value is never split or globbed"
+  ],
+  "observables": ["stdout", "exit_code"],
+  "tests": ["rash/tests/format_literal_text.rs"]
+}

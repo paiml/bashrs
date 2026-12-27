@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [8.2.0] - 2026-12-27
+
+`bashrs build` now prints the text of your program as written, and refuses three forms that became a wrong script without an error (#1387, #1463). `bashrs lint` no longer skips a script that it cannot read (#1393).
+
+Measured on the release build:
+
+- `bashrs corpus run`: 18,814 entries, 18,777 passed, 37 refused, V2 score **84.7/100 (B)** in a checkout. 8.1.0 scored 84.4 with all entries passed. The score is about form, so it does not show the wrong scripts below. In both runs the 15 points for coverage are 0, because coverage was not measured.
+- The 16,970 Bash entries, built with 8.1.0 and 8.2.0: 16,604 scripts are the same, 329 changed and 37 are refused. We ran the changed ones next to the program that `rustc` builds. 171 went from wrong to right, 121 were right and still are, 14 are still wrong, 23 are not Rust that `rustc` accepts. None went from right to wrong.
+- ShellCheck 0.9.0 (`-s sh`) finds an error in 6 of the 16,933 scripts. With 8.1.0 it was 84 of 16,970.
+- `bashrs corpus purify`: of 219 scripts, 133 do the same, 86 are refused and none do something else. All 40 random scripts do the same.
+- 17,333 library tests pass.
+- Mutation testing was not run.
+
+### Changed
+
+- **`bashrs build` refuses what it cannot translate** (Refs #1387), and names it. These built a wrong script before: an index into an index (`m[i][j]`), a block as a value, which both became the word `unknown`, and a function that returns `bool` and also prints. The caller reads all that such a function prints as its answer. Print with `eprintln!`, or in the caller.
+- **37 entries of the corpus are refused, and count as failed** (Refs #1387). Each was a wrong script before, and the score counted it as good. The list is pinned, so a new refusal fails a test. SC1037 (`$10` in place of `${10}`) also counts now.
+- **`bashrs corpus run` waits much less** (#1408). It started a sandbox for each of its 17,000 scripts, and the kernel starts those one after the other. A sandbox now stays open and runs one script after another. On a busy machine with 32 threads the run took 289 seconds instead of 1,620, and 478 seconds of CPU time instead of 856. A script in the sandbox can no longer signal a process outside.
+- **The reports on the corpus lint it once, on all cores** (#1408): `corpus ssc-report`, `validate-contracts`, `model-card`, `training-config` and the label audit. Their output is the same, byte for byte.
+
+### Fixed
+
+- **The text of a format string is printed as written** (#1463). `println!("cost ${}", x)` printed the process id. A `"` in the text ended the quotes, so what came after it could run as a command. `{{` without a value stayed doubled. The default of `env_var_or` had the same defect. The value of `std::env::var("X").unwrap_or("d")` next to other text was split at spaces, and `*` in it became file names. Contract `.pmat-work/1463`.
+- **The tenth and later parameters** (Refs #1387) are read as `${10}`. `$10` is the first parameter and a `0`.
+- **A test as a value** (Refs #1387): `let ok = x > 0 && x < 100;` now gives `true` or `false`, and `if`, `while`, `!`, `&&` and `||` on a `bool` do what Rust does. `String::from` and `std::process::exit` also work.
+- **`lint DIR` stops with exit code 2 when it cannot read a script** (#1393), and names it. It skipped the script and could exit with 0.
+- **`lint DIR` and `lint a.sh b.sh` read `.bashrsignore`** (#1407). Only `lint` of one script did.
+- **`[[ ]]` with an invalid condition is a syntax error** (#1433), as in bash: `[[ ]]`, `[[ -f ]]`, `[[ a b ]]`.
+- **The public book and showcase are published with each release** (#1386).
+
+### Proved
+
+- **47 Kani harnesses, each with its recorded run** (Refs #1238). 41 are successful and were run again on the code of this release with Kani 0.67.0. 6 gave no answer within 15 minutes, which is not a proof. They hold within the bounds they name. A test refuses a contract that names a harness without a record, and stubs are gone.
+
+### Known to be wrong
+
+- Placeholders with a name, an index or a width (`{x}`, `{1}`, `{:>4}`), a function that returns a number or a string and also prints, and a closure in a variable (#1464).
+- `if exec("cmd")` tests what the command prints, not whether it worked (#1387).
+
 ## [8.1.0] - 2026-12-26
 
 `bashrs purify` now translates a script or refuses it, and says which. In 8.0.0 and earlier, `purify` and `format` could change what a script does without a word (#1356, #1357, #1358).

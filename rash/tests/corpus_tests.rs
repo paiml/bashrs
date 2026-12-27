@@ -34,16 +34,26 @@ fn shared_run() -> &'static bashrs::corpus::CorpusScore {
     })
 }
 
-/// Every entry of the format in the full corpus transpiles.
+include!("fragments/corpus_refused_entries.rs");
+
+/// Every entry of the format in the full corpus transpiles, except the pinned
+/// refusals. One more refusal fails this, and so does one fewer.
 fn all_transpile(format: bashrs::corpus::CorpusFormat) {
     let score = shared_run();
     let of_format = shared_full().entries.iter().zip(&score.results);
     let of_format = of_format.filter(|(entry, _)| entry.format == format);
     let failed: Vec<_> = of_format
         .filter(|(_, result)| !result.transpiled)
-        .map(|(entry, result)| (&entry.id, &result.error))
+        .map(|(entry, result)| (entry.id.as_str(), &result.error))
         .collect();
-    assert!(failed.is_empty(), "{format:?}: {failed:?}");
+    let mut expected = match format {
+        bashrs::corpus::CorpusFormat::Bash => REFUSED_ENTRIES.to_vec(),
+        _ => Vec::new(),
+    };
+    let mut ids: Vec<_> = failed.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ids, expected, "{format:?}: {failed:?}");
     let formats = &score.format_scores;
     let score = formats.iter().find(|s| s.format == format).unwrap();
     assert!(score.total > 0);

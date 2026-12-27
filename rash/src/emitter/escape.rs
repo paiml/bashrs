@@ -236,6 +236,29 @@ pub fn escape_shell_string(s: &str) -> String {
         .expect("escape_bytes_into copies whole UTF-8 sequences and inserts only ASCII")
 }
 
+/// `text` for use between double quotes: the four characters that the shell
+/// still reads there get a backslash in front (#1463).
+pub(crate) fn escape_double_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '"' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `text` as the default in a double-quoted `${name:-text}`. Text that could end
+/// the expansion or the quotes goes into quotes of its own (#1463).
+pub(crate) fn escape_expansion_default(text: &str) -> String {
+    if text.contains(['\\', '"', '$', '`', '\'', '{', '}']) {
+        format!("\"{}\"", escape_double_quoted(text))
+    } else {
+        text.to_string()
+    }
+}
+
 /// Escape a variable name for shell.
 ///
 /// ASCII input goes through the allocation-free [`escape_variable_bytes_into`]. Non-ASCII

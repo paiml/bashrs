@@ -14,6 +14,9 @@ mod release_floor_tests;
 // contract tests under tests/ are compiled into this target so that job runs them.
 #[cfg(test)]
 mod contract_gate_tests;
+// CE-7 (#1238): every Kani harness a contract cites is a real proof with a recorded successful run.
+#[cfg(test)]
+mod contract_kani_tests;
 // CE-9 (#1240): the Lean model proofs and the discharge summary, checked without `lean` or `lake`.
 #[cfg(test)]
 mod contract_lean_tests;

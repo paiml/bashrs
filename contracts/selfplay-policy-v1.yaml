@@ -88,10 +88,11 @@ invariants:
 - Serialized weights are byte-identical for the same seed and the same rounds
 kani_harnesses:
 - id: KANI-SELFPLAY_POLICY-001
-  obligation: The policy choice is a valid arm and is deterministic in context, weights and seed
-  property: The policy choice is a valid arm and is deterministic in context, weights and seed
-  bound: 4
+  obligation: 'Slice only: the arm taken without exploration is the lowest arm of highest score and the explored arm is a valid arm (the dot products, determinism and the glue of choose are NOT proven)'
+  property: 'forall tables of ARMS i128 scores: lowest_best_arm (called by choose when it does not explore) returns an arm below ARMS that no arm outscores and that no lower arm ties; forall seed: pick(seed) < ARMS and names a pass set. score (the i128 dot product) is not modelled: a harness over choose with symbolic weights returned no verdict in 900 s'
+  bound: 8
   strategy: bounded_int
+  harness: verify_chosen_arm_is_valid_and_is_the_lowest_best
 falsification_tests:
 - id: F-SPP-001
   obligation: PO-001

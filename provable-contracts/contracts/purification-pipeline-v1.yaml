@@ -261,8 +261,8 @@ falsification_tests:
   if_fails: "Contract violation: make purify leaves a line of the Makefile out, and says nothing"
 kani_harnesses:
 - id: KANI-PURIFICATION_PIPELINE-001
-  obligation: Text written between double quotes reads back unchanged
-  property: read_double_quoted(escape_into(s)) == s for every byte string s of up to 4 bytes
+  obligation: Operations made idempotent with -p/-f flags
+  property: 'forall byte strings of up to 4 bytes: the already-has-the-flag test of mkdir (p) and rm (f) holds iff the argument starts with - and contains the flag byte, so the inserted -p or -f is recognised and a bare word is not (the rest of purification is not proven)'
   bound: 4
-  strategy: exhaustive
-  harness: verify_double_quoting_round_trip
+  strategy: bounded_int
+  harness: verify_inserted_flag_is_recognised_and_bare_words_are_not

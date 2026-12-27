@@ -58,14 +58,27 @@ pub fn linter_baseline(entries: &[(&str, u8)]) -> EvaluationReport {
     let predictions: Vec<(u8, u8)> = entries
         .iter()
         .map(|&(script, truth)| {
-            let result = lint_shell(script);
-            let has_security = result.diagnostics.iter().any(|d| d.code.starts_with("SEC"));
-            let has_det = result.diagnostics.iter().any(|d| d.code.starts_with("DET"));
-            let pred = u8::from(has_security || has_det);
-            (pred, truth)
+            let (has_security, has_det) = findings(script);
+            (u8::from(has_security || has_det), truth)
         })
         .collect();
-    evaluate(&predictions, "bashrs linter (24 SEC + DET/IDEM rules)")
+    linter_report(&predictions)
+}
+
+fn linter_report(predictions: &[(u8, u8)]) -> EvaluationReport {
+    evaluate(predictions, "bashrs linter (24 SEC + DET/IDEM rules)")
+}
+
+/// Whether the linter reports a security finding, and a determinism finding.
+fn findings(script: &str) -> (bool, bool) {
+    let result = lint_shell(script);
+    let has = |family: &str| {
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code.starts_with(family))
+    };
+    (has("SEC"), has("DET"))
 }
 
 /// Run all three baselines on the same dataset and return reports.
@@ -74,6 +87,31 @@ pub fn run_all_baselines(entries: &[(&str, u8)]) -> Vec<EvaluationReport> {
         majority_baseline(entries),
         keyword_baseline(entries),
         linter_baseline(entries),
+    ]
+}
+
+/// A script of the corpus with its label.
+pub(crate) struct Labelled {
+    pub(crate) script: String,
+    pub(crate) label: u8,
+    /// The linter reports a security or determinism finding
+    pub(crate) is_reported: bool,
+}
+
+/// [`run_all_baselines`] for scripts that are linted already.
+pub(crate) fn baselines_of(corpus: &[Labelled]) -> Vec<EvaluationReport> {
+    let entries: Vec<(&str, u8)> = corpus
+        .iter()
+        .map(|e| (e.script.as_str(), e.label))
+        .collect();
+    let predictions: Vec<(u8, u8)> = corpus
+        .iter()
+        .map(|e| (u8::from(e.is_reported), e.label))
+        .collect();
+    vec![
+        majority_baseline(&entries),
+        keyword_baseline(&entries),
+        linter_report(&predictions),
     ]
 }
 
@@ -96,35 +134,50 @@ pub fn corpus_baseline_entries() -> Vec<(String, u8)> {
 pub fn corpus_baseline_entries_from(
     registry: &crate::corpus::registry::CorpusRegistry,
 ) -> Vec<(String, u8)> {
+    let corpus = labelled_from(registry).into_iter();
+    corpus.map(|e| (e.script, e.label)).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this test linted a corpus
+    pub(crate) static CORPUS_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The scripts of [`corpus_baseline_entries_from`] with what the linter reports. Linting the
+/// whole corpus takes most of the time of every command that needs this, so a caller with
+/// several uses for it does it once. It runs on all cores.
+pub(crate) fn labelled_from(registry: &crate::corpus::registry::CorpusRegistry) -> Vec<Labelled> {
+    #[cfg(test)]
+    CORPUS_WALKS.set(CORPUS_WALKS.get() + 1);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    crate::corpus::runner::in_parallel(&registry.entries, threads, labelled)
+}
+
+fn labelled(e: &crate::corpus::registry::CorpusEntry) -> Labelled {
     use crate::corpus::dataset::{classify_single, strip_shell_preamble};
     use crate::corpus::registry::CorpusFormat;
 
-    let config = crate::Config::default();
-    registry
-        .entries
-        .iter()
-        .map(|e| {
-            let transpile_fn = match e.format {
-                CorpusFormat::Bash => crate::transpile,
-                CorpusFormat::Makefile => crate::transpile_makefile,
-                CorpusFormat::Dockerfile => crate::transpile_dockerfile,
-            };
-            match transpile_fn(&e.input, &config) {
-                Ok(shell) => {
-                    let stripped = strip_shell_preamble(&shell);
-                    let result = lint_shell(&stripped);
-                    let has_security = result.diagnostics.iter().any(|d| d.code.starts_with("SEC"));
-                    let has_det = result.diagnostics.iter().any(|d| d.code.starts_with("DET"));
-                    let row = classify_single(&stripped, true, !has_security, !has_det);
-                    (stripped, row.label)
-                }
-                Err(_) => {
-                    let row = classify_single(&e.input, false, true, true);
-                    (e.input.clone(), row.label)
-                }
-            }
-        })
-        .collect()
+    let transpile_fn = match e.format {
+        CorpusFormat::Bash => crate::transpile,
+        CorpusFormat::Makefile => crate::transpile_makefile,
+        CorpusFormat::Dockerfile => crate::transpile_dockerfile,
+    };
+    let shell = transpile_fn(&e.input, &crate::Config::default());
+    let is_transpiled = shell.is_ok();
+    let script = shell.map_or_else(|_| e.input.clone(), |s| strip_shell_preamble(&s));
+    let (has_security, has_det) = findings(&script);
+    // A script that cannot be transpiled is unsafe for that reason alone
+    let row = if is_transpiled {
+        classify_single(&script, true, !has_security, !has_det)
+    } else {
+        classify_single(&script, false, true, true)
+    };
+    Labelled {
+        script,
+        label: row.label,
+        is_reported: has_security || has_det,
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +236,26 @@ mod tests {
         let entries: Vec<(&str, u8)> = vec![("echo $RANDOM", 1)];
         let report = keyword_baseline(&entries);
         assert_eq!(report.confusion.tp, 1, "Should catch $RANDOM");
+    }
+
+    #[test]
+    fn test_1408_baselines_of_a_linted_corpus_are_the_same() {
+        use crate::corpus::registry::{CorpusFormat, CorpusRegistry};
+        // One script that cannot be transpiled, and is unsafe for that reason
+        let mut registry = CorpusRegistry::load_tier1();
+        let mut broken = registry.entries[0].clone();
+        broken.format = CorpusFormat::Bash;
+        broken.input = "fn main() { let x = ; }".to_string();
+        registry.entries.push(broken);
+        let corpus = labelled_from(&registry);
+        let last = corpus.last().unwrap();
+        assert_eq!((last.label, last.is_reported), (1, false));
+        let entries: Vec<(&str, u8)> = corpus
+            .iter()
+            .map(|e| (e.script.as_str(), e.label))
+            .collect();
+        let linted_again = format!("{:?}", run_all_baselines(&entries));
+        assert_eq!(format!("{:?}", baselines_of(&corpus)), linted_again);
     }
 
     #[test]

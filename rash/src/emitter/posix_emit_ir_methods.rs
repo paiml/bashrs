@@ -1,5 +1,4 @@
 impl super::posix::PosixEmitter {
-
     pub(crate) fn emit_while_statement(
         &self,
         output: &mut String,
@@ -17,27 +16,25 @@ impl super::posix::PosixEmitter {
                 // while true - infinite loop
                 "true".to_string()
             }
-            ShellValue::Comparison { .. } => {
-                // Comparison expression - use emit_shell_value which handles it
-                self.emit_shell_value(condition)?
+            ShellValue::Bool(false) => {
+                // while false - never executes
+                "false".to_string()
+            }
+            ShellValue::Comparison { op, left, right } => {
+                // Comparison expression - emit directly as POSIX test `[ ... ]`
+                self.emit_comparison(op, left, right)?
             }
             ShellValue::LogicalAnd { left, right } => {
                 // Compound AND: emit as separate test commands chained with &&
-                // POSIX requires: [ cond1 ] && [ cond2 ], NOT [ cond1 && cond2 ]
-                let left_cond = self.emit_while_condition(left)?;
-                let right_cond = self.emit_while_condition(right)?;
-                format!("{left_cond} && {right_cond}")
+                self.emit_while_binary_logical(left, right, true)?
             }
             ShellValue::LogicalOr { left, right } => {
                 // Compound OR: emit as separate test commands chained with ||
-                let left_cond = self.emit_while_condition(left)?;
-                let right_cond = self.emit_while_condition(right)?;
-                format!("{left_cond} || {right_cond}")
+                self.emit_while_binary_logical(left, right, false)?
             }
             ShellValue::LogicalNot { operand } => {
-                // Negation: emit as ! [ cond ]
-                let inner = self.emit_while_condition(operand)?;
-                format!("! {inner}")
+                // Negation: emit as ! [ cond ] (or ! { compound; })
+                self.emit_while_not(operand)?
             }
             _ => {
                 // General expression - treat as test
@@ -57,27 +54,56 @@ impl super::posix::PosixEmitter {
         Ok(())
     }
 
+    fn emit_while_not(&self, operand: &ShellValue) -> Result<String> {
+        let inner = self.emit_while_condition(operand)?;
+        if matches!(
+            operand,
+            ShellValue::LogicalAnd { .. }
+                | ShellValue::LogicalOr { .. }
+                | ShellValue::LogicalNot { .. }
+        ) {
+            Ok(format!("! {{ {inner}; }}"))
+        } else {
+            Ok(format!("! {inner}"))
+        }
+    }
+
+    fn emit_while_binary_logical(
+        &self,
+        left: &ShellValue,
+        right: &ShellValue,
+        is_and: bool,
+    ) -> Result<String> {
+        let mut l = self.emit_while_condition(left)?;
+        let mut r = self.emit_while_condition(right)?;
+        let l_needs_group = (is_and && matches!(left, ShellValue::LogicalOr { .. }))
+            || (!is_and && matches!(left, ShellValue::LogicalAnd { .. }));
+        let r_needs_group = (is_and && matches!(right, ShellValue::LogicalOr { .. }))
+            || (!is_and && matches!(right, ShellValue::LogicalAnd { .. }));
+        if l_needs_group {
+            l = format!("{{ {l}; }}");
+        }
+        if r_needs_group {
+            r = format!("{{ {r}; }}");
+        }
+        let op = if is_and { "&&" } else { "||" };
+        Ok(format!("{l} {op} {r}"))
+    }
+
     /// Emit a single while-loop condition operand, wrapping in [ ] for test expressions.
     /// Recursively handles nested LogicalAnd/Or/Not for compound conditions.
     pub(crate) fn emit_while_condition(&self, value: &ShellValue) -> Result<String> {
         match value {
             ShellValue::Bool(true) => Ok("true".to_string()),
             ShellValue::Bool(false) => Ok("false".to_string()),
-            ShellValue::Comparison { .. } => self.emit_shell_value(value),
+            ShellValue::Comparison { op, left, right } => self.emit_comparison(op, left, right),
             ShellValue::LogicalAnd { left, right } => {
-                let l = self.emit_while_condition(left)?;
-                let r = self.emit_while_condition(right)?;
-                Ok(format!("{l} && {r}"))
+                self.emit_while_binary_logical(left, right, true)
             }
             ShellValue::LogicalOr { left, right } => {
-                let l = self.emit_while_condition(left)?;
-                let r = self.emit_while_condition(right)?;
-                Ok(format!("{l} || {r}"))
+                self.emit_while_binary_logical(left, right, false)
             }
-            ShellValue::LogicalNot { operand } => {
-                let inner = self.emit_while_condition(operand)?;
-                Ok(format!("! {inner}"))
-            }
+            ShellValue::LogicalNot { operand } => self.emit_while_not(operand),
             _ => {
                 let cond_str = self.emit_shell_value(value)?;
                 Ok(format!("[ {cond_str} ]"))
@@ -114,7 +140,7 @@ impl super::posix::PosixEmitter {
 
             // If guard is present, wrap body in an if statement
             if let Some(guard) = &arm.guard {
-                let guard_str = self.emit_shell_value(guard)?;
+                let guard_str = self.emit_test_expression(guard)?;
                 writeln!(output, "{}        if {guard_str}; then", indent_str)?;
                 self.emit_ir(output, &arm.body, indent + 2)?;
                 writeln!(output, "{}        fi", indent_str)?;
@@ -161,7 +187,11 @@ impl super::posix::PosixEmitter {
             let pos = i + 1;
             let param_name = escape_variable_name(param);
             // Restoring readonly is blocked until proper variable shadowing is implemented; PMAT-249 tracks the gap.
-            writeln!(output, "{body_indent_str}{param_name}=\"${pos}\"")?;
+            if pos >= 10 {
+                writeln!(output, "{body_indent_str}{param_name}=\"${{{pos}}}\"")?;
+            } else {
+                writeln!(output, "{body_indent_str}{param_name}=\"${pos}\"")?;
+            }
         }
 
         if !params.is_empty() {

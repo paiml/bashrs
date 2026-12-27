@@ -161,6 +161,22 @@ pub fn write_expansion(entries: &[ClassificationRow], output: &Path) -> Result<G
 // Bash script templates
 // ============================================================================
 
+/// Multiplier and increment of the 64-bit linear congruential generator that picks a template for each script.
+const LCG_MULTIPLIER: u64 = 6364136223846793005;
+const LCG_INCREMENT: u64 = 1442695040888963407;
+
+/// Next state of the seeded template stream (the same seed always gives the same stream).
+fn lcg_step(state: u64) -> u64 {
+    state
+        .wrapping_mul(LCG_MULTIPLIER)
+        .wrapping_add(LCG_INCREMENT)
+}
+
+/// Template selector drawn from a state: its top 31 bits.
+fn template_variant(state: u64) -> usize {
+    (state >> 33) as usize
+}
+
 fn generate_bash_templates(count: usize, seed: u64) -> Vec<String> {
     let mut scripts = Vec::with_capacity(count);
     let mut idx = seed;
@@ -220,10 +236,8 @@ fn generate_bash_templates(count: usize, seed: u64) -> Vec<String> {
 
     // Generate mix of safe and unsafe
     while scripts.len() < count {
-        idx = idx
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let variant = (idx >> 33) as usize;
+        idx = lcg_step(idx);
+        let variant = template_variant(idx);
 
         let script = match variant % 12 {
             // Safe: simple commands with quoted vars
@@ -370,10 +384,8 @@ fn generate_makefile_templates(count: usize, seed: u64) -> Vec<String> {
     ];
 
     while scripts.len() < count {
-        idx = idx
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let variant = (idx >> 33) as usize;
+        idx = lcg_step(idx);
+        let variant = template_variant(idx);
 
         let script = match variant % 10 {
             // Safe: simple target with safe command
@@ -452,3 +464,36 @@ fn generate_makefile_templates(count: usize, seed: u64) -> Vec<String> {
 // ============================================================================
 
 include!("expansion_generator_generate.rs");
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Inverse of the LCG multiplier modulo 2^64 (the multiplier is odd, so it has one).
+    const LCG_MULTIPLIER_INVERSE: u64 = 13_877_824_140_714_322_085;
+
+    /// The state that `lcg_step` maps to `next`.
+    fn lcg_unstep(next: u64) -> u64 {
+        next.wrapping_sub(LCG_INCREMENT)
+            .wrapping_mul(LCG_MULTIPLIER_INVERSE)
+    }
+
+    /// benchmark-expansion-v1 "Both safe and unsafe labels present for each format": for every template count
+    /// the bash (12), makefile (10) and Dockerfile (14) generators use, every template number is selected by
+    /// some seed, so the safe templates and the unsafe templates are all selectable. For a template `t` the
+    /// state with variant `t` is the successor of an explicit predecessor.
+    #[kani::proof]
+    fn verify_every_template_is_reachable() {
+        let template: usize = kani::any();
+        let which: usize = kani::any();
+        kani::assume(which < 3);
+        let modulus: usize = [12, 10, 14][which];
+        kani::assume(template < modulus);
+        // The state whose variant is exactly `template` ...
+        let next = (template as u64) << 33;
+        // ... is the successor of `predecessor`, and that successor picks template number `template`.
+        let predecessor = lcg_unstep(next);
+        assert!(lcg_step(predecessor) == next);
+        assert!(template_variant(lcg_step(predecessor)) % modulus == template);
+    }
+}

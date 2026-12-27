@@ -1,5 +1,4 @@
 impl IrConverter {
-
     /// Convert a match with range patterns in function context, propagating should_echo.
     pub(crate) fn convert_range_match_fn(
         &self,
@@ -17,7 +16,8 @@ impl IrConverter {
 
         let mut result: Option<ShellIR> = None;
         for arm in arms.iter().rev() {
-            let body = self.convert_stmts_in_function(&arm.body, should_echo)?;
+            let body =
+                self.with_bool_scope(|| self.convert_stmts_in_function(&arm.body, should_echo))?;
 
             if let Some(cond) = Self::pattern_to_condition(&temp_ref, &arm.pattern) {
                 result = Some(ShellIR::If {
@@ -54,7 +54,8 @@ impl IrConverter {
 
         let mut result: Option<ShellIR> = None;
         for arm in arms.iter().rev() {
-            let body = self.convert_match_arm_for_let(target, &arm.body)?;
+            let body =
+                self.with_bool_scope(|| self.convert_match_arm_for_let(target, &arm.body))?;
 
             if let Some(cond) = Self::pattern_to_condition(&temp_ref, &arm.pattern) {
                 result = Some(ShellIR::If {
@@ -80,7 +81,7 @@ impl IrConverter {
         target: &str,
         args: &[crate::ast::Expr],
     ) -> Result<ShellIR> {
-        let cond_val = self.convert_expr_to_value(&args[0])?;
+        let cond_val = self.convert_bool_condition(&args[0])?;
 
         // Check if then-value is a nested __if_expr (nested conditional in then-branch)
         let then_ir = if let crate::ast::Expr::FunctionCall {
@@ -143,7 +144,7 @@ impl IrConverter {
     /// Lower `return __if_expr(cond, then_val, else_val)` into If IR with Return in each branch.
     /// Handles nested else-if chains where else_val is itself `__if_expr(...)`.
     pub(crate) fn lower_return_if_expr(&self, args: &[crate::ast::Expr]) -> Result<ShellIR> {
-        let cond_val = self.convert_expr_to_value(&args[0])?;
+        let cond_val = self.convert_bool_condition(&args[0])?;
 
         // Check if then-value is a nested __if_expr
         let then_ir = if let crate::ast::Expr::FunctionCall {

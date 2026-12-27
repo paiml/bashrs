@@ -426,6 +426,15 @@ fn has_dotdot(work: &str) -> bool {
     work.split('/').any(|part| part == "..")
 }
 
+/// A timeout of 1..=60 seconds; anything else is [`SandboxError::InvalidTimeout`].
+fn check_timeout(timeout_secs: u64) -> Result<(), SandboxError> {
+    if (MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
+        Ok(())
+    } else {
+        Err(SandboxError::InvalidTimeout(timeout_secs))
+    }
+}
+
 /// Build the container command line for `spec`: the fixed template with five values filled in.
 ///
 /// # Errors
@@ -433,9 +442,7 @@ fn has_dotdot(work: &str) -> bool {
 /// outside it, as for the runner); a timeout outside 1..=60 is [`SandboxError::InvalidTimeout`].
 #[contract("selfplay-sandbox-v1", equation = "command_is_confined")]
 pub fn command(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
-    if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&spec.timeout_secs) {
-        return Err(SandboxError::InvalidTimeout(spec.timeout_secs));
-    }
+    check_timeout(spec.timeout_secs)?;
     if !valid_image(&spec.image) {
         return Err(SandboxError::InvalidImage(spec.image.clone()));
     }
@@ -1251,6 +1258,44 @@ fn remove_container(
         Err(e) => Err(SandboxError::RunnerFailed(format!(
             "remove container wait: {e}"
         ))),
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// selfplay-sandbox-v1 "Every sandbox command line is confined", the numeric part: for every `u64`
+    /// timeout, `check_timeout` accepts exactly 1..=60 and refuses the rest as `InvalidTimeout` carrying the
+    /// value, and `timeout + GRACE_SECS` cannot overflow for an accepted one; for every `u32` process limit
+    /// and every `u64` memory limit, the digits `command` writes after `--pids-limit=` and `--memory=` pass
+    /// the positive-number shape `confined` requires exactly when the limit is not zero (so a spec with a
+    /// zero limit is refused by `command` and a nonzero limit is never refused by `confined`). Slice only:
+    /// the image, shell and work-directory shapes, the fixed template and the runner's refusal of an
+    /// unconfined request are NOT proven; a harness over `command` and `confined` with a fixed string spec
+    /// and a symbolic choice of field corruptions returned no verdict in 900 s (the string search of
+    /// `split_once` and `rsplit` is too costly).
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_command_numbers_are_bounded_and_confined() {
+        let timeout_secs: u64 = kani::any();
+        let in_range = (MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout_secs);
+        match check_timeout(timeout_secs) {
+            Ok(()) => {
+                assert!(in_range);
+                assert!(timeout_secs.checked_add(GRACE_SECS).is_some());
+                assert!(timeout_secs + GRACE_SECS <= MAX_TIMEOUT_SECS + GRACE_SECS);
+            }
+            Err(e) => {
+                assert!(!in_range);
+                assert!(e == SandboxError::InvalidTimeout(timeout_secs));
+            }
+        }
+
+        let pids_limit: u32 = kani::any();
+        assert!(is_positive_digits(&pids_limit.to_string()) == (pids_limit != 0));
+        let memory_mb: u64 = kani::any();
+        assert!(is_positive_digits(&memory_mb.to_string()) == (memory_mb != 0));
     }
 }
 

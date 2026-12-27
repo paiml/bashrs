@@ -193,7 +193,7 @@ bashrs mutate script.sh --show-survivors
   run them with `dash` and `bash`.
 - **Injection Prevention** -- Automatic variable quoting, word-split
   protection, and glob expansion suppression at the AST level.
-- **ShellCheck** -- 16,886 of the 16,970 scripts that the corpus
+- **ShellCheck** -- 16,927 of the 16,933 scripts that the corpus
   transpiles from Rust have no ShellCheck error.
 - **Dockerfile/Makefile Transpilation** -- Transpile and lint
   Dockerfiles and Makefiles alongside shell scripts.
@@ -250,9 +250,9 @@ Bash Source --> Parse (AST) --> Safety Analysis --> Rewrite --> Emit
 
 | What | Measured |
 |------|----------|
-| Library tests | 17,317 pass |
+| Library tests | 17,333 pass |
 | `purify` corpus | of 219 scripts, 133 do the same, 86 are refused, 0 do something else |
-| Rust and build-file corpus | 18,814 entries, all transpile, same bytes each time |
+| Rust and build-file corpus | of 18,814 entries, 18,777 transpile, same bytes each time, and 37 are refused |
 
 The second corpus does not compare what a script does with what the Rust
 program does. [The book](https://paiml.github.io/bashrs/transpiler/corpus.html)

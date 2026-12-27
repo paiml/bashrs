@@ -268,11 +268,15 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
     });
     assert_eq!(results.len(), sample.len(), "every sampled entry ran");
 
+    let refused: HashSet<&str> = REFUSED_ENTRIES.into_iter().collect();
     let mut not_transpiled = Vec::new();
     let mut not_contained = Vec::new();
     for (id, transpiled, output_contains) in results {
         if !transpiled {
-            not_transpiled.push(id);
+            // F-CORPUS-015 proves that each of these is refused, and why.
+            if !refused.contains(id.as_str()) {
+                not_transpiled.push(id);
+            }
         } else if !output_contains {
             not_contained.push(id);
         }
@@ -301,6 +305,54 @@ fn F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output() {
 // ============================================================================
 // F-CORPUS-010: pinned entries per format, and the corpus has mass
 // ============================================================================
+
+include!("fragments/corpus_refused_entries.rs");
+
+#[test]
+fn F_CORPUS_015_the_refused_entries_are_the_pinned_ones() {
+    let config = Config::default();
+    let entries: Vec<&CorpusEntry> = shared_full()
+        .entries
+        .iter()
+        .filter(|entry| entry.format == CorpusFormat::Bash)
+        .collect();
+    let refuse = |part: &[&CorpusEntry]| -> Vec<(String, String)> {
+        let errors = part.iter().filter_map(|entry| {
+            let error = bashrs::transpile(&entry.input, &config).err()?;
+            Some((entry.id.clone(), error.to_string()))
+        });
+        errors.collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let refused: Vec<(String, String)> = std::thread::scope(|scope| {
+        let parts: Vec<_> = entries
+            .chunks(entries.len().div_ceil(threads))
+            .map(|part| scope.spawn(|| refuse(part)))
+            .collect();
+        let part = |handle: std::thread::ScopedJoinHandle<'_, _>| handle.join().unwrap();
+        parts.into_iter().flat_map(part).collect()
+    });
+
+    let ids: Vec<&str> = refused.iter().map(|(id, _)| id.as_str()).collect();
+    let found: HashSet<&str> = ids.iter().copied().collect();
+    let pinned: HashSet<&str> = REFUSED_ENTRIES.into_iter().collect();
+    let new: Vec<_> = found.difference(&pinned).collect();
+    let gone: Vec<_> = pinned.difference(&found).collect();
+    assert!(new.is_empty(), "entries that build now refuses: {new:?}");
+    assert!(gone.is_empty(), "take these off REFUSED_ENTRIES: {gone:?}");
+
+    for (id, error) in &refused {
+        let forms = [
+            "nested index expression",
+            "block expression",
+            "prints to stdout",
+        ];
+        assert!(
+            forms.iter().any(|form| error.contains(form)),
+            "{id}: the error does not name the form: {error}"
+        );
+    }
+}
 
 #[test]
 fn F_CORPUS_010_pinned_entries_per_format_and_corpus_mass() {

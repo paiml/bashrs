@@ -6,6 +6,8 @@ The `.bashrsignore` file allows you to exclude specific files from linting, prov
 
 When bashrs lints a file, it first checks for a `.bashrsignore` file in the project hierarchy. If the file matches a pattern in `.bashrsignore`, it is skipped with a message explaining which pattern matched.
 
+It does this for one file, for several files and for a directory (`bashrs lint a.sh b.sh`, `bashrs lint scripts/`). Up to 8.1.0, it read the file only when it linted one script.
+
 This is essential for:
 - **Vendor scripts**: Third-party scripts that shouldn't be modified
 - **Metrics/telemetry**: Scripts that intentionally use timestamps

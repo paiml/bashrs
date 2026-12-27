@@ -17,6 +17,7 @@ pub mod dockerfile_ir;
 pub mod effects;
 pub mod shell_ir;
 
+mod bool_output;
 mod convert;
 mod convert_fn;
 mod convert_stmt;
@@ -72,6 +73,7 @@ mod pmat258_gh316_tests;
 mod pmat265_env_var_tests;
 
 pub use effects::{Effect, EffectSet};
+pub(crate) use optimizations::contains_comparison;
 pub use shell_ir::{Command, ShellExpression, ShellIR, ShellValue};
 
 use crate::ast::RestrictedAst;
@@ -108,6 +110,12 @@ struct IrConverter {
     /// When a `let x = ...` (declaration=true) appears inside a loop body
     /// and `x` is already in this set, it's a shadow that needs renaming.
     declared_vars: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// User-defined functions whose Rust return type is `bool`.
+    bool_functions: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Local variables / parameters known to hold a `bool` (`"true"`/`"false"`) value.
+    bool_vars: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Local array variables known to hold `bool` elements.
+    bool_arrays: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 #[cfg(test)]

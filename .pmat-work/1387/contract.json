@@ -1,0 +1,17 @@
+{
+  "ticket": "1387",
+  "contract": "bashrs build translates correctly or refuses, naming the construct",
+  "claim": "For the forms of #1387, the generated script behaves as the Rust program does, or `bashrs build` stops with an error that names the form. A refused corpus entry is counted as a failure of the corpus, never as a pass.",
+  "invariants": [
+    "no generated script reads the tenth or a later parameter as $1 followed by a digit",
+    "no generated script contains the word `unknown` where the Rust source does not",
+    "a bool function that also prints to stdout is refused: its caller compares all that it prints with `true`, so the condition would always be false",
+    "the corpus entries that build refuses are exactly the pinned list REFUSED_ENTRIES, and each error names a form"
+  ],
+  "observables": ["stdout", "exit_code"],
+  "tests": [
+    "rash/tests/issue_1387_transpile_correctness.rs",
+    "F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output",
+    "F_CORPUS_015_the_refused_entries_are_the_pinned_ones"
+  ]
+}
