@@ -131,8 +131,6 @@ path = "src/main.rs"
 fn verify_command(
     rust_source: &Path,
     shell_script: &Path,
-    target: crate::models::ShellDialect,
-    verify_level: crate::models::VerificationLevel,
 ) -> Result<()> {
     // Read both files
     let rust_code = fs::read_to_string(rust_source).map_err(Error::Io)?;
@@ -140,12 +138,9 @@ fn verify_command(
 
     // Transpile Rust to shell
     let config = Config {
-        target,
-        verify: verify_level,
-        emit_proof: false,
-        optimize: true,
         strict_mode: true,
         validation_level: Some(crate::validation::ValidationLevel::Strict),
+        ..Config::default()
     };
 
     let generated_shell = transpile(&rust_code, &config)?;
@@ -178,11 +173,8 @@ fn inspect_command(
     input: &str,
     format: InspectionFormat,
     output: Option<&Path>,
-    detailed: bool,
 ) -> Result<()> {
     use crate::formal::{AbstractState, ProofInspector, TinyAst};
-
-    crate::cli::no_effect::warn(&[("--detailed", detailed)]);
 
     // Parse input - for now, we'll support JSON AST or a few predefined examples
     let ast = if input.starts_with('{') {
@@ -286,30 +278,9 @@ fn inspect_command(
 fn handle_compile(
     rust_source: &Path,
     output: &Path,
-    runtime: CompileRuntime,
-    self_extracting: bool,
-    container: bool,
-    container_format: ContainerFormatArg,
     config: &Config,
 ) -> Result<()> {
     use crate::compiler::create_self_extracting_script;
-
-    // #1423: the image that this wrote never ran the script
-    if container {
-        return Err(Error::Unsupported(
-            "`--container` is not implemented: leave it out to get a self-extracting script, and \
-             copy that into an image that has sh, base64 and gzip"
-                .to_string(),
-        ));
-    }
-    let _ = self_extracting; // the only kind of output
-    crate::cli::no_effect::warn(&[
-        ("--runtime", !matches!(runtime, CompileRuntime::Dash)),
-        (
-            "--container-format",
-            !matches!(container_format, ContainerFormatArg::Oci),
-        ),
-    ]);
 
     info!(
         "Compiling {} to {}",
@@ -330,49 +301,8 @@ fn handle_compile(
     Ok(())
 }
 
-fn handle_repl_command(
-    debug: bool,
-    sandboxed: bool,
-    max_memory: Option<usize>,
-    timeout: Option<u64>,
-    max_depth: Option<usize>,
-) -> Result<()> {
+fn handle_repl_command() -> Result<()> {
     use crate::repl::{run_repl, ReplConfig};
-    use std::time::Duration;
 
-    if sandboxed {
-        return Err(Error::Unsupported(
-            "`--sandboxed` never restricted anything, so it is refused: the REPL runs each command \
-             with your permissions. Use a container for a script that you do not trust."
-                .to_string(),
-        ));
-    }
-    crate::cli::no_effect::warn(&[
-        ("--debug", debug),
-        ("--max-memory", max_memory.is_some()),
-        ("--timeout", timeout.is_some()),
-        ("--max-depth", max_depth.is_some()),
-    ]);
-
-    // Build config from CLI args
-    let mut config = ReplConfig::default();
-
-    // Apply debug mode if requested
-    if debug {
-        config = config.with_debug();
-    }
-
-    // Apply CLI overrides
-    if let Some(mem) = max_memory {
-        config = config.with_max_memory(mem);
-    }
-    if let Some(t) = timeout {
-        config = config.with_timeout(Duration::from_secs(t));
-    }
-    if let Some(depth) = max_depth {
-        config = config.with_max_depth(depth);
-    }
-
-    // Run REPL
-    run_repl(config).map_err(|e| Error::Internal(format!("REPL error: {e}")))
+    run_repl(ReplConfig::default()).map_err(|e| Error::Internal(format!("REPL error: {e}")))
 }

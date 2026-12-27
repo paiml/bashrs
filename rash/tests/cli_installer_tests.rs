@@ -283,7 +283,7 @@ fn test_INSTALLER_CLI_005_lock_generate() {
 // =============================================================================
 
 #[test]
-fn test_INSTALLER_CLI_006_test_matrix() {
+fn test_INSTALLER_CLI_006_test_runs_no_step() {
     let temp_dir = TempDir::new().unwrap();
     let project_path = temp_dir.path().join("installer");
 
@@ -295,61 +295,13 @@ fn test_INSTALLER_CLI_006_test_matrix() {
         .assert()
         .success();
 
-    // #1417: this printed "PASS 2m 00s 7/7 passed" for each platform, and started none
     bashrs_cmd()
-        .arg("installer")
-        .arg("test")
-        .arg(&project_path)
-        .arg("--matrix")
-        .arg("ubuntu:22.04,debian:12")
-        .assert()
-        .code(1)
-        .stdout(predicate::str::contains("no step was run"))
-        .stdout(predicate::str::contains("PASS").not())
-        .stderr(predicate::str::contains(
-            "nothing ran on `ubuntu:22.04,debian:12`",
-        ));
-
-    let test = ["installer", "test", "--coverage"];
-    let success = bashrs_cmd()
-        .args(test)
+        .args(["installer", "test"])
         .arg(&project_path)
         .assert()
-        .success();
-    success
+        .success()
         .stdout(predicate::str::contains("no step was run"))
-        .stderr(predicate::str::contains("`--coverage` has no effect"));
-}
-
-/// #1417: both commands spoke of a captured trace, and never ran a step
-#[test]
-fn test_1417_a_golden_trace_says_that_no_step_was_run() {
-    let folder = TempDir::new().unwrap();
-    let project = folder.path().join("demo");
-    let installer = |args: &[&str]| {
-        let mut command = bashrs_cmd();
-        command
-            .arg("installer")
-            .arg(args[0])
-            .arg(&project)
-            .args(&args[1..]);
-        command.assert()
-    };
-    installer(&["init"]).success();
-    for command in ["golden-capture", "golden-compare"] {
-        let success = installer(&[command, "--trace", "a"]).success();
-        success
-            .stdout(predicate::str::contains("o step was run"))
-            .stdout(predicate::str::contains("regression").not());
-    }
-
-    let spec = project.join("installer.toml");
-    let text = std::fs::read_to_string(&spec).unwrap();
-    std::fs::write(&spec, text.replace("Hello World Example Step", "Another")).unwrap();
-    let failure = installer(&["golden-compare", "--trace", "a"]).code(1);
-    failure.stderr(predicate::str::contains(
-        "other names, interpreters or files",
-    ));
+        .stdout(predicate::str::contains("PASS").not());
 }
 
 /// Runs `installer COMMAND` in a new folder with this `installer.toml`: exit code, stdout, stderr
@@ -525,10 +477,7 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
     }
     let artifact = format!("[[artifact]]\nid = \"x\"\nurl = \"https://example.com/x\"\n{ok}");
     for (command, toml) in [
-        (&["run", ".", "--hermetic"][..], &ok),
-        (&["run", ".", "--verify-signatures"], &ok),
-        (&["resume", "."], &ok),
-        (&["lock", "."], &artifact),
+        (&["lock", "."][..], &artifact),
         (&["lock", ".", "--verify"], &artifact),
     ] {
         let (code, stdout, stderr) = installer_in(&folder, command, toml);
@@ -879,63 +828,6 @@ fn files_in(folder: &std::path::Path) -> Vec<String> {
     found
 }
 
-/// #1417: options that the program takes and does not use
-#[test]
-fn test_1417_an_option_without_effect_says_so() {
-    let folder = TempDir::new().unwrap();
-    std::fs::write(
-        folder.path().join("Dockerfile"),
-        "FROM alpine:3.20\nUSER 1\n",
-    )
-    .unwrap();
-    std::fs::write(folder.path().join("a.sh"), "#!/bin/sh\necho a\n").unwrap();
-    std::fs::write(folder.path().join("a.jsonl"), "{\"script\":\"echo a\"}\n").unwrap();
-    for (command, options) in [
-        (&["inspect", "echo-example"][..], &[&["--detailed"][..]][..]),
-        (
-            &["dockerfile", "full-validate", "Dockerfile"],
-            &[&["--graded"]],
-        ),
-        (
-            &["corpus", "label", "--input", "a.jsonl"],
-            &[&["--format", "csv"]],
-        ),
-        (&["lint", "a.sh"], &[&["--graded"]]),
-        (
-            &["dockerfile", "purify", "Dockerfile"],
-            &[
-                &["--report"],
-                &["--format", "json"],
-                &["--skip-bash-purify"],
-            ],
-        ),
-        (
-            &["dockerfile", "profile", "Dockerfile"],
-            &[&["--workload", "a.sh"], &["--duration", "5s"]],
-        ),
-    ] {
-        let run = |options: &[&str]| {
-            let mut bashrs = bashrs_cmd();
-            let output = bashrs
-                .current_dir(folder.path())
-                .args(command)
-                .args(options)
-                .output();
-            let output = output.unwrap();
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            (output.status.code(), output.stdout, stderr)
-        };
-        let plain = run(&[]);
-        assert!(!plain.2.contains("no effect"), "{}", plain.2);
-        for option in options {
-            let (code, stdout, stderr) = run(option);
-            assert_eq!((code, &stdout), (plain.0, &plain.1), "{option:?}");
-            let warning = format!("warning: `{}` has no effect\n", option[0]);
-            assert!(stderr.contains(&warning), "{option:?}: {stderr}");
-        }
-    }
-}
-
 // =============================================================================
 // INSTALLER_CLI_007: Keyring command tests
 // =============================================================================
@@ -1109,7 +1001,7 @@ fn test_INSTALLER_CLI_009_from_bash_default_output() {
 /// #1423: a quote in a name gave JSON that no program could read, and `--format sarif` gave JSON
 /// that is not SARIF
 #[test]
-fn test_1423_audit_prints_valid_json_and_refuses_sarif() {
+fn test_1423_audit_prints_valid_json() {
     let folder = TempDir::new().unwrap();
     let project = folder.path().join("a \"b\" \\ c");
     std::fs::create_dir(&project).unwrap();
@@ -1131,12 +1023,5 @@ fn test_1423_audit_prints_valid_json_and_refuses_sarif() {
     assert!(
         findings.iter().any(|f| f["location"].is_string()),
         "{report}"
-    );
-    let sarif = audit("sarif");
-    assert!(!sarif.status.success() && sarif.stdout.is_empty());
-    let error = String::from_utf8_lossy(&sarif.stderr).to_string();
-    assert!(
-        error.contains("`--format sarif` is not implemented"),
-        "{error}"
     );
 }

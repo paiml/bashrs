@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
 #![allow(non_snake_case)]
-// bashrs#790: `playbook --run` (without --dry-run) runs no step, so it must not claim execution.
+// bashrs#790: `playbook` runs no step, so it must not claim execution.
 // Uses assert_cmd (MANDATORY per CLAUDE.md).
 
 use assert_cmd::Command;
@@ -26,53 +26,13 @@ fn valid_playbook() -> (TempDir, std::path::PathBuf) {
 }
 
 #[test]
-fn test_PLAYBOOK_RUN_001_run_does_not_claim_execution() {
+fn test_PLAYBOOK_RUN_001_no_format_claims_execution() {
     let (_dir, path) = valid_playbook();
-    let out = bashrs_cmd()
-        .args(["playbook"])
-        .arg(&path)
-        .arg("--run")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !out.status.success(),
-        "--run must not succeed when no step runs"
-    );
-    assert!(
-        !stdout.contains("Playbook executed successfully"),
-        "no run is reported when no step ran: {stdout}"
-    );
-}
-
-#[test]
-fn test_PLAYBOOK_RUN_002_json_run_does_not_claim_execute_mode() {
-    let (_dir, path) = valid_playbook();
-    let out = bashrs_cmd()
-        .args(["playbook"])
-        .arg(&path)
-        .args(["--run", "--format", "json"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !out.status.success(),
-        "--run --format json must not succeed"
-    );
-    assert!(
-        !stdout.contains("\"mode\": \"execute\""),
-        "JSON must not report an execute mode: {stdout}"
-    );
-    assert!(!stdout.contains("\"status\": \"success\""), "{stdout}");
-}
-
-#[test]
-fn test_PLAYBOOK_RUN_003_dry_run_still_works() {
-    let (_dir, path) = valid_playbook();
-    bashrs_cmd()
-        .args(["playbook"])
-        .arg(&path)
-        .args(["--run", "--dry-run"])
-        .assert()
-        .success();
+    for format in ["human", "json", "junit"] {
+        let mut bashrs = bashrs_cmd();
+        let command = bashrs.arg("playbook").arg(&path).args(["--format", format]);
+        let output = command.assert().success().get_output().stdout.clone();
+        let text = String::from_utf8(output).unwrap().to_lowercase();
+        assert!(!text.contains("execute"), "{format}: {text}");
+    }
 }

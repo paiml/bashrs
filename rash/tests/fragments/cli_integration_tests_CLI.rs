@@ -170,66 +170,6 @@ fn main() {
         .success();
 }
 
-#[test]
-fn test_CLI_011_global_strict_flag() {
-    let rust_code = r#"
-fn main() {
-    println!("Hello");
-}
-"#;
-
-    let input_file = create_temp_rust_file(rust_code);
-
-    bashrs_cmd()
-        .arg("--strict")
-        .arg("check")
-        .arg(input_file.path())
-        .assert()
-        .success();
-}
-
-#[test]
-fn test_CLI_011_global_target_posix() {
-    let rust_code = r#"
-fn main() {
-    println!("Hello");
-}
-"#;
-
-    let input_file = create_temp_rust_file(rust_code);
-    let output_dir = TempDir::new().expect("Failed to create temp dir");
-    let output_file = output_dir.path().join("output.sh");
-
-    bashrs_cmd()
-        .arg("--target")
-        .arg("posix")
-        .arg("build")
-        .arg(input_file.path())
-        .arg("--output")
-        .arg(&output_file)
-        .assert()
-        .success();
-}
-
-#[test]
-fn test_CLI_011_global_verify_strict() {
-    let rust_code = r#"
-fn main() {
-    println!("Hello");
-}
-"#;
-
-    let input_file = create_temp_rust_file(rust_code);
-
-    bashrs_cmd()
-        .arg("--verify")
-        .arg("strict")
-        .arg("check")
-        .arg(input_file.path())
-        .assert()
-        .success();
-}
-
 // ============================================================================
 // Test: CLI_012 - End-to-End Workflow Tests
 // ============================================================================

@@ -3,18 +3,8 @@ use crate::models::{Error, Result};
 use std::fs;
 use std::path::Path;
 
-/// The default of `--seed`
-const DEFAULT_SEED: u64 = 42;
-
 /// Scans a script for patterns that differ from run to run. The script is not run.
-pub(crate) fn simulate_command(
-    input: &Path,
-    seed: u64,
-    verify: bool,
-    mock_externals: bool,
-    format: SimulateFormat,
-    trace: bool,
-) -> Result<()> {
+pub(crate) fn simulate_command(input: &Path, format: SimulateFormat, trace: bool) -> Result<()> {
     if !input.exists() {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -22,10 +12,6 @@ pub(crate) fn simulate_command(
         )));
     }
 
-    crate::cli::no_effect::warn(&[
-        ("--seed", seed != DEFAULT_SEED),
-        ("--mock-externals", mock_externals),
-    ]);
     let content = fs::read_to_string(input)?;
     let lines: Vec<&str> = content.lines().collect();
     let nondeterministic_count = simulate_count_nondet(&lines);
@@ -34,23 +20,15 @@ pub(crate) fn simulate_command(
     match format {
         SimulateFormat::Human => simulate_human(
             input,
-            seed,
-            verify,
             trace,
             &lines,
             nondeterministic_count,
             is_deterministic,
         ),
-        SimulateFormat::Json => simulate_json(
-            input,
-            seed,
-            verify,
-            mock_externals,
-            &lines,
-            nondeterministic_count,
-            is_deterministic,
-        ),
-        SimulateFormat::Trace => simulate_trace(input, seed, &lines, is_deterministic),
+        SimulateFormat::Json => {
+            simulate_json(input, &lines, nondeterministic_count, is_deterministic)
+        }
+        SimulateFormat::Trace => simulate_trace(input, &lines, is_deterministic),
     }
 
     Ok(())
@@ -114,8 +92,6 @@ struct QuoteState {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_human(
     input: &Path,
-    seed: u64,
-    verify: bool,
     trace: bool,
     lines: &[&str],
     nondeterministic_count: usize,
@@ -125,16 +101,12 @@ pub(crate) fn simulate_human(
     println!("║            SCAN FOR NON-DETERMINISTIC PATTERNS                ║");
     println!("╠══════════════════════════════════════════════════════════════╣");
     println!("║  Script: {:<52} ║", input.display());
-    println!("║  Seed: {:<54} ║", seed);
     println!("║  Lines: {:<53} ║", lines.len());
     println!(
         "║  Non-deterministic patterns: {:<32} ║",
         nondeterministic_count
     );
     println!("╠══════════════════════════════════════════════════════════════╣");
-    if verify {
-        println!("║  Verification: static scan only (script not executed)       ║");
-    }
     println!("╠══════════════════════════════════════════════════════════════╣");
     if is_deterministic {
         println!("║  ✓ DETERMINISTIC: no patterns found (script not executed)   ║");
@@ -146,27 +118,20 @@ pub(crate) fn simulate_human(
     }
     println!("╚══════════════════════════════════════════════════════════════╝");
     if trace {
-        simulate_print_trace(seed, verify);
+        simulate_print_trace();
     }
 }
 
 /// Issue #792: `simulate` never runs the script. The trace lists only what the static scan
 /// did, so it makes no claim about an execution, an output hash or a comparison.
-pub(crate) fn simulate_print_trace(seed: u64, verify: bool) {
-    println!("\nStatic Scan Trace (seed={}):", seed);
+pub(crate) fn simulate_print_trace() {
+    println!("\nStatic Scan Trace:");
     println!("  1. Initialize scanner");
-    println!("  2. Seed recorded as {}", seed);
-    println!("  3. Scan script lines for non-deterministic patterns (script not executed)");
-    if verify {
-        println!("  4. --verify: no second run is performed by simulate");
-    }
+    println!("  2. Scan script lines for non-deterministic patterns (script not executed)");
 }
 
 pub(crate) fn simulate_json(
     input: &Path,
-    seed: u64,
-    verify: bool,
-    mock_externals: bool,
     lines: &[&str],
     nondeterministic_count: usize,
     is_deterministic: bool,
@@ -174,22 +139,18 @@ pub(crate) fn simulate_json(
     println!("{{");
     let script = serde_json::Value::from(input.display().to_string());
     println!("  \"script\": {script},");
-    println!("  \"seed\": {},", seed);
     println!("  \"lines\": {},", lines.len());
     println!(
         "  \"nondeterministic_patterns\": {},",
         nondeterministic_count
     );
-    println!("  \"is_deterministic\": {},", is_deterministic);
-    println!("  \"mock_externals\": {},", mock_externals);
-    println!("  \"verify\": {}", verify);
+    println!("  \"is_deterministic\": {}", is_deterministic);
     println!("}}");
 }
 
-pub(crate) fn simulate_trace(input: &Path, seed: u64, lines: &[&str], is_deterministic: bool) {
+pub(crate) fn simulate_trace(input: &Path, lines: &[&str], is_deterministic: bool) {
     println!("# Simulation Trace");
     println!("# Script: {}", input.display());
-    println!("# Seed: {}", seed);
     println!("# Timestamp: simulated");
     println!("# Note: script not executed; lines were scanned for non-deterministic patterns");
     println!();

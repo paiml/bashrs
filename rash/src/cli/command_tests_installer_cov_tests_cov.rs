@@ -27,51 +27,6 @@ mod installer_from_bash_cmd {
 }
 
 // ---------------------------------------------------------------------------
-// installer resume
-// ---------------------------------------------------------------------------
-#[cfg(test)]
-mod installer_resume_cmd {
-    use crate::cli::args::InstallerCommands;
-
-    #[test]
-    fn test_cov_installer_resume_no_checkpoint() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Resume {
-            path: project_path,
-            from: None,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "resume without checkpoint should fail");
-    }
-
-    #[test]
-    fn test_cov_installer_resume_after_run() {
-        let (_dir, project_path) = super::make_installer_project();
-        // Run first to create checkpoint
-        let run_cmd = InstallerCommands::Run {
-            path: project_path.clone(),
-            checkpoint_dir: None,
-            dry_run: false,
-            diff: false,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
-            trace: false,
-            trace_file: None,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(run_cmd);
-        assert!(res.is_ok(), "run failed: {:?}", res);
-        // Now try resume
-        let cmd = InstallerCommands::Resume {
-            path: project_path,
-            from: None,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "nothing can be resumed (#1417)");
-    }
-}
-
-// ---------------------------------------------------------------------------
 // parse_public_key unit tests
 // ---------------------------------------------------------------------------
 #[cfg(test)]

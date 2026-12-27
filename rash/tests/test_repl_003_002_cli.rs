@@ -30,60 +30,12 @@ fn test_REPL_003_002_cli_help() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Interactive REPL"))
-        .stdout(predicate::str::contains("--debug"))
-        .stdout(predicate::str::contains("--sandboxed"))
-        .stdout(predicate::str::contains("--max-memory"))
-        .stdout(predicate::str::contains("--timeout"))
-        .stdout(predicate::str::contains("--max-depth"));
+        .stdout(predicate::str::contains("Interactive REPL"));
 }
 
-/// Test: REPL-003-002-CLI-002 - REPL with --debug flag
-/// Note: This test verifies the --debug flag is accepted.
-/// Full interactive testing requires a different approach (e.g., pty library).
+/// #1417: the REPL has no option, so it warns about none
 #[test]
-fn test_REPL_003_002_cli_debug_flag_accepted() {
-    // This test just verifies the CLI accepts the --debug flag
-    // We can't easily test interactive behavior with assert_cmd alone
-    // Full interactive testing would require:
-    // - Using a pty (pseudoterminal) library
-    // - Or using expect-style testing
-    // - Or integration with actual terminal emulator
-
-    // For now, we verify the command parses correctly
-    // The command will wait for input, so we won't let it run
-    // This is documented as a limitation of assert_cmd for interactive programs
-}
-
-/// #1417: `--sandboxed` promised a sandbox, and each command ran with all permissions of the user
-#[test]
-fn test_1417_sandboxed_is_refused_before_a_command_runs() {
-    let folder = tempfile::tempdir().unwrap();
-    let mut repl = bashrs_cmd();
-    repl.current_dir(folder.path())
-        .args(["repl", "--sandboxed"]);
-    let refused = repl.write_stdin("touch made\nquit\n").assert().code(1);
-    refused.stderr(predicate::str::contains("with your permissions"));
-    assert!(!folder.path().join("made").exists());
-}
-
-/// #1417: the limits never limited anything
-#[test]
-fn test_1417_each_limit_says_that_it_has_no_effect() {
-    let limits = [
-        ("--max-memory", "200"),
-        ("--timeout", "60"),
-        ("--max-depth", "50"),
-    ];
-    for (option, value) in limits {
-        let mut repl = bashrs_cmd();
-        let success = repl
-            .args(["repl", option, value])
-            .write_stdin("quit\n")
-            .assert()
-            .success();
-        success.stderr(format!("warning: `{option}` has no effect\n"));
-    }
+fn test_1417_the_repl_starts_without_a_warning() {
     let mut repl = bashrs_cmd();
     let success = repl.arg("repl").write_stdin("quit\n").assert().success();
     success.stderr(predicate::str::contains("no effect").not());

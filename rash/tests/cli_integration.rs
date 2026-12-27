@@ -352,21 +352,6 @@ fn test_CLI_006_inspect_markdown_output() {
         .success();
 }
 
-#[test]
-fn test_CLI_006_inspect_with_detailed_traces() {
-    // The real TinyAst schema is an externally-tagged enum; `{"type":"Program"}`
-    // was never a shape this tool accepted.
-    let ast_json =
-        r#"{"Sequence":{"commands":[{"ExecuteCommand":{"command_name":"echo","args":["hi"]}}]}}"#;
-
-    bashrs_cmd()
-        .arg("inspect")
-        .arg(ast_json)
-        .arg("--detailed")
-        .assert()
-        .success();
-}
-
 // ============================================================================
 // Test: CLI_007 - Compile Command
 // ============================================================================
@@ -422,38 +407,15 @@ fn test_1423_a_compiled_script_gets_arguments_input_and_status() {
     sh.assert().code(7).stdout("got a  b\nthe input\n");
 }
 
-/// The image that it wrote never ran the script
-#[test]
-fn test_1423_compile_refuses_a_container() {
-    let source = create_temp_rust_file("fn main() {}\n");
-    let folder = TempDir::new().unwrap();
-    let image = folder.path().join("image.tar");
-    let mut bashrs = bashrs_cmd();
-    bashrs
-        .arg("compile")
-        .arg(source.path())
-        .arg("-o")
-        .arg(&image);
-    let assert = bashrs.arg("--container").assert().failure();
-    assert.stderr(predicate::str::contains("`--container` is not implemented"));
-    assert!(!image.exists());
-}
-
 #[test]
 fn test_1423_mutate_names_options_without_effect() {
     let script = create_temp_shell_file("#!/bin/sh\ntrue && echo ok\n");
-    let config = create_temp_shell_file("");
     let mutate = |args: &[&str]| {
         let mut bashrs = bashrs_cmd();
         bashrs.arg("mutate").arg(script.path()).args(args).assert()
     };
-    let missing = mutate(&["--config", "/nonexistent/mutate.toml"]).failure();
-    missing.stderr(predicate::str::contains("cannot read --config"));
-    let path = config.path().to_str().unwrap();
-    let ignored = mutate(&["--config", path, "--show-survivors", "--format", "json"]).success();
-    ignored
-        .stderr(predicate::str::contains("`--config` has no effect"))
-        .stderr(predicate::str::contains("`--show-survivors` has no effect"));
+    let ignored = mutate(&["--show-survivors", "--format", "json"]).success();
+    ignored.stderr(predicate::str::contains("`--show-survivors` has no effect"));
     let listed = mutate(&["--show-survivors"]).success();
     listed
         .stdout(predicate::str::contains("Line 2: Swap AND/OR"))
@@ -630,11 +592,12 @@ fn test_1423_playbook_and_simulate_say_what_they_did() {
             "{out}"
         );
     }
-    let args = ["simulate", "s.sh", "--mock-externals", "--seed", "7"];
-    let (_, out, err) = run_1423(&dir, &args);
-    assert!(!out.contains("MOCKED"), "{out}");
-    assert!(err.contains("`--mock-externals` has no effect"), "{err}");
-    assert!(err.contains("`--seed` has no effect"), "{err}");
+    for format in ["human", "json", "trace"] {
+        let args = ["simulate", "s.sh", "--trace", "--format", format];
+        let (_, out, _) = run_1423(&dir, &args);
+        let out = out.to_lowercase();
+        assert!(!out.contains("mock") && !out.contains("seed"), "{out}");
+    }
 }
 
 #[test]
@@ -699,18 +662,6 @@ fn test_1423_options_without_effect_print_a_warning() {
             &["classify", "s.sh", "--model", "."],
             "--model has no effect without",
         ),
-        (
-            &["--target", "dash", "build", "m.rs", "-o", "m.sh"],
-            "`--target` has no effect",
-        ),
-        (
-            &["--verify", "none", "build", "m.rs", "-o", "m.sh"],
-            "`--verify` has no effect",
-        ),
-        (
-            &["--strict", "build", "m.rs", "-o", "m.sh"],
-            "`bashrs --strict <COMMAND>` has no effect",
-        ),
     ] {
         let (status, _, err) = run_1423(&dir, args);
         assert_eq!(status, 0, "{args:?}: {err}");
@@ -770,4 +721,23 @@ fn test_1423_repl_says_what_the_next_command_does_not_see() {
         1,
         "{out}"
     );
+}
+
+/// #1488: the keys of a report came in another order from run to run
+#[test]
+fn test_1488_inspect_prints_the_same_bytes_each_time() {
+    let state = r#"{"SetEnvironmentVariable":{"name":"B","value":"1"}}"#;
+    let more = r#"{"SetEnvironmentVariable":{"name":"A","value":"2"}}"#;
+    let ast = format!(r#"{{"Sequence":{{"commands":[{state},{more}]}}}}"#);
+    for format in ["json", "markdown", "html"] {
+        let inspect = || {
+            let mut bashrs = bashrs_cmd();
+            let command = bashrs.args(["inspect", &ast, "--format", format]);
+            command.assert().success().get_output().stdout.clone()
+        };
+        let first = inspect();
+        for _ in 0..8 {
+            assert!(inspect() == first, "{format} differs");
+        }
+    }
 }

@@ -157,15 +157,7 @@ fn test_compile_command_self_extracting() {
     };
 
     // Test self-extracting script
-    let result = handle_compile(
-        &input_path,
-        &output_path,
-        CompileRuntime::Dash,
-        true,  // self_extracting
-        false, // container
-        ContainerFormatArg::Oci,
-        &config,
-    );
+    let result = handle_compile(&input_path, &output_path, &config);
 
     let _ = result; // May succeed or fail
     assert!(output_path.exists());
@@ -203,12 +195,7 @@ fn test_verify_command() {
     fs::write(&shell_path, &shell_code).unwrap();
 
     // Now verify they match
-    let result = verify_command(
-        &rust_path,
-        &shell_path,
-        ShellDialect::Posix,
-        VerificationLevel::Basic,
-    );
+    let result = verify_command(&rust_path, &shell_path);
     let _ = result; // May succeed or fail
 }
 
@@ -268,10 +255,7 @@ fn test_execute_command_integration() {
             emit_proof: false,
             no_optimize: false,
         },
-        verify: VerificationLevel::Basic,
-        target: ShellDialect::Posix,
         validation: crate::validation::ValidationLevel::Minimal,
-        strict: false,
         verbose: false,
     };
 

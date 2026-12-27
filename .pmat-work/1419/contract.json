@@ -1,0 +1,18 @@
+{
+  "ticket": "1419",
+  "contract": "every option has an effect",
+  "covers_tickets": [
+    "1419"
+  ],
+  "claim": "No option or command of `bashrs` is accepted without an effect, or exists only to be refused.",
+  "obligations": [
+    "OPT-001: each removed option, value and command is an unknown argument (exit 2)",
+    "OPT-002: no help text of an option, value or command says that it has no effect or is refused",
+    "OPT-003: an option that needs another one still warns when that one is missing",
+    "OPT-004: the output of the commands without these options is the same as before, except the fields of `simulate` that repeated them"
+  ],
+  "done_test": [
+    "cargo test -p bashrs --lib test_1419",
+    "cargo test -p bashrs --test cli_integration --test cli_installer_tests"
+  ]
+}

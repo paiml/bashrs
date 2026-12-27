@@ -3,7 +3,7 @@
 //! Targets 8 files with 0-6% coverage:
 //!   - installer_run_logic.rs (333 uncov)
 //!   - installer_logic.rs (276 uncov)
-//!   - installer_golden_logic.rs (223 uncov)
+//!   - installer_audit_logic.rs (223 uncov)
 //!   - installer_commands.rs (274 uncov)
 //!   - corpus_core_commands.rs (216 uncov)
 //!   - corpus_advanced_commands.rs (200 uncov)
@@ -107,9 +107,6 @@ mod installer_run_cmd {
             checkpoint_dir: None,
             dry_run: true,
             diff: false,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
             trace: false,
             trace_file: None,
         };
@@ -125,9 +122,6 @@ mod installer_run_cmd {
             checkpoint_dir: None,
             dry_run: false,
             diff: true,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
             trace: false,
             trace_file: None,
         };
@@ -143,9 +137,6 @@ mod installer_run_cmd {
             checkpoint_dir: None,
             dry_run: false,
             diff: false,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
             trace: false,
             trace_file: None,
         };
@@ -163,9 +154,6 @@ mod installer_run_cmd {
             checkpoint_dir: None,
             dry_run: false,
             diff: false,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
             trace: true,
             trace_file: Some(trace_file),
         };
@@ -182,32 +170,11 @@ mod installer_run_cmd {
             checkpoint_dir: Some(ckpt_dir.path().to_path_buf()),
             dry_run: true,
             diff: false,
-            hermetic: false,
-            verify_signatures: false,
-            parallel: false,
             trace: false,
             trace_file: None,
         };
         let res = super::super::super::installer_commands::handle_installer_command(cmd);
         assert!(res.is_ok(), "run with checkpoint dir failed: {:?}", res);
-    }
-
-    #[test]
-    fn test_cov_installer_run_hermetic_without_lockfile() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Run {
-            path: project_path,
-            checkpoint_dir: None,
-            dry_run: false,
-            diff: false,
-            hermetic: true,
-            verify_signatures: false,
-            parallel: false,
-            trace: false,
-            trace_file: None,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "bashrs does not lock artifacts (#1417)");
     }
 }
 
@@ -221,65 +188,9 @@ mod installer_test_cmd {
     #[test]
     fn test_cov_installer_test_basic() {
         let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Test {
-            path: project_path,
-            matrix: None,
-            coverage: false,
-        };
+        let cmd = InstallerCommands::Test { path: project_path };
         let res = super::super::super::installer_commands::handle_installer_command(cmd);
         assert!(res.is_ok(), "installer test failed: {:?}", res);
-    }
-
-    #[test]
-    fn test_cov_installer_test_with_coverage() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Test {
-            path: project_path,
-            matrix: None,
-            coverage: true,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(
-            res.is_ok(),
-            "installer test with coverage failed: {:?}",
-            res
-        );
-    }
-
-    #[test]
-    fn test_cov_installer_test_default_matrix() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Test {
-            path: project_path,
-            matrix: Some("default".to_string()),
-            coverage: false,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "no platform is tested (#1417)");
-    }
-
-    #[test]
-    fn test_cov_installer_test_extended_matrix() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Test {
-            path: project_path,
-            matrix: Some("extended".to_string()),
-            coverage: true,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "no platform is tested (#1417)");
-    }
-
-    #[test]
-    fn test_cov_installer_test_custom_platforms() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Test {
-            path: project_path,
-            matrix: Some("ubuntu:22.04,debian:12".to_string()),
-            coverage: false,
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "no platform is tested (#1417)");
     }
 }
 

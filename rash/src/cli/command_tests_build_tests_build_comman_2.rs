@@ -95,66 +95,6 @@ fn test_build_command_validation_levels() {
 // Sprint 40: compile_command variants
 
 #[test]
-fn test_compile_command_different_runtimes() {
-    let temp_dir = TempDir::new().unwrap();
-    let input_path = temp_dir.path().join("test.rs");
-    fs::write(&input_path, "fn main() { let msg = \"test\"; }").unwrap();
-
-    let config = Config {
-        target: ShellDialect::Posix,
-        verify: VerificationLevel::Basic,
-        emit_proof: false,
-        optimize: true,
-        validation_level: Some(ValidationLevel::Minimal),
-        strict_mode: false,
-    };
-
-    for runtime in [
-        CompileRuntime::Dash,
-        CompileRuntime::Busybox,
-        CompileRuntime::Minimal,
-    ] {
-        let output_path = temp_dir.path().join(format!("test_{:?}.sh", runtime));
-        let result = handle_compile(
-            &input_path,
-            &output_path,
-            runtime,
-            false,
-            false,
-            ContainerFormatArg::Oci,
-            &config,
-        );
-        let _ = result; // May succeed or fail
-        assert!(output_path.exists());
-    }
-}
-
-#[test]
-fn test_1423_compile_refuses_a_container() {
-    let temp_dir = TempDir::new().unwrap();
-    let input_path = temp_dir.path().join("test.rs");
-    fs::write(&input_path, "fn main() { }").unwrap();
-
-    let config = Config::default();
-
-    for format in [ContainerFormatArg::Oci, ContainerFormatArg::Docker] {
-        let output_path = temp_dir.path().join(format!("test_{:?}.sh", format));
-        let result = handle_compile(
-            &input_path,
-            &output_path,
-            CompileRuntime::Dash,
-            false,
-            true, // container = true
-            format,
-            &config,
-        );
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("`--container` is not implemented"), "{error}");
-        assert!(!output_path.exists());
-    }
-}
-
-#[test]
 fn test_compile_command_invalid_input() {
     let temp_dir = TempDir::new().unwrap();
     let input_path = temp_dir.path().join("nonexistent.rs");
@@ -164,10 +104,6 @@ fn test_compile_command_invalid_input() {
     let result = handle_compile(
         &input_path,
         &output_path,
-        CompileRuntime::Dash,
-        false,
-        false,
-        ContainerFormatArg::Oci,
         &config,
     );
     assert!(result.is_err());
@@ -243,16 +179,13 @@ fn test_verify_command_mismatch() {
 
     let result = verify_command(
         &rust_path,
-        &shell_path,
-        ShellDialect::Posix,
-        VerificationLevel::Basic,
-    );
+        &shell_path);
     // Should detect mismatch
     assert!(result.is_err());
 }
 
 #[test]
-fn test_verify_command_different_dialects() {
+fn test_verify_command_match() {
     let temp_dir = TempDir::new().unwrap();
     let rust_path = temp_dir.path().join("test.rs");
     let shell_path = temp_dir.path().join("test.sh");
@@ -272,11 +205,7 @@ fn test_verify_command_different_dialects() {
     let shell_code = crate::transpile(&source, &config).unwrap();
     fs::write(&shell_path, &shell_code).unwrap();
 
-    for dialect in [ShellDialect::Posix, ShellDialect::Bash, ShellDialect::Ash] {
-        let result = verify_command(&rust_path, &shell_path, dialect, VerificationLevel::Basic);
-        // Should succeed for all dialects with POSIX-compatible output
-        assert!(result.is_ok() || result.is_err()); // Document actual behavior
-    }
+    verify_command(&rust_path, &shell_path).unwrap();
 }
 
 #[test]
@@ -326,10 +255,6 @@ fn test_compile_command_with_optimization() {
     let result = handle_compile(
         &input_path,
         &output_path,
-        CompileRuntime::Dash,
-        true, // self_extracting
-        false,
-        ContainerFormatArg::Oci,
         &config,
     );
     let _ = result; // May succeed or fail

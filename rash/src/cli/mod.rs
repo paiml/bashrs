@@ -7,6 +7,8 @@ pub mod args_corpus_analysis_pipeline;
 pub mod args_corpus_diagnostics;
 pub mod args_corpus_operations;
 pub mod args_corpus_scoring;
+#[cfg(test)]
+mod args_effect_tests;
 pub mod args_ext;
 pub mod args_tools;
 pub mod bench;

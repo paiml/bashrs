@@ -180,10 +180,7 @@ CAUSES:
 
 SOLUTIONS:
 
-Solution 1: Increase memory limit
-  $ bashrs repl --max-memory 1000  # 1GB
-
-Solution 2: Avoid loading huge scripts
+Solution 1: Avoid loading huge scripts
   # Don't load files >1MB
   $ wc -l huge_script.sh
   50000 huge_script.sh  # Too large!
@@ -193,9 +190,9 @@ Solution 2: Avoid loading huge scripts
   $ bashrs repl
   bashrs [normal]> :load section1.sh
 
-Solution 3: Clear session and restart
+Solution 2: Clear session and restart
   bashrs [normal]> quit
-  $ bashrs repl --max-memory 1000
+  $ bashrs repl
 
 =================================================================
 PROBLEM 6: Variables Not Expanding

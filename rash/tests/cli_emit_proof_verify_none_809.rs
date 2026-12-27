@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::expect_used)]
-// #809: a proof written with verification off must claim no verified property.
+// #809: a proof must claim no verified property.
 // Uses assert_cmd (MANDATORY per CLAUDE.md)
 
 use assert_cmd::Command;
@@ -13,15 +13,13 @@ fn bashrs_cmd() -> Command {
 }
 
 #[test]
-fn emit_proof_verify_none_claims_nothing() {
+fn emit_proof_claims_nothing() {
     let dir = TempDir::new().expect("temp dir");
     let input = dir.path().join("main.rs");
     fs::write(&input, "fn main() {\n    let x = 42;\n}\n").unwrap();
     let out = dir.path().join("out.sh");
 
     bashrs_cmd()
-        .arg("--verify")
-        .arg("none")
         .arg("build")
         .arg(&input)
         .arg("-o")
@@ -35,6 +33,6 @@ fn emit_proof_verify_none_claims_nothing() {
         .expect("--emit-proof must write out.proof");
     assert!(
         proof.contains("\"properties\": []"),
-        "verification none must list no verified property, got:\n{proof}"
+        "the record must list no verified property, got:\n{proof}"
     );
 }

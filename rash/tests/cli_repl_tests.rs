@@ -78,35 +78,6 @@ fn test_REPL_003_002_repl_accepts_exit() {
         .stdout(predicate::str::contains("Goodbye!"));
 }
 
-/// Test: REPL-003-002-006 - REPL with debug mode
-#[test]
-fn test_REPL_003_002_repl_debug_mode() {
-    let mut cmd = assert_cmd::cargo_bin_cmd!("bashrs");
-    cmd.arg("repl")
-        .arg("--debug")
-        .write_stdin("quit\n")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("bashrs REPL"))
-        .stderr(predicate::str::contains("`--debug` has no effect"));
-}
-
-/// Test: REPL-003-002-007 - REPL with custom configuration
-#[test]
-fn test_REPL_003_002_repl_custom_config() {
-    let mut cmd = assert_cmd::cargo_bin_cmd!("bashrs");
-    cmd.arg("repl")
-        .arg("--max-memory")
-        .arg("200")
-        .arg("--timeout")
-        .arg("60")
-        .arg("--max-depth")
-        .arg("200")
-        .write_stdin("quit\n")
-        .assert()
-        .success();
-}
-
 // ===== REPL-003-003: HISTORY PERSISTENCE TESTS =====
 
 /// Test: REPL-003-003-001 - History persists across sessions

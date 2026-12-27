@@ -37,66 +37,18 @@ mod installer_graph_cmd {
 }
 
 // ---------------------------------------------------------------------------
-// installer golden capture / compare
-// ---------------------------------------------------------------------------
-#[cfg(test)]
-mod installer_golden_cmd {
-    use crate::cli::args::InstallerCommands;
-
-    #[test]
-    fn test_cov_installer_golden_capture() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::GoldenCapture {
-            path: project_path,
-            trace: "baseline-v1".to_string(),
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_ok(), "golden capture failed: {:?}", res);
-    }
-
-    #[test]
-    fn test_cov_installer_golden_compare() {
-        let (_dir, project_path) = super::make_installer_project();
-        // First capture a golden trace
-        let cmd1 = InstallerCommands::GoldenCapture {
-            path: project_path.clone(),
-            trace: "cmp-trace".to_string(),
-        };
-        super::super::super::installer_commands::handle_installer_command(cmd1).unwrap();
-        // Now compare against it
-        let cmd2 = InstallerCommands::GoldenCompare {
-            path: project_path,
-            trace: "cmp-trace".to_string(),
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd2);
-        assert!(res.is_ok(), "golden compare failed: {:?}", res);
-    }
-
-    #[test]
-    fn test_cov_installer_golden_compare_missing_trace() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::GoldenCompare {
-            path: project_path,
-            trace: "nonexistent-trace".to_string(),
-        };
-        let res = super::super::super::installer_commands::handle_installer_command(cmd);
-        assert!(res.is_err(), "comparing missing trace should fail");
-    }
-}
-
-// ---------------------------------------------------------------------------
 // installer audit
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod installer_audit_cmd {
-    use crate::cli::args::{AuditOutputFormat, InstallerCommands};
+    use crate::cli::args::{InstallerAuditFormat, InstallerCommands};
 
     #[test]
     fn test_cov_installer_audit_human() {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: None,
             ignore: vec![],
@@ -109,20 +61,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Json,
-            security_only: false,
-            min_severity: None,
-            ignore: vec![],
-        };
-        let _ = super::super::super::installer_commands::handle_installer_command(cmd);
-    }
-
-    #[test]
-    fn test_cov_installer_audit_sarif() {
-        let (_dir, project_path) = super::make_installer_project();
-        let cmd = InstallerCommands::Audit {
-            path: project_path,
-            format: AuditOutputFormat::Sarif,
+            format: InstallerAuditFormat::Json,
             security_only: false,
             min_severity: None,
             ignore: vec![],
@@ -135,7 +74,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: true,
             min_severity: None,
             ignore: vec![],
@@ -148,7 +87,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("warning".to_string()),
             ignore: vec![],
@@ -161,7 +100,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("info".to_string()),
             ignore: vec![],
@@ -174,7 +113,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("error".to_string()),
             ignore: vec![],
@@ -187,7 +126,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("critical".to_string()),
             ignore: vec![],
@@ -200,7 +139,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("suggestion".to_string()),
             ignore: vec![],
@@ -213,7 +152,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: Some("bogus".to_string()),
             ignore: vec![],
@@ -227,7 +166,7 @@ mod installer_audit_cmd {
         let (_dir, project_path) = super::make_installer_project();
         let cmd = InstallerCommands::Audit {
             path: project_path,
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: None,
             ignore: vec!["SEC001".to_string(), "QUAL002".to_string()],
@@ -240,7 +179,7 @@ mod installer_audit_cmd {
         let dir = tempfile::tempdir().unwrap();
         let cmd = InstallerCommands::Audit {
             path: dir.path().to_path_buf(),
-            format: AuditOutputFormat::Human,
+            format: InstallerAuditFormat::Human,
             security_only: false,
             min_severity: None,
             ignore: vec![],

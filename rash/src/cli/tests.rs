@@ -1,5 +1,4 @@
 use crate::cli::args::{Cli, Commands, InspectionFormat};
-use crate::models::{ShellDialect, VerificationLevel};
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -23,25 +22,12 @@ fn test_cli_build_command() {
         _ => panic!("Expected Build command"),
     }
 
-    assert_eq!(cli.verify, VerificationLevel::Strict);
-    assert_eq!(cli.target, ShellDialect::Posix);
     assert!(!cli.verbose);
 }
 
 #[test]
 fn test_cli_build_with_options() {
-    let args = vec![
-        "rash",
-        "--verify",
-        "paranoid",
-        "--target",
-        "bash",
-        "build",
-        "test.rs",
-        "-o",
-        "test.sh",
-        "--emit-proof",
-    ];
+    let args = vec!["rash", "build", "test.rs", "-o", "test.sh", "--emit-proof"];
     let cli = Cli::parse_from(args);
 
     match cli.command {
@@ -58,9 +44,6 @@ fn test_cli_build_with_options() {
         }
         _ => panic!("Expected Build command"),
     }
-
-    assert_eq!(cli.verify, VerificationLevel::Paranoid);
-    assert_eq!(cli.target, ShellDialect::Bash);
 }
 
 #[test]
@@ -108,32 +91,6 @@ fn test_cli_verify_command() {
 }
 
 #[test]
-fn test_verification_level_value_enum() {
-    use clap::ValueEnum;
-
-    let variants = VerificationLevel::value_variants();
-    assert_eq!(variants.len(), 4);
-
-    assert!(VerificationLevel::None.to_possible_value().is_some());
-    assert!(VerificationLevel::Basic.to_possible_value().is_some());
-    assert!(VerificationLevel::Strict.to_possible_value().is_some());
-    assert!(VerificationLevel::Paranoid.to_possible_value().is_some());
-}
-
-#[test]
-fn test_shell_dialect_value_enum() {
-    use clap::ValueEnum;
-
-    let variants = ShellDialect::value_variants();
-    assert_eq!(variants.len(), 4);
-
-    assert!(ShellDialect::Posix.to_possible_value().is_some());
-    assert!(ShellDialect::Bash.to_possible_value().is_some());
-    assert!(ShellDialect::Dash.to_possible_value().is_some());
-    assert!(ShellDialect::Ash.to_possible_value().is_some());
-}
-
-#[test]
 fn test_cli_verbose_flag() {
     let args = vec!["rash", "-v", "check", "test.rs"];
     let cli = Cli::parse_from(args);
@@ -154,12 +111,10 @@ fn test_cli_inspect_command() {
             input,
             format,
             output,
-            detailed,
         } => {
             assert_eq!(input, "echo-example");
             assert!(matches!(format, InspectionFormat::Markdown));
             assert!(output.is_none());
-            assert!(!detailed);
         }
         _ => panic!("Expected Inspect command"),
     }
@@ -175,7 +130,6 @@ fn test_cli_inspect_with_options() {
         "json",
         "-o",
         "report.json",
-        "--detailed",
     ];
     let cli = Cli::parse_from(args);
 
@@ -184,12 +138,10 @@ fn test_cli_inspect_with_options() {
             input,
             format,
             output,
-            detailed,
         } => {
             assert_eq!(input, "bootstrap-example");
             assert!(matches!(format, InspectionFormat::Json));
             assert_eq!(output, Some(PathBuf::from("report.json")));
-            assert!(detailed);
         }
         _ => panic!("Expected Inspect command"),
     }
@@ -211,10 +163,6 @@ fn test_inspection_format_value_enum() {
 fn test_cli_with_all_options() {
     let args = vec![
         "rash",
-        "--verify",
-        "basic",
-        "--target",
-        "dash",
         "--verbose",
         "build",
         "complex.rs",
@@ -225,8 +173,6 @@ fn test_cli_with_all_options() {
     ];
     let cli = Cli::parse_from(args);
 
-    assert_eq!(cli.verify, VerificationLevel::Basic);
-    assert_eq!(cli.target, ShellDialect::Dash);
     assert!(cli.verbose);
 
     match cli.command {

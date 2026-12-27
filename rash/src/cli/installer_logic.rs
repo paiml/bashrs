@@ -19,26 +19,15 @@ pub(super) fn validate(path: &Path) -> Result<crate::installer::ValidationResult
     Ok(result)
 }
 
-pub(crate) fn installer_test_command(
-    path: &Path,
-    matrix: Option<&str>,
-    coverage: bool,
-) -> Result<()> {
+pub(crate) fn installer_test_command(path: &Path) -> Result<()> {
     let result = validate(path)?;
-    crate::cli::no_effect::warn(&[("--coverage", coverage)]);
 
     println!("Installer test summary:");
     println!("  Steps: {}", result.steps);
     println!("  Artifacts: {}", result.artifacts);
     println!("\u{2713} Installer specification validated, no step was run");
 
-    match matrix {
-        Some(platforms) => Err(super::installer_limits::unsupported(&format!(
-            "bashrs cannot test on other platforms yet, so nothing ran on `{platforms}`. \
-             To test there, start a container and use `bashrs installer run` in it."
-        ))),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 pub(crate) fn installer_lock_command(path: &Path, update: bool, verify: bool) -> Result<()> {
@@ -216,11 +205,4 @@ pub(crate) fn installer_graph_command(path: &Path, format: InstallerGraphFormat)
     }
 
     Ok(())
-}
-
-pub(crate) fn installer_resume_command(path: &Path) -> Result<()> {
-    crate::installer::validate_installer(path)?;
-    Err(super::installer_limits::unsupported(
-        "bashrs cannot resume an installer yet. `bashrs installer run` starts with the first step",
-    ))
 }

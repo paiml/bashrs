@@ -12,8 +12,6 @@ fn test_dockerfile_full_validate_human() {
         &input,
         None,  // profile
         true,  // size_check
-        false, // graded
-        false, // runtime
         false, // strict
         ReportFormat::Human,
     );
@@ -31,8 +29,6 @@ fn test_dockerfile_full_validate_json() {
         None,
         true,
         false,
-        false,
-        false,
         ReportFormat::Json,
     );
     assert!(result.is_ok());
@@ -48,8 +44,6 @@ fn test_dockerfile_full_validate_markdown() {
         &input,
         None,
         true,
-        false,
-        false,
         false,
         ReportFormat::Markdown,
     );
@@ -70,26 +64,6 @@ fn test_dockerfile_full_validate_coursera_profile() {
         &input,
         Some(LintProfileArg::Coursera),
         true,
-        false,
-        false,
-        false,
-        ReportFormat::Human,
-    );
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_dockerfile_full_validate_with_runtime() {
-    let temp_dir = TempDir::new().unwrap();
-    let input = temp_dir.path().join("Dockerfile");
-    fs::write(&input, "FROM ubuntu:22.04\nRUN apt-get update\n").unwrap();
-
-    let result = dockerfile_full_validate_command(
-        &input,
-        None,
-        true,
-        false,
-        true, // runtime
         false,
         ReportFormat::Human,
     );

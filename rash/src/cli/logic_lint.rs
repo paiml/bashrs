@@ -384,7 +384,6 @@ pub fn convert_lint_profile(profile: LintProfileArg) -> crate::linter::rules::Li
     match profile {
         LintProfileArg::Standard => LintProfile::Standard,
         LintProfileArg::Coursera => LintProfile::Coursera,
-        LintProfileArg::DevContainer => LintProfile::DevContainer,
     }
 }
 

@@ -890,13 +890,7 @@ bashrs [normal]> # Press ↑ to recall previous commands
 The REPL runs each command with your permissions. It has no sandbox and no limits, so
 use a container for a script that you do not trust.
 
-### Available Options
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--debug` | | No effect yet, prints a warning |
-| `--max-memory`, `--timeout`, `--max-depth` | | No effect, prints a warning |
-| `--sandboxed` | | Refused since 8.1.0, because it never restricted anything |
+`bashrs repl` has no options.
 
 ## Use Cases
 

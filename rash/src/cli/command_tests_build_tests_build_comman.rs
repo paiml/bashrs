@@ -72,10 +72,7 @@ fn test_verify_command_nonexistent_rust_file() {
 
     let result = verify_command(
         &rust_path,
-        &shell_path,
-        ShellDialect::Posix,
-        VerificationLevel::Basic,
-    );
+        &shell_path);
     assert!(result.is_err());
 }
 
@@ -89,10 +86,7 @@ fn test_verify_command_nonexistent_shell_file() {
 
     let result = verify_command(
         &rust_path,
-        &shell_path,
-        ShellDialect::Posix,
-        VerificationLevel::Basic,
-    );
+        &shell_path);
     assert!(result.is_err());
 }
 #[test]
@@ -117,34 +111,6 @@ fn test_build_command_with_dash_dialect() {
 
     let output = fs::read_to_string(&output_path).unwrap();
     assert!(output.contains("#!/"));
-}
-
-#[test]
-fn test_compile_command_busybox_runtime() {
-    let temp_dir = TempDir::new().unwrap();
-    let input_path = temp_dir.path().join("test.rs");
-    let output_path = temp_dir.path().join("busybox.sh");
-    fs::write(&input_path, "fn main() { let greeting = \"hello\"; }").unwrap();
-
-    let config = Config {
-        target: ShellDialect::Posix,
-        verify: VerificationLevel::Basic,
-        emit_proof: false,
-        optimize: false,
-        validation_level: None,
-        strict_mode: false,
-    };
-
-    let result = handle_compile(
-        &input_path,
-        &output_path,
-        CompileRuntime::Busybox,
-        true,
-        false,
-        ContainerFormatArg::Oci,
-        &config,
-    );
-    let _ = result; // May succeed or fail
 }
 
 #[test]
@@ -178,10 +144,7 @@ fn test_execute_command_check() {
         command: Commands::Check {
             input: input_path.clone(),
         },
-        verify: VerificationLevel::Basic,
-        target: ShellDialect::Posix,
         validation: ValidationLevel::Minimal,
-        strict: false,
         verbose: false,
     };
 
@@ -200,10 +163,7 @@ fn test_execute_command_init() {
             path: temp_dir.path().to_path_buf(),
             name: Some("exec_test".to_string()),
         },
-        verify: VerificationLevel::Basic,
-        target: ShellDialect::Posix,
         validation: ValidationLevel::Minimal,
-        strict: false,
         verbose: false,
     };
 
@@ -229,10 +189,7 @@ fn test_verify_command_basic() {
 
     let result = verify_command(
         &rust_path,
-        &shell_path,
-        ShellDialect::Posix,
-        VerificationLevel::Basic,
-    );
+        &shell_path);
     let _ = result;
 }
 

@@ -10,7 +10,7 @@ fn test_inspect_command_echo_example() {
     use super::InspectionFormat;
 
     // Test basic echo example
-    let result = inspect_command("echo-example", InspectionFormat::Markdown, None, false);
+    let result = inspect_command("echo-example", InspectionFormat::Markdown, None);
     let _ = result; // May succeed or fail
 }
 
@@ -20,7 +20,7 @@ fn test_inspect_command_bootstrap_example() {
     use super::InspectionFormat;
 
     // Test bootstrap example
-    let result = inspect_command("bootstrap-example", InspectionFormat::Json, None, false);
+    let result = inspect_command("bootstrap-example", InspectionFormat::Json, None);
     let _ = result; // May succeed or fail
 }
 
@@ -31,7 +31,7 @@ fn test_inspect_command_json_ast() {
 
     // Test with JSON AST input
     let json_ast = r#"{"ExecuteCommand": {"command_name": "echo", "args": ["test"]}}"#;
-    let result = inspect_command(json_ast, InspectionFormat::Markdown, None, false);
+    let result = inspect_command(json_ast, InspectionFormat::Markdown, None);
     let _ = result; // May succeed or fail
 }
 
@@ -41,7 +41,7 @@ fn test_inspect_command_invalid_input() {
     use super::InspectionFormat;
 
     // Test with invalid input
-    let result = inspect_command("invalid-example", InspectionFormat::Markdown, None, false);
+    let result = inspect_command("invalid-example", InspectionFormat::Markdown, None);
     assert!(result.is_err());
 }
 
@@ -51,7 +51,7 @@ fn test_inspect_command_html_format() {
     use super::InspectionFormat;
 
     // Test HTML format
-    let result = inspect_command("echo-example", InspectionFormat::Html, None, false);
+    let result = inspect_command("echo-example", InspectionFormat::Html, None);
     let _ = result; // May succeed or fail
 }
 
@@ -67,7 +67,6 @@ fn test_inspect_command_with_output_file() {
         "echo-example",
         InspectionFormat::Markdown,
         Some(temp_file.path()),
-        false,
     );
     let _ = result; // May succeed or fail
 
@@ -84,7 +83,7 @@ fn test_inspect_command_invalid_json() {
 
     // Test with malformed JSON
     let invalid_json = r#"{"invalid": json}"#;
-    let result = inspect_command(invalid_json, InspectionFormat::Json, None, false);
+    let result = inspect_command(invalid_json, InspectionFormat::Json, None);
     assert!(result.is_err());
 }
 
@@ -99,7 +98,7 @@ fn test_inspect_command_all_formats() {
         InspectionFormat::Json,
         InspectionFormat::Html,
     ] {
-        let result = inspect_command("echo-example", format.clone(), None, false);
+        let result = inspect_command("echo-example", format.clone(), None);
         assert!(result.is_ok(), "Failed with format: {format:?}");
     }
 }
@@ -114,7 +113,6 @@ fn test_inspect_command_rust_file() {
         input_path.to_str().unwrap(),
         InspectionFormat::Markdown,
         None,
-        false,
     );
     let _ = result;
 }
@@ -125,12 +123,7 @@ fn test_inspect_command_shell_script() {
     let input_path = temp_dir.path().join("script.sh");
     fs::write(&input_path, "#!/bin/bash\necho hello").unwrap();
 
-    let result = inspect_command(
-        input_path.to_str().unwrap(),
-        InspectionFormat::Json,
-        None,
-        true,
-    );
+    let result = inspect_command(input_path.to_str().unwrap(), InspectionFormat::Json, None);
     let _ = result;
 }
 

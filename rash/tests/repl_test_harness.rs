@@ -48,52 +48,12 @@ pub fn bashrs_repl() -> Command {
     cmd
 }
 
-/// Helper function to create bashrs REPL with debug mode
-pub fn bashrs_repl_debug() -> Command {
-    let mut cmd = assert_cmd::cargo_bin_cmd!("bashrs");
-    cmd.arg("repl").arg("--debug");
-    cmd
-}
-
-/// Helper function to create bashrs REPL with custom config
-pub fn bashrs_repl_custom(max_memory: &str, timeout: &str, max_depth: &str) -> Command {
-    let mut cmd = assert_cmd::cargo_bin_cmd!("bashrs");
-    cmd.arg("repl")
-        .arg("--max-memory")
-        .arg(max_memory)
-        .arg("--timeout")
-        .arg(timeout)
-        .arg("--max-depth")
-        .arg(max_depth);
-    cmd
-}
-
 // ===== REPL-002-003: Test Harness Verification =====
 
 /// Test: REPL-002-003-001 - Verify REPL starts successfully
 #[test]
 fn test_REPL_002_003_repl_starts() {
     bashrs_repl()
-        .write_stdin("quit\n")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("bashrs"));
-}
-
-/// Test: REPL-002-003-002 - Verify debug mode works
-#[test]
-fn test_REPL_002_003_repl_debug_mode() {
-    bashrs_repl_debug()
-        .write_stdin("quit\n")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("bashrs"));
-}
-
-/// Test: REPL-002-003-003 - Verify custom config works
-#[test]
-fn test_REPL_002_003_repl_custom_config() {
-    bashrs_repl_custom("200", "60", "200")
         .write_stdin("quit\n")
         .assert()
         .success()

@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- **Options and commands that did nothing, or were always refused** (#1419). This is a breaking change: a script that still has one of them stops with exit status 2. Leave the option out. The result stays the same.
+
+| Command | Removed |
+|---|---|
+| all, before the command | `--target`, `--verify`, `--strict` |
+| `inspect` | `--detailed` |
+| `compile` | `--runtime`, `--self-extracting`, `--container`, `--container-format` |
+| `lint` | `--graded` |
+| `repl` | `--debug`, `--sandboxed`, `--max-memory`, `--timeout`, `--max-depth` |
+| `explain-error` | `--shell` |
+| `mutate` | `--config`, `--output` |
+| `simulate` | `--seed`, `--mock-externals`, `--verify` |
+| `playbook` | `--run`, `--dry-run` |
+| `corpus label` | `--format` |
+| `dockerfile purify` | `--report`, `--format`, `--skip-bash-purify` |
+| `dockerfile profile` | `--workload`, `--duration` |
+| `dockerfile size-check` | `--verify`, `--docker-verify` |
+| `dockerfile full-validate` | `--graded`, `--runtime` |
+| `installer run` | `--hermetic`, `--verify-signatures`, `--parallel` |
+| `installer test` | `--matrix`, `--coverage` |
+| `installer audit` | `--format sarif` |
+| `installer` | the commands `resume`, `golden-capture` and `golden-compare` |
+| `lint`, `score`, `dockerfile …` | `--profile dev-container`, which was the same as `standard` |
+
+The output of `simulate` no longer has `seed`, `mock_externals` and `verify`, and that of `playbook` no longer has `dry_run`. Options of the same name in other commands stay, such as `purify --verify` and `audit --strict`.
+
+### Fixed
+
+- **`inspect --format json` prints the same bytes each time** (#1488). The order of its keys changed from run to run.
+
 ## [8.3.0] - 2026-12-27
 
 `bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before. `rash-mcp` is a real MCP server now, and is published with the same version.

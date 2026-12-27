@@ -153,36 +153,7 @@ fn test_playbook_command_validate_human() {
     )
     .unwrap();
 
-    let result = playbook_command(&input, false, PlaybookFormat::Human, false, false);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_playbook_command_run_human() {
-    let temp_dir = TempDir::new().unwrap();
-    let input = temp_dir.path().join("playbook.yaml");
-    fs::write(
-        &input,
-        "version: \"1.0\"\nmachine:\n  id: deploy\n  initial: setup\n",
-    )
-    .unwrap();
-
-    // bashrs#790: `--run` without `--dry-run` runs no step, so it is refused rather than reported as a run.
-    let result = playbook_command(&input, true, PlaybookFormat::Human, true, false);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_playbook_command_dry_run() {
-    let temp_dir = TempDir::new().unwrap();
-    let input = temp_dir.path().join("playbook.yaml");
-    fs::write(
-        &input,
-        "version: \"1.0\"\nmachine:\n  id: test\n  initial: start\n",
-    )
-    .unwrap();
-
-    let result = playbook_command(&input, true, PlaybookFormat::Human, false, true);
+    let result = playbook_command(&input, PlaybookFormat::Human, false);
     assert!(result.is_ok());
 }
 
@@ -196,7 +167,7 @@ fn test_playbook_command_json() {
     )
     .unwrap();
 
-    let result = playbook_command(&input, false, PlaybookFormat::Json, false, false);
+    let result = playbook_command(&input, PlaybookFormat::Json, false);
     assert!(result.is_ok());
 }
 
@@ -210,7 +181,7 @@ fn test_playbook_command_junit() {
     )
     .unwrap();
 
-    let result = playbook_command(&input, false, PlaybookFormat::Junit, false, false);
+    let result = playbook_command(&input, PlaybookFormat::Junit, false);
     assert!(result.is_ok());
 }
 
@@ -220,7 +191,7 @@ fn test_playbook_command_invalid() {
     let input = temp_dir.path().join("bad.yaml");
     fs::write(&input, "this is not a valid playbook").unwrap();
 
-    let result = playbook_command(&input, false, PlaybookFormat::Human, false, false);
+    let result = playbook_command(&input, PlaybookFormat::Human, false);
     assert!(result.is_err());
 }
 
@@ -228,9 +199,7 @@ fn test_playbook_command_invalid() {
 fn test_playbook_command_nonexistent() {
     let result = playbook_command(
         &PathBuf::from("/nonexistent/playbook.yaml"),
-        false,
         PlaybookFormat::Human,
-        false,
         false,
     );
     assert!(result.is_err());
@@ -250,7 +219,7 @@ fn test_mutate_command_human() {
     )
     .unwrap();
 
-    let result = mutate_command(&input, None, MutateFormat::Human, 10, false, None);
+    let result = mutate_command(&input, MutateFormat::Human, 10, false);
     assert!(result.is_ok());
 }
 
@@ -260,7 +229,7 @@ fn test_mutate_command_json() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\nif [ $x -eq 0 ]; then exit 0; fi\n").unwrap();
 
-    let result = mutate_command(&input, None, MutateFormat::Json, 5, false, None);
+    let result = mutate_command(&input, MutateFormat::Json, 5, false);
     assert!(result.is_ok());
 }
 
@@ -270,7 +239,7 @@ fn test_mutate_command_csv() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\ntrue && echo ok\n").unwrap();
 
-    let result = mutate_command(&input, None, MutateFormat::Csv, 5, false, None);
+    let result = mutate_command(&input, MutateFormat::Csv, 5, false);
     assert!(result.is_ok());
 }
 
@@ -284,7 +253,7 @@ fn test_mutate_command_show_survivors() {
     )
     .unwrap();
 
-    let result = mutate_command(&input, None, MutateFormat::Human, 10, true, None);
+    let result = mutate_command(&input, MutateFormat::Human, 10, true);
     assert!(result.is_ok());
 }
 
@@ -294,7 +263,7 @@ fn test_mutate_command_no_mutations() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\necho hello\n").unwrap();
 
-    let result = mutate_command(&input, None, MutateFormat::Human, 10, false, None);
+    let result = mutate_command(&input, MutateFormat::Human, 10, false);
     assert!(result.is_ok());
 }
 
@@ -302,11 +271,9 @@ fn test_mutate_command_no_mutations() {
 fn test_mutate_command_nonexistent() {
     let result = mutate_command(
         &PathBuf::from("/nonexistent/mutate.sh"),
-        None,
         MutateFormat::Human,
         10,
         false,
-        None,
     );
     assert!(result.is_err());
 }
@@ -321,7 +288,7 @@ fn test_simulate_command_human_deterministic() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\necho 'deterministic'\nexit 0\n").unwrap();
 
-    let result = simulate_command(&input, 42, false, false, SimulateFormat::Human, false);
+    let result = simulate_command(&input, SimulateFormat::Human, false);
     assert!(result.is_ok());
 }
 
@@ -331,7 +298,7 @@ fn test_simulate_command_human_nondeterministic() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\necho $RANDOM\necho $$\n").unwrap();
 
-    let result = simulate_command(&input, 42, false, false, SimulateFormat::Human, false);
+    let result = simulate_command(&input, SimulateFormat::Human, false);
     assert!(result.is_ok());
 }
 
@@ -341,27 +308,7 @@ fn test_simulate_command_with_trace() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\necho hello\necho world\n").unwrap();
 
-    let result = simulate_command(&input, 42, false, false, SimulateFormat::Human, true);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_simulate_command_with_verify() {
-    let temp_dir = TempDir::new().unwrap();
-    let input = temp_dir.path().join("script.sh");
-    fs::write(&input, "#!/bin/sh\necho test\n").unwrap();
-
-    let result = simulate_command(&input, 42, true, false, SimulateFormat::Human, true);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_simulate_command_with_mock_externals() {
-    let temp_dir = TempDir::new().unwrap();
-    let input = temp_dir.path().join("script.sh");
-    fs::write(&input, "#!/bin/sh\necho test\n").unwrap();
-
-    let result = simulate_command(&input, 42, false, true, SimulateFormat::Human, false);
+    let result = simulate_command(&input, SimulateFormat::Human, true);
     assert!(result.is_ok());
 }
 
@@ -371,7 +318,7 @@ fn test_simulate_command_json() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\necho test\n").unwrap();
 
-    let result = simulate_command(&input, 42, false, false, SimulateFormat::Json, false);
+    let result = simulate_command(&input, SimulateFormat::Json, false);
     assert!(result.is_ok());
 }
 
@@ -381,7 +328,7 @@ fn test_simulate_command_trace_format() {
     let input = temp_dir.path().join("script.sh");
     fs::write(&input, "#!/bin/sh\n# comment\necho hello\necho world\n").unwrap();
 
-    let result = simulate_command(&input, 42, false, false, SimulateFormat::Trace, false);
+    let result = simulate_command(&input, SimulateFormat::Trace, false);
     assert!(result.is_ok());
 }
 
@@ -389,9 +336,6 @@ fn test_simulate_command_trace_format() {
 fn test_simulate_command_nonexistent() {
     let result = simulate_command(
         &PathBuf::from("/nonexistent/sim.sh"),
-        42,
-        false,
-        false,
         SimulateFormat::Human,
         false,
     );

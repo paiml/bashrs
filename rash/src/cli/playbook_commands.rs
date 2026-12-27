@@ -3,13 +3,7 @@ use crate::models::{Error, Result};
 use std::fs;
 use std::path::Path;
 
-pub(crate) fn playbook_command(
-    input: &Path,
-    run: bool,
-    format: PlaybookFormat,
-    verbose: bool,
-    dry_run: bool,
-) -> Result<()> {
+pub(crate) fn playbook_command(input: &Path, format: PlaybookFormat, verbose: bool) -> Result<()> {
     if !input.exists() {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -26,25 +20,12 @@ pub(crate) fn playbook_command(
         ));
     }
 
-    // bashrs#790: no step is executed, so `--run` without `--dry-run` must not report a run.
-    if run && !dry_run {
-        return Err(Error::Validation(
-            "--run is not implemented: playbooks are only validated (no step runs)".to_string(),
-        ));
-    }
-
     match format {
-        PlaybookFormat::Human => playbook_human(
-            input,
-            &version,
-            &machine_id,
-            &initial_state,
-            run,
-            verbose,
-            dry_run,
-        ),
+        PlaybookFormat::Human => {
+            playbook_human(input, &version, &machine_id, &initial_state, verbose)
+        }
         PlaybookFormat::Json => {
-            playbook_json(input, &version, &machine_id, &initial_state, run, dry_run);
+            playbook_json(input, &version, &machine_id, &initial_state);
         }
         PlaybookFormat::Junit => playbook_junit(&machine_id),
     }
@@ -88,9 +69,7 @@ pub(crate) fn playbook_human(
     version: &str,
     machine_id: &str,
     initial_state: &str,
-    run: bool,
     verbose: bool,
-    dry_run: bool,
 ) {
     println!("╔══════════════════════════════════════════════════════════════╗");
     println!("║                          PLAYBOOK                             ║");
@@ -100,13 +79,7 @@ pub(crate) fn playbook_human(
     println!("║  Machine: {:<51} ║", machine_id);
     println!("║  Initial State: {:<45} ║", initial_state);
     println!("╠══════════════════════════════════════════════════════════════╣");
-    if dry_run {
-        println!("║  Mode: DRY RUN (no changes will be made)                    ║");
-    } else if run {
-        println!("║  Mode: EXECUTE                                               ║");
-    } else {
-        println!("║  Mode: VALIDATE ONLY                                         ║");
-    }
+    println!("║  Mode: VALIDATE ONLY                                         ║");
     println!("╚══════════════════════════════════════════════════════════════╝");
     if verbose {
         println!("\nState machine: {} -> ...", initial_state);
@@ -115,14 +88,7 @@ pub(crate) fn playbook_human(
     println!("  bashrs does not check the YAML, the states or the steps yet");
 }
 
-pub(crate) fn playbook_json(
-    input: &Path,
-    version: &str,
-    machine_id: &str,
-    initial_state: &str,
-    run: bool,
-    dry_run: bool,
-) {
+pub(crate) fn playbook_json(input: &Path, version: &str, machine_id: &str, initial_state: &str) {
     // Built with serde_json so quotes, backslashes and control characters in the
     // path, version, machine id or state are escaped (#791).
     let doc = serde_json::json!({
@@ -130,8 +96,7 @@ pub(crate) fn playbook_json(
         "version": version,
         "machine_id": machine_id,
         "initial_state": initial_state,
-        "mode": if run { "execute" } else { "validate" },
-        "dry_run": dry_run,
+        "mode": "validate",
         "status": "success",
         "checked": "the file has a version or a machine; not the YAML, the states or the steps",
     });

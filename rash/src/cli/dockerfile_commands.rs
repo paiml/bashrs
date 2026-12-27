@@ -1,4 +1,4 @@
-use crate::cli::args::{DockerfileCommands, LintFormat, ReportFormat};
+use crate::cli::args::{DockerfileCommands, LintFormat};
 use crate::cli::logic::purify_dockerfile_source;
 use crate::models::{Config, Error, Result};
 use std::fs;
@@ -36,17 +36,9 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             fix,
             no_backup,
             dry_run,
-            report,
-            format,
             skip_user,
-            skip_bash_purify,
         } => {
             info!("Purifying {}", input.display());
-            crate::cli::no_effect::warn(&[
-                ("--report", report),
-                ("--format", !matches!(format, ReportFormat::Human)),
-                ("--skip-bash-purify", skip_bash_purify),
-            ]);
             dockerfile_purify_command(DockerfilePurifyCommandArgs {
                 input: &input,
                 output: output.as_deref(),
@@ -72,18 +64,12 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             startup,
             memory,
             cpu,
-            workload,
-            duration,
             profile,
             simulate_limits,
             full,
             format,
         } => {
             info!("Profiling {}", input.display());
-            crate::cli::no_effect::warn(&[
-                ("--workload", workload.is_some()),
-                ("--duration", !duration.is_empty()),
-            ]);
             super::dockerfile_profile_commands::dockerfile_profile_command(
                 &input,
                 build,
@@ -102,8 +88,6 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             verbose,
             layers,
             detect_bloat,
-            verify,
-            docker_verify,
             profile,
             strict,
             max_size,
@@ -111,10 +95,6 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             format,
         } => {
             info!("Checking size of {}", input.display());
-            crate::cli::no_effect::warn(&[
-                ("--verify", verify),
-                ("--docker-verify", docker_verify),
-            ]);
             super::dockerfile_profile_commands::dockerfile_size_check_command(
                 &input,
                 verbose,
@@ -131,14 +111,12 @@ pub(crate) fn handle_dockerfile_command(command: DockerfileCommands) -> Result<(
             input,
             profile,
             size_check,
-            graded,
-            runtime,
             strict,
             format,
         } => {
             info!("Full validation of {}", input.display());
             super::dockerfile_validate_commands::dockerfile_full_validate_command(
-                &input, profile, size_check, graded, runtime, strict, format,
+                &input, profile, size_check, strict, format,
             )
         }
     }
