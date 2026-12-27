@@ -177,7 +177,7 @@ fn test_bench_comparison_output() {
 fn test_bench_strict_mode_lint_fail() {
     let temp_dir = TempDir::new().unwrap();
     // Script with linting issues (unquoted variable)
-    let script = create_test_script(&temp_dir, "bad.sh", "#!/bin/bash\nvar=test\necho $var\n");
+    let script = create_test_script(&temp_dir, "bad.sh", "#!/bin/bash\necho $1\n");
 
     bashrs_cmd()
         .arg("bench")
