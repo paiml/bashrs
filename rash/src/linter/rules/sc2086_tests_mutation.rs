@@ -34,7 +34,7 @@ fn test_iter5_less_than_boundary_equal() {
     // MUTATION: Line 25:27 - replace < with == in should_skip_line
     // Tests boundary: eq_pos < first_space (not ==)
     // PMAT-654: non-literal RHS, so the integer-literal exemption does not apply.
-    let bash_code = "Y=abc\necho $Y";
+    let bash_code = "Y=$1\necho $Y";
     let result = check(bash_code);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].span.start_line, 2);

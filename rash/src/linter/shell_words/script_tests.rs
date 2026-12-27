@@ -624,3 +624,55 @@ mod properties {
         }
     }
 }
+
+/// #1287. POSIX 2.2.1: a `\` before a line break joins the two lines.
+#[test]
+fn test_1287_joined_lines_are_one_word() {
+    let first = |source: &str| -> Vec<String> {
+        let script = Script::new(source);
+        let words = script.code().next().map(|c| c.words().to_vec());
+        words
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.literal)
+            .collect()
+    };
+    assert_eq!(first("cu\\\nrl a\\\nb"), ["curl", "ab"]);
+    assert_eq!(first("curl \\\n  a\\\n b"), ["curl", "a", "b"]);
+    assert_eq!(first("curl\\\n a"), ["curl", "a"]);
+    assert_eq!(first("echo \"a\\\nb\""), ["echo", "ab"]);
+    assert_eq!(first("echo 'a\\\nb'"), ["echo", "a\\\nb"]);
+    assert_eq!(first("echo x\\\n#y z"), ["echo", "x#y", "z"]);
+    assert_eq!(first("echo x \\\n#y z"), ["echo", "x"]);
+    assert_eq!(first("IFS=\\\n\\; cmd"), ["IFS=;", "cmd"]);
+    assert_eq!(first("a \\\r\n b"), ["a", "b"]);
+    assert_eq!(first("a\\\r\nb"), ["a", "b"]);
+}
+
+/// The place of a word does not move when lines before it are joined.
+#[test]
+fn test_1287_places_after_joined_lines() {
+    let script = Script::new("cu\\\nrl \\\n  x y\\\nz w");
+    let command = script.code().next().expect("a command");
+    let places: Vec<_> = command
+        .words()
+        .iter()
+        .map(|w| script.position(w.col - 1))
+        .collect();
+    assert_eq!(places, [(1, 1), (3, 3), (3, 5), (4, 3)]);
+}
+
+#[test]
+fn test_1291_old_arithmetic_is_one_word() {
+    let words = |source: &str| -> Vec<String> {
+        let script = Script::new(source);
+        let words = script.code().next().map(|c| c.words().to_vec());
+        words
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.raw)
+            .collect()
+    };
+    assert_eq!(words("x=$[1 + a[2]]y $b"), ["x=$[1 + a[2]]y", "$b"]);
+    assert_eq!(words("grep a$[b c"), ["grep", "a$[b", "c"]);
+}

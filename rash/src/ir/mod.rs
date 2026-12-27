@@ -130,6 +130,9 @@ mod tests_s3;
 mod tests_s4;
 // FIXME(PMAT-238): #[cfg(test)]
 #[cfg(test)]
+#[path = "gh1293_gh1294_tests.rs"]
+mod gh1293_gh1294_tests;
+#[cfg(test)]
 #[path = "tests_s5.rs"]
 mod tests_s5;
 #[cfg(test)]

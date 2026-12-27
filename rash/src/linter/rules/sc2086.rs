@@ -2,9 +2,10 @@
 // All logic extracted to sc2086_logic.rs
 
 use super::sc2086_logic::*;
+use crate::linter::constants::Constants;
 use crate::linter::shell_words::{self, Expansion, PartKind, Script, ShellWord, WordRole};
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// bashrs#679: an unquoted `${NAME<op>WORD}` whose WORD holds an unquoted command
 /// substitution (`${x:-$(date)}`) is word-split with the whole expansion. ShellCheck 0.8.0
@@ -83,6 +84,38 @@ fn is_open_string(w: &ShellWord) -> bool {
     })
 }
 
+/// The byte columns of the words that the shell does not split although no quotes hold them:
+/// between `[[` and `]]`, and the list of a `for`, which is split on purpose (#1291).
+///
+/// `&&` in a `[[ … ]]` ends a command for the scanner, so the words up to `]]` can be in several.
+fn unsplit_words(script: &Script<'_>) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut open: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for c in script.code() {
+        let words = c.words();
+        let starts = |keyword: &str| {
+            words
+                .first()
+                .is_some_and(|w| w.role == WordRole::Reserved && w.raw == keyword)
+        };
+        if starts("for") && words.get(2).is_some_and(|w| w.raw == "in") {
+            out.extend(words.iter().skip(3).map(|w| w.col));
+        }
+        if starts("[[") {
+            open.insert(c.parent, Vec::new());
+        }
+        let Some(test) = open.get_mut(&c.parent) else {
+            continue;
+        };
+        let inside = words.iter().take_while(|w| w.raw != "]]");
+        test.extend(inside.map(|w| w.col));
+        if words.iter().any(|w| w.raw == "]]") {
+            out.extend(open.remove(&c.parent).unwrap_or_default());
+        }
+    }
+    out
+}
+
 /// By line, the quoting of the expansions that the view of the whole file knows.
 ///
 /// Counting the quotes on a line fails for quotes in quotes: a substitution starts its own
@@ -90,16 +123,27 @@ fn is_open_string(w: &ShellWord) -> bool {
 /// `"$(echo $b/$c)"` neither is (#1457).
 fn known_quoting(source: &str) -> HashMap<usize, KnownQuoting> {
     let script = Script::new(source);
+    let unsplit = unsplit_words(&script);
+    let constants = Constants::new(&script);
     let mut out: HashMap<usize, KnownQuoting> = HashMap::new();
     for c in script.code() {
+        // Read alone, `x=1 cmd $y` looks like an assignment.
+        let is_known = c.parent.is_some()
+            || c.words()
+                .first()
+                .is_some_and(|w| w.role == WordRole::AssignPrefix);
         // In a string that never closes, nothing is known.
         for w in c.words().iter().filter(|w| !is_open_string(w)) {
             // Only an argument is split. For any other word the scanner decides as before.
-            let is_split =
-                w.role == WordRole::Argument && !w.raw.contains('=') && c.parent.is_some();
-            for e in w.expansions.iter().filter(|e| e.quoted || is_split) {
-                let (line, col) = script.position(e.col - 1);
-                out.entry(line).or_default().insert(col, e.quoted);
+            let is_split = w.role == WordRole::Argument && !w.raw.contains('=') && is_known;
+            let is_unsplit = unsplit.contains(&w.col);
+            for e in &w.expansions {
+                let is_whole =
+                    e.quoted || is_unsplit || constants.is_whole(&script, &e.name, e.col - 1);
+                if is_whole || is_split {
+                    let (line, col) = script.position(e.col - 1);
+                    out.entry(line).or_default().insert(col, is_whole);
+                }
             }
         }
     }
@@ -303,7 +347,7 @@ mod command_name_tests_671 {
     #[test]
     fn variable_argument_is_still_flagged() {
         assert_eq!(sc2086_count("#!/bin/bash\necho $cmd\n"), 1);
-        assert_eq!(sc2086_count("#!/bin/bash\ndir=/tmp\nls $dir\n"), 1);
+        assert_eq!(sc2086_count("#!/bin/bash\ndir=$1\nls $dir\n"), 1);
     }
 }
 
@@ -769,10 +813,11 @@ mod continuation_lexer_tests_1259 {
             )),
             vec![(6, 3)]
         );
-        // Must still hold: a real comment inside `$( )` hides its `)`.
+        // A real comment inside `$( )` hides its `)`. The substitution goes on, and ShellCheck
+        // 0.9.0 reports the word too (#1291).
         assert_eq!(
             sc2086_at(&format!("{HEAD}x=$(echo a # )\necho x \\\n  $b\n)\n")),
-            vec![]
+            vec![(6, 3)]
         );
     }
 

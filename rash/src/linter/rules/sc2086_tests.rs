@@ -390,7 +390,7 @@ fn test_mutation_should_detect_vars_in_test_conditions() {
 fn test_mutation_should_skip_simple_assignments() {
     // MUTATION: Line 25:27 - < replaced with <=, >, or ==
     // Should skip variable assignments (eq_pos < first_space)
-    let bash_code = "VAR=value\necho $VAR";
+    let bash_code = "VAR=$1\necho $VAR";
     let result = check(bash_code);
     assert_eq!(
         result.diagnostics.len(),
@@ -517,4 +517,121 @@ fn test_sc2086_case_body_still_flagged_236() {
     let code = "case $x in\n  a) ls $FILES;;\nesac\n";
     let result = check(code);
     assert_eq!(result.diagnostics.len(), 1);
+}
+
+/// The places of the findings, as `line:column`.
+fn places(code: &str) -> Vec<String> {
+    let place =
+        |d: &crate::linter::Diagnostic| format!("{}:{}", d.span.start_line, d.span.start_col);
+    check(code).diagnostics.iter().map(place).collect()
+}
+
+/// #1291. ShellCheck 0.9.0 gives the same for each script.
+#[test]
+fn test_1291_words_that_are_not_split() {
+    for code in [
+        "[[ $a == x && \\\n  $b == y ]] && echo ok",
+        "[[ $a == x &&\n  $b == y ]]",
+        "[[ -n $a ||\n  ( $b == y ) ]]",
+        "for i in x \\\n  $b; do echo \"$i\"; done",
+        "$b; echo hi",
+        "exec $b",
+        "if true; then x=1 $b\nfi",
+        "while x=1 \\\n  $b; do :; done",
+        "x=1 y=$b",
+        "x=$b",
+        "x=1 cmd \"$b\"",
+    ] {
+        assert_eq!(places(code), [""; 0], "{code}");
+    }
+}
+
+/// #1291. The other side of each form: here the shell splits.
+#[test]
+fn test_1291_words_that_are_split() {
+    for (code, expected) in [
+        ("x=1 echo \\\n  $b", vec!["2:3"]),
+        ("x=1 echo $b", vec!["1:10"]),
+        ("x=1 $c $b", vec!["1:8"]),
+        ("x=$(echo $b)", vec!["1:10"]),
+        ("export x=$(echo $b)", vec!["1:17"]),
+        ("[[ $a == x ]] && \\\n  echo $b", vec!["2:8"]),
+        ("[[ $a == $(cat $b) &&\n $c ]]", vec!["1:16"]),
+        ("[ a = b -a \\\n  $b = y ]", vec!["2:3"]),
+        ("for i in $(ls $b) \\\n  $c; do x; done", vec!["1:15"]),
+        ("for i in x; do\n  echo $b; done", vec!["2:8"]),
+        ("x=1 echo in in $b", vec!["1:16"]),
+        ("x=1 echo in $b", vec!["1:13"]),
+        ("[[ $a == x\necho $b", vec!["1:4", "2:6"]),
+    ] {
+        assert_eq!(places(code), expected, "{code}");
+    }
+}
+
+/// #1287. The shell joins `x\` and `#"y`, and the quote opens a string of three lines.
+#[test]
+fn test_1287_a_hash_in_a_joined_word_is_no_comment() {
+    let script = "echo \"a\nb\" x\\\n#\"y \\\n$c \\\n  $d\n\"";
+    let inputs = crate::linter::quoting::RuleInputs::new(script);
+    assert_eq!(check(inputs.for_code("SC2086")).diagnostics.len(), 0);
+    // After a blank it is one.
+    let script = script.replace("x\\", "x \\");
+    let inputs = crate::linter::quoting::RuleInputs::new(&script);
+    assert!(!inputs.for_code("SC2086").contains("y \\"));
+}
+
+/// #1291. The shell has nothing to split in `/var/run/x.pid`. ShellCheck 0.9.0 is silent too.
+#[test]
+fn test_1291_a_value_without_blanks_is_one_word() {
+    for code in [
+        "f=/var/run/x.pid\ncat $f",
+        "f=\"/var/run/x.pid\"\nold=$(cat $f)",
+        "g() {\n  local f='a.b'\n  cat ${f}\n}",
+        "if a; then f=x; else f=y; fi\nf=z\ncat $f",
+        "IFS=$'\\n\\t'\nf=a/b\ncat $f",
+        "f=a\nwhile IFS= read -r l; do cat $f; done",
+        "s=x-1\nf=\"/run/${s}.pid\"\ncat $f",
+        "s=x\nt=$s\nf=$t/a$t\ncat $f",
+    ] {
+        assert_eq!(places(code), [""; 0], "{code}");
+    }
+}
+
+#[test]
+fn test_1291_a_value_that_may_split() {
+    for (code, expected) in [
+        ("f='a b'\ncat $f", "2:5"),
+        ("f=*.txt\ncat $f", "2:5"),
+        ("f=~/x\ncat $f", "2:5"),
+        ("f=\ncat $f", "2:5"),
+        ("f=''\ncat $f", "2:5"),
+        ("f=a\\ b\ncat $f", "2:5"),
+        ("f=a\nf=$1\ncat $f", "3:5"),
+        ("f=a\nf='b c'\ncat $f", "3:5"),
+        ("f=a\nf+=' b'\ncat $f", "3:5"),
+        ("f=a\nread -r f\ncat $f", "3:5"),
+        ("f=a\nfor f in *; do cat $f; done", "2:20"),
+        ("f=a\neval \"$1\"\ncat $f", "3:5"),
+        // A part of the value may split.
+        ("s='x y'\nf=/run/$s\ncat $f", "3:5"),
+        ("s=$1\nf=/run/$s\ncat $f", "3:5"),
+        ("s=x\nf=/run/${s:-a b}\ncat $f", "3:5"),
+        ("s=x\nf='$s*'\ncat $f", "3:5"),
+        ("s=x\nf='$s'\ncat $f", "3:5"),
+        ("a=x\na=$a/*\ncat $a", "3:5"),
+        ("s=x\nf=$s$1\ncat $f", "3:5"),
+        ("a=x\nb=$a\na=$b\ncat $a", "4:5"),
+        // No value yet, or only perhaps.
+        ("cat $f\nf=a", "1:5"),
+        ("if a; then f=x; fi\ncat $f", "2:5"),
+        ("a && f=x\ncat $f", "2:5"),
+        ("(f=x)\ncat $f", "2:5"),
+        ("f=x cmd\ncat $f", "2:5"),
+        ("g() { f=x; }\ncat $f", "2:5"),
+        // The text is split at another character.
+        ("IFS=/\nf=a/b\ncat $f", "3:5"),
+        ("IFS=' :'\nf=a:b\ncat $f", "3:5"),
+    ] {
+        assert_eq!(places(code), [expected], "{code}");
+    }
 }

@@ -111,7 +111,7 @@ fn test_mutation_iter3_calculate_end_col_line47_plus_to_mult() {
 fn test_mutation_iter3_should_skip_line25_less_than_not_equal() {
     // MUTATION: Line 25:27 - replace < with == in should_skip_line
     // Tests: eq_pos < first_space (assignment detection)
-    let bash_code = "X=value\necho $X";
+    let bash_code = "X=$1\necho $X";
     let result = check(bash_code);
     // Should only detect $X in echo, not in assignment
     assert_eq!(result.diagnostics.len(), 1);
@@ -133,7 +133,7 @@ fn test_mutation_iter3_should_skip_line25_less_than_not_lte() {
     // MUTATION: Line 25:27 - replace < with <= in should_skip_line
     // Tests: Strict < (not <=) for assignment detection
     // PMAT-654: non-literal RHS, so the integer-literal exemption does not apply.
-    let bash_code = "A=abc\necho $A";
+    let bash_code = "A=$1\necho $A";
     let result = check(bash_code);
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics[0].span.start_line, 2);
@@ -265,7 +265,7 @@ fn test_iter5_is_already_quoted_and_logic() {
 fn test_iter5_should_skip_line_less_than_strict() {
     // MUTATION: Line 25:27 - replace < with ==, >, or <= in should_skip_line
     // Tests: eq_pos < first_space (assignment detection)
-    let bash_code = "X=value\necho $X";
+    let bash_code = "X=$1\necho $X";
     let result = check(bash_code);
     // Should only detect $X in echo line, not in assignment (line 1)
     assert_eq!(result.diagnostics.len(), 1, "Should flag echo line only");

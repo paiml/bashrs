@@ -262,6 +262,9 @@ variable in a substitution in double quotes, `"$(dirname $file)"` (SC2086).
   shell. SC2297 reports `cat f | sort < other`, where the piped input is lost (#1448).
 - **SC2026** reports a word right after a single-quoted string, `'ls 'foo' bar'`. The shell does
   not split `a=b=c` (#1458).
+- **SC2086** is silent for a variable that holds only plain text in the whole file,
+  `pid=/var/run/x.pid`: the shell has nothing to split. It reports the argument in `x=$(cat $f)`
+  and in `LC_ALL=C sort $f` (#1291).
 - **SC2320** reports `dd if=$1`, an argument. The value in `file=$1` is not split (#1459).
 - **PERF002** reports a substitution that gives the same text on each pass of the loop. One that
   reads a name the loop changes cannot move out of it, and the loop ends at its `done`, also
