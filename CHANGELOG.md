@@ -5,46 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-
-- **`rash-mcp` is a real MCP server** (#1418, #1406). It gives an AI client the tools `lint`, `purify`, `transpile` and `installer_check` over stdin and stdout, each with an input and an output schema. It runs no script and touches no file. No line and no text ends it. Version 1.0.0 printed an example and ended. The crate has the version of the workspace now, and every check of the workspace covers it. The book has a chapter.
-
-### Changed
-
-- **`build` refuses a Rust path that no shell command can have as its name** (#1294). `foo::bar("x")` became the command `foo::bar x`, and the build reported success. It is an error now, and names the call. `String::new()`, `Box::new(x)`, `std::env::args()` and `process::exit(n)` have their exact value in the shell.
-
-### Fixed
-
-- **SC2086 finds arguments on lines that start with an assignment** (#1291): `x=$(cat $f)`, `LC_ALL=C sort $f` and `x=1; cat $f`. It missed them before.
-- **SC2086 is silent where the shell has nothing to split** (#1291): in a `[[ … ]]` or a `for` list of several lines, and for a variable that holds only plain text everywhere in the file, `pid=/var/run/x.pid`.
-- **A `\` at the end of a line joins two halves of a word** (#1287) for all rules. A `#` that continues a word is no comment.
-- **`mkdir("-p", dir)` gives one `-p`** (#1293).
-- **`build` refuses a program that is nested deeper than 64 levels** (#1418). It overflowed the stack before, and the process was aborted.
-- **`cargo test` works in the package from crates.io** (#1399). The tests that need the repository are no longer in it.
-
-### Internal
-
-- 236 source files belonged to no module, so their tests never ran (#1384). They are connected or deleted, and a test fails when it happens again. `notify` is no longer a dependency: the only code that used it was never compiled.
-- `Makefile.wasm`, which built a feature that no longer exists, is gone, and `make wasm-mutation` is new (#1400).
-
 ## [8.3.0] - 2026-12-27
 
-`bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before.
+`bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before. `rash-mcp` is a real MCP server now, and is published with the same version.
 
 ### What was measured
 
-- 499 shell scripts from a Debian system and this repository: 28,697 findings with 8.2.0, 25,931 now. Where ShellCheck has the same rule, no finding that it shares was lost, except two of SC2086 on assignment lines.
+- 499 shell scripts from a Debian system and this repository: 28,697 findings with 8.2.0, 25,639 now. Where ShellCheck has the same rule, one finding that it shares was lost: SC2086 on a variable whose only value is `/usr/lib/jvm`.
 - SEC010, SEC011 and DET002, the rules that found real defects, report the same places as before.
 - 56 attacks, each a real defect written to slip through the change: all are reported. 8.2.0 missed 9 of them.
-- `bashrs corpus run`: 18,814 entries, 18,777 pass and 37 are refused, 84.7 points, the same as 8.2.0 in each part. This release does not change what `build` and `purify` write.
+- `bashrs corpus run`: 18,814 entries, 18,777 pass and 37 are refused, 84.7 points, the same as 8.2.0 in each part. The output of 12 entries differs, by #1293 and #1294 below.
 - Mutation testing on the changed lines: 1,139 of 1,169 mutants are caught (97%).
-- 17,367 library tests pass.
+- 17,773 library tests pass, 406 more. Most of them were in files that were never compiled (#1384).
 
 ### Changed
 
 - **Three rules report another defect than before** (#1448, #1453, #1458): SC2297, BRS0019 and SC2026, below. A baseline that counts them has to be written again.
+- **`build` refuses a Rust path that no shell command can have as its name** (#1294). `foo::bar("x")` became the command `foo::bar x`, and the build reported success. It is an error now, and names the call. `String::new()`, `Box::new(x)`, `std::env::args()` and `process::exit(n)` have their exact value in the shell.
+- **`build` refuses a program that is nested deeper than 64 levels** (#1418). It overflowed the stack before, and the process was aborted.
 
 ### Fixed
 
@@ -63,17 +41,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SC2153 accepts a variable with a default** (#1467), and **SC2154 knows `printf -v`** (#1466).
 - **SEC009, SEC010 and SEC020 accept a constant** (#1469, #1470, #1471): a program beside the script, a value that every assignment in the file proves constant, a parameter that a `case` compares with fixed names. In doubt the finding stays.
 - **SEC010 knows that `shift` and `set` change `$1`** (#1471). A check of the old value cleared the new one.
+- **SC2086 finds arguments on lines that start with an assignment** (#1291): `x=$(cat $f)`, `LC_ALL=C sort $f` and `x=1; cat $f`. It missed them before.
+- **SC2086 is silent where the shell has nothing to split** (#1291): in a `[[ … ]]` or a `for` list of several lines, and for a variable that holds only plain text everywhere in the file, `pid=/var/run/x.pid`.
+- **A `\` at the end of a line joins two halves of a word** (#1287) for all rules. A `#` that continues a word is no comment.
+- **`mkdir("-p", dir)` gives one `-p`** (#1293).
+- **The page of `bashrs showcase` starts** (#1486). In 8.2.0 it showed the first example only, because `wasm-opt` 108 had damaged it. A test of the library finds that now.
+- **`cargo test` works in the package from crates.io** (#1399). The tests that need the repository are no longer in it.
 
 ### Added
 
+- **`rash-mcp` is a real MCP server** (#1418, #1406). It gives an AI client the tools `lint`, `purify`, `transpile` and `installer_check` over stdin and stdout, each with an input and an output schema. It runs no script and touches no file. No line and no text ends it. Version 1.0.0 printed an example and ended. The crate has the version of the workspace now, and every check of the workspace covers it. The book has a chapter.
 - **SEC001 finds `eval` in backticks**, and SC2086 finds an unquoted variable in `"$(…)"`. Both were missed before (#1456).
 - **SC2295 finds a pattern in double quotes**, `"${v#$p}"` (#1450), and **PERF002 finds a loop on one line** (#1460).
 
 ### Known to be wrong
 
 - A file that `source` reads can change a constant. SEC009, SEC010 and SEC020 do not look into it.
-- SC2086 does not look at lines that start with an assignment (`x=1 cmd $y`).
+- `lint` takes quadratic time for thousands of nested `$((`.
 - SEC010 checks a guard of the form `case $x in *..*) exit` less strictly than the new one: it also accepts it in a branch that may not run.
+
+### Internal
+
+- 236 source files belonged to no module, so their tests never ran (#1384). They are connected or deleted, and a test fails when it happens again. `notify` is no longer a dependency: the only code that used it was never compiled.
+- `Makefile.wasm`, which built a feature that no longer exists, is gone, and `make wasm-mutation` is new (#1400).
 
 ## [8.2.0] - 2026-12-27
 
