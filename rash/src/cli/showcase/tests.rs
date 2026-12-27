@@ -161,3 +161,106 @@ fn test_1361_a_port_in_use_is_an_error() {
     let port = taken.local_addr().unwrap().port();
     assert!(handle_showcase_command(Path::new("."), true, port).is_err());
 }
+
+/// What the tables of a WebAssembly module hold, and which table each table export names.
+struct Tables {
+    types: Vec<u8>,
+    exports: Vec<(String, usize)>,
+}
+
+/// Reads the parts of a module that `Tables` needs.
+/// <https://webassembly.github.io/spec/core/binary/modules.html>
+struct Module<'a>(&'a [u8]);
+
+impl<'a> Module<'a> {
+    fn take(&mut self, count: usize) -> &'a [u8] {
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        taken
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.take(1)[0]
+    }
+
+    fn number(&mut self) -> usize {
+        let (mut value, mut shift) = (0, 0);
+        loop {
+            let byte = self.byte();
+            value |= usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+        }
+    }
+
+    fn name(&mut self) -> String {
+        let length = self.number();
+        String::from_utf8(self.take(length).to_vec()).unwrap()
+    }
+
+    fn tables(mut self) -> Tables {
+        assert_eq!(self.take(8), b"\0asm\x01\0\0\0");
+        let mut tables = Tables {
+            types: Vec::new(),
+            exports: Vec::new(),
+        };
+        while !self.0.is_empty() {
+            let id = self.byte();
+            let size = self.number();
+            let mut section = Module(self.take(size));
+            match id {
+                2 => section.no_table_is_imported(),
+                4 => tables.types = section.table_types(),
+                7 => tables.exports = section.table_exports(),
+                _ => {}
+            }
+        }
+        tables
+    }
+
+    /// An imported table would come before the others and move their numbers.
+    fn no_table_is_imported(&mut self) {
+        for _ in 0..self.number() {
+            let _ = (self.name(), self.name());
+            assert_eq!(self.byte(), 0, "only functions are imported");
+            let _ = self.number();
+        }
+    }
+
+    fn table_types(&mut self) -> Vec<u8> {
+        let count = self.number();
+        let mut types = Vec::new();
+        for _ in 0..count {
+            types.push(self.byte());
+            let has_maximum = self.byte() == 1;
+            let _ = self.number();
+            if has_maximum {
+                let _ = self.number();
+            }
+        }
+        types
+    }
+
+    fn table_exports(&mut self) -> Vec<(String, usize)> {
+        let count = self.number();
+        let all = (0..count).map(|_| (self.name(), self.byte(), self.number()));
+        let tables = all.filter(|(_, kind, _)| *kind == 1);
+        tables.map(|(name, _, index)| (name, index)).collect()
+    }
+}
+
+/// `wasm-opt` 108 exported the table of functions under the name of the table of JavaScript
+/// values. The page did not start in Chrome, and 8.2.0 was published with it.
+#[test]
+fn test_1361_the_table_for_javascript_values_can_hold_them() {
+    const EXTERNREF: u8 = 0x6f;
+    let module = PAGES.iter().find(|p| p.name.ends_with(".wasm")).unwrap();
+    let bytes = module.bytes().unwrap();
+    let tables = Module(&bytes).tables();
+    let is_values = |(name, _): &&(String, usize)| name == "__wbindgen_externrefs";
+    let (_, index) = tables.exports.iter().find(is_values).unwrap();
+    let kind = tables.types[*index];
+    assert_eq!(kind, EXTERNREF, "run `make showcase-bundle` again");
+}

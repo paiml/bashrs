@@ -77,7 +77,7 @@ cargo llvm-cov --version
 
 - the target `wasm32-unknown-unknown`
 - `wasm-bindgen-cli`, in the version of `wasm-bindgen` in `Cargo.lock`
-- `wasm-opt`, from [binaryen](https://github.com/WebAssembly/binaryen)
+- `wasm-opt`, from [binaryen](https://github.com/WebAssembly/binaryen) 125 or later. Version 108, in Debian and Ubuntu, writes a page that does not start
 - `jq`, and `yq` by [mikefarah](https://github.com/mikefarah/yq)
 
 ```bash
