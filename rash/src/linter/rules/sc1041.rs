@@ -105,6 +105,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_1506_which_parens_are_arithmetic() {
+        for (before, expected) in [
+            ("(cat ", false),
+            ("$((1 ", true),
+            ("$((a) ", true),
+            ("$((1 + (a) ", true),
+            ("$((1 + (a))) ", false),
+        ] {
+            assert_eq!(in_arithmetic(before), expected, "{before}");
+        }
+    }
+
+    #[test]
     fn test_sc1041_detects_delimiter_on_same_line() {
         let script = "cat <<EOF hello EOF";
         let result = check(script);

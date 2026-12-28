@@ -85,6 +85,13 @@ fn test_1419_a_failed_step_runs_again() {
     assert!(good.text.contains("ran 3 times"), "{}", good.text);
     assert!(start.elapsed() >= Duration::from_millis(200));
 
+    let start = Instant::now();
+    let wait = "timing = { retry = { count = 1, delay = \"30s\" } }";
+    let first = run(&folder, &step("a", ":", wait));
+    assert_eq!(first.code, Some(0), "{}", first.text);
+    assert!(!first.text.contains(" times"), "{}", first.text);
+    assert!(start.elapsed() < Duration::from_secs(20));
+
     std::fs::remove_file(folder.path().join("n")).unwrap();
     let bad = run(&folder, &step("a", script, &retry(1)));
     assert_eq!(bad.code, Some(1), "{}", bad.text);
@@ -126,7 +133,7 @@ fn test_1419_what_happens_after_a_failure() {
 #[test]
 fn test_1419_a_checkpoint_puts_things_back() {
     let folder = TempDir::new().unwrap();
-    let state = "checkpoint = { enabled = true, state_files = [\"old\", \"new\"], rollback = \"echo r >> log\" }";
+    let state = "checkpoint = { enabled = true, state_files = [\"old\", \"new\", \"none\"], rollback = \"echo r >> log\" }";
     let toml = |end: &str, more: &str| {
         step(
             "a",
@@ -151,6 +158,7 @@ fn test_1419_a_checkpoint_puts_things_back() {
             files,
             "{end} {more}"
         );
+        assert!(!run.text.contains("could not"), "{}", run.text);
         assert_eq!(read(&folder, "log"), log, "{end} {more}");
     }
     let off = toml("exit 1", "").replace("enabled = true", "enabled = false");
@@ -265,6 +273,19 @@ fn test_1419_conditions_are_checked() {
         ),
         (
             "postconditions = { file_mode = \"none:644\" }".to_string(),
+            false,
+        ),
+        (
+            "preconditions = { file_exists = \"installer.toml\" }".to_string(),
+            true,
+        ),
+        (
+            "preconditions = { file_exists = \"none\" }".to_string(),
+            false,
+        ),
+        (
+            "preconditions = { file_exists = \"installer.toml\", command_succeeds = \"false\" }"
+                .to_string(),
             false,
         ),
         (in_group(&group), true),

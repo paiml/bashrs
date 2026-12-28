@@ -133,6 +133,8 @@ fn test_1419_the_system_has_to_fit() {
         ("ubuntu >= 22.04", true),
         ("ubuntu >= 22.10", false),
         ("ubuntu > 22.04", false),
+        ("ubuntu > 20.04", true),
+        ("ubuntu < 23", true),
         ("ubuntu < 22.04", false),
         ("ubuntu <= 22.4.0", true),
         ("ubuntu = 22.04", true),
@@ -153,6 +155,38 @@ fn test_1419_the_system_has_to_fit() {
         .is_err());
     assert!(check_systems(&["ubuntu => 20".to_string()]).is_err());
     assert!(check_systems(&["ubuntu >= 20".to_string(), "linux".to_string()]).is_ok());
+}
+
+#[test]
+fn test_1419_this_system() {
+    let host = Host::current();
+    let folder = tempfile::tempdir().unwrap();
+    let owner = std::process::Command::new("stat")
+        .args(["-c", "%u"])
+        .arg(folder.path())
+        .output();
+    if let Some(owner) = owner.ok().filter(|owner| owner.status.success()) {
+        assert_eq!(host.is_root, owner.stdout == b"0\n");
+    }
+    if let Ok(release) = std::fs::read_to_string("/etc/os-release") {
+        let is_id = |line: &str| line.replace('"', "") == format!("ID={}", host.os);
+        assert!(release.lines().any(is_id), "{}", host.os);
+    }
+}
+
+#[test]
+fn test_1419_the_limit_of_the_executor() {
+    for (timeout_secs, passes) in [(0, true), (1, false), (60, true)] {
+        let config = crate::installer::ExecutorConfig {
+            timeout_secs,
+            ..Default::default()
+        };
+        let executor = crate::installer::StepExecutor::with_config(config);
+        let step = &spec("", "[step.script]\ncontent = \"sleep 1.5\"").step[0];
+        let result = executor.execute_step(step);
+        let passed = result.is_ok_and(|result| result.success);
+        assert_eq!(passed, passes, "{timeout_secs}");
+    }
 }
 
 #[test]

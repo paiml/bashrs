@@ -2,6 +2,12 @@ use super::*;
 use crate::linter::shell_type::ShellType;
 
 #[test]
+fn test_1455_sc1073_is_registered() {
+    let compat = get_rule_compatibility("SC1073");
+    assert_eq!(compat, Some(ShellCompatibility::Universal));
+}
+
+#[test]
 fn test_sec_rules_are_universal() {
     for i in 1..=8 {
         let rule_id = format!("SEC{:03}", i);

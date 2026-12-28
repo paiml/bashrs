@@ -28,6 +28,15 @@ fn accepts(shell: &str, script: &str) -> bool {
 }
 
 #[test]
+fn test_1455_the_finding_covers_the_line() {
+    let result = lint_shell("#!/bin/sh\nif a\n  b c\nfi\n");
+    let found = result.diagnostics.iter().find(|d| d.code == "SC1073");
+    let span = found.unwrap().span;
+    let place = [span.start_line, span.start_col, span.end_line, span.end_col];
+    assert_eq!(place, [4, 1, 4, 3]);
+}
+
+#[test]
 fn test_1455_a_script_that_no_shell_reads_is_an_error() {
     for (body, line, text) in [
         (
@@ -126,6 +135,14 @@ fn test_1455_an_extended_pattern_is_no_error() {
 fn test_1455_another_shell_is_not_judged() {
     let body = "for f (*.c) { print $f }\nif [[ -f a ]] { print b }\n";
     assert_eq!(findings(&format!("#!/bin/bash\n{body}")).len(), 1);
+    for head in [
+        "#!/usr/bin/env bash",
+        "#!/usr/bin/env -S bash",
+        "#!/usr/bin/env A=1 bash",
+        "#!/bin/sh",
+    ] {
+        assert_eq!(findings(&format!("{head}\n{body}")).len(), 1, "{head}");
+    }
     for head in [
         "#!/usr/bin/env zsh",
         "#!/bin/ksh",

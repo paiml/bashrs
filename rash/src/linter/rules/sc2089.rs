@@ -59,7 +59,7 @@ pub fn check(source: &str) -> LintResult {
             if !stores_a_quote(trimmed) {
                 continue;
             }
-            let start_col = line.len() - trimmed.len() + mat.start() + 1;
+            let start_col = line.len() - trimmed.len() + 1;
             let end_col = start_col + mat.as_str().len();
 
             let diagnostic = Diagnostic::new(
