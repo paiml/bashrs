@@ -49,6 +49,14 @@ fn test_1503_errors_name_the_line_and_values_have_an_indent() {
         "{script}"
     );
     assert!(script.contains("\n        echo $((a - 1))\n"), "{script}");
+
+    let source = "fn tell(word: &str) { println!(\"{}\", word); }\n\
+                  fn main() { let n = 1; tell(\"a\"); println!(\"{}\", n); }";
+    let script = build(source).unwrap();
+    assert!(
+        script.contains("word=\"$1\"") && script.contains("n='1'"),
+        "{script}"
+    );
 }
 
 /// One step of a random program. The numbers choose among the names in scope.
