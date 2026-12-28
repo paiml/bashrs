@@ -392,7 +392,7 @@ fn apply_fixes_to_output(
                 output_format,
                 file_path,
             )
-            .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+            .map_err(Error::Io)?;
         }
     }
 
@@ -446,7 +446,7 @@ fn apply_fixes_inplace(
                     output_format,
                     file_path,
                 )
-                .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+                .map_err(Error::Io)?;
             }
         }
         Err(e) => {
@@ -467,8 +467,7 @@ pub(crate) fn show_lint_results(
 
     let output_format = convert_lint_format(format);
     let file_path = input.to_str().unwrap_or("unknown");
-    write_results(&mut std::io::stdout(), result, output_format, file_path)
-        .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+    write_results(&mut std::io::stdout(), result, output_format, file_path).map_err(Error::Io)?;
 
     // Exit with appropriate code
     if result.has_errors() {

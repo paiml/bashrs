@@ -1,0 +1,11 @@
+{
+  "ticket": "1398",
+  "contract": "a reader that closes the output of `bashrs` early ends it quietly",
+  "claim": "The exit status is 141, as for a program that SIGPIPE ends, and stderr has no message about it. Every other panic and error stays loud.",
+  "obligations": [
+    "PIPE-001: a command that prints with `println!` ends with 141",
+    "PIPE-002: a command that writes findings, such as `lint`, ends with 141",
+    "PIPE-003: `showcase --serve` goes on when a client disconnects"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1398_closed_output"
+}

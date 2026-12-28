@@ -144,7 +144,7 @@ pub(crate) fn handle_lint_fixes(
                 output_format,
                 file_path,
             )
-            .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+            .map_err(Error::Io)?;
 
             Ok(())
         }
@@ -172,7 +172,7 @@ pub(crate) fn output_lint_results_no_exit(
     let output_format = super::convert_lint_format(format);
     let file_path = input.to_str().unwrap_or("unknown");
     write_results(&mut std::io::stdout(), result, output_format, file_path)
-        .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+        .map_err(Error::Io)?;
 
     Ok(())
 }
