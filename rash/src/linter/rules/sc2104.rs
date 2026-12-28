@@ -10,90 +10,39 @@
 // Good:
 //   if [ "$var" = "value" ]; then
 
+use crate::linter::rules::posix_bracket;
 use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
-use regex::Regex;
 
-static MISSING_SPACE_BEFORE_BRACKET: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: anything followed by ] without space before it
-    Regex::new(r"[^\s\[]\]").unwrap()
-});
-
-static TEST_COMMAND: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\[\s+").unwrap());
-
-/// Check if a position is inside a parameter expansion ${...}
-fn is_inside_param_expansion(line: &str, pos: usize) -> bool {
-    let chars: Vec<char> = line.chars().collect();
-    let mut depth = 0;
-
-    for i in 0..pos.min(chars.len()) {
-        if i + 1 < chars.len() && chars[i] == '$' && chars[i + 1] == '{' {
-            depth += 1;
-        } else if chars[i] == '}' && depth > 0 {
-            depth -= 1;
-        }
-    }
-
-    depth > 0
-}
-
-/// Is this `]` real test syntax, or is it text that merely looks like it?
-///
-/// Three ways it is not:
-///   * `]]` — the closing half of a double-bracket test.
-///   * Inside `${...}` — e.g. `${#array[@]}`, `${var[$key]}` (issue #88).
-///
-/// Quoted text is NOT handled here: SC2104 is in `linter::quoting`'s allowlist,
-/// so it receives a source in which literal text is already inert filler
-/// (issue #244). A rule that also guarded quoting itself would be a second,
-/// divergent implementation of it.
-fn is_real_missing_space(line: &str, end: usize) -> bool {
-    if end < line.len() && line.chars().nth(end) == Some(']') {
-        return false;
-    }
-    !is_inside_param_expansion(line, end - 1)
-}
-
-/// Build the fixed line with a space inserted before the `]`.
-fn fixed_line(line: &str, start: usize, end: usize, matched: &str) -> String {
-    let spaced = format!("{} ]", &matched[..matched.len() - 1]);
-    format!("{}{}{}", &line[..start], spaced, &line[end..])
-}
-
+/// Quoted text is NOT handled here: SC2104 is in `linter::quoting`'s allowlist, so it receives a
+/// source in which literal text is already inert filler (issue #244).
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
 
     for (i, line) in source.lines().enumerate() {
-        let line_num = i + 1;
-
         // Comments are prose; `[[...]]` is bash's own construct, not SC2104.
-        if line.trim_start().starts_with('#') || !TEST_COMMAND.is_match(line) || line.contains("[[")
-        {
+        if line.trim_start().starts_with('#') || line.contains("[[") {
             continue;
         }
-
-        for mat in MISSING_SPACE_BEFORE_BRACKET.find_iter(line) {
-            if !is_real_missing_space(line, mat.end()) {
-                continue;
-            }
-            result.add(
-                Diagnostic::new(
-                    "SC2104",
-                    Severity::Error,
-                    "Missing space before ]",
-                    Span::new(line_num, mat.start() + 1, line_num, mat.end() + 1),
-                )
-                .with_fix(Fix::new(fixed_line(
-                    line,
-                    mat.start(),
-                    mat.end(),
-                    mat.as_str(),
-                ))),
-            );
+        for close in posix_bracket::glued_closers(line) {
+            result.add(diagnostic(line, i + 1, close));
         }
     }
 
     result
+}
+
+/// The span is the character before the bracket and the bracket; the fix puts a blank between.
+fn diagnostic(line: &str, line_num: usize, close: usize) -> Diagnostic {
+    let before = line.get(..close).and_then(|text| text.chars().next_back());
+    let before = before.map(String::from).unwrap_or_default();
+    let start = close - before.len();
+    Diagnostic::new(
+        "SC2104",
+        Severity::Error,
+        "Missing space before ]",
+        Span::new(line_num, start + 1, line_num, close + 2),
+    )
+    .with_fix(Fix::new(format!("{before} ]")))
 }
 
 #[cfg(test)]

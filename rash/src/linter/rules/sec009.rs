@@ -25,6 +25,7 @@
 //! ```
 
 use crate::linter::constants::Constants;
+use crate::linter::nesting;
 use crate::linter::shell_words::Script;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
@@ -50,7 +51,11 @@ pub fn check(source: &str) -> LintResult {
             if let Some(cmd_col) = find_command(line, db_cmd) {
                 // Check if this line contains SQL query construction with variables
                 // and one of them is no constant of the script (#1470).
-                if contains_sql_with_variable(line) && !constants.proves(&script, line, offset) {
+                let (from, to) = substitution_around(line, cmd_col);
+                let text = line.get(from..to).unwrap_or(line);
+                if contains_sql_with_variable(line)
+                    && !constants.proves(&script, text, offset + from)
+                {
                     let span = Span::new(line_num + 1, cmd_col + 1, line_num + 1, line.len());
 
                     let diag = Diagnostic::new(
@@ -71,6 +76,19 @@ pub fn check(source: &str) -> LintResult {
     }
 
     result
+}
+
+/// The byte range in `line` of the innermost `$( … )` around `at`, or of the whole line.
+/// Nothing outside of it can change the query (#1492).
+fn substitution_around(line: &str, at: usize) -> (usize, usize) {
+    let bytes = line.as_bytes();
+    let before = line.get(..at).unwrap_or("");
+    let mut opens = before.rmatch_indices("$(").map(|(open, _)| open);
+    let found = opens.find_map(|open| {
+        let end = nesting::skip(bytes, open).filter(|end| *end > at)?;
+        Some((open + 2, end))
+    });
+    found.unwrap_or((0, line.len()))
 }
 
 /// Find a command in a line (word boundary detection)

@@ -1,0 +1,15 @@
+{
+  "ticket": "1492",
+  "contract": "a lint rule reads nested quotes, expansions and text as the shell does",
+  "covers_tickets": ["1492", "1484", "1479", "1478", "1474", "1475", "1476", "1477", "1481", "1482", "1489", "1491", "1427"],
+  "claim": "Each reported line is free of the reported error, and each touched rule still reports the defect it exists for. No rule is added, no path is excluded and no suppression is added.",
+  "obligations": [
+    "FP-001: every line of the covered tickets lints without the reported finding; SC2210 on a name that the script never uses and SEC022 on a constant key that is added once are warnings, not errors",
+    "TP-001: the real defect of the same form keeps its finding and its severity",
+    "MONO-001: a touched rule reports nothing on a line where 8.3.0 reported nothing, so no script that passes with 8.3.0 fails",
+    "NEST-001: the scanner over quotes, escapes and expansions is total: for any bytes it returns a position after the start and not past the end",
+    "FIX-001: the suggested fix of BRS0010 is the text of its span with one blank before the bracket",
+    "KEY-001: SEC022 is a warning only if every authorized_keys append on the line is a printf or echo of constants, right after `grep -q ... ||` for the same key in the same file"
+  ],
+  "done_test": "cargo test -p bashrs --lib false_errors"
+}

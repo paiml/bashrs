@@ -21,6 +21,7 @@
 //
 // Note: This is a simplified check. Full POSIX compliance requires deeper analysis.
 
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -55,8 +56,9 @@ pub fn check(source: &str) -> LintResult {
         return result;
     }
 
-    // Check for bash-specific features
-    for (line_num, line) in lines.iter().enumerate().skip(1) {
+    // #1491: a word in a comment, or in a string that no shell runs, is no command.
+    let masked = mask_text(source);
+    for (line_num, line) in masked.lines().enumerate().skip(1) {
         let line_num = line_num + 1;
 
         if line.trim_start().starts_with('#') {

@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.3.1] - 2026-12-29
+
+No false error: 13 reports of correct lines that `bashrs lint` rejected (#1492, #1427 and those named below). Bug fixes only. No option, rule or command is new or gone, and no script that passes with 8.3.0 should fail with 8.3.1.
+
+### What was measured
+
+- The 499 shell scripts of 8.3.0: 25,639 findings then, 25,580 now. No finding is new. Each of the 59 that are gone was read: all are text in a string, a comment or an awk program, or an option.
+- SEC003, SEC008, SEC009, SEC010, SEC011, SEC015, SEC022 and DET002 have the same number of findings on these scripts as before.
+- The 56 attacks of 8.3.0, each a real defect written to slip through: all are still reported.
+- 10,500 random scripts of shell fragments, 8.3.0 against 8.3.1: no rule that was changed reports more, or a higher severity, on any of them. Earlier rounds found three such cases, which were repaired.
+- The exit status of `lint` is worse for none of the 499 scripts, and better for five.
+- Mutation testing on the changed lines: 228 of 229 mutants are found. The last one, in SC1106, changes nothing that a script can show.
+- 17,776 library tests pass.
+- `bashrs corpus run`: 18,814 entries, 84.7 points, as before.
+
+### Fixed
+
+- **SEC009, SEC003 and SEC022 accept three correct lines** (#1492). `[ "$(sqlite3 :memory: "select 1+1")" = 2 ]` has a fixed query. `{}` is safe as an argument of its own, in the text of `sh -c '…'` too. A key that the script itself holds, and that `grep -q` looks for first, is a warning in SEC022; every other append to `authorized_keys` is still an error.
+- **BRS0010 and SC1020 find the bracket that closes the test** (#1484, #1479, #1478, #1477). They reported the `]` of `[!0-9]*` in a `case`, of `F[$i]=1` behind a test, of `$((a[$s]))`, and a regex that ends in `\ `.
+- **The fix that BRS0010 suggests is right.** The JSON output offered a whole line as the text for two characters, and with #1484 a pattern that also lets a blank through. `--fix` never applied it.
+- **SC1106 and SC1079 read `"$(wc -c < "$f")"` as one string** (#1474, #1475).
+- **SC2135, SC2164 and SC2039 skip comments and strings that no shell runs** (#1482, #1489, #1491). The string in `sh -c '…'` is still checked.
+- **SEC008 and SEC015 want a shell behind the pipe** (#1476, #1427), not a word that starts like one: `sha256sum`, `shasum`.
+- **SC2210 knows an option** (#1481). `A=--allow-edit` has no finding, and `B=--all` is a warning. If the script has a variable of that name, `B=--all` is still an error.
+- **SC2164 suggests the whole directory.** For `cd "$HOME/my dir"` the fix ended in the middle of the quotes.
+
 ## [8.3.0] - 2026-12-27
 
 `bashrs lint` read a script line by line and took text for commands. It now reads the commands of the whole script. This closes 21 reports of false findings (#1456), and the linter finds defects that it missed before. `rash-mcp` is a real MCP server now, and is published with the same version.

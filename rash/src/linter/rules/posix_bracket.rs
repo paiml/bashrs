@@ -18,6 +18,8 @@
 //! blank. `[0-7]`, `arr[0]` and `[[` all fail that test, while `[ -f x ]` — and
 //! the defective `[ -f x]` these rules exist to catch — pass it.
 
+use crate::linter::nesting;
+
 /// Byte offsets of every `[` on `line` that opens a `[ … ]` test command.
 ///
 /// Three conditions, all necessary:
@@ -44,8 +46,11 @@ fn encloses_blank(line: &str, open: usize) -> bool {
     if bytes.get(open + 1).is_some_and(u8::is_ascii_whitespace) {
         return true;
     }
-    close_of(line, open)
-        .is_some_and(|close| bytes[open + 1..close].iter().any(u8::is_ascii_whitespace))
+    let has_blank = |close: usize| bytes[open..close].iter().any(u8::is_ascii_whitespace);
+    let first_end = (open..bytes.len()).find(|&j| bytes[j] == b']' && closes_word(bytes, j));
+    // `[a-z]foo` is a glob, whatever stands behind it.
+    let own_end = closers(line, open + 1).first().copied();
+    first_end.is_some_and(has_blank) && own_end.is_some_and(has_blank)
 }
 
 /// Byte offsets at which a word begins a command, on this line.
@@ -128,8 +133,9 @@ pub fn double_openers(line: &str) -> Vec<usize> {
 /// followed by `*`, not by a blank.
 pub fn double_close_of(line: &str, open: usize) -> Option<usize> {
     let bytes = line.as_bytes();
-    (open + 2..bytes.len().saturating_sub(1))
-        .find(|&j| bytes[j] == b']' && bytes[j + 1] == b']' && closes_word(bytes, j + 1))
+    closers(line, open)
+        .into_iter()
+        .find(|&j| bytes.get(j + 1) == Some(&b']') && closes_word(bytes, j + 1))
 }
 
 /// Byte offset of the `]` closing the test opened at `open`, if any.
@@ -139,7 +145,54 @@ pub fn double_close_of(line: &str, open: usize) -> Option<usize> {
 /// found: there the `]` is followed by end of line.
 pub fn close_of(line: &str, open: usize) -> Option<usize> {
     let bytes = line.as_bytes();
-    (open + 1..bytes.len()).find(|&j| bytes[j] == b']' && closes_word(bytes, j))
+    closers(line, open)
+        .into_iter()
+        .find(|&j| closes_word(bytes, j))
+}
+
+/// Byte offset of every `]` from `from` on, up to a `;`, that closes no `[` of its own word and stands in no
+/// quotes and no expansion: `$((a[$i]))`, `F[1]` and `[!0-9]*` have none (#1478, #1479, #1484).
+pub fn closers(line: &str, from: usize) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let (mut out, mut open, mut i) = (Vec::new(), 0usize, from);
+    while let Some(&b) = bytes.get(i) {
+        if let Some(end) = nesting::skip(bytes, i) {
+            i = end;
+            continue;
+        }
+        match b {
+            b'[' => open += 1,
+            b']' if open > 0 => open -= 1,
+            b']' => out.push(i),
+            // The command ends here, with or without its bracket.
+            b';' => break,
+            _ if b.is_ascii_whitespace() => open = 0,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Every `]` of a `[ … ]` test that no blank precedes: `[ a = b]`.
+///
+/// Unlike [`openers`], this takes each `[` that is a word of its own, because the test may stand
+/// in a `case` arm or behind a wrapper. The search ends at the `]` that closes the test.
+pub fn glued_closers(line: &str) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let is_blank = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_whitespace);
+    let starts_word =
+        |at: usize| at == 0 || is_blank(at - 1) || b";&|(`{!".contains(&bytes[at - 1]);
+    let mut out = std::collections::BTreeSet::new();
+    for (open, _) in line.match_indices('[') {
+        if !starts_word(open) || !is_blank(open + 1) {
+            continue;
+        }
+        let of_test = closers(line, open);
+        let glued = of_test.into_iter().take_while(|&at| !is_blank(at - 1));
+        out.extend(glued.filter(|&at| bytes.get(at + 1) != Some(&b']') && bytes[at - 1] != b']'));
+    }
+    out.into_iter().collect()
 }
 
 fn closes_word(bytes: &[u8], j: usize) -> bool {

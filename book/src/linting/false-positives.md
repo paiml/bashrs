@@ -729,3 +729,35 @@ Three cases are no longer found:
 - `if x; then exit 1; else exit 2; fi` on a single line. Written on several lines it never was.
 - a `{` on one line with `exit 1; }` on a later one.
 - an `exit 1` below a line that ends in `\|`, which the rule takes for a pipe.
+
+## What 8.3.1 reads as one unit
+
+8.3.1 repairs 13 more reports. A quoted string with a command in it is one unit, and so is
+`$(( … ))`. These lines are clean now:
+
+```bash
+[ "$(sqlite3 :memory: "select 1+1")" = 2 ]            # SEC009: the query is fixed
+[ "$(wc -c < "$f")" != 0 ]                            # SC1106, SC1079
+[ $((SECONDS - a[$s])) -gt 1500 ]                     # SC1020, BRS0010: a subscript
+case $1 in *[!0-9]*) exit 1 ;; esac; [ "${#1}" = 32 ] # BRS0010: a pattern
+curl -s "$url" | sha256sum                            # SEC008, SEC015: no shell
+true # wait while it loads, then go on                # SC2135: a comment
+```
+
+These are still errors:
+
+```bash
+sqlite3 db "select * from t where a = $x"
+[ "$x" = 32]
+curl -s "$url" | sh
+```
+
+SEC022 is a warning, not an error, for a key that the script itself holds and adds only once:
+
+```bash
+key="ssh-ed25519 AAAA me"
+grep -qxF "$key" ~/.ssh/authorized_keys || printf "%s\n" "$key" >> ~/.ssh/authorized_keys
+```
+
+If the key comes from an argument, a file or the network, or if nothing looks for it first, it
+stays an error.

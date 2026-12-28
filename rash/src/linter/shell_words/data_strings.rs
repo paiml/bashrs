@@ -26,8 +26,19 @@ pub enum Traps {
 /// The source with filler in place of comments and of strings that are data.
 /// Every byte keeps its line and column.
 pub fn mask_data_strings(source: &str, traps: Traps) -> String {
+    mask(source, traps, has_words)
+}
+
+/// [`mask_data_strings`] for a rule that looks for syntax, not for a dangerous string: in
+/// `sed 's/[[:space:]]//'` even a string without a blank has nothing to report (#1482, #1489,
+/// #1491).
+pub fn mask_text(source: &str) -> String {
+    mask(source, Traps::Code, |_| true)
+}
+
+fn mask(source: &str, traps: Traps, can_hide: fn(&ShellWord) -> bool) -> String {
     let script = Script::new(source);
-    let data = Data::new(&script, traps).ranges();
+    let data = Data::new(&script, traps, can_hide).ranges();
     let per_line: Vec<Vec<(usize, usize)>> = (1..=script.line_starts().len())
         .map(|n| masked_columns(&script, &data, n))
         .collect();
@@ -64,6 +75,8 @@ fn masked_columns(script: &Script<'_>, data: &[(usize, usize)], n: usize) -> Vec
 struct Data<'s, 'a> {
     script: &'s Script<'a>,
     traps: Traps,
+    /// Can the string hide what the rule looks for?
+    can_hide: fn(&ShellWord) -> bool,
     /// The last stage of a pipeline that runs or keeps what it reads.
     runs_at: HashMap<u32, u32>,
     /// Before this offset, a block or a function prints what a shell runs.
@@ -71,7 +84,7 @@ struct Data<'s, 'a> {
 }
 
 impl<'s, 'a> Data<'s, 'a> {
-    fn new(script: &'s Script<'a>, traps: Traps) -> Self {
+    fn new(script: &'s Script<'a>, traps: Traps, can_hide: fn(&ShellWord) -> bool) -> Self {
         let mut runs_at = HashMap::new();
         let (mut unsafe_until, mut simple) = (0, HashSet::new());
         for c in script.commands() {
@@ -91,6 +104,7 @@ impl<'s, 'a> Data<'s, 'a> {
         Self {
             script,
             traps,
+            can_hide,
             runs_at,
             unsafe_until,
         }
@@ -106,7 +120,7 @@ impl<'s, 'a> Data<'s, 'a> {
                 c.words()
                     .iter()
                     .filter(|w| !(runs && w.role == WordRole::RedirectTarget))
-                    .filter(|w| is_data_word(self.script, w))
+                    .filter(|w| (self.can_hide)(w) && is_data_word(self.script, w))
                     .for_each(|w| push_without_substitutions(w, &mut out));
             }
         }
@@ -149,14 +163,16 @@ fn prints_itself(c: &ScriptCommand) -> bool {
     !starts_block && PRINTERS.iter().any(|name| c.is_named(name))
 }
 
+/// `"-k"` is `-k`: only a string of several words can hide a command.
+fn has_words(w: &ShellWord) -> bool {
+    w.raw
+        .contains(|c: char| c.is_whitespace() || "|;&<>".contains(c))
+}
+
 fn is_data_word(script: &Script<'_>, w: &ShellWord) -> bool {
     let is_operand = matches!(w.role, WordRole::Argument | WordRole::RedirectTarget);
-    // `"-k"` is `-k`: only a string of several words can hide a command.
-    let has_words = w
-        .raw
-        .contains(|c: char| c.is_whitespace() || "|;&<>".contains(c));
     let after = w.col - 1 + w.raw.len();
-    is_operand && has_words && assignment_name(&w.raw).is_none() && after <= script.source().len()
+    is_operand && assignment_name(&w.raw).is_none() && after <= script.source().len()
 }
 
 fn push_without_substitutions(w: &ShellWord, out: &mut Vec<(usize, usize)>) {

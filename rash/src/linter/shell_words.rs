@@ -34,7 +34,7 @@
 mod data_strings;
 mod parts;
 mod script;
-pub use data_strings::{mask_data_strings, Traps};
+pub use data_strings::{mask_data_strings, mask_text, Traps};
 pub(crate) use parts::{parts, PartKind};
 pub use script::{unquoted, Reach, Script, ScriptCommand};
 
@@ -1056,7 +1056,7 @@ fn to_shell_word(text: &str, base: usize, w: &RawWord) -> ShellWord {
 }
 
 /// True for a fully literal `-exec` / `-execdir` / `-ok` / `-okdir` predicate.
-fn is_exec_predicate(w: &ShellWord) -> bool {
+pub(crate) fn is_exec_predicate(w: &ShellWord) -> bool {
     w.expansions.is_empty() && EXEC_PREDICATES.contains(&w.literal.as_str())
 }
 
