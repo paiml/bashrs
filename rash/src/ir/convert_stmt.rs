@@ -17,14 +17,8 @@ impl IrConverter {
                 declaration,
             } => self.convert_let_stmt(name, value, *declaration),
             Stmt::Expr(expr) => self.convert_expr(expr),
-            Stmt::Return(Some(expr)) => {
-                let value = self.convert_expr_to_value(expr)?;
-                Ok(ShellIR::Exit {
-                    code: 0,
-                    message: Some(format!("{value:?}")),
-                })
-            }
-            Stmt::Return(None) => Ok(ShellIR::Exit {
+            // The lowering has moved a value with a call in front of the `return`.
+            Stmt::Return(_) => Ok(ShellIR::Exit {
                 code: 0,
                 message: None,
             }),
@@ -84,7 +78,16 @@ impl IrConverter {
             return Ok(ir);
         }
 
+        // `let b = a;` on an array copies each element.
+        if let crate::ast::Expr::Variable(source) = value {
+            let length = self.arrays.borrow().get(source).copied();
+            if let Some(length) = length {
+                return Ok(self.copy_array(source, name, length));
+            }
+        }
+
         let shell_value = self.convert_expr_to_value(value)?;
+        self.arrays.borrow_mut().remove(name);
         self.record_bool_binding(name, is_bool, declaration);
         if declaration {
             self.declared_vars.borrow_mut().insert(name.to_string());
@@ -96,10 +99,19 @@ impl IrConverter {
         })
     }
 
+    fn copy_array(&self, source: &str, name: &str, length: usize) -> ShellIR {
+        self.arrays.borrow_mut().insert(name.to_string(), length);
+        let is_bool = self.bool_arrays.borrow().contains(source);
+        self.record_array_binding(name, is_bool, true);
+        let copies = (0..length).map(|i| ShellIR::Let {
+            name: format!("{name}_{i}"),
+            value: ShellValue::Variable(format!("{source}_{i}")),
+            effects: EffectSet::pure(),
+        });
+        ShellIR::Sequence(copies.collect())
+    }
+
     fn convert_let_array(&self, name: &str, elems: &[crate::ast::Expr]) -> Result<ShellIR> {
-        self.arrays
-            .borrow_mut()
-            .insert(name.to_string(), elems.len());
         let mut stmts = Vec::new();
         for (i, elem) in elems.iter().enumerate() {
             let elem_val = self.convert_expr_to_value(elem)?;
@@ -109,6 +121,10 @@ impl IrConverter {
                 effects: EffectSet::pure(),
             });
         }
+        // After the elements: they can read a variable that had this name before.
+        self.arrays
+            .borrow_mut()
+            .insert(name.to_string(), elems.len());
         Ok(ShellIR::Sequence(stmts))
     }
 
@@ -197,18 +213,16 @@ impl IrConverter {
         let start_val = self.convert_expr_to_value(start)?;
         let end_val = self.convert_expr_to_value(end)?;
         let adjusted_end = adjust_range_end(end_val, inclusive);
-        let shadow_vars = self.detect_shadows(body);
         let body_ir = self.with_bool_scope(|| {
             self.bool_vars.borrow_mut().remove(var);
-            self.convert_loop_body_with_shadows(body, &shadow_vars)
+            self.convert_stmts(body)
         })?;
-        let for_ir = ShellIR::For {
+        Ok(ShellIR::For {
             var: var.to_string(),
             start: start_val,
             end: adjusted_end,
             body: Box::new(body_ir),
-        };
-        self.wrap_with_shadow_save_restore(for_ir, &shadow_vars)
+        })
     }
 
     fn convert_for_iterable(
@@ -217,7 +231,7 @@ impl IrConverter {
         iter: &crate::ast::Expr,
         body: &[crate::ast::Stmt],
     ) -> Result<ShellIR> {
-        let shadow_vars = self.detect_shadows(body);
+        self.check_iterable(iter)?;
         let iter_is_bool = self.iter_yields_bool(iter);
         let body_ir = self.with_bool_scope(|| {
             if iter_is_bool {
@@ -225,9 +239,9 @@ impl IrConverter {
             } else {
                 self.bool_vars.borrow_mut().remove(var);
             }
-            self.convert_loop_body_with_shadows(body, &shadow_vars)
+            self.convert_stmts(body)
         })?;
-        let loop_ir = match iter {
+        Ok(match iter {
             crate::ast::Expr::Array(elements) => {
                 let items: Vec<ShellValue> = elements
                     .iter()
@@ -266,8 +280,7 @@ impl IrConverter {
                     body: Box::new(body_ir),
                 }
             }
-        };
-        self.wrap_with_shadow_save_restore(loop_ir, &shadow_vars)
+        })
     }
 
     fn convert_match_stmt(
@@ -306,14 +319,11 @@ impl IrConverter {
         body: &[crate::ast::Stmt],
     ) -> Result<ShellIR> {
         let condition_value = self.convert_bool_condition(condition)?;
-        let shadow_vars = self.detect_shadows(body);
-        let body_ir =
-            self.with_bool_scope(|| self.convert_loop_body_with_shadows(body, &shadow_vars))?;
-        let while_ir = ShellIR::While {
+        let body_ir = self.with_bool_scope(|| self.convert_stmts(body))?;
+        Ok(ShellIR::While {
             condition: condition_value,
             body: Box::new(body_ir),
-        };
-        self.wrap_with_shadow_save_restore(while_ir, &shadow_vars)
+        })
     }
 
     pub(crate) fn convert_stmts(&self, stmts: &[crate::ast::Stmt]) -> Result<ShellIR> {

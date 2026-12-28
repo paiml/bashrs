@@ -371,7 +371,7 @@ pub fn transpile(input: &str, config: &Config) -> Result<String> {
     ast::validate(&ast)?;
     validation_pipeline.validate_ast(&ast)?;
 
-    let ir = ir::from_ast(&ast)?;
+    let ir = ir::from_source_ast(&ast)?;
     validation_pipeline.validate_ir(&ir)?;
 
     let optimized = ir::optimize(ir, config)?;
@@ -398,7 +398,7 @@ pub fn transpile_with_trace(input: &str, config: &Config) -> Result<(String, Dec
     ast::validate(&ast)?;
     validation_pipeline.validate_ast(&ast)?;
 
-    let ir = ir::from_ast(&ast)?;
+    let ir = ir::from_source_ast(&ast)?;
     validation_pipeline.validate_ir(&ir)?;
 
     let optimized = ir::optimize(ir, config)?;
@@ -550,4 +550,23 @@ pub fn check(input: &str) -> Result<()> {
     let ast = services::parser::parse(input)?;
     ast::validate(&ast)?;
     Ok(())
+}
+
+/// The names that the script of a program calls as commands though nobody declares them, in
+/// alphabetical order.
+///
+/// `git("status")` is a command of the system, and [`transpile`] cannot know which of them the
+/// machine has. A typo looks the same. This leaves out the functions of the program, the builtins
+/// of bashrs, and the commands that most systems have.
+///
+/// ```rust
+/// let source = r#"fn main() { mkdir_p("/tmp/a"); git("status"); }"#;
+/// assert_eq!(bashrs::unusual_commands(source).unwrap(), ["mkdir_p"]);
+/// ```
+///
+/// # Errors
+///
+/// Returns `Err` if the input does not parse.
+pub fn unusual_commands(input: &str) -> Result<Vec<String>> {
+    Ok(ir::unusual_commands(&services::parser::parse(input)?))
 }

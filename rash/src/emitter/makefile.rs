@@ -152,7 +152,7 @@ fn is_plain_text(expr: &Expr) -> bool {
 
 /// Fallback: transpile Rust to bash shell code and wrap in a Makefile `all:` target.
 fn emit_bash_as_makefile(ast: &RestrictedAst) -> Result<String> {
-    let ir = crate::ir::from_ast(ast)?;
+    let ir = crate::ir::from_source_ast(ast)?;
     let shell = crate::emitter::emit(&ir)?;
     wrap_shell_in_makefile(&shell)
 }

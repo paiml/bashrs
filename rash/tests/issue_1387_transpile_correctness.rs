@@ -197,8 +197,8 @@ fn main() {
         .expect_err("2D indexing d[i][j] must be refused")
         .to_string();
     assert!(
-        err.to_lowercase().contains("index"),
-        "error should name index expression, got: {err}"
+        err.contains("one-dimensional array"),
+        "error should name the expression, got: {err}"
     );
     assert!(
         !err.contains("unknown"),
@@ -701,10 +701,6 @@ fn test_1387_bool_function_that_prints_is_refused() {
             "through a function that prints",
             "fn log(m: &str) { println!(\"{}\", m); } fn build() -> bool { log(\"building\"); true }",
         ),
-        (
-            "through a function whose value is dropped",
-            "fn count() -> i32 { 3 } fn build() -> bool { count(); true }",
-        ),
     ] {
         let src = format!("{helpers} fn main() {{ if build() {{ println!(\"deploy\"); }} }}");
         let err = bashrs::transpile(&src, &Config::default())
@@ -724,7 +720,10 @@ fn test_1387_bool_function_that_does_not_print_to_stdout_matches_rustc() {
 fn inner(n: i32) -> bool { n > 2 }
 fn outer(n: i32) -> bool { inner(n) }
 fn show(n: i32) { println!("show {}", n); }
+fn count() -> i32 { 3 }
+fn drops_a_value() -> bool { count(); true }
 fn main() {
+    if drops_a_value() { println!("dropped"); }
     if outer(3) { show(3); }
     if outer(1) { show(1); } else { println!("no"); }
 }

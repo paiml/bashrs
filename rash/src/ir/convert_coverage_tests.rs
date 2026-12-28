@@ -3,7 +3,7 @@
 
 //! Coverage tests for ir/convert.rs and ir/convert_fn.rs.
 //!
-//! Tests: detect_shadows, replace_var_refs_in_value, convert_stmt_in_function
+//! Tests: a `let` in a loop that hides an outer variable, convert_stmt_in_function
 //! paths, convert_for_iterable, convert_let_block, convert_expr dispatch,
 //! effect analysis, and convert_index_to_value branches.
 
@@ -65,128 +65,7 @@ fn assert_seq(ir: &ShellIR) {
 }
 
 // ============================================================================
-// replace_var_refs_in_value: all ShellValue branches
-// ============================================================================
-
-#[test]
-fn test_replace_var_refs_all_branches() {
-    // Variable match and no-match
-    let r = IrConverter::replace_var_refs_in_value(&ShellValue::Variable("x".into()), "x", "s");
-    assert!(matches!(r, ShellValue::Variable(ref n) if n == "s"));
-    let r = IrConverter::replace_var_refs_in_value(&ShellValue::Variable("y".into()), "x", "s");
-    assert!(matches!(r, ShellValue::Variable(ref n) if n == "y"));
-
-    // Arithmetic
-    let v = ShellValue::Arithmetic {
-        op: shell_ir::ArithmeticOp::Add,
-        left: Box::new(ShellValue::Variable("x".into())),
-        right: Box::new(ShellValue::String("1".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::Arithmetic { left, .. } => {
-            assert!(matches!(*left, ShellValue::Variable(ref n) if n == "s"))
-        }
-        _ => panic!("Expected Arithmetic"),
-    }
-
-    // Concat
-    let v = ShellValue::Concat(vec![
-        ShellValue::Variable("x".into()),
-        ShellValue::String("w".into()),
-    ]);
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::Concat(p) => assert!(matches!(&p[0], ShellValue::Variable(ref n) if n == "s")),
-        _ => panic!("Expected Concat"),
-    }
-
-    // Comparison
-    let v = ShellValue::Comparison {
-        op: shell_ir::ComparisonOp::Gt,
-        left: Box::new(ShellValue::Variable("x".into())),
-        right: Box::new(ShellValue::Variable("y".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::Comparison { left, .. } => {
-            assert!(matches!(*left, ShellValue::Variable(ref n) if n == "s"))
-        }
-        _ => panic!("Expected Comparison"),
-    }
-
-    // LogicalNot
-    let v = ShellValue::LogicalNot {
-        operand: Box::new(ShellValue::Variable("x".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::LogicalNot { operand } => {
-            assert!(matches!(*operand, ShellValue::Variable(ref n) if n == "s"))
-        }
-        _ => panic!("Expected LogicalNot"),
-    }
-
-    // LogicalAnd
-    let v = ShellValue::LogicalAnd {
-        left: Box::new(ShellValue::Variable("x".into())),
-        right: Box::new(ShellValue::Bool(true)),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::LogicalAnd { left, .. } => {
-            assert!(matches!(*left, ShellValue::Variable(ref n) if n == "s"))
-        }
-        _ => panic!("Expected LogicalAnd"),
-    }
-
-    // LogicalOr
-    let v = ShellValue::LogicalOr {
-        left: Box::new(ShellValue::Bool(false)),
-        right: Box::new(ShellValue::Variable("x".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::LogicalOr { right, .. } => {
-            assert!(matches!(*right, ShellValue::Variable(ref n) if n == "s"))
-        }
-        _ => panic!("Expected LogicalOr"),
-    }
-
-    // CommandSubst: not recursed
-    let v = ShellValue::CommandSubst(shell_ir::Command {
-        program: "echo".into(),
-        args: vec![ShellValue::Variable("x".into())],
-    });
-    assert!(matches!(
-        IrConverter::replace_var_refs_in_value(&v, "x", "s"),
-        ShellValue::CommandSubst(_)
-    ));
-
-    // DynamicArrayAccess: array name match
-    let v = ShellValue::DynamicArrayAccess {
-        array: "x".into(),
-        index: Box::new(ShellValue::Variable("x".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::DynamicArrayAccess { array, index } => {
-            assert_eq!(array, "s");
-            assert!(matches!(*index, ShellValue::Variable(ref n) if n == "s"));
-        }
-        _ => panic!("Expected DynamicArrayAccess"),
-    }
-
-    // DynamicArrayAccess: array name no match
-    let v = ShellValue::DynamicArrayAccess {
-        array: "arr".into(),
-        index: Box::new(ShellValue::Variable("i".into())),
-    };
-    match IrConverter::replace_var_refs_in_value(&v, "x", "s") {
-        ShellValue::DynamicArrayAccess { array, .. } => assert_eq!(array, "arr"),
-        _ => panic!("Expected DynamicArrayAccess unchanged"),
-    }
-
-    // String: unchanged
-    let r = IrConverter::replace_var_refs_in_value(&ShellValue::String("hello".into()), "x", "s");
-    assert!(matches!(r, ShellValue::String(ref s) if s == "hello"));
-}
-
-// ============================================================================
-// Shadow detection and save/restore in loops
+// A `let` in a loop that hides an outer variable
 // ============================================================================
 
 #[test]

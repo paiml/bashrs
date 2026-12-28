@@ -1,19 +1,7 @@
 fn convert_macro_expr_print(tokens: proc_macro2::TokenStream, macro_name: &str) -> Result<Expr> {
-    let token_str = tokens.to_string();
-    let parts = split_macro_args(&token_str);
-    let func_name = print_macro_func_name(macro_name);
-
-    let arg = if parts.len() <= 1 {
-        let parsed: syn::Expr = syn::parse2(tokens)
-            .map_err(|_| Error::Validation(format!("Invalid {macro_name}! arguments")))?;
-        convert_expr(&parsed)?
-    } else {
-        parse_format_macro_args(&parts, macro_name)?
-    };
-
     Ok(Expr::FunctionCall {
-        name: func_name.to_string(),
-        args: vec![arg],
+        name: print_macro_func_name(macro_name).to_string(),
+        args: vec![convert_format_args(tokens, macro_name)?],
     })
 }
 
@@ -30,7 +18,7 @@ fn convert_macro_expr(expr_macro: &syn::ExprMacro) -> Result<Expr> {
     let tokens = expr_macro.mac.tokens.clone();
 
     match macro_name.as_str() {
-        "format" => convert_macro_expr_format(tokens),
+        "format" => convert_format_args(tokens, "format"),
         "vec" => convert_macro_expr_vec(tokens),
         "println" | "eprintln" | "print" => convert_macro_expr_print(tokens, &macro_name),
         _ => Err(Error::Validation(format!(
@@ -140,7 +128,11 @@ fn convert_method_call_expr(method_call: &syn::ExprMethodCall) -> Result<Expr> {
     // General case: regular method call
     let mut args = Vec::new();
     for arg in &method_call.args {
-        args.push(convert_expr(arg)?);
+        // `unwrap_or_else(|| d)`: the value of the closure is what the method uses.
+        args.push(match arg {
+            SynExpr::Closure(closure) => convert_expr(&closure.body)?,
+            arg => convert_expr(arg)?,
+        });
     }
 
     Ok(Expr::MethodCall {
@@ -150,14 +142,14 @@ fn convert_method_call_expr(method_call: &syn::ExprMethodCall) -> Result<Expr> {
     })
 }
 
-fn convert_return_expr(ret_expr: &syn::ExprReturn) -> Result<Expr> {
-    if let Some(expr) = &ret_expr.expr {
-        convert_expr(expr)
-    } else {
-        Ok(Expr::Literal(crate::ast::restricted::Literal::Str(
-            "()".to_string(),
-        )))
-    }
+/// A shell variable cannot hold code, and the shell has no nameless function (#1464).
+fn closure_error(closure: &syn::ExprClosure, variable: Option<&str>) -> Error {
+    let line = syn::spanned::Spanned::span(closure).start().line;
+    let place = variable.map_or(String::new(), |name| format!(" in the variable `{name}`"));
+    Error::Validation(format!(
+        "Unsupported closure{place} at line {line}: write a function with `fn` and pass it the \
+         values that it needs"
+    ))
 }
 
 fn convert_literal(lit: &Lit) -> Result<Literal> {
@@ -308,29 +300,13 @@ fn convert_match_stmt(expr_match: &syn::ExprMatch) -> Result<Stmt> {
     Ok(Stmt::Match { scrutinee, arms })
 }
 
-/// Extract inner binding from a TupleStruct pattern's first element, or Wildcard.
-fn extract_inner_binding(tuple_struct: &syn::PatTupleStruct) -> Pattern {
-    if let Some(Pat::Ident(ident)) = tuple_struct.elems.first() {
-        Pattern::Variable(ident.ident.to_string())
-    } else {
-        Pattern::Wildcard
-    }
-}
-
-fn convert_tuple_struct_pattern(tuple_struct: &syn::PatTupleStruct) -> Result<Pattern> {
-    let path_str = tuple_struct
-        .path
-        .segments
-        .iter()
-        .map(|seg| seg.ident.to_string())
-        .collect::<Vec<_>>()
-        .join("::");
-
-    match path_str.as_str() {
-        "Some" | "Ok" | "Err" => Ok(extract_inner_binding(tuple_struct)),
-        "None" => Ok(Pattern::Literal(Literal::Str(String::new()))),
-        _ => Ok(Pattern::Literal(Literal::Str(path_str))),
-    }
+/// `Some(v)`, `None`, `Color::Red` and a `const`: the shell has only text to match (#1503).
+fn named_pattern_error(pat: &Pat) -> Error {
+    Error::Validation(format!(
+        "Unsupported pattern at line {}: the shell has no `Option`, `Result`, enum or `const`. \
+         Match a number, a string or a range",
+        syn::spanned::Spanned::span(pat).start().line
+    ))
 }
 
 fn convert_range_pattern(range_pat: &syn::PatRange) -> Result<Pattern> {
@@ -360,27 +336,14 @@ fn convert_pattern(pat: &Pat) -> Result<Pattern> {
         }
         Pat::Ident(ident_pat) => {
             let name = ident_pat.ident.to_string();
-            if name == "_" {
-                Ok(Pattern::Wildcard)
+            if name.starts_with(char::is_uppercase) || ident_pat.subpat.is_some() {
+                Err(named_pattern_error(pat))
             } else {
                 Ok(Pattern::Variable(name))
             }
         }
         Pat::Wild(_) => Ok(Pattern::Wildcard),
-        Pat::TupleStruct(tuple_struct) => convert_tuple_struct_pattern(tuple_struct),
-        Pat::Path(pat_path) => {
-            let path_str = pat_path
-                .path
-                .segments
-                .iter()
-                .map(|seg| seg.ident.to_string())
-                .collect::<Vec<_>>()
-                .join("::");
-            match path_str.as_str() {
-                "None" => Ok(Pattern::Literal(Literal::Str(String::new()))),
-                _ => Ok(Pattern::Literal(Literal::Str(path_str))),
-            }
-        }
+        Pat::TupleStruct(_) | Pat::Path(_) => Err(named_pattern_error(pat)),
         Pat::Range(range_pat) => convert_range_pattern(range_pat),
         _ => Err(Error::Validation(format!(
             "Unsupported pattern type: {:?}",

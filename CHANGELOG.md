@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+`bashrs build` writes a script that does what the program does, or it refuses the program. Before, it reported success for many programs whose script did something else (#1464, #1503).
+
+**A program that 8.3.1 builds can now be refused.** The error names the form and what to write instead. In the corpus these are 252 more entries. For 137 of them the old script was wrong, 2 were right by luck, and `rustc` does not accept the other 113. One entry builds now that did not.
+
+### Fixed
+
+- **`{x}`, `{1}`, `{name}`, `{:>4}`, `{:<4}` and `{:04}` work in `println!`, `eprintln!`, `print!` and `format!`** (#1464). `{x}` was printed as it stands, `{1} {0}` in the wrong order, and a width was dropped. The form is refused if the shell has no exact one: `{:x}`, `{:.3}`, `{:^6}`, `{:?}` of a string.
+- **A function that returns a value and also prints is refused** (#1464). Its caller got both texts as the value. If no caller reads the value, the function builds and only prints.
+- **A closure in a variable is refused** (#1464). The script called a command that does not exist.
+- **Variables have the scope that Rust gives them** (#1503). A `let` in an inner block changed the outer variable, and a function changed the variables of its caller.
+- **`if`, `match` and blocks give their own value as an argument or an operand** (#1503). `f(if c { 1 } else { 2 })` always passed 1.
+- **`match` obeys guards and bound names** (#1503), and `"a*b"` matches only that text.
+- **`a[i] = v` changes the array** (#1503). It set a variable that nothing reads. `t.1` reads the second element of a tuple, not the first.
+- **`==` and `+` on strings compare and join text** (#1503). `"01" == "1"` was true.
+- **A returned text keeps its backslashes and a leading `-n`** (#1503).
+- **`x as u8` cuts bits off** (#1503).
+- **A command as a condition is judged by its exit status** (#1387). `if exec("true")` and `if grep("-q", …)` tested whether the command printed something, so the first took the `else` branch. The same holds for `while`, `!`, `&&` and `||`.
+- **`let x = fs_exists("f")` is `true` or `false`** (#1387). It was an empty text, and a file that is not there ended the script. The same holds for `fs_is_file`, `fs_is_dir`, `string_contains`, `string_starts_with` and `string_ends_with`.
+- **A function of the program comes before a builtin with the same name** (#1387). A program with its own `string_len` or `array_len` ran the one of bashrs.
+- **`return p(x);` runs `p`** where neither function has a value (#1503). In `main` the script printed a debug text instead.
+- **`bashrs lint` reports a script that no shell can read** (#1455). `if` without `fi`, `for` without `done` and the like had no finding and exit status 0. They are an error now, SC1073, which names the missing word and the line of what it closes. On 625 real scripts it reports each one that `bash -n` rejects, except for an open quote, which stays SC1078, and none that `bash -n` accepts. zsh, ksh and fish scripts are not judged.
+- **These are refused by name** (#1503), because the shell has no form for them: structs, `Option` and `Result`, `const` and enum values, an array as an argument or a result, an assigned `&mut` parameter, `exit` in a function whose value is read, and a recursive function that reads its own variables after the call.
+
+### Added
+
+- **`bashrs build` and `bashrs check` warn of a command that the program does not declare** (#1387), if it is not one that most systems have. `mkdir_p(dir)` gives a warning now. Before, the typo only showed when the script ran.
+
+### Changed
+
+- **`bashrs lint` can fail for a script that passed**, because of SC1073. Such a script does not run. `--ignore SC1073` and `# shellcheck disable=SC1073` turn the rule off.
+- Four corpus entries (B-701, B-955, B-1257, M-17150) had a single `{` in a format string, which `rustc` does not accept. They have `{{` now.
+- 22 corpus entries expected a line of the old script, 18 of them the line that saved a loop variable. They expect the line that is there now.
+- The corpus check MR-6 no longer expects `let b = a + 1;` to build without `a`.
+
 ## [8.3.1] - 2026-12-29
 
 No false error: 13 reports of correct lines that `bashrs lint` rejected (#1492, #1427 and those named below). Bug fixes only. No option, rule or command is new or gone, and no script that passes with 8.3.0 should fail with 8.3.1.

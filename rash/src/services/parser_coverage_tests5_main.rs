@@ -106,7 +106,7 @@ fn test_SPCOV_032_match_block_body() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_033_pattern_some() {
+fn test_SPCOV_033_pattern_some_is_refused() {
     let code = r#"
         fn main() {
             let x = "hello";
@@ -116,12 +116,12 @@ fn test_SPCOV_033_pattern_some() {
             };
         }
     "#;
-    // Some/None patterns handled in convert_pattern
-    parse_ok(code);
+    // It has no form in the shell (#1464, #1503).
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 #[test]
-fn test_SPCOV_034_pattern_ok_err() {
+fn test_SPCOV_034_pattern_ok_err_is_refused() {
     let code = r#"
         fn main() {
             let x = "hello";
@@ -131,7 +131,7 @@ fn test_SPCOV_034_pattern_ok_err() {
             };
         }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -220,14 +220,14 @@ fn test_SPCOV_039_tuple_expr() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_040_struct_expr() {
+fn test_SPCOV_040_struct_expr_is_refused() {
     let code = r#"
         struct Point { x: i32, y: i32 }
         fn main() {
             let p = Point { x: 1, y: 2 };
         }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -235,15 +235,15 @@ fn test_SPCOV_040_struct_expr() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_041_field_access() {
+fn test_SPCOV_041_field_access_is_refused() {
     let code = r#"
         fn main() {
             let s = "hello";
             let x = s.len;
         }
     "#;
-    // Field access converts to Index with literal 0
-    parse_ok(code);
+    // It has no form in the shell (#1464, #1503).
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -265,14 +265,14 @@ fn test_SPCOV_042_cast_expr() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_043_closure_expr() {
+fn test_SPCOV_043_closure_expr_is_refused() {
     let code = r#"
         fn main() {
             let f = |x| x;
             let r = f(5);
         }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------

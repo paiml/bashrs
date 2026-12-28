@@ -5,6 +5,8 @@ fn build_command(input: &Path, output: &Path, config: Config) -> Result<()> {
     // Transpile (wrap errors with source context)
     let shell_code = transpile(&source, &config).map_err(|e| with_context(e, input, &source))?;
 
+    warn_of_unusual_commands(&source)?;
+
     // Write output
     fs::write(output, shell_code).map_err(Error::Io)?;
 
@@ -17,6 +19,17 @@ fn build_command(input: &Path, output: &Path, config: Config) -> Result<()> {
         info!("Record of the build written to {}", proof_path.display());
     }
 
+    Ok(())
+}
+
+/// #1387: `mkdir_p(dir)` is a typo or a command of the system. Only the user knows which.
+fn warn_of_unusual_commands(source: &str) -> Result<()> {
+    for name in crate::unusual_commands(source)? {
+        eprintln!(
+            "warning: `{name}` is no function of this program and no builtin of bashrs. \
+             The script runs a command with this name"
+        );
+    }
     Ok(())
 }
 
@@ -48,6 +61,7 @@ fn check_command(input: &Path) -> Result<()> {
 
     // Check Rash compatibility (wrap errors with source context)
     check(&source).map_err(|e| with_context(e, input, &source))?;
+    warn_of_unusual_commands(&source)?;
 
     info!("✓ {} is compatible with Rash", input.display());
     Ok(())

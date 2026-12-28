@@ -88,8 +88,9 @@
             },
             let_match("r", Expr::Variable("n".to_string()), arms),
         ]);
-        let ir = from_ast(&ast).expect("Multi-stmt ending with Return should work");
-        assert_ir_is_sequence(&ir);
+        // `return` leaves the function, it is not the value of the arm (#1503).
+        let error = from_ast(&ast).expect_err("refused").to_string();
+        assert!(error.contains("`return` inside the value of a `let`"), "{error}");
     }
 
     #[test]

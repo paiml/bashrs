@@ -255,6 +255,9 @@ pub enum ShellValue {
     /// Command substitution
     CommandSubst(Command),
 
+    /// Whether a command works: its exit status is 0. For a condition.
+    CommandStatus(Command),
+
     /// Comparison operation (for test conditions)
     Comparison {
         op: ComparisonOp,
@@ -372,6 +375,7 @@ impl ShellValue {
             ShellValue::String(_) | ShellValue::Bool(_) | ShellValue::Glob(_) => true,
             ShellValue::Variable(_)
             | ShellValue::CommandSubst(_)
+            | ShellValue::CommandStatus(_)
             | ShellValue::EnvVar { .. }
             | ShellValue::Arg { .. }
             | ShellValue::ArgWithDefault { .. }
@@ -390,7 +394,7 @@ impl ShellValue {
     /// Collect function names referenced by command substitutions in this value.
     pub fn collect_functions<'a>(&'a self, used: &mut std::collections::HashSet<&'a str>) {
         match self {
-            ShellValue::CommandSubst(cmd) => {
+            ShellValue::CommandSubst(cmd) | ShellValue::CommandStatus(cmd) => {
                 used.insert(&cmd.program);
                 for arg in &cmd.args {
                     arg.collect_functions(used);

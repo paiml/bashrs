@@ -2,7 +2,7 @@
 #![allow(clippy::expect_used)]
 
 use super::parser::parse;
-use crate::ast::restricted::{BinaryOp, Expr, Literal, Pattern, Stmt, Type, UnaryOp};
+use crate::ast::restricted::{BinaryOp, Expr, Literal, Stmt, Type, UnaryOp};
 
 // ============================================================================
 // convert_method_call_expr: method calls on receivers
@@ -157,19 +157,14 @@ fn test_function_call_arities() {
 // ============================================================================
 
 #[test]
-fn test_impl_block_multiple_methods() {
-    let src = r#"
-        struct Counter { count: u32 }
-        impl Counter {
-            fn increment(&mut self) { self.count = self.count + 1; }
-            fn reset(&mut self) { self.count = 0; }
-        }
-        fn main() { let x = 0; }
-    "#;
-    let ast = parse(src).unwrap();
-    let names: Vec<&str> = ast.functions.iter().map(|f| f.name.as_str()).collect();
-    assert!(names.contains(&"increment"));
-    assert!(names.contains(&"reset"));
+fn test_impl_block_with_field_is_refused() {
+    // The value went into a variable that nothing reads (#1503).
+    let error = parse(
+        r#"struct S { v: u32 } impl S { fn f(&mut self) { self.v = self.v + 1; } } fn main() {}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 #[test]
@@ -184,30 +179,21 @@ fn test_impl_block_empty_skipped() {
 // ============================================================================
 
 #[test]
-fn test_closure_body_extracted() {
-    let ast = parse(r#"fn main() { let f = |x| x + 1; }"#).unwrap();
-    assert!(matches!(
-        &ast.functions[0].body[0],
-        Stmt::Let {
-            value: Expr::Binary {
-                op: BinaryOp::Add,
-                ..
-            },
-            ..
-        }
-    ));
+fn test_closure_in_a_variable_is_refused() {
+    // A shell has no value that is a function (#1464).
+    let error = parse(r#"fn main() { let f = |x| x + 1; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("write a function with `fn`"), "{error}");
 }
 
 #[test]
-fn test_closure_with_block_body() {
-    let ast = parse(r#"fn main() { let f = |x| { let y = x; y }; }"#).unwrap();
-    assert!(matches!(
-        &ast.functions[0].body[0],
-        Stmt::Let {
-            value: Expr::Block(_),
-            ..
-        }
-    ));
+fn test_closure_with_block_body_is_refused() {
+    // A shell has no value that is a function (#1464).
+    let error = parse(r#"fn main() { let f = |x| { let y = x; y }; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("write a function with `fn`"), "{error}");
 }
 
 // ============================================================================

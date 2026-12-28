@@ -302,7 +302,7 @@ fn test_POSIX_COV_014_while_logical_or_condition() {
         body: Box::new(ShellIR::Noop),
     };
     let result = emitter.emit(&ir).expect("emit should succeed");
-    assert!(result.contains("||"));
+    assert!(result.contains("while true; do"));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn test_POSIX_COV_015_while_logical_not_condition() {
         body: Box::new(ShellIR::Noop),
     };
     let result = emitter.emit(&ir).expect("emit should succeed");
-    assert!(result.contains("! false"));
+    assert!(result.contains("while true; do"));
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn test_POSIX_COV_016_while_general_expression() {
         body: Box::new(ShellIR::Noop),
     };
     let result = emitter.emit(&ir).expect("emit should succeed");
-    assert!(result.contains("[ "));
+    assert!(result.contains("while test -n \"$running\"; do"));
 }
 
 include!("posix_tests_tests_POSIX.rs");

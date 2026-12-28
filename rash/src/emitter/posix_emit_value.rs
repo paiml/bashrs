@@ -15,6 +15,7 @@ fn classify_value_choice(value: &ShellValue) -> &'static str {
         ShellValue::Variable(_) => "variable",
         ShellValue::Bool(_) => "bool",
         ShellValue::CommandSubst(_) => "cmd_subst",
+        ShellValue::CommandStatus(_) => "cmd_status",
         ShellValue::Concat(_) => "concat",
         ShellValue::Comparison { .. } => "comparison",
         ShellValue::Arithmetic { .. } => "arithmetic",
@@ -102,7 +103,9 @@ impl super::posix::PosixEmitter {
                 let cmd_str = self.emit_command(cmd)?;
                 Ok(format!("\"$({cmd_str})\""))
             }
-            ShellValue::Comparison { .. } => self.emit_test_as_bool_value(value),
+            ShellValue::Comparison { .. } | ShellValue::CommandStatus(_) => {
+                self.emit_test_as_bool_value(value)
+            }
             ShellValue::Arithmetic { op, left, right } => self.emit_arithmetic(op, left, right),
             ShellValue::LogicalAnd { .. }
             | ShellValue::LogicalOr { .. }
@@ -337,7 +340,7 @@ impl super::posix::PosixEmitter {
                 let nested = self.emit_shell_value(part)?;
                 self.append_flattened_content(result, &nested);
             }
-            ShellValue::Comparison { .. } => {
+            ShellValue::Comparison { .. } | ShellValue::CommandStatus(_) => {
                 // Comparisons don't make sense in concatenation context
                 // This should be caught at validation, but handle gracefully
                 return Err(crate::models::Error::IrGeneration(
@@ -444,6 +447,7 @@ impl super::posix::PosixEmitter {
                 self.emit_test_binary_logical(left, right, false)
             }
             ShellValue::CommandSubst(cmd) => self.emit_test_command_subst(test, cmd),
+            ShellValue::CommandStatus(cmd) => self.emit_command(cmd),
             other => {
                 let value = self.emit_shell_value(other)?;
                 Ok(format!("test -n {value}"))

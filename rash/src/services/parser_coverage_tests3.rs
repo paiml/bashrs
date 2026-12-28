@@ -162,21 +162,13 @@ fn test_index_with_parenthesized_expr() {
 
 #[test]
 fn test_index_with_method_call_suffix() {
-    // arr[s.len()] => name contains "s_len"
-    let ast = parse(r#"fn main() { let arr = [1, 2]; let s = "hi"; arr[s.len()] = 9; }"#).unwrap();
-    match &ast.functions[0].body[2] {
-        Stmt::Let {
-            name, declaration, ..
-        } => {
-            assert!(!declaration);
-            assert!(
-                name.contains("s_len"),
-                "Expected s_len in name, got {}",
-                name
-            );
-        }
-        _ => panic!("Expected index assignment"),
-    }
+    // The index is a value of the script, not a part of a name (#1503).
+    let ast = parse(r#"fn main() { let arr = [1, 2]; arr[s.len()] = 9; }"#).unwrap();
+    assert!(matches!(
+        &ast.functions[0].body[1],
+        Stmt::Expr(Expr::FunctionCall { name, args })
+            if name == "__set_element" && matches!(args[1], Expr::MethodCall { .. })
+    ));
 }
 
 #[test]
@@ -194,27 +186,24 @@ fn test_index_with_unary_minus() {
 
 #[test]
 fn test_index_with_function_call() {
-    // arr[hash(key)] => extract_call_index_suffix => "hash_key"
+    // The index is a value of the script, not a part of a name (#1503).
     let ast = parse(r#"fn main() { let arr = [1]; arr[hash(key)] = 5; }"#).unwrap();
-    match &ast.functions[0].body[1] {
-        Stmt::Let { name, .. } => {
-            assert!(name.contains("hash"), "Expected hash in name, got {}", name);
-            assert!(name.contains("key"), "Expected key in name, got {}", name);
-        }
-        _ => panic!("Expected index assignment"),
-    }
+    assert!(matches!(
+        &ast.functions[0].body[1],
+        Stmt::Expr(Expr::FunctionCall { name, args })
+            if name == "__set_element" && matches!(args[1], Expr::FunctionCall { .. })
+    ));
 }
 
 #[test]
 fn test_index_with_function_call_no_args() {
-    // arr[f()] => extract_call_index_suffix with no args => just "f"
+    // The index is a value of the script, not a part of a name (#1503).
     let ast = parse(r#"fn main() { let arr = [1]; arr[f()] = 5; }"#).unwrap();
-    match &ast.functions[0].body[1] {
-        Stmt::Let { name, .. } => {
-            assert!(name.contains("f"), "Expected f in name, got {}", name);
-        }
-        _ => panic!("Expected index assignment"),
-    }
+    assert!(matches!(
+        &ast.functions[0].body[1],
+        Stmt::Expr(Expr::FunctionCall { name, args })
+            if name == "__set_element" && matches!(args[1], Expr::FunctionCall { .. })
+    ));
 }
 
 // ============================================================================
@@ -222,22 +211,12 @@ fn test_index_with_function_call_no_args() {
 // ============================================================================
 
 #[test]
-fn test_field_access_expr() {
-    let src = r#"
-        struct Point { x: u32, y: u32 }
-        fn main() { let p = Point { x: 1, y: 2 }; let v = p.x; }
-    "#;
-    let ast = parse(src).unwrap();
-    // Field access becomes Index with I32(0) index
-    match &ast.functions[0].body[1] {
-        Stmt::Let {
-            value: Expr::Index { index, .. },
-            ..
-        } => {
-            assert!(matches!(**index, Expr::Literal(Literal::I32(0))));
-        }
-        _ => panic!("Expected Index from field access"),
-    }
+fn test_field_access_expr_is_refused() {
+    // Each field read the first one (#1503).
+    let error = parse(r#"fn main() { let v = p.x; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 // ============================================================================
@@ -245,19 +224,12 @@ fn test_field_access_expr() {
 // ============================================================================
 
 #[test]
-fn test_return_no_value_in_expr_produces_block() {
-    // Bare return in closure body is a block expression
-    let ast = parse(r#"fn main() { let f = |x| { return; }; }"#).unwrap();
-    // Closure body: Block([Return(None)])
-    match &ast.functions[0].body[0] {
-        Stmt::Let {
-            value: Expr::Block(stmts),
-            ..
-        } => {
-            assert!(matches!(&stmts[0], Stmt::Return(None)));
-        }
-        _ => panic!("Expected Block with Return(None) from closure"),
-    }
+fn test_closure_with_return_is_refused() {
+    // A shell has no value that is a function (#1464).
+    let error = parse(r#"fn main() { let f = |x| { return; }; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("write a function with `fn`"), "{error}");
 }
 
 // ============================================================================
@@ -323,23 +295,13 @@ fn test_match_as_expression() {
 // ============================================================================
 
 #[test]
-fn test_compound_assign_on_field() {
-    let src = r#"
-        struct S { v: u32 }
-        impl S { fn inc(&mut self) { self.v += 1; } }
-        fn main() { let x = 0; }
-    "#;
-    let ast = parse(src).unwrap();
-    let inc_fn = ast.functions.iter().find(|f| f.name == "inc").unwrap();
-    match &inc_fn.body[0] {
-        Stmt::Let {
-            name, declaration, ..
-        } => {
-            assert_eq!(name, "v");
-            assert!(!declaration);
-        }
-        _ => panic!("Expected field compound assignment"),
-    }
+fn test_compound_assign_on_field_is_refused() {
+    // The value went into a variable that nothing reads (#1503).
+    let error =
+        parse(r#"struct S { v: u32 } impl S { fn f(&mut self) { self.v += 1; } } fn main() {}"#)
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 #[test]
@@ -375,11 +337,12 @@ fn test_compound_assign_on_deref() {
 // ============================================================================
 
 #[test]
-fn test_let_expr_with_variable_pattern() {
-    // if let x = opt { ... } where pattern is not a literal
-    let ast = parse(r#"fn main() { let opt = 1; if let x = opt { let a = x; } }"#).unwrap();
-    // When pattern is a variable (not a literal), convert_let_expr returns rhs
-    assert!(matches!(&ast.functions[0].body[1], Stmt::If { .. }));
+fn test_let_expr_with_variable_pattern_is_refused() {
+    // The body did not get the bound name (#1503).
+    let error = parse(r#"fn main() { let opt = 1; if let x = opt { let a = x; } }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the shell has no `Option`"), "{error}");
 }
 
 // ============================================================================
@@ -406,25 +369,12 @@ fn test_rash_main_attribute() {
 // ============================================================================
 
 #[test]
-fn test_unnamed_field_assignment_in_compound() {
-    // self.0 += 1 via unnamed member
-    let src = r#"
-        struct Wrapper(u32);
-        impl Wrapper { fn bump(&mut self) { self.0 += 1; } }
-        fn main() { let x = 0; }
-    "#;
-    let ast = parse(src).unwrap();
-    let bump_fn = ast.functions.iter().find(|f| f.name == "bump").unwrap();
-    match &bump_fn.body[0] {
-        Stmt::Let { name, .. } => {
-            assert!(
-                name.starts_with("field_"),
-                "Expected field_ prefix, got {}",
-                name
-            );
-        }
-        _ => panic!("Expected unnamed field compound assignment"),
-    }
+fn test_compound_assign_on_nested_field_is_refused() {
+    // The value went into a variable that nothing reads (#1503).
+    let error = parse(r#"fn main() { a.b.0 += 1; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 // ============================================================================
@@ -443,15 +393,12 @@ fn test_enum_item_skipped() {
 // ============================================================================
 
 #[test]
-fn test_closure_expr_body() {
-    let ast = parse(r#"fn main() { let f = |x| x * 2; }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Let {
-            value: Expr::Binary { .. },
-            ..
-        } => {}
-        _ => panic!("Expected Binary from closure expression body"),
-    }
+fn test_closure_expr_body_is_refused() {
+    // A shell has no value that is a function (#1464).
+    let error = parse(r#"fn main() { let f = |x| x * 2; }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("write a function with `fn`"), "{error}");
 }
 
 // ============================================================================

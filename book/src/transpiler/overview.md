@@ -65,6 +65,9 @@ main "$@"
 | While loops | `while i < n { ... }` | `while [ "$i" -lt "$n" ]; do ... done` |
 | For loops | `for i in 0..10 { ... }` | `for i in $(seq 0 9); do ... done` |
 | Match | `match x { 0 => ..., _ => ... }` | `case "$x" in 0) ... ;; *) ... ;; esac` |
+| Shadowing | `let x = 1; if c { let x = 2; }` | `x='1'; if ...; then x_v2='2'; fi` |
+| Array write | `a[i] = v` | `_element="$v"; eval "a_${i}=\$_element"` |
+| Placeholders | `{x}`, `{1}`, `{:>4}`, `{:04}` | `$(printf '%4s' "$x")` |
 | Return | `return x + 1;` | `echo $((x + 1)); return` |
 | Recursion | `fn fib(n) { fib(n-1) + fib(n-2) }` | Recursive shell function with `$(...)` |
 | Nested calls | `f(g(h(x)))` | `"$(f "$(g "$(h x)")")"` |
@@ -102,7 +105,7 @@ esac
 
 ## Functions and Return Values
 
-Functions with return types use `echo` + `return` for output capture:
+Functions with return types write the value to standard output, with `echo` for a number and `printf '%s\n'` for a text:
 
 ```rust
 fn double(x: u32) -> u32 {
@@ -180,15 +183,29 @@ The transpiler supports a **restricted subset** of Rust designed for shell-compa
 - No async/await
 - No pattern destructuring beyond match literals and wildcards
 - Integer arithmetic only (no floating point)
-- Arrays are simulated via indexed variables (`arr_0`, `arr_1`, ...). An index into an index (`m[i][j]`) is refused
-- No `-> bool` function that prints to standard output. Its caller reads what it prints as its answer, so `build` refuses it and names the function. Print with `eprintln!`, or in the caller
+- Arrays live in one variable for each element (`arr_0`, `arr_1`, ...). An array cannot be an argument, a result or an element of another array
 
-Up to 8.1.0, `build` accepted the last two forms and wrote a script that did something else. Some forms still give a wrong script without an error ([#1387](https://github.com/paiml/bashrs/issues/1387), [#1464](https://github.com/paiml/bashrs/issues/1464)):
+**`build` writes a script that does the same as the program, or it stops and names the form.** It refuses these, because POSIX shell has no exact form for them:
 
-- A placeholder with a name, an index or a width: `{x}`, `{1}`, `{:>4}`. Use `{}`.
-- `let f = |x| x + 1;`. The script computes the body once, and a call of `f` fails with "not found".
-- A function that returns a number or a string and also prints. The caller gets both texts as the value.
-- `if exec("cmd")`. The script tests what the command prints, not whether it worked.
+| Refused | Why | Write instead |
+|---|---|---|
+| a struct, `Option`, `Result`, a `const` or an enum value | a shell variable holds one text | one variable for each field, or `let` |
+| `fn f(a: [u32; 3])`, `-> (u32, u32)` | a shell function gets and returns texts | one parameter for each element |
+| `let f = \|x\| x + 1;` | a shell has no value that is a function | `fn f(x: u32) -> u32` |
+| a function that returns a value and also prints | both go to standard output | print in the caller, or with `eprintln!` |
+| `exit` in a function whose value is read | it runs in a process of its own | exit in the caller |
+| `{:x}`, `{:.3}`, `{:^6}`, `{:?}` of a string | `printf` pads differently, or not at all | `{}`, `{:>6}`, `{:<6}`, `{:06}` |
+| `*x = 1` on a `&mut` parameter | a function gets a copy | return the new value |
+| a function that calls itself as a statement, and reads its own variables afterwards | all calls share them | return the result |
+
+**A name that the program does not declare is a command of the system.** `git("status")` runs `git status`, and `if grep("-q", "root", "/etc/passwd")` asks whether `grep` works. If most systems do not have a command of that name, `build` and `check` print a warning, because `mkdir_p("a")` may be a typo. To say that you mean it, declare it: `fn helm(args: &str) {}`.
+
+What still differs from Rust:
+
+- Numbers have 64 bits. A `u32` that overflows does not stop the script, and does not wrap.
+- A returned text loses the newlines at its end, as `$(...)` always does.
+- `{:>6}` counts bytes, so a text with letters outside ASCII gets too few blanks.
+- A division by zero, or an index past the end, inside `println!` prints an error, but the script goes on.
 
 ## Running the Demo
 

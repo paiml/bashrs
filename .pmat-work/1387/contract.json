@@ -6,11 +6,18 @@
     "no generated script reads the tenth or a later parameter as $1 followed by a digit",
     "no generated script contains the word `unknown` where the Rust source does not",
     "a bool function that also prints to stdout is refused: its caller compares all that it prints with `true`, so the condition would always be false",
-    "the corpus entries that build refuses are exactly the pinned list REFUSED_ENTRIES, and each error names a form"
+    "the corpus entries that build refuses are exactly the pinned list REFUSED_ENTRIES, and each error names a form",
+    "a command as a condition (`if`, `while`, `!`, `&&`, `||`) or as a bool value is judged by its exit status, never by what it prints",
+    "a function that the program defines comes before a builtin of bashrs with the same name",
+    "`bashrs build` and `bashrs check` name each command that nobody declares and most systems do not have; the script is still written"
   ],
-  "observables": ["stdout", "exit_code"],
+  "observables": [
+    "stdout",
+    "exit_code"
+  ],
   "tests": [
     "rash/tests/issue_1387_transpile_correctness.rs",
+    "rash/tests/issue_1387_commands_as_conditions.rs",
     "F_CORPUS_009_sampled_entries_transpile_to_their_pinned_output",
     "F_CORPUS_015_the_refused_entries_are_the_pinned_ones"
   ]

@@ -16,18 +16,10 @@ fn test_match_expr_multi_arm_in_let() {
 // === Field access on function call result ===
 
 #[test]
-fn test_field_access_on_function_call_result() {
-    let ast = parse(r#"fn main() { let v = foo().bar; }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Let {
-            value: Expr::Index { object, index },
-            ..
-        } => {
-            assert!(matches!(**object, Expr::FunctionCall { .. }));
-            assert!(matches!(**index, Expr::Literal(Literal::I32(0))));
-        }
-        _ => panic!("Expected Index from field access on call"),
-    }
+fn test_field_access_on_function_call_result_is_refused() {
+    // Each field read the first one (#1503).
+    let error = parse(r#"fn main() { let v = foo().bar; }"#).unwrap_err().to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 // === Unsupported expression type ===
@@ -156,7 +148,7 @@ fn test_compound_assign_all_ops() {
 fn test_unnamed_field_plain_assign() {
     let src = r#"
         struct W(u32);
-        impl W { fn reset(&mut self) { self.0 = 0; } }
+        impl W { fn reset(&mut self) { t.0 = 0; } }
         fn main() { let x = 0; }
     "#;
     let ast = parse(src).unwrap();
@@ -165,7 +157,7 @@ fn test_unnamed_field_plain_assign() {
         Stmt::Let {
             name, declaration, ..
         } => {
-            assert_eq!(name, "field_0");
+            assert_eq!(name, "t_0");
             assert!(!declaration);
         }
         _ => panic!("Expected unnamed field assignment"),
@@ -175,31 +167,19 @@ fn test_unnamed_field_plain_assign() {
 // === Closure with if-expr body ===
 
 #[test]
-fn test_closure_with_if_expr_body() {
-    let ast = parse(r#"fn main() { let f = |x| if x > 0 { x } else { 0 }; }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Let {
-            value: Expr::FunctionCall { name, .. },
-            ..
-        } => {
-            assert_eq!(name, "__if_expr");
-        }
-        _ => panic!("Expected __if_expr from closure"),
-    }
+fn test_closure_with_if_expr_body_is_refused() {
+    // A shell has no value that is a function (#1464).
+    let error = parse(r#"fn main() { let f = |x| if x > 0 { x } else { 0 }; }"#).unwrap_err().to_string();
+    assert!(error.contains("write a function with `fn`"), "{error}");
 }
 
 // === Return expression in expression position ===
 
 #[test]
-fn test_return_expr_with_value() {
-    let ast = parse(r#"fn main() { let f = |x| return 42; }"#).unwrap();
-    assert!(matches!(
-        &ast.functions[0].body[0],
-        Stmt::Let {
-            value: Expr::Literal(Literal::U32(42)),
-            ..
-        }
-    ));
+fn test_return_inside_an_expression_is_refused() {
+    // It leaves the function, so it has no value (#1503).
+    let error = parse(r#"fn main() { let v = 1 + return; }"#).unwrap_err().to_string();
+    assert!(error.contains("`return` inside an expression"), "{error}");
 }
 
 // === All skippable items ===

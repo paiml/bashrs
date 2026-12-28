@@ -37,7 +37,7 @@ fn test_POSIX_COV_018_emit_while_condition_bool_false() {
         body: Box::new(ShellIR::Noop),
     };
     let result = emitter.emit(&ir).expect("emit should succeed");
-    assert!(result.contains("true && false"));
+    assert!(result.contains("while false; do"));
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn test_POSIX_COV_020_emit_while_condition_general() {
     // General expression in recursive condition via LogicalAnd
     let ir = ShellIR::While {
         condition: ShellValue::LogicalAnd {
-            left: Box::new(ShellValue::String("test_val".to_string())),
+            left: Box::new(ShellValue::Variable("test_val".to_string())),
             right: Box::new(ShellValue::Bool(true)),
         },
         body: Box::new(ShellIR::Noop),
     };
     let result = emitter.emit(&ir).expect("emit should succeed");
-    assert!(result.contains("[ test_val ]"));
+    assert!(result.contains("while test -n \"$test_val\" && true; do"));
 }
 
 #[test]

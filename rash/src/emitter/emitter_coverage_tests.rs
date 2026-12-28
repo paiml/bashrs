@@ -222,11 +222,11 @@ fn test_ECOV_009_while_condition_not_wrapping_and() {
 #[test]
 fn test_ECOV_028_while_condition_string_value() {
     let ir = ShellIR::While {
-        condition: s("1"),
+        condition: s("true"),
         body: Box::new(ShellIR::Break),
     };
     let r = e().emit(&ir).unwrap();
-    assert!(r.contains("while [ 1 ]"), "String as condition: {r}");
+    assert!(r.contains("while true; do"), "String as condition: {r}");
 }
 
 #[test]
@@ -306,7 +306,9 @@ fn test_ECOV_012_function_user_defined_with_body() {
     }]);
     let r = e().emit(&ir).unwrap();
     assert!(
-        r.contains("greet()") && r.contains("name=\"$1\"") && r.contains("echo"),
+        r.contains("greet()")
+            && r.contains("name=\"$1\"")
+            && r.contains(r#"printf '%s\n' "$name""#),
         "{r}"
     );
 }

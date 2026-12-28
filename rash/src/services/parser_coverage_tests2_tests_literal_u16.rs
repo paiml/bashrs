@@ -23,12 +23,10 @@ fn test_literal_bool_false() {
 // ============================================================================
 
 #[test]
-fn test_struct_expr_becomes_array() {
-    let src = r#"struct Point { x: u32, y: u32 } fn main() { let p = Point { x: 1, y: 2 }; }"#;
-    let ast = parse(src).unwrap();
-    assert!(
-        matches!(&ast.functions[0].body[0], Stmt::Let { value: Expr::Array(e), .. } if e.len() == 2)
-    );
+fn test_struct_expr_is_refused() {
+    // Only the first field had a place (#1503).
+    let error = parse(r#"fn main() { let p = Point { x: 1, y: 2 }; }"#).unwrap_err().to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 #[test]
@@ -114,15 +112,10 @@ fn test_type_annotations() {
 // ============================================================================
 
 #[test]
-fn test_match_none_via_path_pattern() {
-    // syn parses bare None as Pat::Ident, convert_pattern maps to Variable("None")
-    let ast = parse(r#"fn main() { match opt { None => { let x = 0; } _ => {} } }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Match { arms, .. } => {
-            assert!(matches!(&arms[0].pattern, Pattern::Variable(n) if n == "None"));
-        }
-        _ => panic!("Expected Match with None pattern"),
-    }
+fn test_match_none_is_refused() {
+    // The arm matched every value, or never (#1503).
+    let error = parse(r#"fn main() { match opt { None => { let x = 0; } _ => {} } }"#).unwrap_err().to_string();
+    assert!(error.contains("the shell has no `Option`"), "{error}");
 }
 
 // ============================================================================
@@ -142,17 +135,10 @@ fn test_array_access_with_binary_index() {
 }
 
 #[test]
-fn test_nested_index_target_two_levels() {
-    let ast = parse(r#"fn main() { let arr = [[1]]; arr[0][0] = 5; }"#).unwrap();
-    match &ast.functions[0].body[1] {
-        Stmt::Let {
-            name, declaration, ..
-        } => {
-            assert!(!declaration);
-            assert!(name.contains('_'));
-        }
-        _ => panic!("Expected nested index assignment"),
-    }
+fn test_nested_index_target_is_refused() {
+    // No read finds the variable `arr_0_0` (#1503).
+    let error = parse(r#"fn main() { let arr = [[1]]; arr[0][0] = 5; }"#).unwrap_err().to_string();
+    assert!(error.contains("only an element of a one-dimensional array"), "{error}");
 }
 
 // ============================================================================

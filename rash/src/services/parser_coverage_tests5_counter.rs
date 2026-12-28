@@ -12,7 +12,7 @@ fn test_SPCOV_051_skip_trait_item() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_052_impl_block_methods() {
+fn test_SPCOV_052_impl_block_methods_is_refused() {
     let code = r#"
         struct Counter { value: i32 }
         impl Counter {
@@ -22,7 +22,7 @@ fn test_SPCOV_052_impl_block_methods() {
         }
         fn main() { let x = 1; }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -293,12 +293,12 @@ fn test_SPCOV_069_let_if_nested_else_if() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_070_format_specifier() {
+fn test_SPCOV_070_format_specifier_is_refused() {
     let code = r#"
         fn main() {
             let val = 42;
             let msg = format!("{:02x}", val);
         }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }

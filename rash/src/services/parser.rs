@@ -1,3 +1,4 @@
+use super::placeholder::{self, Arg, Layout, Piece};
 use crate::ast::restricted::{
     BinaryOp, Expr, Function, Literal, MatchArm, Parameter, Pattern, RestrictedAst, Stmt, Type,
     UnaryOp,
@@ -16,8 +17,16 @@ pub fn parse(input: &str) -> Result<RestrictedAst> {
     let mut functions = Vec::new();
     let mut entry_point = None;
 
+    let aliases: Vec<String> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Type(alias) => Some(alias.ident.to_string()),
+            _ => None,
+        })
+        .collect();
     for item in file.items {
-        process_item(item, &mut functions, &mut entry_point)?;
+        process_item(item, &aliases, &mut functions, &mut entry_point)?;
     }
 
     let entry_point = entry_point
@@ -31,6 +40,7 @@ pub fn parse(input: &str) -> Result<RestrictedAst> {
 
 fn process_item(
     item: Item,
+    aliases: &[String],
     functions: &mut Vec<Function>,
     entry_point: &mut Option<String>,
 ) -> Result<()> {
@@ -56,7 +66,7 @@ fn process_item(
                         sig: method.sig,
                         block: Box::new(method.block),
                     };
-                    let function = convert_function(item_fn)?;
+                    let function = convert_function(item_fn, aliases)?;
                     functions.push(function);
                 }
             }
@@ -70,8 +80,9 @@ fn process_item(
     };
 
     let is_main = has_main_attribute(&item_fn) || item_fn.sig.ident == "main";
-    let function = convert_function(item_fn)?;
+    let mut function = convert_function(item_fn, aliases)?;
 
+    drop_unit_results(&mut function.body, is_main);
     if is_main {
         check_single_entry_point(entry_point, &function.name)?;
         *entry_point = Some(function.name.clone());
@@ -79,6 +90,42 @@ fn process_item(
 
     functions.push(function);
     Ok(())
+}
+
+/// `()` does nothing. In `main`, `Ok(())` at the end and `return Ok(())` say that the program
+/// succeeded, and a script says that by coming to its end.
+fn drop_unit_results(block: &mut Vec<Stmt>, is_main: bool) {
+    let is_unit = |expr: &Expr| matches!(expr, Expr::Array(unit) if unit.is_empty());
+    let is_dropped = |expr: &Expr| match expr {
+        Expr::FunctionCall { name, args } if name == "Ok" && is_main => args.iter().all(is_unit),
+        expr => is_unit(expr),
+    };
+    block.retain(|stmt| !matches!(stmt, Stmt::Expr(expr) if is_dropped(expr)));
+    for stmt in block {
+        let inner: Vec<&mut Vec<Stmt>> = match stmt {
+            Stmt::Return(value) => {
+                *value = value.take().filter(|value| !is_dropped(value));
+                Vec::new()
+            }
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => std::iter::once(then_block).chain(else_block).collect(),
+            Stmt::Match { arms, .. } => arms.iter_mut().map(|arm| &mut arm.body).collect(),
+            Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::Expr(Expr::Block(body))
+            | Stmt::Let {
+                value: Expr::Block(body),
+                ..
+            } => vec![body],
+            _ => Vec::new(),
+        };
+        for body in inner {
+            drop_unit_results(body, is_main);
+        }
+    }
 }
 
 fn has_main_attribute(item_fn: &ItemFn) -> bool {
@@ -104,17 +151,37 @@ fn check_single_entry_point(current: &Option<String>, _new_name: &str) -> Result
     Ok(())
 }
 
-fn convert_function(item_fn: ItemFn) -> Result<Function> {
+/// A type parameter or an alias from the file: the name says nothing about the values.
+fn is_unknown_type(ty: &SynType, generics: &syn::Generics, aliases: &[String]) -> bool {
+    let SynType::Path(path) = ty else {
+        return false;
+    };
+    path.path.get_ident().is_some_and(|name| {
+        aliases.iter().any(|alias| name == alias)
+            || generics.type_params().any(|param| param.ident == *name)
+    })
+}
+
+fn convert_function(item_fn: ItemFn, aliases: &[String]) -> Result<Function> {
     let name = item_fn.sig.ident.to_string();
 
     // Convert parameters
     let mut params = Vec::new();
+    let mut by_reference = Vec::new();
     for input in item_fn.sig.inputs {
         match input {
             FnArg::Typed(pat_type) => {
                 if let Pat::Ident(pat_ident) = &*pat_type.pat {
                     let param_name = pat_ident.ident.to_string();
-                    let param_type = convert_type(&pat_type.ty)?;
+                    if matches!(&*pat_type.ty, SynType::Reference(r) if r.mutability.is_some()) {
+                        by_reference.push(param_name.clone());
+                    }
+                    let param_type =
+                        if is_unknown_type(&pat_type.ty, &item_fn.sig.generics, aliases) {
+                            Type::Void
+                        } else {
+                            convert_type(&pat_type.ty)?
+                        };
                     params.push(Parameter {
                         name: param_name,
                         param_type,
@@ -140,6 +207,7 @@ fn convert_function(item_fn: ItemFn) -> Result<Function> {
 
     // Convert function body
     let body = convert_block(&item_fn.block)?;
+    refuse_assigned_references(&name, &by_reference, &body)?;
 
     Ok(Function {
         name,
@@ -149,10 +217,49 @@ fn convert_function(item_fn: ItemFn) -> Result<Function> {
     })
 }
 
+/// A shell function gets a copy of each argument, so it cannot change a variable of its caller.
+fn refuse_assigned_references(
+    function: &str,
+    by_reference: &[String],
+    block: &[Stmt],
+) -> Result<()> {
+    for stmt in block {
+        if let Stmt::Let {
+            name,
+            declaration: false,
+            ..
+        } = stmt
+        {
+            if by_reference.contains(name) {
+                return Err(Error::Validation(format!(
+                    "Function `{function}` assigns its `&mut` parameter `{name}`. A shell function \
+                     gets a copy of each argument: return the new value instead"
+                )));
+            }
+        }
+        let inner: Vec<&Vec<Stmt>> = match stmt {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => std::iter::once(then_block).chain(else_block).collect(),
+            Stmt::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
+            Stmt::For { body, .. } | Stmt::While { body, .. } => vec![body],
+            Stmt::Expr(Expr::Block(body)) => vec![body],
+            _ => Vec::new(),
+        };
+        for body in inner {
+            refuse_assigned_references(function, by_reference, body)?;
+        }
+    }
+    Ok(())
+}
+
 fn convert_type(ty: &SynType) -> Result<Type> {
     match ty {
         SynType::Path(type_path) => convert_path_type(type_path),
         SynType::Reference(type_ref) => convert_reference_type(type_ref),
+        SynType::Tuple(tuple) if tuple.elems.is_empty() => Ok(Type::Void),
         SynType::Tuple(_) => Ok(Type::Str),
         SynType::Array(_) => Ok(Type::Str),
         _ => Err(Error::Validation("Complex types not supported".to_string())),
@@ -172,7 +279,8 @@ fn convert_path_type(type_path: &syn::TypePath) -> Result<Type> {
     match path_str.as_str() {
         "bool" => Ok(Type::Bool),
         "u16" => Ok(Type::U16),
-        "u32" | "i32" => Ok(Type::U32),
+        "u32" | "i32" | "u8" | "i8" | "i16" | "u64" | "i64" | "u128" | "i128" | "usize"
+        | "isize" => Ok(Type::U32),
         "str" | "String" => Ok(Type::Str),
         path if path.starts_with("Result") => Ok(Type::Result {
             ok_type: Box::new(Type::Str),
@@ -185,10 +293,11 @@ fn convert_path_type(type_path: &syn::TypePath) -> Result<Type> {
     }
 }
 
-/// Convert a reference type (e.g. &str, &[T]) to our Type enum
+/// A reference has the kind of its target: `&i32` is a number.
 fn convert_reference_type(type_ref: &syn::TypeReference) -> Result<Type> {
     match &*type_ref.elem {
-        SynType::Path(_) | SynType::Slice(_) => Ok(Type::Str),
+        SynType::Path(target) => convert_path_type(target),
+        SynType::Reference(target) => convert_reference_type(target),
         _ => Ok(Type::Str),
     }
 }
@@ -274,6 +383,9 @@ fn convert_let_stmt(local: &syn::Local) -> Result<Stmt> {
         ));
     };
 
+    if let SynExpr::Closure(closure) = &*init.expr {
+        return Err(closure_error(closure, Some(&name)));
+    }
     let value = convert_expr(&init.expr)?;
     Ok(Stmt::Let {
         name,
@@ -319,55 +431,66 @@ fn convert_assign_stmt(expr_assign: &syn::ExprAssign) -> Result<Stmt> {
     // x = expr -> Stmt::Let { name: "x", value: expr }
     // arr[i] = expr -> Stmt::Let { name: "arr_i", value: expr } (flat array convention)
     // In shell, reassignment is the same syntax as initial assignment
-    let name = match &*expr_assign.left {
-        SynExpr::Path(path) => path
-            .path
-            .segments
-            .iter()
-            .map(|seg| seg.ident.to_string())
-            .collect::<Vec<_>>()
-            .join("::"),
-        SynExpr::Index(expr_index) => {
-            // Handle both arr[i] and arr[i][j] (nested indices)
-            let (array_name, index_suffix) = extract_nested_index_target(expr_index)?;
-            format!("{}_{}", array_name, index_suffix)
+    convert_assignment(&expr_assign.left, convert_expr(&expr_assign.right)?)
+}
+
+/// `target = value` (#1503).
+fn convert_assignment(target: &SynExpr, value: Expr) -> Result<Stmt> {
+    let name = match target {
+        SynExpr::Path(path) => path_name(path),
+        SynExpr::Paren(paren) => return convert_assignment(&paren.expr, value),
+        // `*a = 1`: a shell variable is its own place. The check of `&mut` parameters is separate.
+        SynExpr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+            return convert_assignment(&unary.expr, value)
         }
-        SynExpr::Field(expr_field) => {
-            // self.value = expr → value = expr (strip receiver, use field name)
-            match &expr_field.member {
-                syn::Member::Named(ident) => ident.to_string(),
-                syn::Member::Unnamed(idx) => format!("field_{}", idx.index),
+        SynExpr::Index(element) => return convert_element_assignment(element, value),
+        SynExpr::Field(field) => match (&*field.base, &field.member) {
+            (SynExpr::Path(tuple), syn::Member::Unnamed(position)) => {
+                format!("{}_{}", path_name(tuple), position.index)
             }
-        }
-        SynExpr::Unary(expr_unary) if matches!(expr_unary.op, UnOp::Deref(_)) => {
-            // *a = expr → a = expr (shell has no pointers, dereference is identity)
-            match &*expr_unary.expr {
-                SynExpr::Path(path) => path
-                    .path
-                    .segments
-                    .iter()
-                    .map(|seg| seg.ident.to_string())
-                    .collect::<Vec<_>>()
-                    .join("::"),
-                _ => {
-                    return Err(Error::Validation(
-                        "Complex assignment targets not supported".to_string(),
-                    ))
-                }
-            }
-        }
+            _ => return Err(named_field_error(field)),
+        },
         _ => {
             return Err(Error::Validation(
                 "Complex assignment targets not supported".to_string(),
             ))
         }
     };
-    let value = convert_expr(&expr_assign.right)?;
     Ok(Stmt::Let {
         name,
         value,
         declaration: false,
     })
+}
+
+/// The element `a[0]` is the variable `a_0`. For `a[i]` the script finds the name when it runs.
+fn convert_element_assignment(element: &syn::ExprIndex, value: Expr) -> Result<Stmt> {
+    let SynExpr::Path(array) = &*element.expr else {
+        return Err(Error::Validation(format!(
+            "Unsupported assignment at line {}: only an element of a one-dimensional array has a \
+             place in the shell",
+            syn::spanned::Spanned::span(element).start().line
+        )));
+    };
+    let array = path_name(array);
+    let index = convert_expr(&element.index)?;
+    if let Expr::Literal(Literal::U32(index)) = index {
+        return Ok(Stmt::Let {
+            name: format!("{array}_{index}"),
+            value,
+            declaration: false,
+        });
+    }
+    Ok(Stmt::Expr(Expr::FunctionCall {
+        name: "__set_element".to_string(),
+        args: vec![Expr::Variable(array), index, value],
+    }))
+}
+
+fn path_name(path: &syn::ExprPath) -> String {
+    let segments = path.path.segments.iter();
+    let names: Vec<String> = segments.map(|segment| segment.ident.to_string()).collect();
+    names.join("::")
 }
 
 include!("parser_macroargsplitter.rs");

@@ -111,7 +111,9 @@ impl CorpusRunner {
         // Each let should transpile independently inside a main fn
         for let_stmt in &lets {
             let single = format!("fn main() {{ {}; }}", let_stmt.trim());
-            if self.transpile_entry(&single, entry.format).is_err() {
+            // `let b = a + 1;` alone is not a program: it reads a name that it does not declare.
+            let result = self.transpile_entry(&single, entry.format);
+            if result.is_err_and(|error| !error.to_string().contains("unknown variable")) {
                 return false;
             }
         }

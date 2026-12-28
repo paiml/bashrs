@@ -1,34 +1,15 @@
 #[test]
-fn test_match_some_and_none_patterns() {
-    let ast = parse(r#"fn main() { match opt { Some(v) => { let g = v; } None => {} } }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Match { arms, .. } => {
-            assert!(matches!(&arms[0].pattern, Pattern::Variable(n) if n == "v"));
-            // None is parsed as a wildcard/variable pattern, not a string literal
-            assert!(
-                matches!(&arms[1].pattern, Pattern::Literal(Literal::Str(_)))
-                    || matches!(&arms[1].pattern, Pattern::Wildcard)
-                    || matches!(&arms[1].pattern, Pattern::Variable(_)),
-                "None arm pattern: {:?}",
-                &arms[1].pattern
-            );
-        }
-        _ => panic!("Expected Match"),
-    }
+fn test_match_some_and_none_is_refused() {
+    // The arm matched every value, or never (#1503).
+    let error = parse(r#"fn main() { match opt { Some(v) => { let g = v; } None => {} } }"#).unwrap_err().to_string();
+    assert!(error.contains("the shell has no `Option`"), "{error}");
 }
 
 #[test]
-fn test_match_ok_and_err_patterns() {
-    let ast =
-        parse(r#"fn main() { match r { Ok(v) => { let s = v; } Err(e) => { let f = e; } } }"#)
-            .unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Match { arms, .. } => {
-            assert!(matches!(&arms[0].pattern, Pattern::Variable(n) if n == "v"));
-            assert!(matches!(&arms[1].pattern, Pattern::Variable(n) if n == "e"));
-        }
-        _ => panic!("Expected Ok/Err patterns"),
-    }
+fn test_match_ok_and_err_is_refused() {
+    // The arm matched every value, or never (#1503).
+    let error = parse(r#"fn main() { match r { Ok(v) => { let s = v; } Err(e) => { let f = e; } } }"#).unwrap_err().to_string();
+    assert!(error.contains("the shell has no `Option`"), "{error}");
 }
 
 #[test]
@@ -141,14 +122,17 @@ fn test_repeat_expression() {
 }
 
 #[test]
-fn test_cast_strips_to_inner() {
+fn test_cast_keeps_its_type() {
     let ast = parse(r#"fn main() { let x = 5u16; let y = x as u32; }"#).unwrap();
     match &ast.functions[0].body[1] {
         Stmt::Let {
-            value: Expr::Variable(n),
+            value: Expr::FunctionCall { name, args },
             ..
-        } => assert_eq!(n, "x"),
-        _ => panic!("Expected Variable after cast strip"),
+        } => {
+            assert_eq!(name, "__cast");
+            assert!(matches!(&args[0], Expr::Literal(Literal::Str(ty)) if ty == "u32"));
+        }
+        _ => panic!("Expected a cast"),
     }
 }
 
@@ -234,7 +218,7 @@ fn test_type_result_and_option() {
 fn test_impl_methods_extracted() {
     let src = r#"
         struct S { v: u32 }
-        impl S { fn inc(&mut self) { self.v = self.v + 1; } }
+        impl S { fn inc(&mut self) { let v = 1; } }
         fn main() { let x = 0; }
     "#;
     let ast = parse(src).unwrap();

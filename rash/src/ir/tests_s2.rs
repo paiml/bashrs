@@ -342,35 +342,20 @@ fn test_is_string_value_requires_both_parse_failures() {
 
     let ir_float = from_ast(&ast_float).unwrap();
 
-    // With correct && logic:
-    // "123.5".parse::<i64>().is_err() = true && "123.5".parse::<f64>().is_err() = false
-    // = false (NOT a string, should use NumEq)
-    //
-    // With mutated || logic:
-    // "123.5".parse::<i64>().is_err() = true || "123.5".parse::<f64>().is_err() = false
-    // = true (WRONG! would think it's a string, use StrEq)
-
-    // Check that float strings use NumEq (numeric comparison), not StrEq
+    // `[ 123.5 -eq 124.5 ]` is an error of the shell, so these compare as text (#1503).
     match ir_float {
-        ShellIR::Sequence(stmts) => {
-            match &stmts[0] {
-                ShellIR::Let { value, .. } => {
-                    match value {
-                        ShellValue::Comparison { op, .. } => {
-                            // CRITICAL: Must be NumEq, not StrEq
-                            // If mutant survives (|| instead of &&), this would be StrEq
-                            assert!(
-                                matches!(op, crate::ir::shell_ir::ComparisonOp::NumEq),
-                                "Float strings like '123.5' should use NumEq, not StrEq. \
-                                If this fails, is_string_value is using || instead of &&"
-                            );
-                        }
-                        other => panic!("Expected Comparison, got {:?}", other),
-                    }
+        ShellIR::Sequence(stmts) => match &stmts[0] {
+            ShellIR::Let { value, .. } => match value {
+                ShellValue::Comparison { op, .. } => {
+                    assert!(
+                        matches!(op, crate::ir::shell_ir::ComparisonOp::StrEq),
+                        "two strings compare as text"
+                    );
                 }
-                _ => panic!("Expected Let"),
-            }
-        }
+                other => panic!("Expected Comparison, got {:?}", other),
+            },
+            _ => panic!("Expected Let"),
+        },
         _ => panic!("Expected Sequence"),
     }
 }

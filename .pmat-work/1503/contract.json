@@ -1,0 +1,21 @@
+{
+  "ticket": "1503",
+  "contract": "a built script has the variables, branches, fields and exits of the program",
+  "claim": "Each form of the ticket gives the output and the exit status of the rustc binary under dash, or `bashrs build` ends with an error that names the form.",
+  "obligations": [
+    "SCOPE-001: no call changes a variable of its caller, unless the variable belongs to no scope of the caller",
+    "SCOPE-002: a `let` in an inner block does not change the outer variable of the same name",
+    "SCOPE-003: a variable whose name collides with nothing keeps its name",
+    "REC-001: after a call that can come back to the same function the parameters have their old values; a function that reads any other variable of its own after such a call is refused",
+    "VAL-001: an `if` or `match` as an operand or an argument is evaluated once, before the statement, and gives its own branch; where that would change the order or the number of evaluations it is refused",
+    "MATCH-001: a guard and a bound name of a match arm are honoured",
+    "FIELD-001: `t.N` reads element N; a named field is refused",
+    "EXIT-001: `exit` in a function that returns a value is refused, unless the code is a nonzero literal and each call is the whole value of a `let`",
+    "STR-001: `==`, `!=` and `+` on strings compare and join text",
+    "NAME-001: a name that the program does not declare, and a constructor such as `Some(x)`, are refused",
+    "ARRAY-001: `a[i] = v` sets the element that `a[i]` reads, for each index; an array as an argument, a result or a value is refused",
+    "TEXT-001: a returned text and the pattern of a match keep `\\\\`, a leading `-`, and the characters `*?[`",
+    "CAST-001: `as u8` and `as u16` cut bits off; a cast to a narrow signed type, a float, a bool or a char is refused"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1503_build_scopes"
+}

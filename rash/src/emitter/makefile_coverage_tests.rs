@@ -211,17 +211,16 @@ fn test_MCOV_014_resolve_concat_format_concat_call() {
 }
 
 #[test]
-fn test_MCOV_015_resolve_concat_unknown_expr_is_empty() {
-    // An Expr type that doesn't match any arm → empty string (no output)
-    // Use an Array as the first arg — should be treated as an unknown expr
+fn test_MCOV_015_array_argument_is_refused() {
     let ast = make_ast(vec![Stmt::Expr(Expr::FunctionCall {
         name: "rash_println".to_string(),
         args: vec![Expr::Array(vec![])],
     })]);
-    // With empty resolution the raw output is empty — falls through to DSL path
-    let result = emit_makefile(&ast);
-    // Should either succeed with empty body fallback or succeed with makefile
-    assert!(result.is_ok());
+    let error = emit_makefile(&ast).unwrap_err().to_string();
+    assert!(
+        error.contains("whole array") || error.contains("array or tuple"),
+        "{error}"
+    );
 }
 
 // ---------------------------------------------------------------------------

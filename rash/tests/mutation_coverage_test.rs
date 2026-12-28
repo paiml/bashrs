@@ -29,7 +29,7 @@ fn main() {
 
     // The last statement `result` should be echoed in the add function
     assert!(
-        script.contains("echo \"$result\""),
+        script.contains(r#"printf '%s\n' "$result""#),
         "Last statement in function with return type should be echoed"
     );
 }

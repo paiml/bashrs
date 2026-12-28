@@ -10,38 +10,7 @@ impl super::posix::PosixEmitter {
 
         let indent_str = get_indent(indent + 1);
 
-        // Handle special cases for condition
-        let condition_test = match condition {
-            ShellValue::Bool(true) => {
-                // while true - infinite loop
-                "true".to_string()
-            }
-            ShellValue::Bool(false) => {
-                // while false - never executes
-                "false".to_string()
-            }
-            ShellValue::Comparison { op, left, right } => {
-                // Comparison expression - emit directly as POSIX test `[ ... ]`
-                self.emit_comparison(op, left, right)?
-            }
-            ShellValue::LogicalAnd { left, right } => {
-                // Compound AND: emit as separate test commands chained with &&
-                self.emit_while_binary_logical(left, right, true)?
-            }
-            ShellValue::LogicalOr { left, right } => {
-                // Compound OR: emit as separate test commands chained with ||
-                self.emit_while_binary_logical(left, right, false)?
-            }
-            ShellValue::LogicalNot { operand } => {
-                // Negation: emit as ! [ cond ] (or ! { compound; })
-                self.emit_while_not(operand)?
-            }
-            _ => {
-                // General expression - treat as test
-                let cond_str = self.emit_shell_value(condition)?;
-                format!("[ {cond_str} ]")
-            }
-        };
+        let condition_test = self.emit_test_expression(condition)?;
 
         // Emit while loop
         writeln!(output, "{indent_str}while {condition_test}; do")?;
@@ -52,63 +21,6 @@ impl super::posix::PosixEmitter {
         // Close loop
         writeln!(output, "{indent_str}done")?;
         Ok(())
-    }
-
-    fn emit_while_not(&self, operand: &ShellValue) -> Result<String> {
-        let inner = self.emit_while_condition(operand)?;
-        if matches!(
-            operand,
-            ShellValue::LogicalAnd { .. }
-                | ShellValue::LogicalOr { .. }
-                | ShellValue::LogicalNot { .. }
-        ) {
-            Ok(format!("! {{ {inner}; }}"))
-        } else {
-            Ok(format!("! {inner}"))
-        }
-    }
-
-    fn emit_while_binary_logical(
-        &self,
-        left: &ShellValue,
-        right: &ShellValue,
-        is_and: bool,
-    ) -> Result<String> {
-        let mut l = self.emit_while_condition(left)?;
-        let mut r = self.emit_while_condition(right)?;
-        let l_needs_group = (is_and && matches!(left, ShellValue::LogicalOr { .. }))
-            || (!is_and && matches!(left, ShellValue::LogicalAnd { .. }));
-        let r_needs_group = (is_and && matches!(right, ShellValue::LogicalOr { .. }))
-            || (!is_and && matches!(right, ShellValue::LogicalAnd { .. }));
-        if l_needs_group {
-            l = format!("{{ {l}; }}");
-        }
-        if r_needs_group {
-            r = format!("{{ {r}; }}");
-        }
-        let op = if is_and { "&&" } else { "||" };
-        Ok(format!("{l} {op} {r}"))
-    }
-
-    /// Emit a single while-loop condition operand, wrapping in [ ] for test expressions.
-    /// Recursively handles nested LogicalAnd/Or/Not for compound conditions.
-    pub(crate) fn emit_while_condition(&self, value: &ShellValue) -> Result<String> {
-        match value {
-            ShellValue::Bool(true) => Ok("true".to_string()),
-            ShellValue::Bool(false) => Ok("false".to_string()),
-            ShellValue::Comparison { op, left, right } => self.emit_comparison(op, left, right),
-            ShellValue::LogicalAnd { left, right } => {
-                self.emit_while_binary_logical(left, right, true)
-            }
-            ShellValue::LogicalOr { left, right } => {
-                self.emit_while_binary_logical(left, right, false)
-            }
-            ShellValue::LogicalNot { operand } => self.emit_while_not(operand),
-            _ => {
-                let cond_str = self.emit_shell_value(value)?;
-                Ok(format!("[ {cond_str} ]"))
-            }
-        }
     }
 
     pub(crate) fn emit_case_statement(
@@ -131,7 +43,7 @@ impl super::posix::PosixEmitter {
         // Emit each case arm
         for arm in arms {
             let pattern_str = match &arm.pattern {
-                CasePattern::Literal(lit) => lit.clone(),
+                CasePattern::Literal(lit) => literal_pattern(lit),
                 CasePattern::Wildcard => "*".to_string(),
             };
 
@@ -224,5 +136,15 @@ impl super::posix::PosixEmitter {
         ];
 
         BUILTINS.contains(&name) || EXTERNAL_COMMANDS.contains(&name)
+    }
+}
+
+/// The pattern that matches exactly `text` (#1503).
+fn literal_pattern(text: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+,=".contains(c);
+    if !text.is_empty() && text.chars().all(is_plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
     }
 }

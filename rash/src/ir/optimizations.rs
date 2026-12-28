@@ -150,11 +150,13 @@ pub(crate) fn eliminate_dead_code(ir: ShellIR) -> ShellIR {
     ir // Placeholder - would implement actual DCE
 }
 
-/// Whether `value` is or contains a `ShellValue::Comparison` test expression
-/// (which emits `"true"`/`"false"` in value context and cannot sit inside `$((...))`).
+/// Whether `value` is or contains a test or a command. In a value these are the texts `true` and
+/// `false`, which cannot stand in `$((...))`.
 pub(crate) fn contains_comparison(value: &ShellValue) -> bool {
     match value {
-        ShellValue::Comparison { .. } => true,
+        ShellValue::Comparison { .. }
+        | ShellValue::CommandSubst(_)
+        | ShellValue::CommandStatus(_) => true,
         ShellValue::LogicalAnd { left, right } | ShellValue::LogicalOr { left, right } => {
             contains_comparison(left) || contains_comparison(right)
         }
@@ -175,6 +177,7 @@ pub(crate) fn is_string_value(value: &ShellValue) -> bool {
         ShellValue::EnvVar { .. } => false, // Can't determine at compile time
         ShellValue::Concat(_) => true, // String concatenation
         ShellValue::CommandSubst(_) => false, // Could be numeric
+        ShellValue::CommandStatus(_) => true, // Emits "true"/"false" in value context
         ShellValue::Comparison { .. } => true, // Emits "true"/"false" in value context
         ShellValue::Arithmetic { .. } => false,
         ShellValue::LogicalAnd { .. }

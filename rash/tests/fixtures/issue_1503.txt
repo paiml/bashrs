@@ -1,0 +1,1336 @@
+## same: let if
+fn main() {
+let x = 5; let y = if x > 6 { "a" } else { "b" }; println!("{}", y);
+}
+
+## same: assign if
+fn main() {
+let x = 5; let mut y = "z"; y = if x > 6 { "a" } else { "b" }; println!("{}", y);
+}
+
+## same: if in arg
+fn p(s: &str) { println!("{}", s); }
+fn main() { let x = 5; p(if x > 6 { "a" } else { "b" }); }
+
+## same: if in arith
+fn main() {
+let x = 5; let y = 1 + if x > 6 { 1 } else { 2 }; println!("{}", y);
+}
+
+## same: if tail fn
+fn f(x: u32) -> u32 { if x > 6 { 1 } else { 2 } }
+fn main() { println!("{}", f(5)); }
+
+## same: if in return
+fn f(x: u32) -> u32 { return if x > 6 { 1 } else { 2 }; }
+fn main() { println!("{}", f(5)); }
+
+## same: if in format
+fn main() {
+let x = 5; let s = format!("n{}", if x == 1 { "" } else { "s" }); println!("{}", s);
+}
+
+## same: let if side stmt
+fn main() {
+let x = 5; let y = if x > 6 { println!("hi"); 1 } else { 2 }; println!("{}", y);
+}
+
+## same: elseif in let
+fn main() {
+let x = 5; let y = if x > 6 { 1 } else if x > 4 { 2 } else { 3 }; println!("{}", y);
+}
+
+## same: tuple field
+fn main() {
+let t = (1, 2); println!("{} {}", t.0, t.1);
+}
+
+## same: tuple destr
+fn main() {
+let (a, b) = (1, 2); println!("{} {}", a, b);
+}
+
+## refused: struct | Unsupported struct value
+struct P { x: u32, y: u32 }
+fn main() { let p = P { x: 1, y: 2 }; println!("{} {}", p.x, p.y); }
+
+## refused: fn returns tuple | Unsupported index expression of `t` in the function `main`
+fn f() -> (u32, u32) { (1, 2) }
+fn main() { let t = f(); println!("{}", t.0); }
+
+## refused: array param | Unsupported index expression of `a`
+fn f(a: [u32; 3]) -> u32 { a[1] }
+fn main() { println!("{}", f([1, 2, 3])); }
+
+## same: array sum
+fn main() {
+let a = [1, 2, 3]; let mut s = 0; for i in 0..3 { s += a[i]; } println!("{}", s);
+}
+
+## same: array var for
+fn main() {
+let a = [1, 2, 3]; for i in a { println!("{}", i); }
+}
+
+## refused: exit in value fn | Function `f` returns a value and also calls `exit`
+fn f(x: u32) -> u32 { if x > 1 { std::process::exit(3); } x }
+fn main() { println!("{}", f(2)); println!("after"); }
+
+## same: exit in value fn let
+fn f(x: u32) -> u32 { if x > 1 { std::process::exit(3); } x }
+fn main() { let y = f(2); println!("after {}", y); }
+
+## same: div neg
+fn main() {
+let a = -7; println!("{} {}", a / 2, a % 2);
+}
+
+## same: string len
+fn main() {
+let s = "abc"; println!("{}", s.len());
+}
+
+## same: string eq
+fn main() {
+let s = "10"; if s == "10" { println!("y"); } else { println!("n"); }
+}
+
+## same: string var eq
+fn main() {
+let s = "a"; let t = "b"; if s == t { println!("y"); } else { println!("n"); }
+}
+
+## same: string var ne
+fn main() {
+let s = "a".to_string(); let t = "a".to_string(); if s != t { println!("y"); } else { println!("n"); }
+}
+
+## same: return in main
+fn main() {
+let x = 5; if x > 1 { println!("a"); return; } println!("b");
+}
+
+## same: while
+fn main() {
+let mut i = 0; while i < 3 { println!("{}", i); i += 1; }
+}
+
+## same: loop break
+fn main() {
+let mut i = 0; loop { if i == 3 { break; } i += 1; } println!("{}", i);
+}
+
+## same: match num
+fn main() {
+let x = 5; match x { 1 => println!("one"), 5 => println!("five"), _ => println!("other") }
+}
+
+## same: match range
+fn main() {
+let x = 5; match x { 1..=3 => println!("low"), 4..=6 => println!("mid"), _ => println!("other") }
+}
+
+## same: match guard
+fn main() {
+let x = 5; match x { n if n > 3 => println!("big"), _ => println!("small") }
+}
+
+## same: let match
+fn main() {
+let x = 5; let y = match x { 1 => "a", 5 => "b", _ => "c" }; println!("{}", y);
+}
+
+## same: match in println
+fn main() {
+let x = 5; println!("{}", match x { 1 => "a", 5 => "b", _ => "c" });
+}
+
+## same: recursion
+fn fib(n: u32) -> u32 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() { println!("{}", fib(8)); }
+
+## same: var scope
+fn f(n: u32) -> u32 { let x = n + 1; x }
+fn g() { let x = 100; println!("{}", x); }
+fn main() { let x = 1; g(); println!("{} {}", x, f(5)); }
+
+## same: param scope
+fn g(x: u32) { println!("{}", x); }
+fn main() { let x = 1; g(7); println!("{}", x); }
+
+## same: shadow block
+fn main() {
+let x = 1; { let x = 2; println!("{}", x); } println!("{}", x);
+}
+
+## same: shadow if
+fn main() {
+let x = 1; if x == 1 { let x = 2; println!("{}", x); } println!("{}", x);
+}
+
+## same: bool print
+fn main() {
+let b = true; println!("{}", b);
+}
+
+## same: not
+fn main() {
+let b = true; if !b { println!("y"); } else { println!("n"); }
+}
+
+## same: bool and
+fn main() {
+let a = 1; let b = 2; let c = a == 1 && b == 3; println!("{}", c);
+}
+
+## same: newline
+fn main() {
+println!("a\nb"); let x = 1; println!("a\n{}", x);
+}
+
+## same: dash n
+fn main() {
+println!("-n"); println!("-e {}", 1);
+}
+
+## same: empty
+fn main() {
+println!(""); println!("x");
+}
+
+## refused: option | Unsupported pattern
+fn main() {
+let o: Option<u32> = Some(5); match o { Some(v) => println!("{}", v), None => println!("none") }
+}
+
+## refused: option none | Unsupported pattern
+fn main() {
+let o: Option<u32> = None; match o { Some(v) => println!("{}", v), None => println!("none") }
+}
+
+## refused: if let | Unsupported `let` pattern in a condition
+fn main() {
+let o: Option<u32> = Some(5); if let Some(v) = o { println!("{}", v); }
+}
+
+## refused: result | Unsupported pattern
+fn f(x: u32) -> Result<u32, String> { if x > 1 { Err("bad".to_string()) } else { Ok(x) } }
+fn main() { match f(5) { Ok(v) => println!("ok {}", v), Err(e) => println!("err {}", e) } }
+
+## same: cast
+fn main() {
+let x = 300; println!("{}", x as u8);
+}
+
+## refused: i64 big | Invalid integer literal
+fn main() {
+let x: i64 = 5000000000; println!("{}", x);
+}
+
+## same: u32 shift
+fn main() {
+println!("{}", 1u32 << 4);
+}
+
+## same: precedence
+fn main() {
+let a = 2; println!("{}", (a + 3) * 4 - 10 / (a + 3));
+}
+
+## same: nested neg
+fn main() {
+let a = 2; println!("{}", -(a - 5));
+}
+
+## same: early return fn
+fn f(x: u32) -> u32 { for i in 0..10 { if i == x { return i * 2; } } 99 }
+fn main() { println!("{} {}", f(3), f(20)); }
+
+## refused: iter enumerate | Complex patterns in for loops not supported
+fn main() {
+let a = ["x", "y"]; for (i, v) in a.iter().enumerate() { println!("{} {}", i, v); }
+}
+
+## refused: map collect | In the function `main`: unknown variable `x`
+fn main() {
+let a = [1, 2]; let b: Vec<i32> = a.iter().map(|x| x + 1).collect(); println!("{}", b[0]);
+}
+
+## refused: vec push | Unsupported call `Vec::new(...)`
+fn main() {
+let mut v = Vec::new(); v.push(1); v.push(2); println!("{}", v.len());
+}
+
+## same: vec macro len
+fn main() {
+let v = vec![1, 2, 3]; println!("{}", v.len());
+}
+
+## same: range 1000
+fn main() {
+let mut c = 0; for i in 0..2000 { c += 1; } println!("{}", c);
+}
+
+## refused: ref mut | Function `inc` assigns its `&mut` parameter `x`
+fn inc(x: &mut u32) { *x += 1; }
+fn main() { let mut a = 1; inc(&mut a); println!("{}", a); }
+
+## refused: const | In the function `main`: unknown variable `N`
+const N: u32 = 5;
+fn main() { println!("{}", N); }
+
+## same: void rec
+fn c(n: u32) { if n > 0 { c(n - 1); println!("{}", n); } }
+fn main() { c(3); }
+
+## same: void tail rec
+fn c(n: u32) { if n > 0 { println!("{}", n); c(n - 1); } }
+fn main() { c(3); }
+
+## same: loopvar clobber
+fn p(n: u32) { for i in 0..n { print!("{}", i); } println!("{}", n); }
+fn main() { for i in 0..3 { p(i); } }
+
+## same: while clobber
+fn p() { let mut i = 9; i += 1; println!("{}", i); }
+fn main() { let mut i = 0; while i < 2 { p(); i += 1; } }
+
+## refused: exit0 in let | Function `f` returns a value and also calls `exit`
+fn f(x: u32) -> u32 { if x > 1 { std::process::exit(0); } x }
+fn main() { let y = f(2); println!("after {}", y); }
+
+## refused: exit in bool | Function `f` returns a value and also calls `exit`
+fn f(x: u32) -> bool { if x > 1 { std::process::exit(3); } true }
+fn main() { if f(2) { println!("t"); } println!("after"); }
+
+## same: exit in void
+fn f(x: u32) { if x > 1 { std::process::exit(3); } }
+fn main() { f(2); println!("after"); }
+
+## same: guard2
+fn main() {
+let x = 5; let y = 2; match x { 5 if y == 1 => println!("a"), 5 => println!("b"), _ => println!("c") }
+}
+
+## refused: field assign | Unsupported struct value
+struct P { x: u32 }
+fn main() { let mut p = P { x: 1 }; p.x = 4; println!("{}", p.x); }
+
+## refused: method | Unsupported field `.x`
+struct P { x: u32 }
+impl P { fn get(&self) -> u32 { self.x } }
+fn main() { let p = P { x: 1 }; println!("{}", p.get()); }
+
+## refused: enum | In the function `main`: unknown variable `C::R`
+#[derive(PartialEq)]
+enum C { R, G }
+fn main() { let c = C::R; if c == C::G { println!("g"); } else { println!("r"); } }
+
+## refused: array index call | Unsupported index expression of `a`
+fn k() -> usize { 2 }
+fn main() { let a = [1, 2, 3]; println!("{}", a[k()]); }
+
+## same: array assign copy
+fn main() {
+let a = [1, 2, 3]; let b = a; println!("{}", b[1]);
+}
+
+## refused: for over array fn param | Unsupported `for` over `a`
+fn f(a: &[u32]) { for i in a { println!("{}", i); } }
+fn main() { f(&[1, 2]); }
+
+## refused: len of array param | Unsupported array or tuple as a value
+fn f(a: &[u32]) -> usize { a.len() }
+fn main() { println!("{}", f(&[1, 2])); }
+
+## same: string add
+fn main() {
+let a = "x".to_string(); let b = a + "y"; println!("{}", b);
+}
+
+## same: str param eq
+fn f(a: &str, b: &str) { if a == b { println!("same"); } else { println!("diff"); } }
+fn main() { f("a", "b"); f("c", "c"); }
+
+## refused: str lt | Unsupported `<`, `<=`, `>` or `>=` on a string or a bool
+fn main() {
+let a = "b"; let b = "a"; println!("{}", a > b);
+}
+
+## same: two elem bool ret
+fn f(a: u32) -> bool { a > 1 && a < 5 }
+fn main() { println!("{} {}", f(3), f(7)); }
+
+## same: glob char
+fn main() {
+let a = "*"; println!("{}", a);
+}
+
+## same: spaces param
+fn f(a: &str) { println!("[{}]", a); }
+fn main() { f("a  b"); f(""); f("$HOME"); }
+
+## refused: match str | Unsupported pattern type: Pat::Or { attrs: [], leading_vert: None, cases: [Pat::Lit { attr
+fn main() {
+let s = "b"; match s { "a" => println!("1"), "b" | "c" => println!("2"), _ => println!("3") }
+}
+
+## same: match bool
+fn main() {
+let s = true; match s { true => println!("1"), false => println!("2") }
+}
+
+## same: return void
+fn f(x: u32) { if x == 1 { return; } println!("{}", x); }
+fn main() { f(1); f(2); }
+
+## same: continue
+fn main() {
+for i in 0..4 { if i % 2 == 0 { continue; } println!("{}", i); }
+}
+
+## same: for inclusive var
+fn main() {
+let n = 3; for i in 1..=n { println!("{}", i); }
+}
+
+## same: empty range
+fn main() {
+for i in 3..1 { println!("{}", i); } println!("e");
+}
+
+## refused: char | Unsupported literal type
+fn main() {
+let c = 'a'; println!("{}", c);
+}
+
+## same: nested fn args
+fn a(x: u32) -> u32 { x + 1 }
+fn main() { println!("{}", a(a(a(1)))); }
+
+## same: multi let same fn
+fn a(x: u32) -> u32 { x + 1 }
+fn main() { let x = a(1); let y = a(x); println!("{} {}", x, y); }
+
+## refused: eprint | Unsupported macro: eprint!
+fn main() {
+eprint!("a"); eprintln!("b {}", 1);
+}
+
+## same: compound shift
+fn main() {
+let mut a = 1; a <<= 3; a |= 1; a ^= 2; println!("{}", a);
+}
+
+## refused: unwrap_or lit | In the function `main`: unsupported constructor `Some(...)`
+fn main() {
+let o: Option<u32> = Some(5); println!("{}", o.unwrap_or(1));
+}
+
+## refused: closure arg | Complex types not supported
+fn ap(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }
+fn main() { println!("{}", ap(|x| x + 1, 2)); }
+
+## same: for var after
+fn main() {
+let i = 7; for i in 0..2 { println!("{}", i); } println!("{}", i);
+}
+
+## same: block value
+fn main() {
+let y = { let a = 1; a + 1 }; println!("{}", y);
+}
+
+## same: block value shadow
+fn main() {
+let a = 5; let y = { let a = 1; a + 1 }; println!("{} {}", y, a);
+}
+
+## same: match arm shadow
+fn main() {
+let a = 5; match a { 5 => { let a = 1; println!("{}", a); } _ => {} } println!("{}", a);
+}
+
+## same: match bind
+fn main() {
+let a = 5; match a { 1 => println!("x"), n => println!("n{}", n) }
+}
+
+## same: arr assign lit
+fn main() {
+let mut a = [1, 2, 3]; a[1] = 9; println!("{} {}", a[0], a[1]);
+}
+
+## same: arr assign var
+fn main() {
+let mut a = [1, 2, 3]; for i in 0..3 { a[i] = 7; } println!("{} {}", a[0], a[2]);
+}
+
+## same: arr assign var2
+fn main() {
+let mut a = [1, 2, 3]; let mut i = 0; while i < 2 { a[i + 1] = a[i]; i += 1; } println!("{} {} {}", a[0], a[1], a[2]);
+}
+
+## same: arr compound
+fn main() {
+let mut a = [1, 2, 3]; for i in 0..3 { a[i] += 1; } println!("{} {}", a[0], a[2]);
+}
+
+## same: repeat
+fn main() {
+let mut a = [0; 4]; for i in 0..4 { a[i] = i; } println!("{} {}", a[1], a[3]);
+}
+
+## refused: 2d | Unsupported array or tuple as a value
+fn main() {
+let a = [[1, 2], [3, 4]]; println!("{}", a[1][0]);
+}
+
+## same: backslash value
+fn s() -> String { "a\\tb".to_string() }
+fn main() { println!("{}", s()); }
+
+## same: dash value
+fn s() -> String { "-n".to_string() }
+fn main() { println!("[{}]", s()); }
+
+## same: neg mod
+fn main() {
+let a = -7; println!("{}", a % 3);
+}
+
+## same: idx expr
+fn main() {
+let a = [1, 2, 3]; let i = 1; println!("{} {} {}", a[i], a[i + 1], a[i - 1]);
+}
+
+## same: arr elem in arith
+fn main() {
+let a = [1, 2, 3]; let i = 1; let s = a[i] * 2 + a[0]; println!("{}", s);
+}
+
+## same: arr shadow fn
+fn f() { let a = [9, 8]; println!("{}", a[0]); }
+fn main() { let a = [1, 2]; f(); println!("{}", a[0]); }
+
+## same: arr len other fn
+fn f() -> usize { let a = [9, 8, 7]; a.len() }
+fn main() { let a = [1, 2]; println!("{} {}", f(), a.len()); }
+
+## refused: var a_0 | The variable `a_0` has the name of an array element in the shell
+fn main() {
+let a = [1, 2]; let a_0 = 5; println!("{} {}", a[0], a_0);
+}
+
+## same: strings with quotes
+fn main() {
+let a = "it's \"q\" $HOME"; println!("{} {}", a, "it's");
+}
+
+## same: while cond fn
+fn lt(a: u32) -> bool { a < 3 }
+fn main() { let mut i = 0; while lt(i) { i += 1; } println!("{}", i); }
+
+## same: while and
+fn main() {
+let mut i = 0; let mut go = true; while go && i < 5 { i += 1; if i == 3 { go = false; } } println!("{}", i);
+}
+
+## same: not eq fn
+fn lt(a: u32) -> bool { a < 3 }
+fn main() { println!("{}", !lt(2)); if !lt(5) { println!("n"); } }
+
+## same: bool param
+fn p(b: bool) { if b { println!("y"); } else { println!("n"); } }
+fn main() { p(true); p(1 > 2); let x = 3; p(x == 3 && x > 1); }
+
+## same: bool return expr
+fn f(a: u32, b: u32) -> bool { a == b || a > 5 }
+fn main() { let r = f(1, 1); println!("{} {}", r, f(1, 2)); }
+
+## same: nested if else value fn
+fn f(a: u32) -> u32 { if a > 5 { if a > 10 { 3 } else { 2 } } else { 1 } }
+fn main() { println!("{}{}{}", f(1), f(6), f(11)); }
+
+## same: match value fn
+fn f(a: u32) -> &'static str { match a { 1 => "one", 2 => { let x = "two"; x } _ => "many" } }
+fn main() { println!("{} {} {}", f(1), f(2), f(3)); }
+
+## same: range match let
+fn main() {
+let x = 7; let y = match x { 0..=5 => "lo", 6..=9 => "mid", _ => "hi" }; println!("{}", y);
+}
+
+## same: range match excl
+fn main() {
+let x = 5; match x { 0..5 => println!("lo"), _ => println!("hi") }
+}
+
+## same: return main val
+fn main() {
+let x = 5; if x == 5 { println!("a"); return; } println!("b");
+}
+
+## same: if no else let
+fn main() {
+let mut x = 5; if x > 3 { x = 1; } println!("{}", x);
+}
+
+## same: glob match
+fn main() {
+let x = "a*"; match x { "*" => println!("star"), "a*" => println!("ok"), _ => println!("no") }
+}
+
+## same: match empty
+fn main() {
+let x = ""; match x { "" => println!("e"), _ => println!("no") }
+}
+
+## same: match neg
+fn main() {
+let x = -1; match x { -1 => println!("m"), _ => println!("no") }
+}
+
+## refused: unary not int | Unsupported `!` on a number
+fn main() {
+let x: i32 = 5; println!("{}", !x);
+}
+
+## same: shadow diff type
+fn main() {
+let x = 5; let x = "s"; println!("{}", x);
+}
+
+## same: shadow self
+fn main() {
+let x = 5; let x = x + 1; println!("{}", x);
+}
+
+## same: loop shadow
+fn main() {
+let x = 5; for i in 0..2 { let x = x + i; println!("{}", x); } println!("{}", x);
+}
+
+## same: while shadow
+fn main() {
+let x = 5; let mut n = 0; while n < 2 { let x = n; println!("{}", x); n += 1; } println!("{}", x);
+}
+
+## same: loop ret val
+fn f() -> u32 { let mut i = 0; loop { i += 1; if i == 4 { return i; } } }
+fn main() { println!("{}", f()); }
+
+## same: main result
+fn main() -> Result<(), String> { println!("a"); Ok(()) }
+
+## same: large
+fn main() {
+let x = 2000000000; println!("{}", x);
+}
+
+## same: u64 mul
+fn main() {
+let x: u64 = 3000000000; println!("{}", x * 2);
+}
+
+## same: var named like cmd
+fn main() {
+let path = "x"; let test = 1; println!("{} {}", path, test);
+}
+
+## same: var PATH
+fn main() {
+let PATH = "x"; let IFS = ","; println!("{} {}", PATH, IFS);
+}
+
+## refused: fn named printf | Unsupported function name `printf`
+fn printf(a: u32) { println!("t{}", a); }
+fn main() { printf(1); }
+
+## same: fn order
+fn main() { a(); } 
+fn a() { b(); } 
+fn b() { println!("b"); }
+
+## same: 12 str args
+fn j(a: &str, b: &str) -> String { format!("{}-{}", a, b) }
+fn main() { println!("{}", j("x y", "")); let z = j("*", "'"); println!("{}", z); }
+
+## same: else if value
+fn main() {
+let x = 5; let y = if x > 9 { 1 } else if x > 4 { 2 } else { 3 }; println!("{}", y);
+}
+
+## same: else if in arg
+fn main() {
+let x = 5; println!("{} {}", if x > 9 { 1 } else if x > 4 { 2 } else { 3 }, x);
+}
+
+## same: nested if in then
+fn main() {
+let x = 5; let y = if x > 1 { if x > 4 { 7 } else { 8 } } else { 3 }; println!("{}", y);
+}
+
+## same: match in arg
+fn main() {
+let x = 2; println!("{}", match x { 1 => "a", 2 => "b", _ => "c" });
+}
+
+## same: match in fn arg
+fn p(s: &str) { println!("<{}>", s); }
+fn main() { let x = 2; p(match x { 1 => "a", 2 => "b", _ => "c" }); }
+
+## same: return if
+fn f(x: u32) -> u32 { return if x > 1 { 10 } else { 20 }; }
+fn main() { println!("{} {}", f(1), f(2)); }
+
+## same: return if nested
+fn f(x: u32) -> u32 { return if x > 5 { 10 } else if x > 1 { 15 } else { 20 }; }
+fn main() { println!("{} {} {}", f(1), f(2), f(9)); }
+
+## same: return match
+fn f(x: u32) -> u32 { return match x { 1 => 10, _ => 20 }; }
+fn main() { println!("{} {}", f(1), f(2)); }
+
+## same: return block
+fn f(x: u32) -> u32 { return { let y = x + 1; y * 2 }; }
+fn main() { println!("{}", f(1)); }
+
+## same: tail match guard
+fn f(x: u32) -> &'static str { match x { n if n > 10 => "big", 0 => "zero", _ => "small" } }
+fn main() { println!("{} {} {}", f(11), f(0), f(4)); }
+
+## same: tail match binder value
+fn f(x: u32) -> u32 { match x { 0 => 1, n => n * 2 } }
+fn main() { println!("{} {}", f(0), f(4)); }
+
+## same: tail match range guard
+fn f(x: u32) -> u32 { match x { 0..=5 if x != 3 => 1, 3 => 2, _ => 9 } }
+fn main() { println!("{} {} {}", f(3), f(4), f(7)); }
+
+## same: let match binder
+fn main() {
+let x = 7; let y = match x { 1 => 0, n => n + 1 }; println!("{}", y);
+}
+
+## same: block value shadows
+fn main() {
+let x = 1; let y = { let x = 5; x + 1 }; println!("{} {}", x, y);
+}
+
+## same: shadow in if
+fn main() {
+let x = 1; if x == 1 { let x = 2; println!("{}", x); } println!("{}", x);
+}
+
+## same: shadow by self
+fn main() {
+let x = 1; if x == 1 { let x = x + 10; println!("{}", x); } println!("{}", x);
+}
+
+## same: shadow while
+fn main() {
+let mut i = 0; let x = 9; while i < 2 { let x = i; println!("{}", x); i += 1; } println!("{}", x);
+}
+
+## same: shadow in while cond
+fn main() {
+let mut x = 0; let mut n = 0; while x < 3 { let y = x; { let x = 100; n += x; } x = y + 1; } println!("{} {}", x, n);
+}
+
+## same: shadow for var
+fn main() {
+let i = 42; for i in 0..2 { println!("{}", i); } println!("{}", i);
+}
+
+## same: nested loops same var
+fn main() {
+for i in 0..2 { for i in 5..7 { print!("{} ", i); } println!("{}", i); }
+}
+
+## same: for with shadow of bound
+fn main() {
+let n = 3; for i in 0..n { let n = i * 2; print!("{} ", n); } println!("{}", n);
+}
+
+## same: array shadow
+fn main() {
+let a = [1, 2]; if a[0] == 1 { let a = [7, 8]; println!("{}", a[1]); } println!("{}", a[1]);
+}
+
+## same: array write shadow
+fn main() {
+let mut a = [1, 2]; let i = 1; if a[0] == 1 { let mut a = [7, 8]; a[i] = 3; println!("{}", a[1]); } a[i] = 4; println!("{}", a[1]);
+}
+
+## same: array retype
+fn main() {
+let a = [1, 2]; println!("{}", a[0]); let a = 5; println!("{}", a);
+}
+
+## same: three fns same var
+fn a() { let x = 1; b(); println!("a{}", x); }
+fn b() { let x = 2; c(); println!("b{}", x); }
+fn c() { let x = 3; println!("c{}", x); }
+fn main() { let x = 0; a(); println!("m{}", x); }
+
+## same: callee array vs caller
+fn f() { let a = [9, 8]; println!("{}", a[0]); }
+fn main() { let a = [1, 2]; f(); println!("{} {}", a[0], a[1]); }
+
+## same: param same name swap
+fn f(a: u32, b: u32) { println!("{} {}", a, b); }
+fn main() { let a = 1; let b = 2; f(b, a); println!("{} {}", a, b); }
+
+## same: rec swap
+fn f(a: u32, b: u32, n: u32) { println!("{} {}", a, b); if n > 0 { f(b, a, n - 1); } }
+fn main() { f(1, 2, 2); }
+
+## same: rec restored
+fn f(n: u32, s: &str) { if n > 0 { f(n - 1, "x"); println!("{} {}", n, s); } }
+fn main() { f(3, "top"); }
+
+## refused: rec in loop | Function `f` calls itself and reads `i` after the call
+fn f(n: u32) { for i in 0..n { f(i); println!("{} {}", n, i); } }
+fn main() { f(2); }
+
+## refused: rec local lost | Function `f` calls itself and reads `k` after the call
+fn f(n: u32) { let k = n * 2; if n > 0 { f(n - 1); } println!("{}", k); }
+fn main() { f(2); }
+
+## same: mutual rec
+fn a(n: u32) { if n > 0 { b(n - 1); println!("a{}", n); } }
+fn b(n: u32) { if n > 0 { a(n - 1); println!("b{}", n); } }
+fn main() { a(4); }
+
+## same: rec value
+fn fib(n: u32) -> u32 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() { println!("{}", fib(7)); }
+
+## same: cast wrap
+fn main() {
+let x = 300; let y = x as u8; let w = 70000; let z = w as u16; println!("{} {}", y, z);
+}
+
+## same: string eq unknown
+fn same(a: &str, b: &str) -> bool { a == b }
+fn main() { println!("{} {}", same("01", "1"), same("a", "a")); }
+
+## same: string match star
+fn main() {
+let s = "a*b"; match s { "a*b" => println!("star"), _ => println!("no") } match "axb" { "a*b" => println!("star"), _ => println!("no") }
+}
+
+## same: match quote
+fn main() {
+let s = "it's"; match s { "it's" => println!("y"), _ => println!("n") }
+}
+
+## same: dash value again
+fn f() -> &'static str { "-n" }
+fn main() { println!("[{}]", f()); let x = f(); println!("[{}]", x); }
+
+## same: backslash value again
+fn f(s: &str) -> String { s.to_string() }
+fn main() { println!("[{}]", f("a\\tb")); }
+
+## same: main result ok
+fn main() -> Result<(), String> { println!("a"); let x = 1; if x == 1 { return Ok(()); } println!("b"); Ok(()) }
+
+## same: tuple
+fn main() {
+let t = (1, "b", true); println!("{} {} {}", t.0, t.1, t.2);
+}
+
+## same: tuple swap
+fn main() {
+let (mut a, mut b) = (1, 2); let (c, d) = (b, a); a = c; b = d; println!("{} {}", a, b);
+}
+
+## same: tuple shadows itself
+fn main() {
+let (a, b) = (1, 2); let (a, b) = (b, a); println!("{} {}", a, b);
+}
+
+## same: element assign op
+fn main() {
+let mut a = [1, 2, 3]; for i in 0..3 { a[i] += 10; } println!("{} {} {}", a[0], a[1], a[2]);
+}
+
+## same: element string value
+fn main() {
+let mut a = ["x", "y"]; let i = 1; a[i] = "$(id) `x` \" ' \\"; println!("{}", a[1]);
+}
+
+## same: block statement mutates
+fn main() {
+let mut x = 1; { x = 5; let y = x; println!("{}", y); } println!("{}", x);
+}
+
+## same: call order
+fn f(s: &str) -> u32 { eprintln!("{}", s); 1 }
+fn main() { let x = 1; let y = f("a") + if x == 1 { 5 } else { 6 }; println!("{}", y); }
+
+## refused: bool not | Logical expression cannot be used in string concatenation
+fn main() {
+let a = true; let b = !a; println!("{} {}", b, !b);
+}
+
+## same: bool compare
+fn main() {
+let a = 3 > 2; if a == true { println!("t"); } println!("{}", a != false);
+}
+
+## same: return in void
+fn f(x: u32) { if x == 1 { println!("one"); return; } println!("other"); }
+fn main() { f(1); f(2); }
+
+## same: break continue
+fn main() {
+for i in 0..5 { if i == 1 { continue; } if i == 3 { break; } println!("{}", i); }
+}
+
+## same: loop break again
+fn main() {
+let mut i = 0; loop { i += 1; if i > 3 { break; } } println!("{}", i);
+}
+
+## same: for shadow with break
+fn main() {
+let x = 5; for i in 0..3 { let x = i; if x == 1 { break; } } println!("{}", x);
+}
+
+## same: for shadow with return
+fn f() { let x = 5; for i in 0..3 { let x = i; if x == 1 { return; } } println!("{}", x); }
+fn main() { let x = 7; f(); println!("{}", x); }
+
+## same: negative
+fn main() {
+let x = -5; println!("{} {} {}", x, x / 2, x % 3);
+}
+
+## same: negative literal arg
+fn f(x: i32) -> i32 { x * -1 }
+fn main() { println!("{}", f(-3)); }
+
+## same: var named like shell
+fn main() {
+let PATH = "x"; let IFS = 3; println!("{} {}", PATH, IFS);
+}
+
+## same: var named _value_1
+fn main() {
+let _value_1 = 3; println!("{} {}", _value_1, if _value_1 > 2 { "a" } else { "b" });
+}
+
+## same: string plus
+fn main() {
+let a = String::from("x"); let b = a + "y"; println!("{}", b);
+}
+
+## refused: unused value | Complex patterns not supported
+fn f() -> u32 { println!("hi"); 3 }
+fn main() { f(); let _ = 2; }
+
+## refused: let underscore call | Complex patterns not supported
+fn f() -> u32 { eprintln!("hi"); 3 }
+fn main() { let _ = f(); }
+
+## same: var _dropped
+fn f() -> u32 { eprintln!("e"); 3 }
+fn main() { let _dropped = 5; f(); let y = f(); println!("{} {}", _dropped, y); }
+
+## same: var _element
+fn main() {
+let _element = 5; let mut a = [1]; let i = 0; a[i] = 2; println!("{} {}", _element, a[0]);
+}
+
+## same: array swap
+fn main() {
+let mut a = [1, 2]; a = [a[1], a[0]]; println!("{} {}", a[0], a[1]); let a = [a[1] + 1, a[0]]; println!("{} {}", a[0], a[1]);
+}
+
+## same: tuple from itself
+fn main() {
+let t = (1, 2); let t = (t.1, t.0); println!("{} {}", t.0, t.1);
+}
+
+## same: element from old scalar
+fn main() {
+let y = 5; let y = [y, y + 1]; println!("{} {}", y[0], y[1]);
+}
+
+## same: while bool var
+fn main() {
+let mut go = true; let mut n = 0; while go { n += 1; if n > 2 { go = false; } } println!("{}", n);
+}
+
+## same: while not
+fn main() {
+let mut done = false; let mut n = 0; while !done { n += 1; if n > 2 { done = true; } } println!("{}", n);
+}
+
+## same: while fn
+fn small(n: u32) -> bool { n < 3 }
+fn main() { let mut n = 0; while small(n) { n += 1; } println!("{}", n); while !small(n) { n -= 1; } println!("{}", n); while small(n) && n > 0 || n == 9 { n -= 1; } println!("{}", n); }
+
+## same: bool value of fn
+fn small(n: u32) -> bool { n < 3 }
+fn main() { let a = !small(1); let b = small(1) && small(5); let c = small(9) || small(0); println!("{}", a); println!("{}", b); println!("{}", c); }
+
+## same: sibling arrays
+fn main() {
+let x = 1; if x == 1 { let a = [1, 2]; println!("{}", a[1]); } else { let a = 5; println!("{}", a); } let a = 7; println!("{}", a);
+}
+
+## same: for var reuses array name
+fn main() {
+let a = [1, 2]; println!("{}", a[1]); for a in 5..7 { println!("{}", a); } println!("{}", a[0]);
+}
+
+## same: and with side effect
+fn t(n: u32) -> bool { eprintln!("t{}", n); n > 1 }
+fn main() { if t(1) && t(2) { println!("a"); } if t(2) || t(3) { println!("b"); } let x = t(1) && t(4); println!("{}", x); }
+
+## same: own string_len
+fn string_len(s: &str) -> u32 { let n = 7; n + 1 }
+fn main() { println!("{}", string_len("abc")); }
+
+## same: own env
+fn env(s: &str) -> String { format!("my {}", s) }
+fn main() { let e = env("HOME"); println!("{}", e); }
+
+## same: own exit_code
+fn exit_code(ok: bool) -> i32 { if ok { 0 } else { 3 } }
+fn main() { let c = exit_code(false); println!("{}", c + 1); }
+
+## same: own sleep and glob
+fn sleep(n: u32) { println!("sleep {}", n); }
+fn glob(n: u32) -> u32 { let m = n * 2; m }
+fn main() { sleep(3); println!("{}", glob(4)); }
+
+## same: own array_len
+fn array_len(n: u32) -> u32 { let m = n * 2; m }
+fn main() { println!("{}", array_len(4)); }
+
+## same: own bool string_contains
+fn string_contains(a: &str, b: &str) -> bool { a == b }
+fn main() { if string_contains("ab", "a") { println!("yes"); } else { println!("no"); } let x = !string_contains("a", "a"); println!("{}", x); }
+
+## same: unit arm
+fn main() {
+let x = 2; match x { 1 => println!("one"), _ => (), } for i in 0..2 { println!("{}", i); () } if x > 1 { println!("b"); () } else { () } let mut n = 0; while n < 2 { n += 1; () } println!("{}", n);
+}
+
+## same: return ok in branches
+fn main() -> Result<(), String> { let x = 2; for i in 0..3 { if i == x { return Ok(()); } println!("{}", i); } match x { 2 => { return Ok(()); } _ => println!("n"), } Ok(()) }
+
+## refused: ref assigned in if | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32) { if 1 < 2 { *x = 3; } }
+fn main() { let mut a = 1; f(&mut a); println!("{}", a); }
+
+## refused: ref assigned in else | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32) { if 1 > 2 { println!("x"); } else { *x = 3; } }
+fn main() { let mut a = 1; f(&mut a); println!("{}", a); }
+
+## refused: ref assigned in match | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32, k: u32) { match k { 1 => { *x = 3; } _ => {} } }
+fn main() { let mut a = 1; f(&mut a, 1); println!("{}", a); }
+
+## refused: ref assigned in loop | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32) { for i in 0..3 { *x += i; } }
+fn main() { let mut a = 1; f(&mut a); println!("{}", a); }
+
+## refused: ref assigned in while | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32) { while *x < 9 { *x += 1; } }
+fn main() { let mut a = 1; f(&mut a); println!("{}", a); }
+
+## refused: ref assigned in block | Function `f` assigns its `&mut` parameter `x`
+fn f(x: &mut u32) { { *x = 3; } }
+fn main() { let mut a = 1; f(&mut a); println!("{}", a); }
+
+## same: unit type
+fn f(x: u32) -> () { println!("{}", x); }
+fn main() { f(3); }
+
+## same: refs to numbers
+fn f(a: &u32, b: &&u32) -> bool { a == *b }
+fn g(a: &u32, b: &&u32) { println!("{:3}|{:3}", a, b); }
+fn main() { let x = 5; if f(&x, &&x) { println!("same"); } g(&x, &&x); }
+
+## same: paren assign
+fn main() {
+let mut x = 1; (x) = 3; println!("{}", x);
+}
+
+## same: println empty
+fn main() {
+println!(); println!("a"); eprintln!();
+}
+
+## same: if value with side effect
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn main() { let a = if n(1) == 1 { n(2) } else { n(3) }; println!("{}", a); let b = if n(1) == 2 { n(2) } else if n(4) == 4 { println!("in"); n(5) } else { 9 }; println!("{}", b); }
+
+## same: return if side
+fn n(x: u32) -> u32 { x + 1 }
+fn f(x: u32) -> u32 { return if n(x) > 4 { let y = n(x); y * 2 } else if x == 1 { 7 } else { n(9) }; }
+fn main() { println!("{} {} {}", f(1), f(2), f(8)); }
+
+## refused: if to the right of a call | Unsupported `if` or `match` with a call, to the right of another call in one expression
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn main() { let a = n(1) + if n(2) == 2 { 5 } else { 6 }; println!("{}", a); }
+
+## same: if to the right of no call
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn main() { let a = 1 + if n(2) == 2 { 5 } else { 6 } + n(3); println!("{}", a); }
+
+## same: if without a call to the right of a call
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn main() { let c = 4; let a = n(1) + if c == 2 { 5 } else { 6 }; println!("{}", a); }
+
+## refused: if right of and | Unsupported `if`, `match` or block as a value in the right side of `&&` or `||`
+fn main() {
+let x = 3; let b = x > 1 && if x > 2 { true } else { false }; if b { println!("b"); }
+}
+
+## same: if left of and
+fn main() {
+let x = 3; if (if x > 2 { true } else { false }) && x > 1 { println!("b"); }
+}
+
+## refused: if in the condition of while | Unsupported `if`, `match` or block as a value in the condition of `while`
+fn main() {
+let mut x = 3; while (if x > 2 { true } else { false }) { x -= 1; } println!("{}", x);
+}
+
+## same: two ifs in one
+fn main() {
+let x = 3; println!("{} {}", if x > 1 { 1 } else { 2 }, if x > 5 { 3 } else { 4 });
+}
+
+## same: two matches
+fn main() {
+let x = 3; match x { n if n > 5 => println!("big"), n => println!("s{}", n) } match x { m if m > 2 => { match m { 3 => println!("three"), k => println!("{}", k) } } _ => println!("z") }
+}
+
+## refused: bool fn printing in if | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> bool { if x > 1 { println!("p"); } true }
+fn main() { if f(1) { println!("y"); } }
+
+## refused: bool fn printing in match | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> bool { match x { 1 => println!("p"), _ => println!("q"), } true }
+fn main() { if f(1) { println!("y"); } }
+
+## refused: bool fn printing in while | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> bool { let mut i = 0; while i < x { println!("p"); i += 1; } true }
+fn main() { if f(1) { println!("y"); } }
+
+## same: value of a match in return
+fn f(x: u32) -> u32 { if x == 9 { return match x { 9 => 1, _ => 2 }; } 3 }
+fn main() { println!("{} {}", f(9), f(1)); }
+
+## same: number return kinds
+fn a() -> bool { 1 < 2 }
+fn b(x: u32) -> u32 { x * 2 + 1 }
+fn c(x: u32) -> bool { x > 1 && x < 5 }
+fn d(x: u32) -> bool { !(x > 1) }
+fn main() { println!("{} {} {} {}", a(), b(3), c(3), d(3)); }
+
+## same: casts all
+fn main() {
+let x = 300; println!("{} {} {} {} {}", x as u32, x as i64, x as u8, x as usize, x as u16);
+}
+
+## same: text vs unknown
+fn f(a: &str) -> String { a.to_string() }
+fn main() { let s = f("10"); if s == "10" { println!("t"); } let n = 10; let m = 10; if n == m { println!("n"); } let e = ""; if s != e { println!("ne"); } }
+
+## same: element bool
+fn main() {
+let mut a = [true, false]; let i = 1; a[i] = true; if a[1] { println!("t"); } let mut s = ["a", "b"]; s[i] = "10"; if s[1] == "10" { println!("s"); }
+}
+
+## same: exit codes u16
+fn f(x: u32) -> u32 { if x > 1 { std::process::exit(3); } x }
+fn main() { let a = f(1); println!("{}", a); let b = f(2); println!("{}", b); }
+
+## same: unit in fn
+fn f(x: u32) { match x { 1 => println!("one"), 2 => { () } _ => return (), } println!("after"); () }
+fn main() { f(1); f(2); f(3); { println!("in"); () } }
+
+## same: option like void
+fn f(x: u32) -> () { if x > 1 { () } else { println!("small") } }
+fn main() { f(1); f(2); let y = match 3 { 3 => { (); 5 } _ => 6 }; println!("{}", y); }
+
+## same: kinds of branch values
+fn main() { let x = 3; let a = [1, 2, 3]; let i = if x > 2 { let k = 1; k } else { 0 }; println!("{}", a[i]); let j = match x { 3 => 2, _ => 0 }; println!("{} {:3}|", a[j], j); let s = if x > 2 { "10" } else { "b" }; let t = "010"; if s == t { println!("same"); } else { println!("diff"); } let e = if x > 1 { i } else if x > 0 { j } else { 0 }; if e == i { println!("e"); } }
+
+## same: unknown in uncalled fn
+const N: u32 = 3;
+fn unused() { println!("{}", N); }
+fn main() { println!("a"); }
+
+## refused: unknown in called fn | In the function `used`
+const N: u32 = 3;
+fn used() { println!("{}", N); }
+fn mid() { used(); }
+fn main() { mid(); }
+
+## same: mutual names
+fn a(n: u32) { if n > 0 { b(n - 1); } }
+fn b(n: u32) { println!("{}", n); a(n); }
+fn main() { a(3); }
+
+## same: callee var a_0 caller array
+fn f() { let a_0 = 9; println!("{}", a_0); }
+fn main() { let a = [1, 2]; f(); println!("{} {}", a[0], a[1]); }
+
+## same: callee array caller var a_0
+fn f() { let a = [1, 2]; println!("{}", a[0]); }
+fn main() { let a_0 = 9; f(); println!("{}", a_0); }
+
+## same: callee var a_b caller a
+fn f() { let a_b = 9; println!("{}", a_b); }
+fn main() { let a = [1, 2]; f(); println!("{}", a[0]); let i = 1; println!("{}", a[i]); }
+
+## same: rename in match
+fn f(x: u32) { match x { 1 => println!("one"), n => { let y = n + 1; println!("{} {}", y, x); } } }
+fn main() { let x = 5; let y = 7; f(3); match x { 5 => { let y = x; println!("{}", y); } _ => println!("{}", y), } println!("{} {}", x, y); }
+
+## same: rename in block value
+fn f(x: u32) -> u32 { let y = { let z = x * 2; z + x }; y }
+fn main() { let x = 5; let z = 1; let y = f(3); println!("{} {} {}", x, y, z); }
+
+## same: rec local read in the call only
+fn f(n: u32) { let k = n * 2; if n > 0 { println!("{}", k); f(n - 1 + k - k); } }
+fn main() { f(3); }
+
+## same: rec in a for, var not read after
+fn f(n: u32) { for i in 0..2 { println!("{} {}", n, i); if n > 0 { f(n - 1); } } }
+fn main() { f(2); }
+
+## same: rec in two loops
+fn f(n: u32) { for i in 0..2 { println!("{} {}", n, i); if n > 0 { f(n - 1); } } for i in 0..n { println!("z{}", i); } }
+fn main() { f(2); }
+
+## same: rec with a loop var of the caller
+fn f(n: u32) { let i = 7; println!("{}", i); for i in 0..2 { println!("{} {}", n, i); if n > 0 { f(n - 1); } } }
+fn main() { f(2); }
+
+## refused: rec outer var read after loop | Function `f` calls itself and reads `i` after the call
+fn f(n: u32) { let i = n * 7; for i in 0..2 { println!("{} {}", n, i); if n > 0 { f(n - 1); } } println!("{}", i); }
+fn main() { f(2); }
+
+## refused: rec while | Function `f` calls itself and reads `i` after the call
+fn f(n: u32) { let mut i = 0; while i < 2 { i += 1; if n > 0 { f(n - 1); } } }
+fn main() { f(2); println!("x"); }
+
+## same: rec tree
+fn t(n: u32, name: &str) { if n == 0 { println!("{}", name); return; } t(n - 1, "l"); println!("{} {}", n, name); t(n - 1, "r"); println!("{} {}", n, name); }
+fn main() { t(2, "root"); }
+
+## same: call beside rec
+fn p(x: u32) { let k = x; println!("p{}", k); }
+fn f(n: u32) { let j = n; p(n); println!("{}", j); if n > 0 { f(n - 1); } }
+fn main() { f(2); }
+
+## same: return of a void call
+fn p(x: u32) { println!("p{}", x); }
+fn f(x: u32) { if x > 1 { return p(x); } println!("s"); }
+fn main() { f(1); f(2); if f2(3) { return p(9); } println!("no"); }
+fn f2(x: u32) -> bool { x == 3 }
+
+## same: return of an if with void calls
+fn p(x: u32) { println!("p{}", x); }
+fn f(x: u32) { if x > 0 { return if x > 1 { p(x) } else { p(0) }; } println!("s"); }
+fn main() { f(0); f(1); f(2); }
+
+## same: void call as the last expression
+fn p(x: u32) { println!("p{}", x); }
+fn f(x: u32) { if x > 1 { p(x) } else { p(0) } }
+fn main() { f(1); f(2); match 3 { 3 => p(3), _ => p(4) } }
+
+## same: value fn dropped at several places
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn g(x: u32) -> u32 { n(x); if x > 1 { n(7); } for i in 0..2 { n(i); } n(x + 1) }
+fn main() { n(1); let a = g(2); println!("{}", a); if a > 1 { n(5); } match a { 3 => { n(6); } _ => {} } }
+
+## same: value fn read and dropped
+fn n(x: u32) -> u32 { x }
+fn only_dropped(x: u32) -> u32 { eprintln!("d{}", x); x + 1 }
+fn main() { only_dropped(1); n(2); println!("{}", n(3)); }
+
+## refused: binder with a reserved name | Unsupported pattern at line 1
+fn main() { let x = 5; match x { 1 => println!("1"), IFS if IFS > 3 => println!("{}", IFS), PATH => println!("p{}", PATH) } }
+
+## same: set element kinds
+fn main() { let mut a = [0; 3]; for i in 0..3 { a[i] = i * 2; } let t = a[1]; println!("{:4}|{}", t, a[2]); let mut s = ["x"; 2]; let i = 1; s[i] = "10"; println!("{:4}|", s[1]); if s[i] == "010" { println!("bad"); } }
+
+## refused: element of no array set | Unsupported use of the whole array `a` as a value
+fn f(a: &mut [u32]) { a[0] = 1; }
+fn main() { let mut a = [3]; f(&mut a); println!("{}", a[0]); }
+
+## refused: printing in nested places | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> u32 { if x > 5 { println!("a"); } x }
+fn main() { println!("{}", f(1)); }
+
+## refused: printing in else | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> u32 { if x > 5 { eprintln!("a"); } else { println!("b"); } x }
+fn main() { println!("{}", f(1)); }
+
+## refused: printing through a dropped printing call | Function `f` returns a value and also prints to stdout
+fn p() { println!("p"); }
+fn q() { p(); }
+fn f(x: u32) -> u32 { q(); x }
+fn main() { println!("{}", f(1)); }
+
+## refused: text of echo as the value | Function `f` returns a value and also prints to stdout
+fn f(x: u32) -> u32 { for i in 0..x { println!("{}", i); } x }
+fn main() { println!("{}", f(1)); }
+
+## refused: cast of text | Unsupported cast `as u32`
+fn main() { let b = true; println!("{}", b as u32); }
+
+## same: compare number with unknown
+fn main() { let a = [1, 2]; let x = a[0]; if x == 1 { println!("a"); } if 1 == x { println!("b"); } let n = 3; if n < x { println!("c"); } let s = "a"; if s != "b" { println!("d"); } }
+
+## refused: order on text left | Unsupported `<`, `<=`, `>` or `>=` on a string or a bool
+fn main() { let s = "a"; if s < "b" { println!("d"); } }
+
+## refused: order on a bool right | Unsupported `<`, `<=`, `>` or `>=` on a string or a bool
+fn f() -> bool { true }
+fn main() { if false < f() { println!("d"); } }
+
+## same: return a void call from main in a loop
+fn p(x: u32) { println!("p{}", x); }
+fn main() { let mut n = 0; loop { n += 1; match n { 3 => return p(n), _ => p(0) } } }
+
+## same: return a macro
+fn f(x: u32) { if x > 1 { return println!("big"); } println!("small"); }
+fn main() { f(1); f(2); if 1 < 2 { return println!("end"); } println!("no"); }
+
+## same: dropped values in nested places
+fn n(x: u32) -> u32 { eprintln!("n{}", x); x }
+fn g(x: u32) -> u32 { let y = { n(8); let z = if x > 1 { n(4); x } else { 1 }; z + 1 }; if y > 2 { n(y); y } else { n(0) } }
+fn main() { println!("{} {}", g(1), g(2)); let k = match g(3) { 4 => { n(1); 9 } _ => 0 }; println!("{}", k); }
+
+## same: value of one call is dropped and of another read
+fn n(x: u32) -> u32 { x }
+fn g(x: u32) -> u32 { n(x); n(x + 1); x }
+fn main() { println!("{}", n(1)); println!("{}", g(2)); }
+
+## refused: the error names the line | Unsupported pattern at line 3
+fn main() {
+    let x = Some(2);
+    if let Some(y) = x { println!("{}", y); }
+}
+
+## refused: the error names the line of a match | at line 4
+fn main() {
+    let x = 2;
+    match x {
+        ONE => println!("1"),
+        _ => println!("2"),
+    }
+}
