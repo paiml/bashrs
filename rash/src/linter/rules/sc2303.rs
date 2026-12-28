@@ -10,9 +10,21 @@ use regex::Regex;
 static ARITHMETIC_BASE_IN_EXPR: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\(\(\s*\d+#").unwrap());
 
+/// `#!/bin/sh -e` and `#!/bin/dash` count too, which `detect_shell_type` does not know.
+fn runs_with_sh(source: &str) -> bool {
+    let first = source.lines().next().unwrap_or_default();
+    let Some(command) = first.strip_prefix("#!") else {
+        return detect_shell_type(std::path::Path::new(""), source) == ShellType::Sh;
+    };
+    let mut names = command
+        .split_whitespace()
+        .map(|word| word.rsplit('/').next());
+    names.any(|name| matches!(name, Some("sh" | "dash")))
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-    if detect_shell_type(std::path::Path::new(""), source) != ShellType::Sh {
+    if !runs_with_sh(source) {
         return result;
     }
     let regions = QuotedRegions::analyze(source);

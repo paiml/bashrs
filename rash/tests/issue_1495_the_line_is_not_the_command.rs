@@ -152,6 +152,9 @@ fn test_1502_bash_reads_a_base_everywhere() {
         &[
             "#!/bin/sh\necho \"$((2#101))\"",
             "#!/bin/sh\na=$((16#FF))",
+            "#!/bin/sh -e\necho \"$((2#101))\"",
+            "#!/usr/bin/env sh\necho \"$((2#101))\"",
+            "# shellcheck shell=sh\necho \"$((2#101))\"",
             "#!/bin/dash\necho \"$((2#101))\"",
         ],
     );
