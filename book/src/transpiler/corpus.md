@@ -31,6 +31,21 @@ The corpus uses a 100-point V2 scoring system with 9 dimensions:
 | D | >= 65.0 |
 | F | < 65.0 |
 
+### What B3 compares
+
+For a Bash entry, B3 runs the script under `sh`, in an empty folder and without network. It compares
+the output, the error output and the exit code with those of the Rust program. We compiled each program with `rustc`
+once and stored what it did, so a corpus run needs no compiler.
+
+- 16,144 of the 16,970 Bash entries have such a reference. `rustc` does not
+  accept the others, or they only declare a command, such as `fn helm(args: &str) {}`. For them the
+  script only has to run without an error of the shell.
+- An error of the shell fails the entry, also if the rest of the output is right. Up to 8.3.1 a script
+  passed that stopped with a syntax error.
+- A script has 10 seconds.
+
+For a Makefile entry B3 asks only whether `make -n` can read the file. For a Dockerfile it runs nothing.
+
 ## Running the Corpus
 
 ```bash

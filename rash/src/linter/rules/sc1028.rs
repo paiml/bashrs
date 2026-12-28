@@ -244,6 +244,14 @@ mod tests {
     }
 
     #[test]
+    fn test_1506_after_a_value_the_parens_are_seen_again() {
+        for code in ["[ $a = b -a ( c ) ]", "[ $(a) = b -a ( c ) ]"] {
+            assert_eq!(check(code).diagnostics.len(), 2, "{code}");
+        }
+        assert_eq!(check("[ f() ]").diagnostics.len(), 0);
+    }
+
+    #[test]
     fn test_sc1028_escaped_paren_ok() {
         let code = r"[ \( -f file \) ]";
         let result = check(code);

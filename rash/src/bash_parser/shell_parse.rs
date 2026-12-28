@@ -13,6 +13,8 @@ use std::rc::Rc;
 mod cond;
 #[cfg(test)]
 mod cond_tests;
+#[cfg(test)]
+mod limits_tests;
 mod operand;
 mod pattern;
 mod split_token;
@@ -531,7 +533,7 @@ impl Parser {
         while self.pipe_operator(&mut both) {
             self.skip_blanks_and_newlines()?;
             if self.peek_word_text().as_deref() == Some("!") {
-                return self.limit("a `!` after a `|`, which bash and dash refuse");
+                return self.err("a `!` after a `|`");
             }
             stages.push(self.parse_command()?);
         }
@@ -1415,7 +1417,7 @@ impl Parser {
         // In `> 2>x` the 2 belongs to the second redirection.
         let is_number = word.text.bytes().all(|b| b.is_ascii_digit()) && !op.ends_with('&');
         if is_number && matches!(self.peek(), Some('<' | '>')) {
-            return self.limit(format!("redirection `{op}` has no target"));
+            return self.err(format!("redirection `{op}` has no target"));
         }
         let fd = if fd.is_empty() { None } else { Some(fd) };
         if op == "<<" || op == "<<-" {

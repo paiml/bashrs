@@ -43,6 +43,9 @@ fn test_1495_sec009_looks_at_the_database_command() {
             "{ echo \"select a from b where id = $1\"; echo x; } | mysql",
             "q=\"select a from b where id = $1\"; mysql -e \"$q\"",
             "x=$(mysql -e \"select a from b where id = $1\"); echo ok",
+            "sqlite3 shop.db >&2 \"select a from b where id = $1\"",
+            "sqlite3 shop.db >| f \"select a from b where id = $1\"",
+            "sqlite3 shop.db &> f \"select a from b where id = $1\"",
             "mysql <<< \"select a from b where id = $1\"",
         ],
     );
@@ -89,6 +92,36 @@ fn test_1500_sc2089_needs_a_stored_quote() {
     );
 }
 
+/// The place of the only finding of `rule`.
+fn place(rule: &str, script: &str) -> [usize; 4] {
+    let result = lint_shell(script);
+    let mut found = result.diagnostics.iter().filter(|d| d.code == rule);
+    let span = found.next().unwrap().span;
+    assert!(found.next().is_none(), "{script}");
+    [span.start_line, span.start_col, span.end_line, span.end_col]
+}
+
+#[test]
+fn test_1495_a_finding_stands_at_its_place() {
+    assert_eq!(
+        place("SC2089", "b\n  a=\"-n '*.c'\"\nfind . $a"),
+        [2, 3, 2, 15]
+    );
+    assert_eq!(place("SEC013", "b\ncp /tmp/work c\n"), [2, 4, 2, 14]);
+    assert_eq!(place("REL005", "b\ncp /tmp/work c\n"), [2, 4, 2, 13]);
+    let sh = "#!/bin/sh\necho \"$((2#101))\"\n";
+    assert_eq!(place("SC2303", sh), [2, 1, 2, 18]);
+}
+
+#[test]
+fn test_1501_a_name_that_is_not_fixed() {
+    check(
+        "REL005",
+        &["ls /tmp/", "ls /tmp/.x", "ls \"/tmp/$x\"", "ls /tmp/1"],
+        &["ls /tmp/_x", "ls /tmp/x"],
+    );
+}
+
 const AT_TMP: [&str; 13] = [
     "a=/tmp/work",
     "a=\"/tmp/work\"",
@@ -120,6 +153,7 @@ fn test_1501_a_path_in_tmp_starts_with_tmp() {
     ];
     check("REL005", &elsewhere, &AT_TMP);
     check("SEC013", &elsewhere, &AT_TMP);
+    check("REL005", &["cp ab/tmp/work c", "cc -Iab/tmp/work c"], &[]);
 }
 
 #[test]
