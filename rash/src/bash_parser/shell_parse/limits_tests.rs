@@ -21,7 +21,14 @@ fn test_1455_what_is_not_modelled_is_no_error_of_the_script() {
 /// bash and dash refuse both.
 #[test]
 fn test_1455_two_errors_in_a_command() {
-    for script in ["a > 2>x", "a | ! b", "a |\n! b"] {
+    for script in [
+        "a > 2>x",
+        "a | ! b",
+        "a |\n! b",
+        "for a in b; ;; do c; done",
+        "for a in b\n; do c; done",
+        "for ((;;)); ; do c; done",
+    ] {
         assert!(!is_script(script), "{script}");
         assert!(syntax_error(script).is_some(), "{script}");
     }

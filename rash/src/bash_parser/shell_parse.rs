@@ -710,26 +710,22 @@ impl Parser {
         })
     }
 
-    /// Skips `;` and newlines (reading any pending here-documents).
-    fn skip_separators(&mut self) -> R<()> {
-        loop {
-            self.skip_blanks();
-            match self.peek() {
-                Some(';') => {
-                    self.bump();
-                }
-                Some('\n') => {
-                    self.bump();
-                    self.read_heredocs()?;
-                }
-                _ => return Ok(()),
-            }
+    /// One `;` or newline can end the header of `for`, and more newlines can follow.
+    fn end_loop_header(&mut self) -> R<()> {
+        self.skip_blanks();
+        if self.peek() == Some(';') {
+            self.bump();
         }
+        self.skip_blanks_and_newlines()?;
+        if self.peek() == Some(';') {
+            return self.err("unexpected `;` before `do`");
+        }
+        Ok(())
     }
 
     /// `do LIST done`, after the loop header.
     fn parse_do_done(&mut self, opener: &str, line: usize) -> R<Vec<Node>> {
-        self.skip_separators()?;
+        self.end_loop_header()?;
         self.expect_part("do", opener, line)?;
         let body = self.parse_body()?;
         self.expect_part("done", opener, line)?;
