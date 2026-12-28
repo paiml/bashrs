@@ -129,9 +129,16 @@ fn test_1464_kinds_of_blocks_and_of_library_calls() {
                    let b = match 3 { n => { if q { 1 } else { "x" } } };
                    let c = arg_count(); let d = exit_code();
                    let e = "ab".len() as u32; let f = arg(1); let g = f; g = 1;
+                   let h = { let z = 1; if q { 1 } else { 2 } };
                }"#,
-            &["a", "b", "c", "d", "e", "f", "g"]
+            &["a", "b", "c", "d", "e", "f", "g", "h"]
         ),
-        [Num, Unknown, Bool, Num, Num, Unknown, Num]
+        [Num, Unknown, Bool, Num, Num, Unknown, Num, Num]
+    );
+    let ast = parse("fn deploy(to: &str) {} fn own() { a(); } fn main() {}").expect("parses");
+    let kinds = Kinds::of_functions(&ast);
+    assert_eq!(
+        ["deploy", "own"].map(|name| kinds.is_function(name)),
+        [false, true]
     );
 }

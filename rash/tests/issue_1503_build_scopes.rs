@@ -10,7 +10,7 @@ include!("fragments/rustc_judges_programs.rs");
 
 #[test]
 fn test_1503_programs_match_rustc_or_are_refused() {
-    assert_faithful(include_str!("fixtures/issue_1503.txt"), 306);
+    assert_faithful(include_str!("fixtures/issue_1503.txt"), 307);
 }
 
 /// SCOPE-003, and the form of the script: what needs no rewriting is not rewritten.
@@ -57,6 +57,9 @@ fn test_1503_errors_name_the_line_and_values_have_an_indent() {
         script.contains("word=\"$1\"") && script.contains("n='1'"),
         "{script}"
     );
+
+    let script = build("fn main() { let n = arg(1); if n == 5 { println!(\"a\"); } }").unwrap();
+    assert!(script.contains("-eq 5"), "{script}");
 }
 
 /// One step of a random program. The numbers choose among the names in scope.

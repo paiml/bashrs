@@ -1403,3 +1403,11 @@ fn main() {
     ENV[0] = 5;
     println!("{} {} {} {} {}", x, IFS, IFS_1, ENV[0], ENV[1]);
 }
+
+## same: a callee sets a name that starts like the one it shares with its caller
+fn step() {
+    let mut a = 1; let mut a_b = 2; let mut a_ = 3;
+    a_b = a_b + a; a_ = a_ + a_b; a = a + 1;
+    println!("{} {} {}", a, a_b, a_);
+}
+fn main() { let a = 9; step(); println!("{}", a); }

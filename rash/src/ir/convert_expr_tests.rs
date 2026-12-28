@@ -354,3 +354,15 @@ fn test_EXPR_VAL_020_unary_not() {
 }
 
 include!("convert_expr_tests_tests_EXPR.rs");
+
+/// The lowering takes an `if` out of an expression first. One that is left is no command.
+#[test]
+fn test_1503_an_if_that_is_left_is_an_error() {
+    let left = Expr::FunctionCall {
+        name: "__if_expr".to_string(),
+        args: vec![],
+    };
+    let error = IrConverter::new().convert_expr_to_value(&left);
+    let text = error.expect_err("no command").to_string();
+    assert!(text.contains("Unsupported `if` as a value"), "{text}");
+}
