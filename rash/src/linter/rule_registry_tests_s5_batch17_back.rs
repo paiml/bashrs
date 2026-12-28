@@ -122,7 +122,7 @@ fn test_batch17_parameter_expansion_universal() {
         ("SC2298", "Useless use of cat before pipe"),
         ("SC2299", "Parameter expansion only allows literals here"),
         ("SC2300", "Use ${var:?} for required environment variables"),
-        ("SC2303", "Arithmetic base only allowed in assignments"),
+        ("SC2303", "A base prefix in arithmetic in a script for sh"),
         ("SC2304", "Command appears to be undefined"),
         ("SC2305", "Use ${var:=value} to assign default value"),
         (

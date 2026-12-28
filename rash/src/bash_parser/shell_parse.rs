@@ -70,6 +70,8 @@ pub struct Parser {
     sh: bool,
     /// Read `@(a|b)` as a word, and not as an error
     patterns: bool,
+    /// Refuse the wrong forms that `purify` reads: `a > 2>x`, `a | ! b` and `for x in a; ;; do`
+    strict: bool,
     /// In a word of `[[ ]]`, where a pattern is read as several words, as
     /// `purify` expects
     in_test: bool,
@@ -110,6 +112,7 @@ impl Parser {
             in_string: false,
             sh: false,
             patterns: false,
+            strict: false,
             in_test: false,
             nesting: 0,
             height: 0,
@@ -507,6 +510,9 @@ impl Parser {
         let mut both = Vec::new();
         while self.pipe_operator(&mut both) {
             self.skip_blanks_and_newlines()?;
+            if self.strict && self.peek_word_text().as_deref() == Some("!") {
+                return self.err("a `!` after a `|`");
+            }
             stages.push(self.parse_command()?);
         }
         if stages.len() == 1 && !negated && !timed {
@@ -697,9 +703,22 @@ impl Parser {
         }
     }
 
+    /// One `;` or newline can end the header of `for`, and more newlines can follow.
+    fn end_loop_header(&mut self) -> R<()> {
+        self.skip_blanks();
+        if self.peek() == Some(';') {
+            self.bump();
+        }
+        self.skip_blanks_and_newlines()?;
+        if self.strict && self.peek() == Some(';') {
+            return self.err("unexpected `;` before `do`");
+        }
+        self.skip_separators()
+    }
+
     /// `do LIST done`, after the loop header.
     fn parse_do_done(&mut self) -> R<Vec<Node>> {
-        self.skip_separators()?;
+        self.end_loop_header()?;
         self.expect_word("do")?;
         let body = self.parse_body()?;
         self.expect_word("done")?;
@@ -1383,6 +1402,11 @@ impl Parser {
         if self.i == start {
             return self.err(format!("redirection `{op}` has no target"));
         }
+        // In `> 2>x` the 2 belongs to the second redirection.
+        let is_number = word.text.bytes().all(|b| b.is_ascii_digit()) && !op.ends_with('&');
+        if self.strict && is_number && matches!(self.peek(), Some('<' | '>')) {
+            return self.err(format!("redirection `{op}` has no target"));
+        }
         let fd = if fd.is_empty() { None } else { Some(fd) };
         if op == "<<" || op == "<<-" {
             let mut redirect = self.heredoc_redirect(fd, op, &word);
@@ -1446,6 +1470,7 @@ impl Parser {
                 sub.heredoc = true;
                 sub.sh = self.sh;
                 sub.patterns = self.patterns;
+                sub.strict = self.strict;
                 sub.nesting = self.nesting;
                 let parts = sub.read_dq(Text::HereDocument)?;
                 self.height = self.height.max(sub.height);
@@ -1834,6 +1859,7 @@ impl Parser {
         let mut sub = Parser::new(&buf, first_line);
         sub.sh = self.sh;
         sub.patterns = self.patterns;
+        sub.strict = self.strict;
         sub.nesting = self.nesting;
         let body = sub.parse_program()?;
         self.height = self.height.max(sub.height);
@@ -1942,6 +1968,19 @@ pub(crate) fn parse_for_purify(src: &str, sh: bool) -> R<(Vec<Node>, Vec<BashOnl
     parser.sh = sh;
     let program = parser.parse_whole(src)?;
     Ok((program, parser.bash_only))
+}
+
+/// Can a shell read the whole of `src`? In doubt the answer is no.
+pub(crate) fn is_script(src: &str) -> bool {
+    // The parser takes the arithmetic of `$[1 + 2]` for text.
+    if src.contains("$[") {
+        return false;
+    }
+    let mut parser = Parser::new(src, 1);
+    // `shopt -s extglob` decides whether bash reads these.
+    parser.patterns = true;
+    parser.strict = true;
+    parser.parse_whole(src).is_ok()
 }
 
 /// Whether literal char `c` makes the word a glob or brace pattern.

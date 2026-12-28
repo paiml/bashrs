@@ -50,6 +50,7 @@ pub mod shell_words;
 pub mod suppression;
 /// Intra-file taint analysis shared by the path-safety rules (GH-227)
 pub mod taint;
+pub(crate) mod tmp_path;
 
 /// Timestamp sink analysis shared by DET002 (GH-230)
 pub(crate) mod timestamp_flow;
