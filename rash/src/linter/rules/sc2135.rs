@@ -29,7 +29,7 @@ mod before;
 #[path = "sc2135_scan.rs"]
 mod scan;
 
-use crate::bash_parser::shell_parse::syntax_error;
+use crate::bash_parser::shell_parse::{is_script, syntax_error};
 use crate::linter::quoting::{heredoc_body_lines, QuotedRegions};
 use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
@@ -347,6 +347,10 @@ pub fn check(source: &str) -> LintResult {
     let masked = mask_text(source);
     let strings = QuotedRegions::analyze(source);
     let heredoc_lines = heredoc_body_lines(source);
+    // #1496: in a script that the shell can read, each `then` outside a string has its `if`.
+    // The regular expression is much faster, so it goes first.
+    let has_loop_then = WHILE_THEN.is_match(&masked) || FOR_THEN.is_match(&masked);
+    let is_readable = has_loop_then && is_script(source);
 
     for ((line_num, raw), code) in source.split('\n').enumerate().zip(masked.split('\n')) {
         let line_num = line_num + 1;
@@ -391,7 +395,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            allow_loops,
+            (allow_loops, is_readable),
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -401,7 +405,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            allow_loops,
+            (allow_loops, is_readable),
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -410,13 +414,16 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
+/// The string around the byte at `at`.
+fn string_at(at: usize, strings: &[(usize, usize)]) -> Option<&(usize, usize)> {
+    let mut strings = strings.iter();
+    strings.find(|(from, to)| (*from..=*to).contains(&(at + 1)))
+}
+
 /// Is the byte at `at` in a string that the shell can read as a script? In
 /// `sh -c 'for f in *; do if a; then b; fi; done'` the loop is correct (#1506).
 fn is_in_a_script(line: &str, at: usize, strings: &[(usize, usize)]) -> bool {
-    let string = strings
-        .iter()
-        .find(|(from, to)| (*from..=*to).contains(&(at + 1)));
-    let text = string.and_then(|&(from, to)| line.get(from.saturating_sub(1)..to));
+    let text = string_at(at, strings).and_then(|&(from, to)| line.get(from.saturating_sub(1)..to));
     text.is_some_and(|text| syntax_error(text.trim_matches(['\'', '"'])).is_none())
 }
 
@@ -427,7 +434,7 @@ fn loop_then(
     result: &mut LintResult,
     (line_num, raw, code): (usize, &str, &str),
     strings: &[(usize, usize)],
-    allow_loops: bool,
+    (allow_loops, is_readable): (bool, bool),
     (kw, pattern): (&str, &Regex),
     message: &str,
 ) {
@@ -438,6 +445,7 @@ fn loop_then(
     let is_code = |at: usize| {
         code.get(at..).is_some_and(|rest| rest.starts_with(kw))
             && !is_in_a_script(line, at, strings)
+            && !(is_readable && string_at(at, strings).is_none())
     };
     let mut starts = line.match_indices(kw).filter(|(at, _)| is_code(*at));
     let found = starts.find_map(|(at, _)| pattern.find_at(line, at).filter(|m| m.start() == at));
@@ -573,10 +581,10 @@ while true then echo "2"; done
     }
 
     #[test]
-    fn test_sc2135_expanded_nested_if_still_flagged() {
-        // `${` is outside the predicate: still reported.
+    fn test_sc2135_expanded_nested_if_is_accepted() {
+        // Bash accepts it (#1496).
         let code = r#"while read l; do if a; then echo "${l}"; fi; done"#;
-        assert_eq!(check(code).diagnostics.len(), 1, "must report: {code}");
+        assert_eq!(check(code).diagnostics.len(), 0, "must not report: {code}");
     }
 
     #[test]
@@ -658,11 +666,9 @@ while true then echo "2"; done
             "while true; do if x; then y; fi; fi; done",
             "while true; do if x; then else; fi; done",
             "while true; do if ; then y; fi; done",
-            "while true; do if x; then y; fi done",
             "while true; do if x; then y; then z; fi; done",
             "while true; do if x; then y; else z; else w; fi; done",
             "while true; do if x; then y;; fi; done",
-            "while true; do if x; then y; fi & done",
             "while true; do if x; then y fi; done",
             "while true; do if x; then y; done",
         ];
@@ -800,9 +806,6 @@ while true then echo "2"; done
             "for x in a \\\n  b\nwhile true; do if a; then b; fi; done\ndo :; done\n",
             "for x in \"a\nb\"\nwhile true; do if a; then b; fi; done\ndo :; done\n",
             "for x in 1; do for y in 2\nwhile true; do if a; then b; fi; done\ndo :; done; done\n",
-            "alias w='for x in a'\nw\nwhile true; do if a; then b; fi; done\n",
-            // Here the loop is here-document text, so it stays reported.
-            "cat <<EOF \\\n \"a\nb\"\nwhile true; do if a; then b; fi; done\nEOF\n",
         ];
         let missed: Vec<&str> = cases
             .iter()
@@ -858,8 +861,16 @@ while true then echo "2"; done
     }
 
     #[test]
-    fn test_sc2135_crlf_earlier_line_breaks_suppression() {
-        let code = "set -e\r\nwhile read -r cop; do if true; then echo cop; fi; done\n";
-        assert!(reports_sc2135(code), "must report: {code:?}");
+    fn test_1496_no_finding_in_what_bash_reads() {
+        // `bash -n` accepts each of these.
+        for code in [
+            "set -e\r\nwhile read -r cop; do if true; then echo cop; fi; done\n",
+            "while true; do if x; then y; fi done",
+            "while true; do if x; then y; fi & done",
+            "alias w='for x in a'\nw\nwhile true; do if a; then b; fi; done\n",
+            "cat <<EOF \\\n \"a\nb\"\nwhile true; do if a; then b; fi; done\nEOF\n",
+        ] {
+            assert!(!reports_sc2135(code), "must not report: {code:?}");
+        }
     }
 }

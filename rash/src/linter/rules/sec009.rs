@@ -28,6 +28,7 @@ use crate::linter::constants::Constants;
 use crate::linter::nesting;
 use crate::linter::shell_words::Script;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
+use std::ops::Range;
 
 /// Database commands that are SQL injection vectors
 const DB_COMMANDS: &[&str] = &["mysql", "psql", "sqlite3", "mariadb", "mongodb"];
@@ -54,6 +55,7 @@ pub fn check(source: &str) -> LintResult {
                 let (from, to) = substitution_around(line, cmd_col);
                 let text = line.get(from..to).unwrap_or(line);
                 if contains_sql_with_variable(line)
+                    && line.get(input_of(line, cmd_col)).is_none_or(|input| input.contains('$'))
                     && !constants.proves(&script, text, offset + from)
                 {
                     let span = Span::new(line_num + 1, cmd_col + 1, line_num + 1, line.len());
@@ -92,6 +94,25 @@ fn substitution_around(line: &str, at: usize) -> (usize, usize) {
 }
 
 /// Find a command in a line (word boundary detection)
+/// The part of `line` that can reach the command at `at`: what is piped into it, and its own
+/// arguments (#1495).
+fn input_of(line: &str, at: usize) -> Range<usize> {
+    let bytes = line.as_bytes();
+    let mut end = at;
+    while let Some(&byte) = bytes.get(end) {
+        // `>|`, `>&` and `&>` are redirections.
+        let is_redirect = end > 0 && bytes[end - 1] == b'>' || bytes.get(end + 1) == Some(&b'>');
+        if byte == b';' || (matches!(byte, b'|' | b'&') && !is_redirect) {
+            break;
+        }
+        end = nesting::skip(bytes, end).unwrap_or(end + 1);
+    }
+    // `echo "$q" | sudo mysql`: with a pipe before it, look at all that stands there.
+    let before = line.get(..at).unwrap_or("").replace("||", "");
+    let start = if before.contains('|') { 0 } else { at };
+    start..end
+}
+
 fn find_command(line: &str, cmd: &str) -> Option<usize> {
     if let Some(pos) = line.find(cmd) {
         // Check word boundaries

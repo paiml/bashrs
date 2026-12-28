@@ -25,10 +25,7 @@
 //! TMPDIR=$(mktemp -d)
 //! ```
 
-use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
-
-/// Predictable temp path patterns (prefix matches)
-const UNSAFE_TMP_PATTERNS: &[&str] = &["/tmp/", "/var/tmp/"];
+use crate::linter::{tmp_path, Diagnostic, Fix, LintResult, Severity, Span};
 
 /// Check whether a line writes to or assigns a temp path
 fn is_tmp_write_or_assignment(trimmed: &str) -> bool {
@@ -52,26 +49,21 @@ fn check_line(line: &str, line_num: usize) -> Option<Diagnostic> {
         return None;
     }
 
-    for pattern in UNSAFE_TMP_PATTERNS {
-        if let Some(pos) = trimmed.find(pattern) {
-            if is_tmp_write_or_assignment(trimmed) {
-                let span = Span::new(line_num + 1, pos + 1, line_num + 1, line.len());
-                let mut diag = Diagnostic::new(
-                    "SEC013",
-                    Severity::Warning,
-                    format!(
-                        "Insecure temporary file: hardcoded {} path is vulnerable to symlink attacks - use mktemp instead",
-                        pattern.trim_end_matches('/')
-                    ),
-                    span,
-                );
-                diag.fix = Some(Fix::for_a_path_in_tmp());
-                return Some(diag);
-            }
-        }
+    let path = tmp_path::paths(trimmed).next()?;
+    if !is_tmp_write_or_assignment(trimmed) {
+        return None;
     }
-
-    None
+    let folder = if trimmed[path.start..].starts_with("/var") {
+        "/var/tmp"
+    } else {
+        "/tmp"
+    };
+    let span = Span::new(line_num + 1, path.start + 1, line_num + 1, line.len());
+    let message = format!(
+        "Insecure temporary file: hardcoded {folder} path is vulnerable to symlink attacks - use mktemp instead"
+    );
+    let diag = Diagnostic::new("SEC013", Severity::Warning, message, span);
+    Some(diag.with_fix(Fix::for_a_path_in_tmp()))
 }
 
 /// Check for insecure temporary file creation

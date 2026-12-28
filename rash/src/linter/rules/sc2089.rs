@@ -15,6 +15,7 @@
 //
 // Impact: Arguments not parsed correctly, quoting doesn't work
 
+use crate::linter::shell_words::{assignment_name, simple_commands, ShellWord};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -24,6 +25,23 @@ static ASSIGNMENT_WITH_QUOTES: std::sync::LazyLock<Regex> = std::sync::LazyLock:
     Regex::new(r#"^(?:(?:export|local|readonly)\s+)?[a-zA-Z_][a-zA-Z0-9_]*=["'].*["'].*["']"#)
         .unwrap()
 });
+
+/// Does the first command of `line` put a quote into a variable? In `a="x" b="y" cmd` and
+/// `a="$(f "$1")"` the quotes are ordinary quoting (#1500).
+fn stores_a_quote(line: &str) -> bool {
+    let commands = simple_commands(line);
+    let Some(command) = commands.first() else {
+        return true;
+    };
+    let is_assignment = match command.name.as_deref() {
+        None => true,
+        Some(name) => matches!(name, "export" | "local" | "readonly"),
+    };
+    let has_quote = |word: &ShellWord| {
+        assignment_name(&word.raw).is_some() && word.literal.contains(['"', '\''])
+    };
+    is_assignment && command.words.iter().any(has_quote)
+}
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
@@ -38,7 +56,10 @@ pub fn check(source: &str) -> LintResult {
 
         // Look for assignments with nested quotes
         if let Some(mat) = ASSIGNMENT_WITH_QUOTES.find(trimmed) {
-            let start_col = line.find(mat.as_str()).unwrap() + 1;
+            if !stores_a_quote(trimmed) {
+                continue;
+            }
+            let start_col = line.len() - trimmed.len() + mat.start() + 1;
             let end_col = start_col + mat.as_str().len();
 
             let diagnostic = Diagnostic::new(

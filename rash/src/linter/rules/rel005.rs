@@ -24,19 +24,16 @@
 //! echo "data" > "$tmpfile"
 //! ```
 
-use crate::linter::{Diagnostic, Fix, LintResult, Severity, Span};
-use regex::Regex;
+use crate::linter::{tmp_path, Diagnostic, Fix, LintResult, Severity, Span};
 
-/// Check for hardcoded temp file paths
-static PATTERN: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"/tmp/[a-zA-Z_][a-zA-Z0-9_.\-]*").unwrap());
+/// `/tmp/a.log`, but not `/tmp/`, `/tmp/.x` or `/tmp/$x`
+fn has_a_fixed_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+}
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-
-    // Match hardcoded /tmp/ paths in assignments or redirections
-    // But not /tmp itself or /tmp/ alone
-    let pattern = &*PATTERN;
 
     for (line_num, line) in source.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -56,16 +53,14 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        for m in pattern.find_iter(line) {
-            let path = m.as_str();
-
-            // Skip /tmp/. and /tmp/.. path components
-            if path == "/tmp/." || path == "/tmp/.." {
+        for range in tmp_path::paths(line) {
+            let path = &line[range.clone()];
+            if !has_a_fixed_name(path) {
                 continue;
             }
 
-            let start_col = m.start() + 1;
-            let end_col = m.end() + 1;
+            let start_col = range.start + 1;
+            let end_col = range.end + 1;
 
             let diagnostic = Diagnostic::new(
                 "REL005",

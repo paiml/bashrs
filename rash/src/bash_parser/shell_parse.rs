@@ -530,6 +530,9 @@ impl Parser {
         let mut both = Vec::new();
         while self.pipe_operator(&mut both) {
             self.skip_blanks_and_newlines()?;
+            if self.peek_word_text().as_deref() == Some("!") {
+                return self.limit("a `!` after a `|`, which bash and dash refuse");
+            }
             stages.push(self.parse_command()?);
         }
         if stages.len() == 1 && !negated && !timed {
@@ -1409,6 +1412,11 @@ impl Parser {
         if self.i == start {
             return self.err(format!("redirection `{op}` has no target"));
         }
+        // In `> 2>x` the 2 belongs to the second redirection.
+        let is_number = word.text.bytes().all(|b| b.is_ascii_digit()) && !op.ends_with('&');
+        if is_number && matches!(self.peek(), Some('<' | '>')) {
+            return self.limit(format!("redirection `{op}` has no target"));
+        }
         let fd = if fd.is_empty() { None } else { Some(fd) };
         if op == "<<" || op == "<<-" {
             let mut redirect = self.heredoc_redirect(fd, op, &word);
@@ -1978,6 +1986,17 @@ pub(crate) fn syntax_error(src: &str) -> Option<Unparsed> {
     parser.patterns = true;
     let error = parser.parse_whole(src).err()?;
     (!error.is_limit).then_some(error)
+}
+
+/// Can a shell read the whole of `src`? In doubt the answer is no.
+pub(crate) fn is_script(src: &str) -> bool {
+    // The parser takes the arithmetic of `$[1 + 2]` for text.
+    if src.contains("$[") {
+        return false;
+    }
+    let mut parser = Parser::new(src, 1);
+    parser.patterns = true;
+    parser.parse_whole(src).is_ok()
 }
 
 /// Whether literal char `c` makes the word a glob or brace pattern.
