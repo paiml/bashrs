@@ -173,7 +173,7 @@ impl Parser {
                 None
             }
             Some('"') if self.heredoc => {
-                return self.err("`$\"...\"` inside `${...}` in a here-document")
+                return self.limit("`$\"...\"` inside `${...}` in a here-document")
             }
             Some('"') => return self.double_in_param(operand, 2),
             Some('\'') if !self.heredoc => self.parse_dollar(false)?,

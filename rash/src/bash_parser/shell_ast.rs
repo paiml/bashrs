@@ -15,6 +15,10 @@ use std::rc::Rc;
 pub struct Unparsed {
     pub line: usize,
     pub reason: String,
+    /// The parser of bashrs has no place for it, or only a string of the script is at fault. A shell
+    /// may well read the script.
+    #[serde(skip)]
+    pub is_limit: bool,
 }
 
 /// Where a piece of the script sits, as character offsets. It is left out of the

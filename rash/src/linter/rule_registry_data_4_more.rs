@@ -307,6 +307,14 @@ pub(crate) fn register_more(registry: &mut HashMap<&'static str, RuleMetadata>) 
         },
     );
     registry.insert(
+        "SC1073",
+        RuleMetadata {
+            id: "SC1073",
+            name: "No shell can read this script",
+            compatibility: ShellCompatibility::Universal,
+        },
+    );
+    registry.insert(
         "SC1140",
         RuleMetadata {
             id: "SC1140",

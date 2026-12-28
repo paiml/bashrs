@@ -58,6 +58,18 @@ pub fn lint_shell_with_path(path: &std::path::Path, source: &str) -> LintResult 
     lint_shell_filtered(source, shell_type)
 }
 
+/// As [`lint_shell`], for a script in a file. The name of the file, such as `.zshrc`, can say which
+/// shell it is for, and SC1073 knows only the grammar of bash and sh.
+pub fn lint_shell_file(path: &std::path::Path, source: &str) -> LintResult {
+    use crate::linter::shell_type::{detect_shell_type, ShellType};
+
+    let mut result = lint_shell(source);
+    if !matches!(detect_shell_type(path, source), ShellType::Bash | ShellType::Sh) {
+        result.diagnostics.retain(|d| d.code != "SC1073");
+    }
+    result
+}
+
 /// Lint a shell script with shell-specific rule filtering
 ///
 /// Conditionally applies rules based on shell type compatibility.
@@ -125,6 +137,10 @@ fn lint_shell_filtered(
     apply_rule!("SC1075", sc1075::check);
     apply_rule!("SC1076", sc1076::check);
     apply_rule!("SC1078", sc1078::check);
+    // An open quote also ends the parse. One finding is enough for it.
+    if !result.diagnostics.iter().any(|d| d.code == "SC1078") {
+        apply_rule!("SC1073", sc1073::check);
+    }
     apply_rule!("SC1079", sc1079::check);
     apply_rule!("SC1082", sc1082::check);
     apply_rule!("SC1083", sc1083::check);

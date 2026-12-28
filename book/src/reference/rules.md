@@ -32,7 +32,7 @@ bashrs organizes linter rules into several categories:
 | Performance | PERF | 5 | Performance optimization |
 | Portability | PORT | 5 | Cross-shell portability |
 | Reliability | REL | 5 | Reliability & error handling |
-| ShellCheck SC1xxx | SC1 | 60 | Source code issues (syntax, encoding) |
+| ShellCheck SC1xxx | SC1 | 61 | Source code issues (syntax, encoding) |
 | ShellCheck SC2xxx | SC2 | 325 | Shell script best practices |
 | **Total** | | **396+** | |
 
@@ -583,14 +583,14 @@ See [Makefile Best Practices](../makefile/best-practices.md) for details.
 
 ## ShellCheck SC1xxx Rules (Source Code Issues)
 
-bashrs implements 60 SC1xxx rules covering source-level issues that occur before the shell interprets the script:
+bashrs implements 61 SC1xxx rules covering source-level issues that occur before the shell interprets the script:
 
 | Category | Rules | Description |
 |----------|-------|-------------|
 | Shebang | SC1008, SC1084, SC1104, SC1113-SC1115, SC1127-SC1128 | Shebang line problems |
 | Quoting | SC1003-SC1004, SC1012, SC1078-SC1079, SC1098, SC1110-SC1111, SC1117, SC1135 | Quote/escape issues |
 | Spacing | SC1007, SC1009, SC1020, SC1035, SC1068-SC1069, SC1095, SC1099, SC1101, SC1129 | Whitespace issues |
-| Syntax | SC1014, SC1026, SC1028, SC1036, SC1045, SC1065-SC1066, SC1075, SC1086, SC1097 | Syntax mistakes |
+| Syntax | SC1014, SC1026, SC1028, SC1036, SC1045, SC1065-SC1066, SC1073, SC1075, SC1086, SC1097 | Syntax mistakes |
 | Here-docs | SC1038, SC1040-SC1041, SC1044, SC1120 | Heredoc issues |
 | Unicode | SC1017-SC1018, SC1082, SC1100, SC1109 | Encoding problems |
 | Portability | SC1037, SC1076, SC1087, SC1105-SC1106, SC1131, SC1139-SC1140 | Bash-in-sh issues |
@@ -696,7 +696,7 @@ bashrs implements ShellCheck rules across categories:
 
 | Category | Example Rules | Count |
 |----------|---------------|-------|
-| Source Issues (SC1xxx) | SC1003, SC1082, SC1128 | 60 |
+| Source Issues (SC1xxx) | SC1003, SC1082, SC1128 | 61 |
 | Quoting (SC2xxx) | SC2086, SC2046, SC2068 | 30+ |
 | Variables | SC2034, SC2154, SC2155 | 25+ |
 | Arrays | SC2198, SC2199, SC2200 | 15+ |
@@ -708,7 +708,7 @@ bashrs implements ShellCheck rules across categories:
 | POSIX | SC2039, SC2169, SC2295 | 20+ |
 | Deprecations | SC2006, SC2016, SC2027 | 10+ |
 
-**Total:** 385 ShellCheck rules (60 SC1xxx + 325 SC2xxx)
+**Total:** 386 ShellCheck rules (61 SC1xxx + 325 SC2xxx)
 
 #### SC2154: Variable Referenced But Not Assigned
 
@@ -1005,7 +1005,7 @@ bashrs provides comprehensive linting across 396+ rules:
 **Performance (5 rules):** Optimization opportunities
 **Portability (5 rules):** Cross-shell compatibility
 **Reliability (5 rules):** Error handling and robustness
-**ShellCheck SC1xxx (60 rules):** Source code issues (syntax, encoding, shebang)
+**ShellCheck SC1xxx (61 rules):** Source code issues (syntax, encoding, shebang)
 **ShellCheck SC2xxx (325 rules):** Comprehensive shell script analysis
 
 **Key Features:**

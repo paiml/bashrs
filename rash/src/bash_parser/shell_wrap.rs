@@ -28,7 +28,11 @@ struct Spec {
 const SHELLS: [&str; 6] = ["sh", "bash", "dash", "zsh", "ksh", "ash"];
 
 fn bad<T>(line: usize, reason: String) -> R<T> {
-    Err(Unparsed { line, reason })
+    Err(Unparsed {
+        line,
+        reason,
+        is_limit: true,
+    })
 }
 
 fn value_at(argv: &[Word], i: usize) -> Option<String> {
@@ -305,6 +309,7 @@ fn parse_embedded(kind: &str, shell: &str, text: &str, line: usize) -> R<Embedde
     let nodes = p.parse_program().map_err(|e| Unparsed {
         line: e.line,
         reason: format!("in {kind} string: {}", e.reason),
+        is_limit: true,
     })?;
     Ok(Embedded {
         kind: kind.to_string(),

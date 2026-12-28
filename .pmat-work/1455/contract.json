@@ -1,0 +1,13 @@
+{
+  "ticket": "1455",
+  "contract": "`bashrs lint` reports an error (SC1073) for a script that no shell can read",
+  "claim": "A script that `bash -n` rejects for its structure has an SC1073 (or SC1078, for an open quote) error and `bashrs lint` ends with 2. A script that `bash -n` or `dash -n` accepts has none.",
+  "obligations": [
+    "PARSE-001: each script of the ticket (no `fi`, `done`, `esac`, `then` or closing brace) is an error that names what is missing, and the line of what it would close",
+    "PARSE-002: no script that `bash -n` accepts gets SC1073. What the parser of bashrs does not model is a limit, not an error of the script, and gives no finding",
+    "PARSE-003: a script for zsh or ksh is not judged by the grammar of bash",
+    "PARSE-004: one open quote is one finding, SC1078",
+    "PARSE-005: a recipe of a Makefile and a RUN of a Dockerfile are parts of a script and are not judged"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1455_lint_unparsable"
+}

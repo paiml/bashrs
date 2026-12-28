@@ -169,7 +169,7 @@ fn lint_document(text: &str, uri: &Url) -> Vec<crate::linter::Diagnostic> {
     } else if path_str.to_lowercase().contains("dockerfile") {
         crate::linter::lint_dockerfile_with_profile(text, crate::linter::LintProfile::Standard)
     } else {
-        crate::linter::lint_shell(text)
+        crate::linter::rules::lint_shell_file(std::path::Path::new(path_str), text)
     };
 
     result.diagnostics

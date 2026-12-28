@@ -28,6 +28,7 @@ fn err(line: usize, reason: impl Into<String>) -> Unparsed {
     Unparsed {
         line,
         reason: reason.into(),
+        is_limit: false,
     }
 }
 

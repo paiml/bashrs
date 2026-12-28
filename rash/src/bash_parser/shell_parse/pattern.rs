@@ -69,7 +69,7 @@ impl Parser {
             }
         }
         if self.line != line {
-            return self.err("an extended pattern over several lines");
+            return self.limit("an extended pattern over several lines");
         }
         Ok(self.slice(start))
     }

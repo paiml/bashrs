@@ -170,14 +170,14 @@ fn lint_source_by_type(
     source: &str,
     lint_profile: crate::linter::LintProfile,
 ) -> crate::linter::LintResult {
-    use crate::linter::rules::{lint_dockerfile_with_profile, lint_makefile, lint_shell};
+    use crate::linter::rules::{lint_dockerfile_with_profile, lint_makefile, lint_shell_file};
 
     if is_makefile(filename) {
         lint_makefile(source)
     } else if is_dockerfile(filename) {
         lint_dockerfile_with_profile(source, lint_profile)
     } else {
-        lint_shell(source)
+        lint_shell_file(Path::new(filename), source)
     }
 }
 
