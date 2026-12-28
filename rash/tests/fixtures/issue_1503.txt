@@ -1371,3 +1371,25 @@ fn main() {
     b = [b[1], b[0]];
     println!("{} {} {} {}", a[0], a[1], b[0], b[1]);
 }
+
+## same: a name that only starts like an element
+fn main() {
+    let a = 1; let a_b = 2; let a_ = 3;
+    if a == 1 { let a = 4; println!("{} {} {}", a, a_b, a_); }
+    println!("{} {} {}", a, a_b, a_);
+}
+
+## refused: a function that is only reached through another | unknown variable `LIMIT`
+const LIMIT: i32 = 3;
+fn main() { println!("{}", f()); }
+fn f() -> i32 { g() }
+fn g() -> i32 { LIMIT }
+
+## same: a function that nothing reaches
+const LIMIT: i32 = 3;
+fn main() { println!("a"); }
+fn f() -> i32 { g() }
+fn g() -> i32 { LIMIT }
+
+## refused: a branch as the argument of a method | block as a value in the argument of a method
+fn main() { let s = "ab"; println!("{}", s.replace("a", if s == "ab" { "x" } else { "y" })); }
