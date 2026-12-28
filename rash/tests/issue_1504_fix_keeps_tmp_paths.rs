@@ -5,6 +5,7 @@
 
 use assert_cmd::Command;
 use bashrs::linter::rules::lint_shell;
+use predicates::prelude::*;
 
 const SCRIPT: &str = "#!/bin/sh
 touch /tmp/a.log
@@ -21,7 +22,9 @@ fn test_1504_fix_leaves_the_path() {
         let path = dir.path().join("a.sh");
         std::fs::write(&path, SCRIPT).unwrap();
         let mut bashrs = Command::cargo_bin("bashrs").unwrap();
-        bashrs.arg("lint").args(options).arg(&path).assert();
+        let run = bashrs.arg("lint").args(options).arg(&path);
+        run.assert()
+            .stderr(predicates::str::contains("panicked").not());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SCRIPT);
     }
 }

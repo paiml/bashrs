@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `bashrs build` writes a script that does what the program does, or it refuses the program. Before, it reported success for many programs whose script did something else (#1464, #1503).
 
-**A program that 8.3.1 builds can now be refused.** The error names the form and what to write instead. In the corpus these are 253 more entries. For 137 of them the old script was wrong, 2 were right by luck, and `rustc` does not accept the other 113. One entry builds now that did not.
+**A program that 8.3.1 builds can now be refused.** The error names the form and what to write instead. In the corpus these are 254 more entries. For 137 of them the old script was wrong, and `rustc` does not accept 114. The other 3 worked, one of them only in a shell without the word `select`. One entry builds now that did not.
 
 ### Fixed
 

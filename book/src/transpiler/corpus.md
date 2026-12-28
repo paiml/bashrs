@@ -81,45 +81,51 @@ CorpusEntry::new(
 - `rust_source`: The Rust code to transpile
 - `expected_contains`: A line that must appear in the generated shell output (used for B1 containment and B2 exact match)
 
-## Score of v8.2.0 to v8.3.1
+## Score
 
-| Dimension | Entries that pass | Points |
-|-----------|-------------------|--------|
-| A: Transpilation | 18,777 of 18,814 | 29.9 of 30 |
-| B1: Containment | 18,755 | 10.0 of 10 |
-| B2: Exact match | 18,754 | 8.0 of 8 |
-| B3: Behavioral | 18,537 | 6.9 of 7 |
-| D: Lint clean | 18,775 | 10.0 of 10 |
-| E: Deterministic | 18,777 | 10.0 of 10 |
-| F: Metamorphic | 18,709 | 5.0 of 5 |
-| G: Cross-shell | 18,721 | 5.0 of 5 |
+| Dimension | 8.4.0: entries | Points | 8.2.0 to 8.3.1: entries | Points |
+|-----------|----------------|--------|-------------------------|--------|
+| A: Transpilation | 18,524 of 18,814 | 29.5 of 30 | 18,777 | 29.9 |
+| B1: Containment | 18,502 | 9.8 of 10 | 18,755 | 10.0 |
+| B2: Exact match | 18,501 | 7.9 of 8 | 18,754 | 8.0 |
+| B3: Behavioral | @B3@ | 6.8 of 7 | 18,537 | 6.9 |
+| D: Lint clean | 18,523 | 9.8 of 10 | 18,775 | 10.0 |
+| E: Deterministic | 18,524 | 9.8 of 10 | 18,777 | 10.0 |
+| F: Metamorphic | 18,487 | 4.9 of 5 | 18,709 | 5.0 |
+| G: Cross-shell | @G@ | 4.9 of 5 | 18,721 | 5.0 |
+| **Total** | | **83.5 of 85** | | **84.7** |
 
-The three releases have the same score. These are 84.7 of 85 points. The other 15
-are for coverage, and a normal run does not measure it. Without an `lcov.info`, the command looks for a test named
-after each entry. In a checkout of this repository it finds none and gives 0
-points, so it prints 84.7. Outside a checkout it cannot look and gives all 15,
-so it prints 99.6. Both numbers describe the same result.
+The score of 8.4.0 is lower because more programs are refused, and because B3 compares results now.
+Before, B3 counted a script as good if it ended in time.
 
-B3 and G count the scripts that end within 2 seconds. On a busy machine fewer do,
-so the two change a little from run to run.
+The other 15 points are for coverage, and a normal run does not measure it. Without an `lcov.info`,
+the command looks for a test named after each entry. In a checkout of this repository it finds none
+and gives 0 points, so it prints 83.5. Outside a checkout it cannot look and gives all 15, so it
+prints 98.5. Both numbers describe the same result.
 
 ## What the score does not show
 
-- **Whether a script works.** We ran the 16,933 Bash scripts of v8.2.0 under
-  `dash` and looked at the errors. 379 of them (2.2%) print one, such as a syntax
-  error or an unknown command. The score counts them as good.
-  [#1388](https://github.com/paiml/bashrs/issues/1388) is about a real check, and
-  [#1387](https://github.com/paiml/bashrs/issues/1387) about some of the causes.
-- **What ShellCheck says.** ShellCheck 0.9.0 (`-s sh`) finds an error in 6 of the
-  16,933 scripts.
+- **What 826 of the programs should do.** They have no result to compare with. See [What B3 compares](#what-b3-compares).
+- **What ShellCheck says.** ShellCheck 0.9.0 (`-s sh`) finds an error in 2 of the 16,680 scripts:
+  SC2066, for a loop over an array with one element.
 - **Anything about `purify`.** All entries start from Rust or from build files.
 
-## The refused entries (v8.2.0)
+## The refused entries
 
-`bashrs build` refuses 37 of the 16,970 Bash entries: 30 use an index into an index
-(`m[i][j]`), 6 a block as a value, and 1 has a function that returns `bool` and also prints.
-Up to 8.1.0 they transpiled, to scripts that did something else. They stay in the corpus and
-count as failed. A test pins the list, so a new refusal does not pass unseen.
+`bashrs build` refuses 290 of the 16,970 Bash entries. 8.3.1 refused 37. Each error names the form and
+says what to write instead. The largest groups:
+
+| Entries | Form |
+|---------|------|
+| 163 | An index into something that is not an array of the same function, or an index that needs a `let` |
+| 48 | A field of a struct |
+| 17 | A function that returns a value and also prints |
+| 10 | A struct |
+
+254 of the 290 are new in 8.4.0. For 137 of them the script of 8.3.1 did something else than the
+program, and `rustc` does not accept 114. The other 3 worked. One entry builds now that did not. The
+refused entries stay in the corpus and count as failed. A test pins the list, so a new refusal does
+not pass unseen.
 
 ## The corpus must not be empty (v7.0.2)
 
