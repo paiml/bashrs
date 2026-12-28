@@ -60,6 +60,8 @@ fn test_1496_sc2135_accepts_what_the_shell_reads() {
             "f() {\n  for s in a; do if [[ $s == @(a|b) ]]; then n=(\"$s\"); fi; done\n}",
             "while read -r x; do if ((x > 1)); then n[x]=1; fi; done < f",
             "for s in a;\n\ndo if b; then n+=(1); fi; done",
+            "for s in a; do if b > c>d; then n+=(1); fi; done",
+            "for s in a; do if b | c; then n+=(1); fi; done",
             "for s in a; do ( if a; then b; fi ); done",
             "bash <<E\nfor s in a; do if b; then n+=(1); fi; done\nE",
             "sh -c 'for s in a; do if b; then c; fi; done'",
