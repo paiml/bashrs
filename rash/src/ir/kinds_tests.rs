@@ -117,3 +117,21 @@ fn test_1503_text_operands() {
     assert_eq!(kinds.of(&sum(free(), free())), Unknown);
     assert_eq!(kinds.of(&sum(number(), text())), Unknown);
 }
+
+/// Each of these had a mutant that no other test found.
+#[test]
+fn test_1464_kinds_of_blocks_and_of_library_calls() {
+    assert_eq!(
+        kinds(
+            r#"fn arg_count() -> bool { a(); true } fn nothing() {}
+               fn main() {
+                   let a = match 3 { 1 => { if q { 1 } else { 2 } } n => { 3 } };
+                   let b = match 3 { n => { if q { 1 } else { "x" } } };
+                   let c = arg_count(); let d = exit_code();
+                   let e = "ab".len() as u32; let f = arg(1); let g = f; g = 1;
+               }"#,
+            &["a", "b", "c", "d", "e", "f", "g"]
+        ),
+        [Num, Unknown, Bool, Num, Num, Unknown, Num]
+    );
+}

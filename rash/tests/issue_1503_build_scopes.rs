@@ -10,7 +10,7 @@ include!("fragments/rustc_judges_programs.rs");
 
 #[test]
 fn test_1503_programs_match_rustc_or_are_refused() {
-    assert_faithful(include_str!("fixtures/issue_1503.txt"), 299);
+    assert_faithful(include_str!("fixtures/issue_1503.txt"), 301);
 }
 
 /// SCOPE-003, and the form of the script: what needs no rewriting is not rewritten.
@@ -31,6 +31,24 @@ fn test_1503_a_program_without_collisions_keeps_its_names_and_its_form() {
     let start = body.find("show() {").unwrap();
     let expected = include_str!("fixtures/issue_1503_form.sh");
     assert_eq!(body[start..].trim_end(), expected.trim_end());
+}
+
+/// An error names the line, and a number is written with `echo` in the indent of its block.
+#[test]
+fn test_1503_errors_name_the_line_and_values_have_an_indent() {
+    let build = |source: &str| bashrs::transpile(source, &bashrs::Config::default());
+    let source = "fn main() {\n\n    let n = 2;\n    let a = [0; n];\n}";
+    let error = build(source).unwrap_err().to_string();
+    assert!(error.contains("line 4"), "{error}");
+
+    let source = "fn f(a: u32) -> u32 { if a > 1 { return a + 1; } a - 1 }\n\
+                  fn main() { println!(\"{}\", f(3)); }";
+    let script = build(source).unwrap();
+    assert!(
+        script.contains("\n            echo $((a + 1))\n"),
+        "{script}"
+    );
+    assert!(script.contains("\n        echo $((a - 1))\n"), "{script}");
 }
 
 /// One step of a random program. The numbers choose among the names in scope.

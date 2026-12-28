@@ -1358,3 +1358,16 @@ fn main() { println!("{}", f()); }
 
 ## same: `println!` with nothing in it
 fn main() { println!("a"); println!(""); println!(); println!("b"); }
+
+## refused: an element of a parameter is set | Unsupported index expression of `a` in the function `f`
+fn f(mut a: [i32; 2], i: usize) { a[i] = 1; }
+fn main() {}
+
+## same: two swaps in one function
+fn main() {
+    let mut a = [1, 2];
+    a = [a[1], a[0]];
+    let mut b = [a[0], 5];
+    b = [b[1], b[0]];
+    println!("{} {} {} {}", a[0], a[1], b[0], b[1]);
+}
