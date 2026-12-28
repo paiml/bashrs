@@ -5,6 +5,7 @@
 //! is one `bwrap` with an `sh` that reads commands: one command for each script.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// Linux refuses a single argument of this many bytes, with the zero at its end.
@@ -22,6 +23,12 @@ pub(crate) struct SandboxShell {
     shell: Child,
     commands: ChildStdin,
     codes: BufReader<ChildStdout>,
+}
+
+/// Where the output of a script goes. A pipe would stay open for a process that it leaves behind.
+pub(crate) struct Output {
+    pub(crate) stdout: PathBuf,
+    pub(crate) stderr: PathBuf,
 }
 
 fn quoted(text: &str) -> String {
@@ -46,14 +53,16 @@ impl SandboxShell {
         })
     }
 
-    /// The exit code of `program args…`, run without input and output. An error means that the
-    /// shell is gone, and that nothing is known about the program.
-    pub(crate) fn exit_code(&mut self, program: &[&str]) -> io::Result<i32> {
+    /// The exit code of `program args…`, run without input. Its output goes to the two files. An
+    /// error means that the shell is gone, and that nothing is known about the program.
+    pub(crate) fn exit_code(&mut self, program: &[&str], output: &Output) -> io::Result<i32> {
         let words: Vec<String> = program.iter().map(|word| quoted(word)).collect();
         let command = words.join(" ");
         writeln!(
             self.commands,
-            "{command} </dev/null >/dev/null 2>&1; echo $?\n{EMPTY_TMP}"
+            "{command} </dev/null >{} 2>{}; echo $?\n{EMPTY_TMP}",
+            quoted(&output.stdout.to_string_lossy()),
+            quoted(&output.stderr.to_string_lossy()),
         )?;
         let mut code = String::new();
         self.codes.read_line(&mut code)?;

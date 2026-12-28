@@ -24,6 +24,7 @@
 pub mod adversarial_generator;
 pub mod adversarial_templates;
 pub mod baselines;
+mod behavior;
 pub mod benchmark_export;
 pub mod benchmark_publish;
 pub mod citl;
