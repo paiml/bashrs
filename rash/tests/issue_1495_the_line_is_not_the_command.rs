@@ -60,6 +60,7 @@ fn test_1496_sc2135_accepts_what_the_shell_reads() {
             "f() {\n  for s in a; do if [[ $s == @(a|b) ]]; then n=(\"$s\"); fi; done\n}",
             "while read -r x; do if ((x > 1)); then n[x]=1; fi; done < f",
             "for s in a; do ( if a; then b; fi ); done",
+            "bash <<E\nfor s in a; do if b; then n+=(1); fi; done\nE",
             "sh -c 'for s in a; do if b; then c; fi; done'",
         ],
         &[
@@ -68,6 +69,8 @@ fn test_1496_sc2135_accepts_what_the_shell_reads() {
             "while true; then n+=(1); done",
             "for s in a; do if b; then n+=(1); done",
             "sh -c 'for s in a; then b; done'",
+            "for s in a; do if b; then n+=(1); fi > 2>x; done",
+            "for s in a; do if x | ! y; then n+=(1); fi; done",
             "ssh h 'for s in a; then b; done'",
             "bash <<E\nfor s in a; then b; done\nE",
             "x=1; docker exec c sh -c 'while a; then b; done'",

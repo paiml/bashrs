@@ -362,6 +362,12 @@ pub fn check(source: &str) -> LintResult {
         } else {
             strings.ranges_for(line_num)
         };
+        // A line in a here-document is judged by itself: the script around it says nothing.
+        let is_readable = if is_body {
+            has_loop_then && is_script(raw)
+        } else {
+            is_readable
+        };
         // The loop on this line is judged against the lines before it. This
         // line's own status only affects the lines after it.
         let allow_loops = before.is_clear();
@@ -395,7 +401,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            (allow_loops, is_readable && !is_body),
+            (allow_loops, is_readable),
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -405,7 +411,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            (allow_loops, is_readable && !is_body),
+            (allow_loops, is_readable),
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
