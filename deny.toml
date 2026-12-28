@@ -8,6 +8,8 @@ all-features = false
 no-default-features = false
 
 [advisories]
+# A yanked crate is found by the nightly gate, and not first by `cargo package` (#1422).
+yanked = "deny"
 ignore = [
     # Unmaintained transitive deps with no available fix.
     # Reviewed 2026-03-26 — all are deep transitive, no direct usage.

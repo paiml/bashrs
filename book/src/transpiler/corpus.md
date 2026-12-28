@@ -2,7 +2,7 @@
 
 The corpus holds 18,814 entries in three formats: Bash, Makefile and Dockerfile. Each entry has a Rust input and a text that the generated output must contain. `bashrs corpus run` transpiles all of them and prints a score.
 
-**The score is about form, not about results.** It shows how many entries transpile, that the output is the same each time, and that our own linter finds no error in it. It does not compare what a script does with what the Rust program does. See [What the score does not show](#what-the-score-does-not-show).
+Most of the score is about form: how many entries transpile, that the output is the same each time, and that our own linter finds no error in it. Since 8.4.0 one dimension, B3, is about results. It compares what a script does with what the Rust program does. See [What B3 compares](#what-b3-compares).
 
 ## V2 Scoring System
 
@@ -13,12 +13,12 @@ The corpus uses a 100-point V2 scoring system with 9 dimensions:
 | A: Transpilation | 30 | Does the Rust input parse and transpile without error? |
 | B1: Containment | 10 | Does the output contain the expected substring? |
 | B2: Exact Match | 8 | Does a full output line match the expected pattern? |
-| B3: Behavioral | 7 | Does the generated script end within two seconds in `sh`? Its result is not checked. |
+| B3: Behavioral | 7 | Does the script do what the Rust program does? See below. |
 | C: Coverage | 15 | Line coverage from an `lcov.info` in the current folder. Without that file, see below. |
-| D: Lint Clean | 10 | Does `bashrs lint` find no error in it? Eleven rules are left out, and ShellCheck is not run. |
+| D: Lint Clean | 10 | Does `bashrs lint` find no error in it? SEC001 is left out, because it reports the `eval` that reads an array element. ShellCheck is not run. |
 | E: Deterministic | 10 | Does the same input produce byte-identical output? |
 | F: Metamorphic | 5 | Does whitespace-varied input produce equivalent output? |
-| G: Cross-Shell | 5 | Does the script end within two seconds in both `sh` and `dash`? |
+| G: Cross-Shell | 5 | Does the script run without an error of the shell in both `sh` and `dash`? |
 
 ### Grading Scale
 
