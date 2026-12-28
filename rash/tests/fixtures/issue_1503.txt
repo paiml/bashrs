@@ -1393,3 +1393,13 @@ fn g() -> i32 { LIMIT }
 
 ## refused: a branch as the argument of a method | block as a value in the argument of a method
 fn main() { let s = "ab"; println!("{}", s.replace("a", if s == "ab" { "x" } else { "y" })); }
+
+## same: names of the shell in a match, a block, an array and beside a like name
+fn main() {
+    match 3 { _value_9 => println!("{}", _value_9) }
+    let IFS = 1; let IFS_1 = 7;
+    let x = { let y = IFS; y + 1 };
+    let mut ENV = [1, 2];
+    ENV[0] = 5;
+    println!("{} {} {} {} {}", x, IFS, IFS_1, ENV[0], ENV[1]);
+}
