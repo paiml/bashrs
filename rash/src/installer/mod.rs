@@ -117,6 +117,7 @@ pub use progress::{
     TerminalRenderer,
 };
 pub use rollback::{RollbackAction, RollbackManager, RollbackPlan, StateFileBackup, StepRollback};
+#[allow(deprecated)] // `create_test_signature`
 pub use signature::{
     compute_sha256, create_test_signature, verify_sha256, verify_signature, ArtifactSpec, Keyring,
     PublicKey, Sha256Hash, Signature, TrustDecision, TrustedKey, VerificationResult,

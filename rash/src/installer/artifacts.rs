@@ -96,20 +96,21 @@ fn download(url: &str, file: &Path) -> Result<()> {
 }
 
 fn sha256(file: &Path) -> Result<String> {
-    let has = |name: &str| Command::new(name).arg("--version").output().is_ok();
-    let mut command = if has("sha256sum") {
-        Command::new("sha256sum")
-    } else {
-        let mut shasum = Command::new("shasum");
-        shasum.args(["-a", "256"]);
-        shasum
-    };
-    let text = run(command.arg("--").arg(file), "cannot read the SHA-256")?;
-    // `sha256sum` puts a `\` before the hash of a file with an odd name.
-    let mut words = text.trim_start_matches('\\').split_whitespace();
-    let hash = words.next().filter(|hash| is_sha256(hash));
-    hash.map(str::to_string)
-        .ok_or_else(|| Error::Validation(format!("no SHA-256 of `{}`", file.display())))
+    use sha2::Digest;
+    use std::io::BufRead;
+    let mut content = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(file)?);
+    let mut hasher = sha2::Sha256::new();
+    loop {
+        let part = content.fill_buf()?;
+        let len = part.len();
+        if len == 0 {
+            break;
+        }
+        hasher.update(part);
+        content.consume(len);
+    }
+    let hash = hasher.finalize();
+    Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn run(command: &mut Command, what: &str) -> Result<String> {

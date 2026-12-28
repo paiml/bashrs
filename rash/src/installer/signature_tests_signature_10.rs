@@ -114,18 +114,23 @@ fn test_SIGNATURE_108_sha256_verify() {
     assert!(!verify_sha256(b"Different content", &hash));
 }
 
+/// RFC 8032, 7.1, test 2, and the same key with the content hash of the API
 #[test]
 fn test_SIGNATURE_108_signature_verify() {
-    let content = b"Test content";
-    let content_hash = compute_sha256(content);
-    let public_key = [0x42u8; 32];
+    use ed25519_dalek::{Signer, SigningKey};
+    let secret = hex_decode("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let key = SigningKey::from_bytes(&secret.unwrap());
+    let public_key = key.verifying_key().to_bytes();
+    let expected = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    assert_eq!(hex_encode(&public_key), expected);
+    assert!(hex_encode(&key.sign(&[0x72]).to_bytes()).starts_with("92a009a9f0d4cab8720e820b5f64"));
 
-    let signature = create_test_signature(&content_hash, &public_key);
+    let content_hash = compute_sha256(b"Test content");
+    let signature = key.sign(&content_hash).to_bytes();
     assert!(verify_signature(&content_hash, &signature, &public_key));
 
     // Wrong key should fail
-    let wrong_key = [0x43u8; 32];
-    assert!(!verify_signature(&content_hash, &signature, &wrong_key));
+    assert!(!verify_signature(&content_hash, &signature, &[0x43u8; 32]));
 }
 
 #[test]
