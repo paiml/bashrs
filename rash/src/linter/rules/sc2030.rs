@@ -18,6 +18,7 @@
 //
 // Note: This rule detects variable assignments inside ( ) subshells.
 
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -29,8 +30,10 @@ static SUBSHELL_ASSIGNMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::ne
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // #1511: `(a=1` in a text is no subshell. The patterns look at this copy.
+    let masked = mask_text(source);
 
-    for (line_num, line) in source.lines().enumerate() {
+    for ((line_num, line), code) in source.lines().enumerate().zip(masked.lines()) {
         let line_num = line_num + 1;
 
         if line.trim_start().starts_with('#') {
@@ -38,20 +41,20 @@ pub fn check(source: &str) -> LintResult {
         }
 
         // Look for variable assignments in subshells
-        for cap in SUBSHELL_ASSIGNMENT.captures_iter(line) {
+        for cap in SUBSHELL_ASSIGNMENT.captures_iter(code) {
             let var_name = cap.get(1).unwrap().as_str();
 
             // Skip if inside quotes
             let full_match = cap.get(0).unwrap().as_str();
-            let pos = line.find(full_match).unwrap_or(0);
-            let before = &line[..pos];
+            let pos = cap.get(0).unwrap().start();
+            let before = line.get(..pos).unwrap_or("");
             let quote_count = before.matches('"').count() + before.matches('\'').count();
             if quote_count % 2 == 1 {
                 continue;
             }
 
             // Skip command substitution $( ... ) - not a subshell
-            if pos > 0 && line.chars().nth(pos - 1) == Some('$') {
+            if before.ends_with('$') {
                 continue;
             }
 

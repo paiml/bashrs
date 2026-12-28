@@ -1,0 +1,11 @@
+{
+  "ticket": "1511",
+  "contract": "An assignment in a subshell is code, not text",
+  "claim": "SC2030, SC2098 and BRS0022 report `(name=value` only where a shell reads it as a command.",
+  "obligations": [
+    "SUB-001: no finding for `(name=value` in a string that no shell runs, in a comment or in the body of a here-document that is data",
+    "SUB-002: `(name=value)` in code, in `sh -c '…'` and in `$( … )` keeps its finding",
+    "SUB-003: a generated text in quotes never gives a finding, the same text as code always does"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1511_text_is_no_subshell"
+}

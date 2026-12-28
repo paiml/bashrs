@@ -18,6 +18,7 @@
 //   count=5
 //   echo "$count"  # count is set
 
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -38,8 +39,10 @@ static WHILE_PIPE_READ: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(||
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    // #1511: `(a=1` in a text is no subshell. The patterns look at this copy.
+    let masked = mask_text(source);
 
-    for (line_num, line) in source.lines().enumerate() {
+    for ((line_num, line), code) in source.lines().enumerate().zip(masked.lines()) {
         let line_num = line_num + 1;
 
         if line.trim_start().starts_with('#') {
@@ -85,7 +88,7 @@ pub fn check(source: &str) -> LintResult {
         }
 
         // Check for assignments in subshells (parentheses)
-        if let Some(cap) = SUBSHELL_ASSIGNMENT.captures(line) {
+        if let Some(cap) = SUBSHELL_ASSIGNMENT.captures(code) {
             let var_name = cap.get(1).unwrap().as_str();
             let start_col = cap.get(0).unwrap().start() + 1;
             let end_col = cap.get(0).unwrap().end() + 1;
