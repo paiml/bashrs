@@ -60,6 +60,22 @@ fn test_1419_a_timeout_stops_the_step_and_its_programs() {
     assert!(!folder.path().join("late").exists());
 }
 
+/// A program in the background that still holds one of the two outputs is part of the step.
+#[test]
+fn test_1419_a_timeout_stops_what_the_step_left_behind() {
+    for closed in ["2>/dev/null", ">/dev/null"] {
+        let folder = TempDir::new().unwrap();
+        let start = Instant::now();
+        let script = format!("sleep 20 {closed} &");
+        let run = run(
+            &folder,
+            &step("a", &script, "timing = { timeout = \"500ms\" }"),
+        );
+        assert!(run.text.contains("stopped after 500ms"), "{}", run.text);
+        assert!(start.elapsed() < Duration::from_secs(15), "{closed}");
+    }
+}
+
 #[test]
 fn test_1419_a_step_within_its_timeout_keeps_its_output() {
     let folder = TempDir::new().unwrap();

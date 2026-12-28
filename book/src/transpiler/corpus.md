@@ -88,11 +88,11 @@ CorpusEntry::new(
 | A: Transpilation | 18,524 of 18,814 | 29.5 of 30 | 18,777 | 29.9 |
 | B1: Containment | 18,502 | 9.8 of 10 | 18,755 | 10.0 |
 | B2: Exact match | 18,501 | 7.9 of 8 | 18,754 | 8.0 |
-| B3: Behavioral | @B3@ | 6.8 of 7 | 18,537 | 6.9 |
+| B3: Behavioral | 18,237 | 6.8 of 7 | 18,537 | 6.9 |
 | D: Lint clean | 18,523 | 9.8 of 10 | 18,775 | 10.0 |
 | E: Deterministic | 18,524 | 9.8 of 10 | 18,777 | 10.0 |
 | F: Metamorphic | 18,487 | 4.9 of 5 | 18,709 | 5.0 |
-| G: Cross-shell | @G@ | 4.9 of 5 | 18,721 | 5.0 |
+| G: Cross-shell | 18,435 | 4.9 of 5 | 18,721 | 5.0 |
 | **Total** | | **83.5 of 85** | | **84.7** |
 
 The score of 8.4.0 is lower because more programs are refused, and because B3 compares results now.
@@ -102,6 +102,18 @@ The other 15 points are for coverage, and a normal run does not measure it. With
 the command looks for a test named after each entry. In a checkout of this repository it finds none
 and gives 0 points, so it prints 83.5. Outside a checkout it cannot look and gives all 15, so it
 prints 98.5. Both numbers describe the same result.
+
+The 577 entries that fail B3:
+
+| Entries | Why |
+|---------|-----|
+| 290 | `bashrs build` refuses the program |
+| 206 | A Makefile that `make -n` cannot read |
+| 57 | The program has no reference, and the script stops with an error of the shell |
+| 16 | The program ends in a panic, such as an overflow, and the script goes on. See [Limitations](overview.md#limitations) and [#1509](https://github.com/paiml/bashrs/issues/1509) |
+| 8 | The script needs about 10 seconds or more, mostly for a deep recursion |
+
+On a busy machine a few more scripts run out of time.
 
 ## What the score does not show
 
