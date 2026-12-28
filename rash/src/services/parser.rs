@@ -451,9 +451,10 @@ fn convert_assignment(target: &SynExpr, value: Expr) -> Result<Stmt> {
             _ => return Err(named_field_error(field)),
         },
         _ => {
-            return Err(Error::Validation(
-                "Complex assignment targets not supported".to_string(),
-            ))
+            return Err(Error::Unsupported(format!(
+                "assignment at line {}: its left side is no variable",
+                syn::spanned::Spanned::span(target).start().line
+            )))
         }
     };
     Ok(Stmt::Let {
