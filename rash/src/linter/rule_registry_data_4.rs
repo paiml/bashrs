@@ -334,7 +334,7 @@ fn register_batch_c(registry: &mut HashMap<&'static str, RuleMetadata>) {
         "SC2303",
         RuleMetadata {
             id: "SC2303",
-            name: "Arithmetic base only allowed in assignments",
+            name: "A base prefix in arithmetic in a script for sh",
             compatibility: ShellCompatibility::Universal, // POSIX arithmetic base restrictions
         },
     );

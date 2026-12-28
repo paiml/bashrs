@@ -29,6 +29,8 @@ mod before;
 #[path = "sc2135_scan.rs"]
 mod scan;
 
+use crate::bash_parser::shell_parse::is_script;
+use crate::linter::quoting::{heredoc_body_lines, QuotedRegions};
 use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
@@ -343,10 +345,24 @@ pub fn check(source: &str) -> LintResult {
     let mut before = before::Before::default();
     // #1482: `# wait while it loads, then go on` is no loop. The patterns look at this copy.
     let masked = mask_text(source);
+    // #1496: in a script that the shell can read, each `then` has its `if`, except in a string
+    // or a here-document. The regular expression is much faster, so it goes first.
+    let has_loop_then = WHILE_THEN.is_match(&masked) || FOR_THEN.is_match(&masked);
+    let is_readable = has_loop_then && is_script(source);
+    let strings = QuotedRegions::analyze(source);
+    let heredoc_lines = heredoc_body_lines(source);
 
     for ((line_num, raw), code) in source.split('\n').enumerate().zip(masked.split('\n')) {
         let line_num = line_num + 1;
         let line = code.strip_suffix('\r').unwrap_or(code);
+        // The columns of the strings, where a readable script can still hold a faulty loop.
+        // The body of a here-document has no strings, and its line is judged by itself.
+        let is_body = heredoc_lines.contains(&line_num);
+        let readable = if is_body {
+            (has_loop_then && is_script(raw)).then_some(&[][..])
+        } else {
+            is_readable.then(|| strings.ranges_for(line_num))
+        };
         // The loop on this line is judged against the lines before it. This
         // line's own status only affects the lines after it.
         let allow_loops = before.is_clear();
@@ -379,7 +395,7 @@ pub fn check(source: &str) -> LintResult {
         loop_then(
             &mut result,
             (line_num, raw, line),
-            allow_loops,
+            (allow_loops, readable),
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -388,7 +404,7 @@ pub fn check(source: &str) -> LintResult {
         loop_then(
             &mut result,
             (line_num, raw, line),
-            allow_loops,
+            (allow_loops, readable),
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -403,7 +419,7 @@ pub fn check(source: &str) -> LintResult {
 fn loop_then(
     result: &mut LintResult,
     (line_num, raw, code): (usize, &str, &str),
-    allow_loops: bool,
+    (allow_loops, readable): (bool, Option<&[(usize, usize)]>),
     (kw, pattern): (&str, &Regex),
     message: &str,
 ) {
@@ -411,7 +427,14 @@ fn loop_then(
     if !pattern.is_match(line) || (allow_loops && !reported(raw, kw)) {
         return;
     }
-    let is_code = |at: usize| code.get(at..).is_some_and(|rest| rest.starts_with(kw));
+    let is_string = |at: usize, strings: &[(usize, usize)]| {
+        let mut strings = strings.iter();
+        strings.any(|(from, to)| (*from..=*to).contains(&(at + 1)))
+    };
+    let is_code = |at: usize| {
+        code.get(at..).is_some_and(|rest| rest.starts_with(kw))
+            && readable.is_none_or(|strings| is_string(at, strings))
+    };
     let mut starts = line.match_indices(kw).filter(|(at, _)| is_code(*at));
     let found = starts.find_map(|(at, _)| pattern.find_at(line, at).filter(|m| m.start() == at));
     if let Some(mat) = found {
@@ -546,10 +569,10 @@ while true then echo "2"; done
     }
 
     #[test]
-    fn test_sc2135_expanded_nested_if_still_flagged() {
-        // `${` is outside the predicate: still reported.
+    fn test_sc2135_expanded_nested_if_is_accepted() {
+        // Bash accepts it (#1496).
         let code = r#"while read l; do if a; then echo "${l}"; fi; done"#;
-        assert_eq!(check(code).diagnostics.len(), 1, "must report: {code}");
+        assert_eq!(check(code).diagnostics.len(), 0, "must not report: {code}");
     }
 
     #[test]
@@ -631,11 +654,9 @@ while true then echo "2"; done
             "while true; do if x; then y; fi; fi; done",
             "while true; do if x; then else; fi; done",
             "while true; do if ; then y; fi; done",
-            "while true; do if x; then y; fi done",
             "while true; do if x; then y; then z; fi; done",
             "while true; do if x; then y; else z; else w; fi; done",
             "while true; do if x; then y;; fi; done",
-            "while true; do if x; then y; fi & done",
             "while true; do if x; then y fi; done",
             "while true; do if x; then y; done",
         ];
@@ -773,9 +794,6 @@ while true then echo "2"; done
             "for x in a \\\n  b\nwhile true; do if a; then b; fi; done\ndo :; done\n",
             "for x in \"a\nb\"\nwhile true; do if a; then b; fi; done\ndo :; done\n",
             "for x in 1; do for y in 2\nwhile true; do if a; then b; fi; done\ndo :; done; done\n",
-            "alias w='for x in a'\nw\nwhile true; do if a; then b; fi; done\n",
-            // Here the loop is here-document text, so it stays reported.
-            "cat <<EOF \\\n \"a\nb\"\nwhile true; do if a; then b; fi; done\nEOF\n",
         ];
         let missed: Vec<&str> = cases
             .iter()
@@ -831,8 +849,16 @@ while true then echo "2"; done
     }
 
     #[test]
-    fn test_sc2135_crlf_earlier_line_breaks_suppression() {
-        let code = "set -e\r\nwhile read -r cop; do if true; then echo cop; fi; done\n";
-        assert!(reports_sc2135(code), "must report: {code:?}");
+    fn test_1496_no_finding_in_what_bash_reads() {
+        // `bash -n` accepts each of these.
+        for code in [
+            "set -e\r\nwhile read -r cop; do if true; then echo cop; fi; done\n",
+            "while true; do if x; then y; fi done",
+            "while true; do if x; then y; fi & done",
+            "alias w='for x in a'\nw\nwhile true; do if a; then b; fi; done\n",
+            "cat <<EOF \\\n \"a\nb\"\nwhile true; do if a; then b; fi; done\nEOF\n",
+        ] {
+            assert!(!reports_sc2135(code), "must not report: {code:?}");
+        }
     }
 }

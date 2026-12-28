@@ -1,0 +1,14 @@
+{
+  "ticket": "1495, 1496, 1500, 1501, 1502",
+  "contract": "Five rules judge the command or the path, not the line",
+  "claim": "Correct lines that SEC009, SC2135, SC2089, SEC013, REL005 and SC2303 report are no longer reported. A real defect of the same form still is.",
+  "obligations": [
+    "LINE-001: SEC009 looks for the variable only in what the database command gets: its own arguments, and what is piped into it",
+    "LINE-002: SC2135 reports no loop on a line that the shell can read by itself",
+    "LINE-003: SC2089 needs a quote or a backslash that is stored in the variable",
+    "LINE-004: SEC013 and REL005 need a path that starts with /tmp or /var/tmp",
+    "LINE-005: SC2303 reports a base prefix only in a script for sh; bash and ksh read it everywhere",
+    "LINE-006: a generated directory before /tmp never gives a finding, a generated separator always does"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1495_the_line_is_not_the_command"
+}

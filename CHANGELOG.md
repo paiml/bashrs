@@ -7,17 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [8.3.1] - 2026-12-29
 
-No false error: 13 reports of correct lines that `bashrs lint` rejected (#1492, #1427 and those named below). Bug fixes only. No option, rule or command is new or gone, and no script that passes with 8.3.0 should fail with 8.3.1.
+No false error: 18 reports of correct lines that `bashrs lint` rejected (#1492, #1427 and those named below). Bug fixes only. No option, rule or command is new or gone, and no script that passes with 8.3.0 should fail with 8.3.1.
 
 ### What was measured
 
-- The 499 shell scripts of 8.3.0: 25,639 findings then, 25,580 now. No finding is new. Each of the 59 that are gone was read: all are text in a string, a comment or an awk program, or an option.
-- SEC003, SEC008, SEC009, SEC010, SEC011, SEC015, SEC022 and DET002 have the same number of findings on these scripts as before.
+- The 499 shell scripts of 8.3.0: 25,639 findings then, 25,323 now. No finding is new. 316 are gone: 257 are SC2089 on ordinary quotes (#1500). Each of the other 59 was read: all are text in a string, a comment or an awk program, or an option.
+- SEC003, SEC008, SEC009, SEC010, SEC011, SEC013, SEC015, SEC022, REL005 and DET002 have the same number of findings on these scripts as before.
 - The 56 attacks of 8.3.0, each a real defect written to slip through: all are still reported.
-- 10,500 random scripts of shell fragments, 8.3.0 against 8.3.1: no rule that was changed reports more, or a higher severity, on any of them. Earlier rounds found three such cases, which were repaired.
+- 15,000 random scripts of shell fragments, 8.3.0 against 8.3.1: no rule that was changed reports more, or a higher severity, on any of them. Earlier rounds found three such cases, which were repaired.
+- 12,000 random one-line loops, with `bash -n` as the judge (#1496): SC2135 reported 2,369 correct ones before, and 11 now. It lost two faulty ones, `for s in a; ;; do`, in the first 4,000. That is repaired, and none was lost in the next 8,000.
 - The exit status of `lint` is worse for none of the 499 scripts, and better for five.
-- Mutation testing on the changed lines: 228 of 229 mutants are found. The last one, in SC1106, changes nothing that a script can show.
-- 17,776 library tests pass.
+- Mutation testing on the changed lines: 318 of 319 mutants are found. The last one, in SC1106, changes nothing that a script can show.
+- 17,768 library tests pass.
 - `bashrs corpus run`: 18,814 entries, 84.7 points, as before.
 
 ### Fixed
@@ -29,6 +30,11 @@ No false error: 13 reports of correct lines that `bashrs lint` rejected (#1492, 
 - **SC2135, SC2164 and SC2039 skip comments and strings that no shell runs** (#1482, #1489, #1491). The string in `sh -c '…'` is still checked.
 - **SEC008 and SEC015 want a shell behind the pipe** (#1476, #1427), not a word that starts like one: `sha256sum`, `shasum`.
 - **SC2210 knows an option** (#1481). `A=--allow-edit` has no finding, and `B=--all` is a warning. If the script has a variable of that name, `B=--all` is still an error.
+- **SEC009 looks at what the database command gets** (#1495): its own arguments and what is piped into it. A variable behind a `;` is no part of a fixed statement.
+- **SC2135 accepts a correct loop on one line** (#1496) if its `if` appends to an array.
+- **SC2089 wants a quote that is stored in the variable** (#1500). It reported `a="x" b="y"`.
+- **SEC013 and REL005 want a path that starts with `/tmp` or `/var/tmp`** (#1501), not `/data/tmp/x`.
+- **SC2303 is for `sh` only** (#1502). bash reads `$((2#101))` everywhere. dash does not, so in a script for `sh` it is still an error.
 - **SC2164 suggests the whole directory.** For `cd "$HOME/my dir"` the fix ended in the middle of the quotes.
 
 ## [8.3.0] - 2026-12-27
