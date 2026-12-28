@@ -41,12 +41,12 @@ fn selflint_script() -> PathBuf {
 
 /// A shell script with exactly `n` ERROR-severity diagnostics, verified
 /// against the installed `bashrs` (SC2188 "Redirection without command",
-/// one per bare `>` line — not a warning, not a style nit, one error per
+/// one per `> out.txt` line — not a warning, not a style nit, one error per
 /// line, deterministically).
 fn script_with_n_errors(n: usize) -> String {
     let mut body = String::from("#!/bin/sh\n");
     for _ in 0..n {
-        body.push_str(">\n");
+        body.push_str("> out.txt\n");
     }
     body
 }

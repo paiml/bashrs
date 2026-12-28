@@ -72,7 +72,7 @@ fn test_1455_a_script_that_no_shell_reads_is_an_error() {
         ("for a in 1 2\n  echo \"$a\"\ndone\n", 3, "expected `do`"),
         ("x=$(echo a\n", 2, "expected `)`"),
         ("echo a | | cat\n", 2, "empty command before `|`"),
-        ("echo a &&\n", 2, "expected a command"),
+        ("echo a &&\n", 2, "empty command before end of input"),
     ] {
         let script = format!("#!/bin/sh\n{body}");
         assert!(

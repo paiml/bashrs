@@ -138,107 +138,43 @@ fn test_spans(line: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Consume a multi-byte token at `i` that is NOT a bare paren, updating depths.
-///
-/// Returns the index just past it, or `None` when `i` is not one of them.
-///
-/// Issue #243: arithmetic expansion is tracked SEPARATELY from command
-/// substitution because it is not symmetric with it. `$((` opens with two
-/// parens and closes with two, but the old code matched it as a plain `$(`:
-/// depth went up by ONE, both parens of `))` were then seen with depth 1 and 0
-/// respectively, and the second fell through to the bare-paren arm. So
-///
-/// ```sh
-/// [ -n "$(find /tmp -mmin "+$((H * 60))" 2>/dev/null)" ]
-/// ```
-///
-/// produced three SC1028 findings telling the author to write `\(` — which
-/// would break the script, since these parens are required syntax. shellcheck
-/// accepts it. At Severity::Error this made the ordinary "did this command
-/// produce output" idiom unlintable.
-///
-/// The empty `()` arm is a POSIX function definition — `name() { ... }`. An
-/// empty pair is never test-grouping syntax, so it cannot be what this rule
-/// looks for. Before this, a function defined on a line that also contained a
-/// test was flagged twice, at the parens of the definition itself.
-fn consume_non_bare_token(
-    bytes: &[u8],
-    i: usize,
-    arith: &mut u32,
-    cmd_sub: &mut u32,
-) -> Option<usize> {
-    let next = bytes.get(i + 1).copied();
-    match bytes[i] {
-        // An escaped character is already escaped; skip it entirely.
-        b'\\' => Some(i + 2),
-        b'$' if next == Some(b'(') && bytes.get(i + 2) == Some(&b'(') => {
-            *arith += 1;
-            Some(i + 3)
-        }
-        b')' if *arith > 0 && next == Some(b')') => {
-            *arith -= 1;
-            Some(i + 2)
-        }
-        b'$' if next == Some(b'(') => {
-            *cmd_sub += 1;
-            Some(i + 2)
-        }
-        b'(' if *cmd_sub == 0 && next == Some(b')') => Some(i + 2),
-        _ => None,
-    }
-}
-
-/// Positions of parens that are bare test-grouping syntax, not expansion,
-/// not a function definition, and not text inside a quoted string.
-///
-/// `offset` is where `slice` begins in the original line, so the returned
-/// positions are line-relative and callers do not have to add it back.
-///
-/// Quote tracking is new alongside the span bound above: a paren inside `'…'`
-/// or `"…"` is a character in a string, and telling the author to escape it
-/// would change the string's contents. `[ "$x" = "(" ]` is legal, means what
-/// it says, and shellcheck is silent on it.
-/// Decide what a paren byte means. `Some(true)` = report it.
-///
-/// Split out of the scan loop so neither function carries the whole grammar:
-/// the two `)` arms differ only by command-substitution depth, which is easy
-/// to lose track of inline and was lost track of twice already.
-fn classify_paren(b: u8, cmd_sub: &mut u32, dquote: bool) -> Option<bool> {
-    match b {
-        b'(' if *cmd_sub == 0 && !dquote => Some(true),
-        b')' if *cmd_sub > 0 => {
-            *cmd_sub -= 1;
-            Some(false)
-        }
-        b')' if !dquote => Some(true),
-        _ => None,
-    }
-}
-
 /// Positions of parens that are bare test-grouping syntax, not expansion, not
 /// a function definition, and not text inside a quoted string.
 ///
 /// `offset` is where `slice` begins in the original line, so the returned
 /// positions are line-relative and callers do not have to add it back.
+///
+/// `$(` and `$((` own every paren up to the one that closes them, so
+/// `$(((i + j) % 3))` has none that belongs to the test (#243, #1506). `open`
+/// holds one entry for each of their parens: whether a `"` was open there. A paren in another
+/// string, as in `$(echo "(")`, is text and closes nothing.
+///
+/// `()` is a POSIX function definition, `name() { ... }`, and never groups.
 fn find_bare_parens(slice: &str, offset: usize) -> Vec<usize> {
     let bytes = slice.as_bytes();
     let mut results = Vec::new();
-    let mut cmd_sub_depth: u32 = 0;
-    let mut arith_depth: u32 = 0;
+    let mut open: Vec<bool> = Vec::new();
     let mut q = Quotes::default();
     let mut i = 0;
 
     while i < bytes.len() {
-        if q.feed(bytes[i]) || q.squote {
-            i += 1;
-            continue;
-        }
-        if let Some(next) = consume_non_bare_token(bytes, i, &mut arith_depth, &mut cmd_sub_depth) {
-            i = next;
-            continue;
-        }
-        if classify_paren(bytes[i], &mut cmd_sub_depth, q.dquote) == Some(true) {
-            results.push(offset + i);
+        let next = bytes.get(i + 1);
+        let is_ours = open.last() == Some(&q.dquote);
+        match bytes[i] {
+            b if q.feed(b) || q.squote => {}
+            // An escaped character is already escaped; skip it entirely.
+            b'\\' => i += 1,
+            b'$' if next == Some(&b'(') => {
+                open.push(q.dquote);
+                i += 1;
+            }
+            b'(' if is_ours => open.push(q.dquote),
+            b')' if is_ours => {
+                open.pop();
+            }
+            b'(' if open.is_empty() && next == Some(&b')') => i += 1,
+            b'(' | b')' if open.is_empty() && !q.dquote => results.push(offset + i),
+            _ => {}
         }
         i += 1;
     }

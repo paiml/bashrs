@@ -173,7 +173,7 @@ pub fn format_violations_with_context(result: &LintResult, source: &str) -> Stri
         }
 
         // Show fix suggestion if available
-        if let Some(fix) = &diagnostic.fix {
+        if let Some(fix) = diagnostic.fix.as_ref().filter(|fix| !fix.is_unsafe()) {
             output.push_str("\n  Suggested fix:\n");
             output.push_str(&format!(
                 "  {:>width$} | {}\n",

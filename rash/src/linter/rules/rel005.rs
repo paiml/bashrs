@@ -8,7 +8,7 @@
 //! issues (multiple instances overwrite each other). Use `mktemp` for
 //! unique, unpredictable temp files.
 //!
-//! **Auto-fix**: Safe - suggest replacing with `mktemp`
+//! **Auto-fix**: None. It suggests `mktemp` (#1504)
 //!
 //! ## Examples
 //!
@@ -76,7 +76,7 @@ pub fn check(source: &str) -> LintResult {
                 ),
                 Span::new(line_num + 1, start_col, line_num + 1, end_col),
             )
-            .with_fix(Fix::new("$(mktemp)".to_string()));
+            .with_fix(Fix::for_a_path_in_tmp());
 
             result.add(diagnostic);
         }
@@ -103,7 +103,7 @@ mod tests {
         let script = "tmpfile=/tmp/output.txt";
         let result = check(script);
         let fix = result.diagnostics[0].fix.as_ref().unwrap();
-        assert_eq!(fix.replacement, "$(mktemp)");
+        assert!(fix.is_unsafe() && fix.suggested_alternatives[0].contains("mktemp"));
     }
 
     #[test]

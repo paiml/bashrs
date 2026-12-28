@@ -146,6 +146,15 @@ impl Fix {
         }
     }
 
+    /// `$(mktemp)` in place of a fixed path in `/tmp`. Two lines with the path would get two files,
+    /// and another program that knows the path none, so only the author can do it (#1504).
+    pub(crate) fn for_a_path_in_tmp() -> Self {
+        Self::new_unsafe(vec![
+            "Create it once and use the variable: tmp=$(mktemp), or tmp=$(mktemp -d) for a folder"
+                .to_string(),
+        ])
+    }
+
     /// Checks if this fix can be applied with `--fix` (Safe level only).
     ///
     /// # Examples

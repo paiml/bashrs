@@ -471,7 +471,7 @@ pub fn lint_shell(source: &str) -> LintResult {
     // Plus inline suppression filtering and embedded program exclusion
     apply_extended_lint_rules(source, &mut result);
 
-    result
+    result.in_source_order()
 }
 
 include!("mod_lint_extended.rs");

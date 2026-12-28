@@ -345,8 +345,9 @@ fn write_sarif<W: Write>(
                 Severity::Info | Severity::Note => "note",
             };
 
-            // Build fixes from diagnostic autofix data
-            let fixes = if let Some(ref fix) = d.fix {
+            // Build fixes from diagnostic autofix data. An unsafe fix has no text to insert, and
+            // with an empty one a reader of the report would delete the place (#1504).
+            let fixes = if let Some(fix) = d.fix.as_ref().filter(|fix| !fix.is_unsafe()) {
                 vec![SarifFix {
                     description: SarifMessage {
                         text: format!("Replace with: {}", fix.replacement),

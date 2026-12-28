@@ -1,0 +1,10 @@
+{
+  "ticket": "1504",
+  "contract": "`lint --fix` does not replace a path in /tmp",
+  "claim": "SEC006, SEC013 and REL005 report the same lines as before and suggest `mktemp`. No option applies the suggestion, because only the author knows who else uses the path.",
+  "obligations": [
+    "TMP-001: `lint --fix` and `lint --fix --fix-assumptions` leave a line with a path in /tmp as it is",
+    "TMP-002: the three findings and their suggestion are still there"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1504_fix_keeps_tmp_paths"
+}

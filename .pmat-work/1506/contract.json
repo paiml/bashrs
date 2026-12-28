@@ -1,0 +1,11 @@
+{
+  "ticket": "1506",
+  "contract": "SC1028, SC1041, SC2105 and SC2135 report no error in a correct script",
+  "claim": "Parentheses and `<<` in arithmetic, `done` as a name or an argument, and a correct loop in a string give no error. The real defect of the same form still does.",
+  "obligations": [
+    "FE-001: each line of the ticket gives no error",
+    "FE-002: each real defect of the same form gives one",
+    "FE-003: the corpus runner excludes SEC001 and no other rule"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1506_false_errors"
+}

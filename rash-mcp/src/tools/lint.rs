@@ -116,7 +116,9 @@ pub fn lint(input: &LintInput) -> LintOutput {
 
 fn finding(diagnostic: &Diagnostic) -> Finding {
     let span = &diagnostic.span;
-    let fix = diagnostic.fix.as_ref().map(|fix| Replacement {
+    // An unsafe fix has no text of its own. With an empty one, the place would be deleted.
+    let fix = diagnostic.fix.as_ref().filter(|fix| !fix.is_unsafe());
+    let fix = fix.map(|fix| Replacement {
         text: fix.replacement.clone(),
         safety: match fix.safety_level {
             FixSafetyLevel::Safe => Safety::Safe,
@@ -172,5 +174,16 @@ mod tests {
         let quoted = found.findings.iter().find(|f| f.code == "SC2086");
         let fix = quoted.and_then(|f| f.fix.as_ref()).expect("a fix");
         assert_eq!((fix.text.as_str(), &fix.safety), ("\"$2\"", &Safety::Safe));
+    }
+
+    #[test]
+    fn test_1504_advice_without_a_text_is_no_replacement() {
+        let source = "#!/bin/sh\nn=$RANDOM\ntouch /tmp/a.log\n".to_string();
+        let kind = FileKind::Shell;
+        let found = lint(&LintInput { source, kind }).findings;
+        for code in ["DET001", "REL005"] {
+            let finding = found.iter().find(|f| f.code == code).expect(code);
+            assert!(finding.fix.is_none(), "{code}");
+        }
     }
 }

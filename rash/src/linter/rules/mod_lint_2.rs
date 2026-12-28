@@ -446,7 +446,7 @@ fn lint_shell_filtered(
         &mut result,
     );
 
-    result
+    result.in_source_order()
 }
 
 

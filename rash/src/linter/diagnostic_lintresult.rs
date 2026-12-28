@@ -126,6 +126,16 @@ impl LintResult {
         self.diagnostics.extend(other.diagnostics);
     }
 
+    /// The findings by line, column and code, whatever the order the rules ran in (#1371).
+    #[must_use]
+    pub(crate) fn in_source_order(mut self) -> Self {
+        self.diagnostics.sort_by(|a, b| {
+            let place = |d: &Diagnostic| (d.span.start_line, d.span.start_col);
+            (place(a), &a.code, &a.message).cmp(&(place(b), &b.code, &b.message))
+        });
+        self
+    }
+
     /// Checks if there are any errors (Severity::Error).
     ///
     /// # Examples
