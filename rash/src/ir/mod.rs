@@ -32,6 +32,12 @@ mod value_output;
 
 pub(crate) use lower::commands::unusual_commands;
 
+/// Does the program have a function like `fn helm(args: &str) {}`, which stands for a command?
+#[cfg(test)]
+pub(crate) fn declares_commands(ast: &RestrictedAst) -> bool {
+    kinds::Kinds::of_functions(ast).declares_commands()
+}
+
 #[cfg(test)]
 mod tests;
 

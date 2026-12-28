@@ -6,7 +6,6 @@
 //! Call-related converters are in `expr_calls.rs`:
 //! `convert_fn_call_to_value`, `convert_env_call_to_value`, `convert_method_call_to_value`.
 
-use super::optimizations::is_string_value;
 use super::shell_ir;
 use super::{Effect, EffectSet, IrConverter, ShellIR, ShellValue};
 use crate::models::Result;
@@ -335,30 +334,16 @@ impl IrConverter {
         let right_val = self.convert_expr_to_value(right)?;
 
         match op {
-            BinaryOp::Eq => {
-                let is_string = is_string_value(&left_val)
-                    || is_string_value(&right_val)
-                    || self.compares_text(left, right);
+            BinaryOp::Eq | BinaryOp::Ne => {
+                let is_equal = matches!(op, BinaryOp::Eq);
+                let op = match (is_equal, self.compares_text(left, right)) {
+                    (true, true) => shell_ir::ComparisonOp::StrEq,
+                    (true, false) => shell_ir::ComparisonOp::NumEq,
+                    (false, true) => shell_ir::ComparisonOp::StrNe,
+                    (false, false) => shell_ir::ComparisonOp::NumNe,
+                };
                 Ok(ShellValue::Comparison {
-                    op: if is_string {
-                        shell_ir::ComparisonOp::StrEq
-                    } else {
-                        shell_ir::ComparisonOp::NumEq
-                    },
-                    left: Box::new(left_val),
-                    right: Box::new(right_val),
-                })
-            }
-            BinaryOp::Ne => {
-                let is_string = is_string_value(&left_val)
-                    || is_string_value(&right_val)
-                    || self.compares_text(left, right);
-                Ok(ShellValue::Comparison {
-                    op: if is_string {
-                        shell_ir::ComparisonOp::StrNe
-                    } else {
-                        shell_ir::ComparisonOp::NumNe
-                    },
+                    op,
                     left: Box::new(left_val),
                     right: Box::new(right_val),
                 })

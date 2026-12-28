@@ -1,0 +1,11 @@
+{
+  "ticket": "1505",
+  "contract": "A function whose name the script cannot have is refused",
+  "claim": "`bashrs build` refuses a function named like a word of the shell, or like a command that the generated script runs. It builds no wrong script.",
+  "obligations": [
+    "NAME-001: `case`, `coproc`, `do`, `done`, `elif`, `esac`, `fi`, `function`, `local`, `select`, `source`, `then`, `time` and `until` are refused",
+    "NAME-002: `echo`, `printf`, `rm` and `seq` are refused when they have a body. Without one they only declare the command",
+    "NAME-003: the name of another command, such as `cat`, builds, and the script does what the program does"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1505_function_names"
+}

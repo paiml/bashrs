@@ -50,7 +50,6 @@ fn convert_format_args(tokens: proc_macro2::TokenStream, macro_name: &str) -> Re
         parts.push(with_layout(value.clone(), layout));
     }
     Ok(match parts.len() {
-        0 => Expr::Literal(Literal::Str(String::new())),
         1 => parts.remove(0),
         _ => Expr::FunctionCall {
             name: "__format_concat".to_string(),

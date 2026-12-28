@@ -1320,7 +1320,7 @@ fn n(x: u32) -> u32 { x }
 fn g(x: u32) -> u32 { n(x); n(x + 1); x }
 fn main() { println!("{}", n(1)); println!("{}", g(2)); }
 
-## refused: the error names the line | Unsupported pattern at line 3
+## refused: the error names the line | in a condition at line 3
 fn main() {
     let x = Some(2);
     if let Some(y) = x { println!("{}", y); }
@@ -1334,3 +1334,27 @@ fn main() {
         _ => println!("2"),
     }
 }
+
+## same: the return type `()`
+fn p(n: i32) -> () { println!("n {}", n); }
+fn main() { p(1); let x = 2; p(x); }
+
+## same: parentheses around the target
+fn main() { let mut x = 1; (x) = x + 1; println!("{}", x); }
+
+## refused: a target that is no place | Unsupported
+fn main() { let mut x = 1; -x = 2; println!("{}", x); }
+
+## same: a function named `mkdir` as a statement
+fn mkdir(path: &str) { println!("made {}", path); }
+fn main() { mkdir("a"); }
+
+## refused: the order of a word of the command line and a text | on a string or a bool
+fn main() { if arg(1) < "b" { println!("less"); } }
+
+## refused: an `echo` before the value of a function | returns a value and also prints
+fn f() -> i32 { echo("x"); 1 }
+fn main() { println!("{}", f()); }
+
+## same: `println!` with nothing in it
+fn main() { println!("a"); println!(""); println!(); println!("b"); }

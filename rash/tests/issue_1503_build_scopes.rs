@@ -10,7 +10,7 @@ include!("fragments/rustc_judges_programs.rs");
 
 #[test]
 fn test_1503_programs_match_rustc_or_are_refused() {
-    assert_faithful(include_str!("fixtures/issue_1503.txt"), 292);
+    assert_faithful(include_str!("fixtures/issue_1503.txt"), 299);
 }
 
 /// SCOPE-003, and the form of the script: what needs no rewriting is not rewritten.

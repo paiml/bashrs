@@ -57,6 +57,11 @@ impl Kinds {
         self.functions.contains_key(name) && !self.declared_commands.contains(name)
     }
 
+    #[cfg(test)]
+    pub(super) fn declares_commands(&self) -> bool {
+        !self.declared_commands.is_empty()
+    }
+
     /// Reads the body of `function`. The names of the function before it are forgotten.
     pub(super) fn enter(&mut self, function: &Function) {
         self.variables.clear();
@@ -92,13 +97,6 @@ impl Kinds {
         match stmt {
             Stmt::Let { name, value, .. } => self.read_let(name, value),
             Stmt::Expr(Expr::Block(block)) => self.read_block(block),
-            Stmt::Expr(Expr::FunctionCall { name, args }) if name == "__set_element" => {
-                if let [Expr::Variable(array), _, value] = args.as_slice() {
-                    if let Some(kind) = self.known(value) {
-                        join_into(&mut self.elements, array, kind);
-                    }
-                }
-            }
             Stmt::If {
                 then_block,
                 else_block,

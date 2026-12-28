@@ -1,9 +1,9 @@
 /// The entries that `bashrs build` refuses, because the shell has no exact form for them (#1387,
 /// #1464, #1503): an array or a tuple as a value or a parameter, a struct, an index of an index, a
 /// closure in a variable, `Option` and `Result`, a hex placeholder, a function that returns a value
-/// and also prints. Before, they became scripts that did something else, and counted as passed. They
+/// and also prints, a function named like a word of the shell (#1505). Before, they became scripts that did something else, and counted as passed. They
 /// stay in the corpus and count as failed. Take an entry off this list when `build` learns its form.
-const REFUSED_ENTRIES: [&str; 289] = [
+const REFUSED_ENTRIES: [&str; 290] = [
     "B-1091", "B-1195", "B-1197", "B-1211", "B-1212", "B-1224", "B-1225", "B-1227", "B-1228",
     "B-1240", "B-1257", "B-1263", "B-1266", "B-1280", "B-1282", "B-1286", "B-13231", "B-13232",
     "B-13233", "B-13234", "B-13235", "B-13236", "B-13237", "B-13238", "B-13239", "B-13240", "B-1356",
@@ -35,6 +35,6 @@ const REFUSED_ENTRIES: [&str; 289] = [
     "B-15899", "B-15913", "B-15916", "B-15917", "B-15918", "B-15928", "B-15940", "B-15941", "B-15943",
     "B-15944", "B-15948", "B-15949", "B-15952", "B-15953", "B-15954", "B-15956", "B-15963", "B-15966",
     "B-15972", "B-15973", "B-15974", "B-15976", "B-15977", "B-15979", "B-15980", "B-15983", "B-16548",
-    "B-1667", "B-1673", "B-1675", "B-1685", "B-1694", "B-1803", "B-2111", "B-765", "B-803",
+    "B-1667", "B-1673", "B-1675", "B-1685", "B-1694", "B-1803", "B-1869", "B-2111", "B-765", "B-803",
     "B-938",
 ];

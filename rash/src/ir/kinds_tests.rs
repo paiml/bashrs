@@ -40,11 +40,11 @@ fn test_1464_kinds_of_calls() {
                    let a = n(); let c = b(); let d = s(); let e = format!("{}{}", a, a);
                    let f = "ab".len(); let g = a.to_string(); let h = env("X"); let i = other();
                    let j = if c { 1 } else { 2 }; let k = if c { 1 } else { "x" };
-                   let l = format!("{:>4}", a);
+                   let l = format!("{:>4}", a); let m = fs_exists("x");
                }"#,
-            &["a", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
+            &["a", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]
         ),
-        [Num, Bool, Unknown, Str, Num, Str, Str, Unknown, Num, Unknown, Str]
+        [Num, Bool, Unknown, Str, Num, Str, Str, Unknown, Num, Unknown, Str, Bool]
     );
 }
 

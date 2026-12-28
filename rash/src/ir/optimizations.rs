@@ -2,7 +2,7 @@
 //!
 //! Contains: `adjust_range_end`, `eval_arithmetic_op`, `try_fold_constant_arithmetic`,
 //! `constant_fold`, `fold_arithmetic_value`, `eliminate_dead_code`,
-//! `is_string_value`, `transform_ir`.
+//! `transform_ir`.
 
 use super::shell_ir;
 use super::{ShellIR, ShellValue};
@@ -162,37 +162,6 @@ pub(crate) fn contains_comparison(value: &ShellValue) -> bool {
         }
         ShellValue::LogicalNot { operand } => contains_comparison(operand),
         _ => false,
-    }
-}
-
-/// Check if a ShellValue represents a string type (not a number)
-pub(crate) fn is_string_value(value: &ShellValue) -> bool {
-    match value {
-        ShellValue::String(s) => {
-            // Check if it's a string literal (not parseable as number)
-            s.parse::<i64>().is_err() && s.parse::<f64>().is_err()
-        }
-        ShellValue::Bool(_) => true, // Bools emit "true"/"false" strings, compared with = / !=
-        ShellValue::Variable(_) => false, // Can't determine at compile time
-        ShellValue::EnvVar { .. } => false, // Can't determine at compile time
-        ShellValue::Concat(_) => true, // String concatenation
-        ShellValue::CommandSubst(_) => false, // Could be numeric
-        ShellValue::CommandStatus(_) => true, // Emits "true"/"false" in value context
-        ShellValue::Comparison { .. } => true, // Emits "true"/"false" in value context
-        ShellValue::Arithmetic { .. } => false,
-        ShellValue::LogicalAnd { .. }
-        | ShellValue::LogicalOr { .. }
-        | ShellValue::LogicalNot { .. } => contains_comparison(value),
-        // Sprint 27b: Command-line arguments are not determinable at compile time
-        ShellValue::Arg { .. } | ShellValue::ArgCount => false,
-        // P0-POSITIONAL-PARAMETERS: Arguments with defaults are not determinable at compile time
-        ShellValue::ArgWithDefault { .. } => false,
-        // Sprint 27c: Exit code handling - GREEN PHASE (exit codes are numeric, not string)
-        ShellValue::ExitCode => false,
-        // Dynamic array access returns numeric values
-        ShellValue::DynamicArrayAccess { .. } => false,
-        // Glob patterns are not strings for comparison
-        ShellValue::Glob(_) => false,
     }
 }
 

@@ -5,7 +5,7 @@
 
 use super::walk;
 use crate::ast::restricted::Pattern;
-use crate::ast::{Expr, RestrictedAst, Stmt};
+use crate::ast::{Expr, Function, RestrictedAst, Stmt};
 use crate::models::{Error, Result};
 use std::collections::HashSet;
 
@@ -14,10 +14,9 @@ pub(crate) fn check(ast: &RestrictedAst) -> Result<()> {
     let functions: HashSet<&str> = ast.functions.iter().map(|f| f.name.as_str()).collect();
     let reached = reached_functions(ast);
     for function in &ast.functions {
-        // An empty function only declares a command for the Rust compiler.
-        if matches!(function.name.as_str(), "printf" | "rm") && !function.body.is_empty() {
+        if let Some(why) = refused_name(function) {
             return Err(Error::Validation(format!(
-                "Unsupported function name `{}`: the script itself uses this command",
+                "Unsupported function name `{}`: {why}",
                 function.name
             )));
         }
@@ -40,6 +39,21 @@ pub(crate) fn check(ast: &RestrictedAst) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Why the script cannot have a function with this name (#1505).
+fn refused_name(function: &Function) -> Option<&'static str> {
+    match function.name.as_str() {
+        "case" | "coproc" | "do" | "done" | "elif" | "esac" | "fi" | "function" | "local"
+        | "select" | "source" | "then" | "time" | "until" => {
+            Some("it is a word of the shell, and not every shell can define it")
+        }
+        // An empty function only declares a command for the Rust compiler.
+        "echo" | "printf" | "rm" | "seq" if !function.body.is_empty() => {
+            Some("the script itself uses this command")
+        }
+        _ => None,
+    }
 }
 
 /// The functions that a run can come to. A method of an `impl` block, for one, is never called.
