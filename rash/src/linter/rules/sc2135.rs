@@ -395,7 +395,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            (allow_loops, is_readable),
+            (allow_loops, is_readable && !is_body),
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -405,7 +405,7 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
             (line_num, raw, line),
             quoted,
-            (allow_loops, is_readable),
+            (allow_loops, is_readable && !is_body),
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
         );

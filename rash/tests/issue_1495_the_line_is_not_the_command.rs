@@ -69,6 +69,7 @@ fn test_1496_sc2135_accepts_what_the_shell_reads() {
             "for s in a; do if b; then n+=(1); done",
             "sh -c 'for s in a; then b; done'",
             "ssh h 'for s in a; then b; done'",
+            "bash <<E\nfor s in a; then b; done\nE",
             "x=1; docker exec c sh -c 'while a; then b; done'",
         ],
     );
