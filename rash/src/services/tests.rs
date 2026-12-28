@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used)]
 use super::*;
-use crate::ast::restricted::{BinaryOp, Literal, Pattern};
+use crate::ast::restricted::{BinaryOp, Literal, Pattern, Type};
 use proptest::prelude::*;
 use rstest::*;
 
@@ -376,3 +376,13 @@ fn test_unary_expression_parsing() {
 }
 
 include!("tests_extracted_parse.rs");
+
+/// `()` is no value; any other tuple is one, and the lowering refuses it.
+#[test]
+fn test_1503_the_empty_tuple_is_no_value() {
+    for (ty, is_void) in [("()", true), ("(i32, i32)", false)] {
+        let ast = parse(&format!("fn f() -> {ty} {{ g() }} fn main() {{}}")).unwrap();
+        let found = &ast.functions[0].return_type;
+        assert_eq!(matches!(found, Type::Void), is_void, "{ty}: {found:?}");
+    }
+}
