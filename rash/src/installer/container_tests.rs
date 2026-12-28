@@ -199,15 +199,27 @@ fn test_COV_CONT_011_matrix_accessors_and_validate() {
     assert!(missing.validate().is_err());
 }
 
+/// A result for each platform: skipped for Alpine, passed for the others
+fn record(matrix: &mut ContainerTestMatrix) {
+    for platform in matrix.config().platforms.clone() {
+        matrix.add_result(if platform.image.contains("alpine") {
+            PlatformResult::skipped(platform, "musl")
+        } else {
+            PlatformResult::passed(platform, Duration::from_secs(1), 2)
+        });
+    }
+}
+
 #[test]
-fn test_COV_CONT_012_matrix_simulate_with_alpine() {
+fn test_COV_CONT_012_matrix_with_alpine() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let path = temp_dir.path().join("inst");
     std::fs::create_dir(&path).unwrap();
 
     let config = MatrixConfig::from_platform_string("ubuntu:22.04,alpine:3.19,debian:12");
     let mut matrix = ContainerTestMatrix::new(&path, config);
-    let summary = matrix.simulate();
+    record(&mut matrix);
+    let summary = matrix.generate_summary(Duration::ZERO);
     assert_eq!(summary.total, 3);
     assert_eq!(summary.passed, 2);
     assert_eq!(summary.skipped, 1);
@@ -224,7 +236,7 @@ fn test_COV_CONT_013_matrix_format_results_branches() {
 
     // Skipped result
     let mut m1 = ContainerTestMatrix::new(&path, MatrixConfig::from_platform_string("alpine:3.19"));
-    m1.simulate();
+    record(&mut m1);
     let out1 = m1.format_results();
     assert!(out1.contains("SKIP") && out1.contains("musl"));
 
@@ -246,13 +258,13 @@ fn test_COV_CONT_014_matrix_to_json() {
 
     // JSON with error
     let mut m1 = ContainerTestMatrix::new(&path, MatrixConfig::from_platform_string("alpine:3.19"));
-    m1.simulate();
+    record(&mut m1);
     let json1 = m1.to_json();
     assert!(json1.contains("\"error\":") && json1.contains("musl"));
 
     // JSON with multiple platforms
     let mut m2 = ContainerTestMatrix::new(&path, MatrixConfig::from_platform_string("u:1,u:2,u:3"));
-    m2.simulate();
+    record(&mut m2);
     assert_eq!(m2.to_json().matches("\"image\"").count(), 3);
 }
 

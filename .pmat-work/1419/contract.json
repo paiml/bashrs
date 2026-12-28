@@ -1,18 +1,18 @@
 {
   "ticket": "1419",
-  "contract": "every option has an effect",
-  "covers_tickets": [
-    "1419"
-  ],
-  "claim": "No option or command of `bashrs` is accepted without an effect, or exists only to be refused.",
+  "contract": "`installer.toml` says what a run does",
+  "claim": "Each part of a step in `installer.toml` has the effect that docs/specifications/installer-command-v2.md gives it, or `run` refuses the file, or a warning names the part.",
   "obligations": [
-    "OPT-001: each removed option, value and command is an unknown argument (exit 2)",
-    "OPT-002: no help text of an option, value or command says that it has no effect or is refused",
-    "OPT-003: an option that needs another one still warns when that one is missing",
-    "OPT-004: the output of the commands without these options is the same as before, except the fields of `simulate` that repeated them"
+    "INST-001: `timing.timeout` stops a step and the programs it started; `timing.retry` runs a failed step again, with its delay and backoff",
+    "INST-002: `on_failure.action = \"continue\"` goes on with the next step, and a step that depends on the failed one does not run; `stop`, `abort` and a missing action end the run; `message` is printed",
+    "INST-003: `checkpoint` puts the state files back and runs `rollback` after a failure, not after a success, and not with `preserve_state = true`",
+    "INST-004: `environment` of the installer and of a step reaches scripts and conditions; a missing required variable or one that does not match `validate` stops the run before the first step",
+    "INST-005: `requirements.os`, `requirements.arch` and `privileges = \"root\"` stop the run before the first step on another system or without root",
+    "INST-006: `file_mode`, `user_in_group`, `env_matches` and `verification.commands` are checked",
+    "INST-007: a step that uses an artifact gets its file in `ARTIFACT_<id>`, only if the SHA-256 is right; an artifact without a hash is refused",
+    "INST-008: two runs do not hold one `exclusive_resource` at the same time",
+    "INST-009: a value that bashrs cannot read, such as `timeout = \"soon\"`, is refused by `validate`, `test` and `run`",
+    "INST-010: no public function invents results: `ContainerTestMatrix::simulate` is gone"
   ],
-  "done_test": [
-    "cargo test -p bashrs --lib test_1419",
-    "cargo test -p bashrs --test cli_integration --test cli_installer_tests"
-  ]
+  "done_test": "cargo test -p bashrs --test issue_1419_installer_settings"
 }

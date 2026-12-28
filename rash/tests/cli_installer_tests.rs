@@ -431,11 +431,10 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
     );
     let variable = home.replace('~', "$HOME");
     let idle = |action: &str| ok.replace("\"script\"", &format!("\"{action}\""));
-    let mode = step("a", "touch ran", "postconditions = { file_mode = \"755\" }");
-    let verified = step(
+    let mode = step(
         "a",
         "touch ran",
-        "verification = { commands = [{ cmd = \"false\" }] }",
+        "postconditions = { file_owner = \"root\" }",
     );
     for (toml, reason) in [
         (signed, "does not check signatures yet"),
@@ -460,9 +459,8 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
         (idle("user-add-to-group"), "needs `user` and `group`"),
         (
             mode,
-            "step `a` has `postconditions.file_mode`, which bashrs does not check yet",
+            "step `a` has `postconditions.file_owner`, which bashrs does not check yet",
         ),
-        (verified, "step `a` has `verification.commands`"),
     ] {
         for command in [
             &["run", "."][..],
@@ -496,15 +494,15 @@ fn test_1417_a_run_refuses_what_it_cannot_do() {
 #[test]
 fn test_1417_a_run_names_the_parts_without_effect() {
     let folder = TempDir::new().unwrap();
-    let artifact = "[installer.requirements]\nos = [\"plan9\"]\n[installer.environment]\n\
+    let artifact = "[installer.requirements]\nnetwork = true\n[installer.environment]\n\
                     [[artifact]]\nid = \"x\"\nurl = \"https://example.com/x\"\n";
-    let more = "timing = { timeout = \"1s\" }\npackages = [\"a\"]\npostconditions = { file_exists = \"/\" }";
+    let more = "timing = { timeout = \"9s\", limit = 1 }\npackages = [\"a\"]\npostconditions = { file_exists = \"/\" }";
     let toml = format!("{artifact}{}{}", step("a", ":", more), step("b", ":", more));
     let toml = toml.replace("[step.script]\n", "[step.script]\nenv = { A = \"1\" }\n");
     for command in ["run", "validate", "test"] {
         let (code, stdout, stderr) = installer_in(&folder, &[command, "."], &toml);
         assert_eq!(code, Some(0), "{command}: {stdout}{stderr}");
-        let parts = "`artifact`, `installer.requirements`, `step.packages`, `step.script.env`, `step.timing`\n";
+        let parts = "`artifact`, `installer.requirements.network`, `step.packages`, `step.script.env`, `step.timing.limit`\n";
         let warning = format!("warning: these parts of installer.toml have no effect: {parts}");
         assert!(stderr.contains(&warning), "{command}: {stderr}");
     }

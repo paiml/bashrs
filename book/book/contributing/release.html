@@ -1,0 +1,792 @@
+<!DOCTYPE HTML>
+<html lang="en" class="rust sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Release Process - The Rash Book - Shell Safety and Purification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A comprehensive guide to Rash: shell safety, purification, and linting">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-2459343d.css">
+        <link rel="stylesheet" href="../css/chrome-ae938929.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "rust";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-a5115308.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-7461d7f9.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('rust')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The Rash Book - Shell Safety and Purification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/paiml/bashrs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/paiml/bashrs/edit/main/book/src/contributing/release.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="release-process"><a class="header" href="#release-process">Release Process</a></h1>
+<p>This guide documents the mandatory release protocol for Rash (bashrs). Following Toyota Way principles, <strong>a release is NOT complete until it’s available on BOTH GitHub AND crates.io</strong>.</p>
+<h2 id="release-philosophy"><a class="header" href="#release-philosophy">Release Philosophy</a></h2>
+<p>Rash follows <strong>zero-defect quality standards</strong> for all releases:</p>
+<ul>
+<li><strong>🚨 Jidoka (自働化)</strong>: Build quality into the release process - all tests must pass</li>
+<li><strong>🔍 Hansei (反省)</strong>: Reflect on what could be improved in release process</li>
+<li><strong>📈 Kaizen (改善)</strong>: Continuously improve release automation</li>
+<li><strong>🎯 Genchi Genbutsu (現地現物)</strong>: Verify the release works for real users (test install)</li>
+</ul>
+<p><strong>Critical</strong>: GitHub releases alone are insufficient for Rust projects. Users install via <code>cargo install bashrs</code>, which pulls from crates.io. If you don’t publish to crates.io, users cannot get the update.</p>
+<h2 id="the-5-phase-release-process"><a class="header" href="#the-5-phase-release-process">The 5-Phase Release Process</a></h2>
+<p>Every release (major, minor, or patch) MUST follow all 5 phases in order.</p>
+<h3 id="phase-1-quality-verification"><a class="header" href="#phase-1-quality-verification">Phase 1: Quality Verification</a></h3>
+<p><strong>STOP THE LINE if ANY check fails</strong>. Do not proceed to Phase 2 until all quality gates pass.</p>
+<p>Since v7.2.0 the gates are two <code>make</code> targets, described in <a href="./gates.html">Quality Gates: PR and Release</a>: <code>make pr-gate</code> on every pull request, <code>make release-gate</code> before every tag. The release gate adds the full workspace test run, the <strong>95 percent line-coverage gate</strong> (<code>make coverage-gate</code>), the self-lint gate (<code>make dogfood-selflint</code>, since v7.4.0), the corpus score under a sandbox, and the book check. The checklist below is what those targets run.</p>
+<ul>
+<li><input disabled="" type="checkbox"> ✅ <strong>All tests pass</strong>: <code>cargo test --lib</code> (100% pass rate required)</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Integration tests pass</strong>: All CLI and end-to-end tests</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Clippy clean</strong>: <code>cargo clippy --all-targets -- -D warnings</code></li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Format check</strong>: <code>cargo fmt -- --check</code></li>
+<li><input disabled="" type="checkbox"> ✅ <strong>No regressions</strong>: All existing features still work</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Shellcheck</strong>: All generated scripts pass <code>shellcheck -s sh</code></li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Book updated</strong>: <code>./scripts/check-book-updated.sh</code> (enforces book examples pass)</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Coverage at least 95 percent</strong>: <code>make coverage-gate</code> (<code>cargo llvm-cov --lib -p bashrs --fail-under-lines 95</code>)</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Contracts verified</strong>: <code>pv lint contracts</code>, gate 4 with zero missing references</li>
+</ul>
+<p><strong>Example verification</strong>:</p>
+<pre><code class="language-bash"><span class="boring"> Run all quality gates
+</span>cargo test --lib                    # All tests passing?
+cargo clippy --all-targets -- -D warnings  # Zero warnings?
+cargo fmt -- --check                 # Formatted?
+./scripts/check-book-updated.sh      # Book updated?
+</code></pre>
+<p>If any check fails, fix it immediately before continuing.</p>
+<h3 id="phase-2-documentation"><a class="header" href="#phase-2-documentation">Phase 2: Documentation</a></h3>
+<p>Update all documentation <strong>before</strong> creating the release commit.</p>
+<ul>
+<li>
+<p><input disabled="" type="checkbox"> ✅ <strong>CHANGELOG.md updated</strong>: Complete release notes with:</p>
+<ul>
+<li>Version number and date</li>
+<li>All bug fixes with issue numbers</li>
+<li>All new features</li>
+<li>Breaking changes (if any)</li>
+<li>Migration guide (if breaking changes)</li>
+<li>Quality metrics (tests passing, coverage, mutation scores)</li>
+</ul>
+</li>
+<li>
+<p><input disabled="" type="checkbox"> ✅ <strong>README.md updated</strong>: If new features added</p>
+</li>
+<li>
+<p><input disabled="" type="checkbox"> ✅ <strong>Version bumped</strong>: Update <code>Cargo.toml</code> workspace version</p>
+<pre><code class="language-toml">[workspace.package]
+version = "6.30.2"  # Update this
+</code></pre>
+</li>
+<li>
+<p><input disabled="" type="checkbox"> ✅ <strong>Book updated</strong>: New features documented in <code>book/</code> with tested examples</p>
+<pre><code class="language-bash"><span class="boring"> Verify all book examples compile and pass
+</span>mdbook test book
+</code></pre>
+<p>Update relevant chapters:</p>
+<ul>
+<li><code>getting-started/</code> - Installation, quick start</li>
+<li><code>concepts/</code> - Core concepts if changed</li>
+<li><code>linting/</code> - New rules or rule changes</li>
+<li><code>config/</code> - New configuration options</li>
+<li><code>examples/</code> - Practical examples</li>
+</ul>
+</li>
+</ul>
+<p><strong>CRITICAL</strong>: Cannot release without book update (enforced by quality gates).</p>
+<h3 id="phase-3-git-release"><a class="header" href="#phase-3-git-release">Phase 3: Git Release</a></h3>
+<p>Create the release commit and tag.</p>
+<p><strong>Step 1: Create Release Commit</strong></p>
+<pre><code class="language-bash"><span class="boring"> Stage all changes
+</span>git add CHANGELOG.md Cargo.toml book/ rash/ docs/
+
+<span class="boring"> Create commit with detailed release notes
+</span>git commit -m "release: v6.30.2 - Brief description
+
+Detailed release notes:
+- Feature 1: Description
+- Feature 2: Description
+- Bug fix: Issue #X description
+
+Quality Metrics:
+- Tests: 6321 passing (100%)
+- Coverage: 87.3%
+- Mutation: 81.2% average (SEC rules)
+- Book: Updated with tested examples
+
+🤖 Generated with Claude Code
+Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;"
+</code></pre>
+<p><strong>Step 2: Create Annotated Tag</strong></p>
+<pre><code class="language-bash"><span class="boring"> Create tag with release notes summary
+</span>git tag -a v6.30.2 -m "v6.30.2 - Brief description
+
+<span class="boring"># Highlights
+</span>- Key feature or fix 1
+- Key feature or fix 2
+
+<span class="boring"># Quality
+</span>- 6321 tests passing
+- Book updated
+
+See CHANGELOG.md for full details."
+</code></pre>
+<p><strong>Step 3: Push to GitHub</strong></p>
+<pre><code class="language-bash"><span class="boring"> Push both commit and tags
+</span>git push &amp;&amp; git push --tags
+</code></pre>
+<p><strong>Verify</strong>: Check https://github.com/paiml/bashrs/releases</p>
+<h3 id="phase-4-cratesio-release"><a class="header" href="#phase-4-cratesio-release">Phase 4: crates.io Release</a></h3>
+<p><strong>MANDATORY - DO NOT SKIP THIS PHASE</strong></p>
+<p>This is the most critical phase. If you skip this, users cannot install the new version.</p>
+<p><strong>Step 1: Dry Run Verification</strong></p>
+<pre><code class="language-bash"><span class="boring"> Test the publish process (does NOT actually publish)
+</span>cargo publish --dry-run
+</code></pre>
+<p>Review the output for any warnings or errors. Common issues:</p>
+<ul>
+<li>Missing metadata in Cargo.toml</li>
+<li>Files excluded by .gitignore that should be included</li>
+<li>Dependencies not available on crates.io</li>
+</ul>
+<p><strong>Step 2: Review Package Contents</strong></p>
+<pre><code class="language-bash"><span class="boring"> See exactly what will be published
+</span>cargo package --list
+</code></pre>
+<p>Verify all necessary files are included:</p>
+<ul>
+<li><code>src/</code> - Source code</li>
+<li><code>Cargo.toml</code> - Package metadata</li>
+<li><code>README.md</code> - User documentation</li>
+<li><code>LICENSE</code> - License file (MIT)</li>
+</ul>
+<p><strong>Step 3: Publish to crates.io</strong></p>
+<pre><code class="language-bash"><span class="boring"> Actually publish the release
+</span>cargo publish
+</code></pre>
+<p>This will:</p>
+<ol>
+<li>Build the package</li>
+<li>Upload to crates.io</li>
+<li>Trigger documentation build on docs.rs</li>
+</ol>
+<p><strong>Step 4: Verify Publication</strong></p>
+<p>Check that the release is live:</p>
+<pre><code class="language-bash"><span class="boring"> Verify on crates.io
+</span>open https://crates.io/crates/bashrs
+
+<span class="boring"> Verify version is listed
+</span>open https://crates.io/crates/bashrs/versions
+</code></pre>
+<p><strong>Step 5: Test Installation</strong></p>
+<pre><code class="language-bash"><span class="boring"> Test that users can install
+</span>cargo install bashrs --version 6.30.2
+
+<span class="boring"> Verify installed version
+</span>bashrs --version
+<span class="boring"> Should output: bashrs 6.30.2
+</span></code></pre>
+<h3 id="phase-5-post-release-verification"><a class="header" href="#phase-5-post-release-verification">Phase 5: Post-Release Verification</a></h3>
+<p>Verify the release is accessible through all channels.</p>
+<ul>
+<li><input disabled="" type="checkbox"> ✅ <strong>GitHub release visible</strong>: https://github.com/paiml/bashrs/releases</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>crates.io listing updated</strong>: https://crates.io/crates/bashrs</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Installation works</strong>: <code>cargo install bashrs</code></li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Documentation builds</strong>: https://docs.rs/bashrs</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Public book and showcase published</strong>: run <code>.github/workflows/site.yml</code> (<code>gh workflow run site.yml --ref main -f tag=vX.Y.Z</code> if not triggered by the release) and read back https://paiml.github.io/bashrs/ and https://paiml.github.io/bashrs/showcase/ (confirming the new version is live and API docs remain reachable)</li>
+<li><input disabled="" type="checkbox"> ✅ <strong>Version correct</strong>: <code>bashrs --version</code> shows new version</li>
+</ul>
+<p><strong>Example verification commands</strong>:</p>
+<pre><code class="language-bash"><span class="boring"> Check GitHub releases
+</span>open https://github.com/paiml/bashrs/releases/tag/v6.30.2
+
+<span class="boring"> Check crates.io
+</span>open https://crates.io/crates/bashrs
+
+<span class="boring"> Test fresh install
+</span>cargo install bashrs --force --version 6.30.2
+bashrs --version
+bashrs lint examples/security/sec001_eval.sh
+</code></pre>
+<h2 id="semantic-versioning"><a class="header" href="#semantic-versioning">Semantic Versioning</a></h2>
+<p>Rash follows <a href="https://semver.org/">Semantic Versioning 2.0.0</a> strictly.</p>
+<h3 id="major-version-x00---breaking-changes"><a class="header" href="#major-version-x00---breaking-changes">MAJOR Version (x.0.0) - Breaking Changes</a></h3>
+<p>Increment when you make incompatible API changes:</p>
+<ul>
+<li>Removal of public APIs</li>
+<li>Changed function signatures</li>
+<li>Removal of CLI commands or options</li>
+<li>Major workflow changes</li>
+</ul>
+<p><strong>Example</strong>: v1.0.0 → v2.0.0</p>
+<pre><code class="language-text">Breaking Changes:
+- Removed deprecated `rash compile` command (use `rash transpile`)
+- Changed CLI: `--output-dir` renamed to `--out-dir`
+- API: Removed `purify::legacy_mode()` function
+
+Migration Guide:
+1. Replace `rash compile` with `rash transpile`
+2. Update scripts: `--output-dir` → `--out-dir`
+3. Remove calls to `purify::legacy_mode()`
+</code></pre>
+<h3 id="minor-version-0x0---new-features"><a class="header" href="#minor-version-0x0---new-features">MINOR Version (0.x.0) - New Features</a></h3>
+<p>Increment when you add functionality in a backward-compatible manner:</p>
+<ul>
+<li>New CLI commands</li>
+<li>New linter rules</li>
+<li>New configuration options</li>
+<li>Performance improvements</li>
+<li>New features that don’t break existing code</li>
+</ul>
+<p><strong>Example</strong>: v2.0.0 → v2.1.0</p>
+<pre><code class="language-text">New Features:
+- Added SEC009 rule: Detect unsafe shell redirects
+- New command: `bashrs bench` for performance measurement
+- Configuration: Added `linter.max_warnings` option
+- Performance: 40% faster parsing with new incremental parser
+
+All existing code continues to work without changes.
+</code></pre>
+<h3 id="patch-version-00x---bug-fixes-only"><a class="header" href="#patch-version-00x---bug-fixes-only">PATCH Version (0.0.x) - Bug Fixes Only</a></h3>
+<p>Increment when you make backward-compatible bug fixes:</p>
+<ul>
+<li>Critical bug fixes</li>
+<li>Security fixes</li>
+<li>Documentation fixes</li>
+<li>No new features</li>
+<li>No API changes</li>
+</ul>
+<p><strong>Example</strong>: v2.0.0 → v2.0.1</p>
+<pre><code class="language-text">Bug Fixes:
+- Fixed Issue #1: Auto-fix incorrectly handled nested quotes
+- Security: Fixed SEC001 false positive on commented eval
+- Docs: Updated installation instructions for Arch Linux
+
+No new features. No breaking changes.
+</code></pre>
+<h2 id="example-complete-v201-release"><a class="header" href="#example-complete-v201-release">Example: Complete v2.0.1 Release</a></h2>
+<p>This example shows the actual release process for v2.0.1 (Issue #1 fix):</p>
+<pre><code class="language-bash"><span class="boring"> ============================================================
+</span><span class="boring"> Phase 1: Quality Verification
+</span><span class="boring"> ============================================================
+</span>cargo test --lib
+<span class="boring"> Output: test result: ok. 1,545 passed ✅
+</span>
+cargo clippy --all-targets -- -D warnings
+<span class="boring"> Output: 0 warnings ✅
+</span>
+cargo fmt -- --check
+<span class="boring"> Output: (no output = formatted) ✅
+</span>
+./scripts/check-book-updated.sh
+<span class="boring"> Output: Book examples passing ✅
+</span>
+<span class="boring"> ============================================================
+</span><span class="boring"> Phase 2: Documentation
+</span><span class="boring"> ============================================================
+</span><span class="boring"> Updated CHANGELOG.md with Issue #1 fix details
+</span><span class="boring"> Bumped Cargo.toml: 2.0.0 → 2.0.1
+</span><span class="boring"> Updated book/src/linting/auto-fix.md with corrected example
+</span>
+<span class="boring"> ============================================================
+</span><span class="boring"> Phase 3: Git Release
+</span><span class="boring"> ============================================================
+</span>git add CHANGELOG.md Cargo.toml book/ rash/src/linter/rules/sec001.rs \
+        rash/tests/test_issue_001_autofix.rs docs/
+
+git commit -m "fix: v2.0.1 - Critical auto-fix bug (Issue #1)
+
+Fixed auto-fix incorrectly handling nested quotes in SEC001 rule.
+
+Bug: Auto-fix for eval with nested quotes produced invalid syntax
+Fix: Improved quote escaping in auto-fix transformer
+Tests: Added test_issue_001_autofix regression test
+
+Quality Metrics:
+- Tests: 1,545 passing (100%)
+- Regression test added and passing
+- Book updated with corrected examples
+
+Closes #1
+
+🤖 Generated with Claude Code
+Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;"
+
+git tag -a v2.0.1 -m "v2.0.1 - Critical Auto-Fix Bug Fix
+
+<span class="boring"># Bug Fix
+</span>- Fixed Issue #1: Auto-fix nested quote handling
+
+<span class="boring"># Quality
+</span>- 1,545 tests passing
+- Regression test added
+- Book examples corrected
+
+This is a critical patch release fixing auto-fix behavior."
+
+git push &amp;&amp; git push --tags
+<span class="boring"> Pushed to GitHub ✅
+</span>
+<span class="boring"> ============================================================
+</span><span class="boring"> Phase 4: crates.io Release (MANDATORY)
+</span><span class="boring"> ============================================================
+</span>cargo publish --dry-run
+<span class="boring"> Output: Packaging bashrs v2.0.1... ✅
+</span>
+cargo package --list
+<span class="boring"> Verify contents look correct ✅
+</span>
+cargo publish
+<span class="boring"> Uploading bashrs v2.0.1 to crates.io... ✅
+</span><span class="boring"> Published successfully! ✅
+</span>
+<span class="boring"> ============================================================
+</span><span class="boring"> Phase 5: Verification
+</span><span class="boring"> ============================================================
+</span>open https://github.com/paiml/bashrs/releases/tag/v2.0.1
+<span class="boring"> GitHub release visible ✅
+</span>
+open https://crates.io/crates/bashrs
+<span class="boring"> Version 2.0.1 listed ✅
+</span>
+cargo install bashrs --version 2.0.1 --force
+<span class="boring"> Installed successfully ✅
+</span>
+bashrs --version
+<span class="boring"> bashrs 2.0.1 ✅
+</span>
+<span class="boring"> ============================================================
+</span><span class="boring"> RELEASE COMPLETE ✅
+</span><span class="boring"> ============================================================
+</span></code></pre>
+<h2 id="common-mistakes-to-avoid"><a class="header" href="#common-mistakes-to-avoid">Common Mistakes to Avoid</a></h2>
+<h3 id="-do-not"><a class="header" href="#-do-not">❌ DO NOT:</a></h3>
+<ol>
+<li>
+<p><strong>Skip crates.io publishing</strong> (users won’t get the update)</p>
+<pre><code class="language-bash"><span class="boring"> Wrong: Only push to GitHub
+</span>git push &amp;&amp; git push --tags
+<span class="boring"> Right: Also publish to crates.io
+</span>git push &amp;&amp; git push --tags &amp;&amp; cargo publish
+</code></pre>
+</li>
+<li>
+<p><strong>Release without updating CHANGELOG.md</strong></p>
+<pre><code class="language-text"># Wrong: Empty or outdated CHANGELOG
+# Right: Complete, detailed release notes
+</code></pre>
+</li>
+<li>
+<p><strong>Release with failing tests</strong></p>
+<pre><code class="language-bash"><span class="boring"> Wrong: Skip test verification
+</span>git tag v6.30.2
+
+<span class="boring"> Right: Verify all tests pass first
+</span>cargo test --lib &amp;&amp; git tag v6.30.2
+</code></pre>
+</li>
+<li>
+<p><strong>Release without testing the package</strong></p>
+<pre><code class="language-bash"><span class="boring"> Wrong: Publish without dry run
+</span>cargo publish
+
+<span class="boring"> Right: Always dry run first
+</span>cargo publish --dry-run &amp;&amp; cargo publish
+</code></pre>
+</li>
+<li>
+<p><strong>Create release without git tag</strong></p>
+<pre><code class="language-bash"><span class="boring"> Wrong: Only commit
+</span>git commit -m "release v6.30.2"
+
+<span class="boring"> Right: Commit AND tag
+</span>git commit -m "release v6.30.2" &amp;&amp; git tag -a v6.30.2
+</code></pre>
+</li>
+<li>
+<p><strong>Push tag before verifying local tests</strong></p>
+<pre><code class="language-bash"><span class="boring"> Wrong: Push untested code
+</span>git tag v6.30.2 &amp;&amp; git push --tags
+
+<span class="boring"> Right: Test first, then push
+</span>cargo test --lib &amp;&amp; git tag v6.30.2 &amp;&amp; git push --tags
+</code></pre>
+</li>
+</ol>
+<h3 id="-always"><a class="header" href="#-always">✅ ALWAYS:</a></h3>
+<ol>
+<li><strong>Publish to BOTH GitHub and crates.io</strong></li>
+<li><strong>Follow all 5 phases in order</strong></li>
+<li><strong>Test the package before publishing</strong> (dry run)</li>
+<li><strong>Update all documentation</strong> (CHANGELOG, README, book)</li>
+<li><strong>Verify the release after publishing</strong> (test install)</li>
+</ol>
+<h2 id="cratesio-publishing-requirements"><a class="header" href="#cratesio-publishing-requirements">crates.io Publishing Requirements</a></h2>
+<p>Before publishing to crates.io, ensure your <code>Cargo.toml</code> has complete metadata:</p>
+<pre><code class="language-toml">[package]
+name = "bashrs"
+version = "6.30.2"
+description = "Shell safety and purification tool with linting"
+license = "MIT"
+repository = "https://github.com/paiml/bashrs"
+homepage = "https://github.com/paiml/bashrs"
+keywords = ["shell", "bash", "linter", "security", "posix"]
+categories = ["command-line-utilities", "development-tools"]
+</code></pre>
+<p><strong>Required</strong>:</p>
+<ul>
+<li><code>description</code> - Clear package description</li>
+<li><code>license</code> - License identifier (MIT)</li>
+<li><code>repository</code> - GitHub repository URL</li>
+<li><code>homepage</code> - Project homepage</li>
+<li><code>keywords</code> - Relevant keywords (max 5)</li>
+<li><code>categories</code> - Cargo categories</li>
+</ul>
+<p><strong>Authentication</strong>:</p>
+<pre><code class="language-bash"><span class="boring"> Configure crates.io API token (first time only)
+</span>cargo login &lt;your-api-token&gt;
+</code></pre>
+<p>Get your API token from https://crates.io/me</p>
+<p><strong>Verification Before Publishing</strong>:</p>
+<pre><code class="language-bash"><span class="boring"> Ensure no uncommitted changes
+</span>git status  # Should be clean
+
+<span class="boring"> Verify version not already published
+</span>open https://crates.io/crates/bashrs/versions
+
+<span class="boring"> Cannot republish same version
+</span></code></pre>
+<h2 id="release-frequency"><a class="header" href="#release-frequency">Release Frequency</a></h2>
+<p><strong>Patch releases</strong> (bug fixes):</p>
+<ul>
+<li><strong>When</strong>: As needed, within 24-48 hours of critical bugs</li>
+<li><strong>Example</strong>: v6.30.1 → v6.30.2 (SEC001 false positive fix)</li>
+</ul>
+<p><strong>Minor releases</strong> (new features):</p>
+<ul>
+<li><strong>When</strong>: Monthly or when significant feature is complete</li>
+<li><strong>Example</strong>: v6.30.0 → v6.32.1 (added SEC009-SEC012 rules)</li>
+</ul>
+<p><strong>Major releases</strong> (breaking changes):</p>
+<ul>
+<li><strong>When</strong>: Quarterly or when necessary for major improvements</li>
+<li><strong>Example</strong>: v6.0.0 → v7.0.0 (removed deprecated APIs, new architecture)</li>
+</ul>
+<h2 id="release-checklist-quick-reference"><a class="header" href="#release-checklist-quick-reference">Release Checklist (Quick Reference)</a></h2>
+<p>Copy this checklist for each release:</p>
+<pre><code class="language-markdown">## Release vX.Y.Z Checklist
+
+### Phase 1: Quality Verification
+- [ ] All tests pass (`cargo test --lib`)
+- [ ] Integration tests pass
+- [ ] Clippy clean (`cargo clippy --all-targets -- -D warnings`)
+- [ ] Format check (`cargo fmt -- --check`)
+- [ ] No regressions
+- [ ] Shellcheck passes
+- [ ] Book updated (`./scripts/check-book-updated.sh`)
+
+### Phase 2: Documentation
+- [ ] CHANGELOG.md updated with complete notes
+- [ ] README.md updated (if needed)
+- [ ] Cargo.toml version bumped
+- [ ] Book updated with tested examples
+- [ ] `mdbook test book` passes
+
+### Phase 3: Git Release
+- [ ] Release commit created
+- [ ] Git tag created (annotated)
+- [ ] Pushed to GitHub (commit + tags)
+- [ ] GitHub release visible
+
+### Phase 4: crates.io Release
+- [ ] Dry run passed (`cargo publish --dry-run`)
+- [ ] Package contents reviewed (`cargo package --list`)
+- [ ] Published to crates.io (`cargo publish`)
+- [ ] crates.io listing updated
+- [ ] Test install works
+
+### Phase 5: Verification
+- [ ] GitHub release visible
+- [ ] crates.io listing shows new version
+- [ ] `cargo install bashrs` works
+- [ ] docs.rs documentation built
+- [ ] `bashrs --version` shows correct version
+</code></pre>
+<h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
+<h3 id="publication-failed-crate-name-is-already-taken"><a class="header" href="#publication-failed-crate-name-is-already-taken">Publication Failed: “crate name is already taken”</a></h3>
+<p>This means the version is already published. You cannot republish the same version.</p>
+<p><strong>Solution</strong>: Bump the version number and try again.</p>
+<pre><code class="language-bash"><span class="boring"> Update version in Cargo.toml
+</span>version = "6.30.3"  # Increment
+
+<span class="boring"> Re-run Phase 4
+</span>cargo publish --dry-run
+cargo publish
+</code></pre>
+<h3 id="publication-failed-missing-field-description"><a class="header" href="#publication-failed-missing-field-description">Publication Failed: “missing field <code>description</code>”</a></h3>
+<p>Your <code>Cargo.toml</code> is missing required metadata.</p>
+<p><strong>Solution</strong>: Add all required fields to <code>Cargo.toml</code>:</p>
+<pre><code class="language-toml">description = "Shell safety and purification tool with linting"
+license = "MIT"
+repository = "https://github.com/paiml/bashrs"
+</code></pre>
+<h3 id="tests-failing-after-version-bump"><a class="header" href="#tests-failing-after-version-bump">Tests Failing After Version Bump</a></h3>
+<p>Likely a test hardcodes the version string.</p>
+<p><strong>Solution</strong>: Update version-checking tests:</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[test]
+fn test_version() {
+    assert_eq!(VERSION, "6.30.2"); // Update this
+}
+<span class="boring">}</span></code></pre>
+<h3 id="docsrs-build-failed"><a class="header" href="#docsrs-build-failed">docs.rs Build Failed</a></h3>
+<p>Check build status at https://docs.rs/crate/bashrs</p>
+<p><strong>Common causes</strong>:</p>
+<ul>
+<li>Missing dependencies in Cargo.toml</li>
+<li>Doc tests failing</li>
+<li>Feature flags not configured</li>
+</ul>
+<p><strong>Solution</strong>: Fix the issue and publish a patch release.</p>
+<h2 id="summary"><a class="header" href="#summary">Summary</a></h2>
+<p>A complete release requires:</p>
+<ol>
+<li>✅ <strong>All quality gates pass</strong> (tests, clippy, format, shellcheck)</li>
+<li>✅ <strong>Documentation updated</strong> (CHANGELOG, README, book, version)</li>
+<li>✅ <strong>Git release created</strong> (commit, tag, push)</li>
+<li>✅ <strong>crates.io published</strong> (dry run, review, publish)</li>
+<li>✅ <strong>Verification complete</strong> (GitHub, crates.io, install, docs)</li>
+</ol>
+<p><strong>Remember</strong>: A release is NOT complete until it’s available on crates.io. GitHub releases alone are insufficient for Rust projects.</p>
+<hr>
+<p><strong>Toyota Way Applied</strong>:</p>
+<ul>
+<li><strong>Jidoka</strong>: Build quality in - all tests must pass before release</li>
+<li><strong>Hansei</strong>: Reflect on release process after each release</li>
+<li><strong>Kaizen</strong>: Continuously improve release automation</li>
+<li><strong>Genchi Genbutsu</strong>: Verify release works for real users</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../contributing/toyota-way.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../contributing/gates.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../contributing/toyota-way.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../contributing/gates.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+        <script src="../ace-2a3cd908.js"></script>
+        <script src="../mode-rust-2c9d5c9a.js"></script>
+        <script src="../editor-16ca416c.js"></script>
+        <script src="../theme-dawn-4493f9c8.js"></script>
+        <script src="../theme-tomorrow_night-9dbe62a9.js"></script>
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-c2a407aa.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-a0b12cfe.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

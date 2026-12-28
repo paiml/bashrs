@@ -3,7 +3,7 @@
 //! `installer.toml` can say more than a run does. [`check`] refuses the file where a run would do
 //! something else than it says, and names the parts that have no effect.
 
-use crate::installer::{InstallerSpec, Step};
+use crate::installer::{artifacts, settings, InstallerSpec, Step};
 use crate::models::{Error, Result};
 use toml::{Table, Value};
 
@@ -15,7 +15,22 @@ const ACTIONS: [(&str, &[&str]); 4] = [
     ("user-add-to-group", &["user", "group"]),
 ];
 
-const INSTALLER: &[&str] = &["name", "version", "description", "author"];
+const INSTALLER: &[&str] = &[
+    "name",
+    "version",
+    "description",
+    "author",
+    "environment",
+    "requirements",
+];
+/// The tables in a step, and the parts of each one that a run uses
+const TABLES: [(&str, &[&str]); 5] = [
+    ("timing", &["timeout", "retry"]),
+    ("checkpoint", &["enabled", "rollback", "state_files"]),
+    ("on_failure", &["action", "message", "preserve_state"]),
+    ("constraints", &["exclusive_resource"]),
+    ("uses_artifacts", &["artifacts"]),
+];
 const STEP: &[&str] = &[
     "id",
     "name",
@@ -24,14 +39,24 @@ const STEP: &[&str] = &[
     "preconditions",
     "postconditions",
     "verification",
+    "environment",
+    "privileges",
+    "timing",
+    "checkpoint",
+    "on_failure",
+    "constraints",
+    "uses_artifacts",
 ];
 const SCRIPT: &[&str] = &["interpreter", "content"];
-const BEFORE: &[&str] = &["file_exists", "command_succeeds"];
+const BEFORE: &[&str] = &["file_exists", "command_succeeds", "env_matches"];
 const AFTER: &[&str] = &[
     "file_exists",
     "command_succeeds",
     "service_active",
     "packages_absent",
+    "file_mode",
+    "user_in_group",
+    "env_matches",
 ];
 
 /// Refuses the text of an `installer.toml` that a run would get wrong, and warns about the rest.
@@ -45,9 +70,15 @@ pub(super) fn check(text: &str) -> Result<InstallerSpec> {
     if spec.step.is_empty() {
         return Err(unsupported("there is no `[[step]]`, so nothing would run"));
     }
+    let needs = &spec.installer.requirements;
+    settings::check_systems(&needs.os)?;
+    settings::check_privileges(&needs.privileges)?;
+    settings::check_patterns(&spec.installer.environment)?;
+    artifacts::check(&spec)?;
     let mut earlier: Vec<&str> = Vec::new();
     for step in &spec.step {
         check_step(step, &earlier)?;
+        settings::check_step(step).map_err(|e| in_step(&step.id, e))?;
         earlier.push(&step.id);
     }
 
@@ -64,6 +95,15 @@ pub(super) fn check(text: &str) -> Result<InstallerSpec> {
         eprintln!("warning: these parts of installer.toml have no effect: `{unused}`");
     }
     Ok(spec)
+}
+
+/// Names the step in an error about one of its values.
+fn in_step(id: &str, error: Error) -> Error {
+    match error {
+        Error::Validation(text) => Error::Validation(format!("step `{id}`: {text}")),
+        Error::Unsupported(text) => Error::Unsupported(format!("step `{id}`: {text}")),
+        other => other,
+    }
 }
 
 pub(super) fn unsupported(message: &str) -> Error {
@@ -125,7 +165,7 @@ fn check_conditions(step: &Table) -> Result<()> {
     for (name, checked) in [
         ("preconditions", BEFORE),
         ("postconditions", AFTER),
-        ("verification", &[]),
+        ("verification", &["commands"]),
     ] {
         let prefix = format!("{name}.");
         add_unused(&prefix, step.get(name), checked, &mut unchecked);
@@ -143,8 +183,23 @@ fn check_conditions(step: &Table) -> Result<()> {
 /// The names of the parts that a run does not read, sorted, each once.
 fn unused_parts(file: &Table, steps: &[&Table]) -> Vec<String> {
     let mut unused = Vec::new();
-    add("", file, &["installer", "step"], &mut unused);
-    add_unused("installer.", file.get("installer"), INSTALLER, &mut unused);
+    let artifacts = used_artifacts(steps);
+    add("", file, &["installer", "step", "artifact"], &mut unused);
+    let installer = file.get("installer");
+    add_unused("installer.", installer, INSTALLER, &mut unused);
+    let requirements = installer.and_then(|installer| installer.get("requirements"));
+    let used = &["os", "arch", "privileges"];
+    add_unused("installer.requirements.", requirements, used, &mut unused);
+    let listed = file.get("artifact").and_then(Value::as_array);
+    for artifact in listed.into_iter().flatten() {
+        let id = artifact.get("id").and_then(Value::as_str);
+        if id.is_some_and(|id| artifacts.contains(&id)) {
+            let used = &["id", "url", "sha256", "sha256_url"];
+            add_unused("artifact.", Some(artifact), used, &mut unused);
+        } else {
+            unused.push("artifact".to_string());
+        }
+    }
     for step in steps {
         let action = step.get("action").and_then(Value::as_str);
         let parts = action.and_then(parts_of).unwrap_or_default();
@@ -152,10 +207,20 @@ fn unused_parts(file: &Table, steps: &[&Table]) -> Vec<String> {
         if parts.contains(&"script") {
             add_unused("step.script.", step.get("script"), SCRIPT, &mut unused);
         }
+        for (name, used) in TABLES {
+            add_unused(&format!("step.{name}."), step.get(name), used, &mut unused);
+        }
     }
     unused.sort();
     unused.dedup();
     unused
+}
+
+/// The names of the artifacts that a step uses.
+fn used_artifacts<'a>(steps: &[&'a Table]) -> Vec<&'a str> {
+    let tables = steps.iter().filter_map(|step| step.get("uses_artifacts"));
+    let lists = tables.filter_map(|table| table.get("artifacts").and_then(Value::as_array));
+    lists.flatten().filter_map(Value::as_str).collect()
 }
 
 fn add_unused(prefix: &str, value: Option<&Value>, used: &[&str], unused: &mut Vec<String>) {

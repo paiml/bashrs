@@ -16,8 +16,8 @@ bashrs installer run my-installer --checkpoint-dir /tmp/my-checkpoints
 
 ## After a failure
 
-The first step that fails ends the run, and `bashrs installer run` exits with 1. bashrs cannot
-resume an installer or roll it back yet. The next run starts with the first step again, so write
+The first step that fails ends the run, and `bashrs installer run` exits with 1, unless the step
+says `on_failure = { action = "continue" }`. bashrs cannot resume an installer yet. The next run starts with the first step again, so write
 each step in such a way that it can run twice:
 
 ```toml
@@ -38,7 +38,18 @@ ln -sfn /opt/my-app/bin/app /usr/local/bin/app
 command_succeeds = "app --version"
 ```
 
-`[step.checkpoint]` with its `rollback` and `state_files` has no effect yet.
+A step can also say how to undo it:
+
+```toml
+[step.checkpoint]
+enabled = true
+state_files = ["/etc/my-app.conf"]
+rollback = "rm -rf /opt/my-app"
+```
+
+If the step fails, after all its retries, bashrs puts the state files back as they were and runs
+`rollback`. A file that was not there before is removed. The steps before it stay as they are. With
+`on_failure = { action = "stop", preserve_state = true }` nothing is undone, so that you can look.
 
 ## Next Steps
 

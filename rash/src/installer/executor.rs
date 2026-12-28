@@ -9,13 +9,17 @@
 //!
 //! # Limits
 //!
-//! The steps change the system directly: there is no rollback and no sandbox. A step that runs
+//! The steps change the system directly: there is no sandbox. A step that runs
 //! twice does its work twice, unless its precondition fails the second time.
 
 use crate::models::{Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+
+#[path = "executor_run.rs"]
+mod run;
+pub use run::StepRun;
 
 /// Execution result for a step
 #[derive(Debug, Clone)]
@@ -58,26 +62,30 @@ pub struct ExecutorConfig {
     pub environment: HashMap<String, String>,
     /// Working directory for execution
     pub working_dir: Option<String>,
-    /// Has no effect yet: a step runs until it ends
+    /// How many seconds a command may run. 0: until it ends
     pub timeout_secs: u64,
 }
 
 /// Step executor handles actual step execution
 pub struct StepExecutor {
     config: ExecutorConfig,
+    /// The time limit of one step, instead of `timeout_secs`
+    timeout: Option<std::time::Duration>,
 }
 
 impl StepExecutor {
     /// Create a new executor with default config
     pub fn new() -> Self {
-        Self {
-            config: ExecutorConfig::default(),
-        }
+        Self::with_config(ExecutorConfig::default())
     }
 
     /// Create a new executor with custom config
     pub fn with_config(config: ExecutorConfig) -> Self {
-        Self { config }
+        let limit = Some(config.timeout_secs).filter(|seconds| *seconds > 0);
+        Self {
+            config,
+            timeout: limit.map(std::time::Duration::from_secs),
+        }
     }
 
     /// Execute a script action
@@ -433,6 +441,7 @@ impl StepExecutor {
         // Check postconditions if step succeeded
         if result.success {
             result.postcondition_results = self.check_postconditions(&step.postconditions);
+            result.postcondition_results.extend(self.verify(step));
 
             // Step fails if any postcondition fails
             let all_passed = result.postcondition_results.iter().all(|r| r.passed);
@@ -454,9 +463,15 @@ impl StepExecutor {
         let file = preconditions.file_exists.as_ref();
         let command = preconditions.command_succeeds.as_ref();
         let file = file.map(|path| self.check_file_exists(path));
-        file.filter(|result| !result.passed).or_else(|| {
+        let failed = file.filter(|result| !result.passed).or_else(|| {
             let command = command.map(|command| self.check_command_succeeds(command));
             command.filter(|result| !result.passed)
+        });
+        failed.or_else(|| {
+            let mut environment = self
+                .check_environment(&preconditions.env_matches)
+                .into_iter();
+            environment.find(|result| !result.passed)
         })
     }
 
@@ -478,6 +493,16 @@ impl StepExecutor {
         if let Some(ref service) = postconditions.service_active {
             results.push(self.check_service_active(service));
         }
+
+        if let Some(mode) = &postconditions.file_mode {
+            results.push(self.check_file_mode(mode));
+        }
+
+        if let Some(check) = &postconditions.user_in_group {
+            results.push(self.check_user_in_group(&check.user, &check.group));
+        }
+
+        results.extend(self.check_environment(&postconditions.env_matches));
 
         // Check packages_absent (packages should NOT be installed)
         for pkg in &postconditions.packages_absent {
@@ -528,7 +553,11 @@ impl StepExecutor {
             cmd.current_dir(dir);
         }
 
-        cmd.output().map_err(|e| {
+        let output = match self.timeout {
+            Some(timeout) => run::output_within(&mut cmd, timeout),
+            None => cmd.output(),
+        };
+        output.map_err(|e| {
             Error::Io(std::io::Error::new(
                 e.kind(),
                 format!("Failed to execute {}: {}", program, e),

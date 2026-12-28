@@ -1,0 +1,821 @@
+<!DOCTYPE HTML>
+<html lang="en" class="rust sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>REPL User Guide - The Rash Book - Shell Safety and Purification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A comprehensive guide to Rash: shell safety, purification, and linting">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-2459343d.css">
+        <link rel="stylesheet" href="../css/chrome-ae938929.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "rust";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-a5115308.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-7461d7f9.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('rust')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The Rash Book - Shell Safety and Purification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/paiml/bashrs" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/paiml/bashrs/edit/main/book/src/repl/user-guide.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="repl-user-guide"><a class="header" href="#repl-user-guide">REPL User Guide</a></h1>
+<p>The bashrs REPL (Read-Eval-Print Loop) is an interactive shell analysis environment that helps you write safer, more maintainable shell scripts through real-time feedback and transformations.</p>
+<h2 id="why-use-the-repl"><a class="header" href="#why-use-the-repl">Why Use the REPL?</a></h2>
+<p>The bashrs REPL transforms how you work with shell scripts:</p>
+<ol>
+<li><strong>Learn by Doing</strong>: Experiment with bash constructs and see immediate transformations</li>
+<li><strong>Rapid Development</strong>: Test script snippets without creating files</li>
+<li><strong>Quality Assurance</strong>: Get real-time linting and purification feedback</li>
+<li><strong>Reading Scripts</strong>: Load a script, list its functions, and have constructs explained</li>
+</ol>
+<h2 id="core-philosophy"><a class="header" href="#core-philosophy">Core Philosophy</a></h2>
+<p>The REPL embodies three key principles:</p>
+<h3 id="1-immediate-feedback"><a class="header" href="#1-immediate-feedback">1. Immediate Feedback</a></h3>
+<p>Every command you type is instantly analyzed, providing feedback on:</p>
+<ul>
+<li>Syntax correctness (parsing)</li>
+<li>Security issues (linting)</li>
+<li>Idempotency problems (purification)</li>
+<li>Determinism violations (transformation)</li>
+</ul>
+<pre><code class="language-bash">bashrs [normal]&gt; :lint rm -rf $DIR
+Found 1 issue(s):
+  ⚠ 1 warning(s)
+
+[1] ⚠ SC2086 - Double quote to prevent globbing and word splitting
+    Variable: DIR
+</code></pre>
+<h3 id="2-mode-based-workflow"><a class="header" href="#2-mode-based-workflow">2. Mode-Based Workflow</a></h3>
+<p>The REPL supports 5 distinct modes, each optimized for a specific task:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mode</th><th>Purpose</th><th>Best For</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>normal</strong></td><td>Direct execution</td><td>Testing commands, learning bash</td></tr>
+<tr><td><strong>purify</strong></td><td>Automatic purification</td><td>Fixing idempotency issues</td></tr>
+<tr><td><strong>lint</strong></td><td>Automatic linting</td><td>Finding security problems</td></tr>
+<tr><td><strong>debug</strong></td><td>Not implemented yet: prints the command</td><td>-</td></tr>
+<tr><td><strong>explain</strong></td><td>Interactive explanations</td><td>Learning bash constructs</td></tr>
+</tbody>
+</table>
+</div>
+<p>Switch modes with <code>:mode &lt;name&gt;</code> and let the REPL automatically process your commands.</p>
+<h3 id="3-persistent-state"><a class="header" href="#3-persistent-state">3. Persistent State</a></h3>
+<p>The REPL maintains session state across commands:</p>
+<ul>
+<li><strong>Variables</strong>: Set once, use everywhere</li>
+<li><strong>Functions</strong>: Load scripts, extract functions</li>
+<li><strong>History</strong>: Full command history saved to <code>~/.bashrs_history</code></li>
+<li><strong>Context</strong>: Mode and settings persist until changed</li>
+</ul>
+<h2 id="key-features"><a class="header" href="#key-features">Key Features</a></h2>
+<h3 id="-five-interactive-modes"><a class="header" href="#-five-interactive-modes">🎯 Five Interactive Modes</a></h3>
+<p>Each mode provides a different lens for analyzing your scripts:</p>
+<pre><code class="language-bash"><span class="boring"> Normal: Execute commands directly
+</span>bashrs [normal]&gt; echo "Hello, World!"
+Hello, World!
+
+<span class="boring"> Purify: Automatic idempotency transformation
+</span>bashrs [normal]&gt; :mode purify
+bashrs [purify]&gt; mkdir /tmp/app
+✓ Purified: mkdir -p "/tmp/app"
+
+<span class="boring"> Lint: Automatic security analysis
+</span>bashrs [purify]&gt; :mode lint
+bashrs [lint]&gt; cat $FILE | grep pattern
+Found 1 issue(s): ⚠ SC2086 - Unquoted variable
+
+<span class="boring"> Explain: Interactive learning
+</span>bashrs [lint]&gt; :mode explain
+bashrs [explain]&gt; ${var:-default}
+📖 Parameter Expansion: Use Default Value...
+
+<span class="boring"> Debug: not implemented yet, prints the command and does not run it
+</span>bashrs [explain]&gt; :mode debug
+</code></pre>
+<h3 id="-tab-completion"><a class="header" href="#-tab-completion">⌨️ Tab Completion</a></h3>
+<p>Intelligent completion speeds up your workflow:</p>
+<pre><code class="language-bash"><span class="boring"> Command completion
+</span>bashrs [normal]&gt; :mo&lt;TAB&gt;
+<span class="boring"> Completes to: :mode
+</span>
+<span class="boring"> Mode completion
+</span>bashrs [normal]&gt; :mode pur&lt;TAB&gt;
+<span class="boring"> Completes to: :mode purify
+</span>
+<span class="boring"> File path completion
+</span>bashrs [normal]&gt; :load ex&lt;TAB&gt;
+<span class="boring"> Completes to: :load examples/
+</span>
+<span class="boring"> Bash construct completion
+</span>bashrs [explain]&gt; for&lt;TAB&gt;
+<span class="boring"> Shows: for i in ...
+</span></code></pre>
+<h3 id="-multi-line-input"><a class="header" href="#-multi-line-input">📝 Multi-line Input</a></h3>
+<p>Natural support for complex constructs:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; function deploy() {
+... &gt;   echo "Deploying application..."
+... &gt;   mkdir -p /var/log/app
+... &gt;   systemctl restart app
+... &gt; }
+✓ Function 'deploy' defined
+
+bashrs [normal]&gt; for i in 1 2 3; do
+... &gt;   echo "Processing item $i"
+... &gt; done
+Processing item 1
+Processing item 2
+Processing item 3
+</code></pre>
+<h3 id="-parser-integration"><a class="header" href="#-parser-integration">🔍 Parser Integration</a></h3>
+<p>See exactly how bash interprets your code:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :parse if [ -f config.txt ]; then cat config.txt; fi
+✓ Parse successful!
+Statements: 1
+
+AST:
+  [0] If {
+    condition: Test { operator: "-f", args: ["config.txt"] },
+    then_body: [ SimpleCommand { name: "cat", args: ["config.txt"] } ],
+    else_body: None
+  }
+</code></pre>
+<h3 id="-purifier-integration"><a class="header" href="#-purifier-integration">🧹 Purifier Integration</a></h3>
+<p>Transform non-deterministic, non-idempotent code:</p>
+<pre><code class="language-bash"><span class="boring"> Automatic purification in purify mode
+</span>bashrs [purify]&gt; mkdir /tmp/test
+✓ Purified:
+mkdir -p "/tmp/test"
+
+bashrs [purify]&gt; SESSION_ID=$RANDOM
+✓ Purified:
+SESSION_ID="$(date +%s)-$$"
+
+bashrs [purify]&gt; rm old_file
+✓ Purified:
+rm -f "old_file"
+</code></pre>
+<h3 id="-linter-integration"><a class="header" href="#-linter-integration">🔎 Linter Integration</a></h3>
+<p>Real-time diagnostics with severity levels:</p>
+<pre><code class="language-bash">bashrs [lint]&gt; cat file.txt | grep $PATTERN
+Found 1 issue(s):
+  ⚠ 1 warning(s)
+
+[1] ⚠ SC2086 - Double quote to prevent globbing and word splitting
+    Line 1
+    Variable: PATTERN
+
+Fix: cat file.txt | grep "$PATTERN"
+</code></pre>
+<h3 id="-command-history"><a class="header" href="#-command-history">📚 Command History</a></h3>
+<p>Persistent history with powerful navigation:</p>
+<pre><code class="language-bash"><span class="boring"> Navigate with arrow keys
+</span>↑/↓   - Previous/Next command
+
+<span class="boring"> Search history
+</span>Ctrl-R - Reverse search
+
+<span class="boring"> View session history
+</span>bashrs [normal]&gt; :history
+Command History (5 commands):
+  1 echo hello
+  2 :parse if [ -f test ]; then echo found; fi
+  3 :lint cat file | grep pattern
+  4 :mode purify
+  5 :history
+</code></pre>
+<h3 id="-script-loading"><a class="header" href="#-script-loading">📦 Script Loading</a></h3>
+<p>Load and analyze complete scripts:</p>
+<pre><code class="language-bash"><span class="boring"> Load a script to inspect it
+</span>bashrs [normal]&gt; :load deploy.sh
+✓ Loaded: deploy.sh (5 functions, 120 lines)
+
+<span class="boring"> View extracted functions
+</span>bashrs [normal]&gt; :functions
+Available functions (5 total):
+  1 validate_env
+  2 build_app
+  3 run_tests
+  4 deploy_staging
+  5 deploy_production
+
+<span class="boring"> Reload after editing
+</span>bashrs [normal]&gt; :reload
+Reloading: deploy.sh
+✓ Reloaded: deploy.sh (5 functions, 125 lines)
+</code></pre>
+<h3 id="-session-variables"><a class="header" href="#-session-variables">🔧 Session Variables</a></h3>
+<p>Bash-style variable assignment and expansion:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; app_name="myapp"
+✓ Variable set: app_name = myapp
+
+bashrs [normal]&gt; version=1.0.0
+✓ Variable set: version = 1.0.0
+
+bashrs [normal]&gt; echo $app_name v$version
+myapp v1.0.0
+
+<span class="boring"> View all variables
+</span>bashrs [normal]&gt; :vars
+Session Variables (2 variables):
+  app_name = myapp
+  version = 1.0.0
+</code></pre>
+<h2 id="common-workflows"><a class="header" href="#common-workflows">Common Workflows</a></h2>
+<h3 id="workflow-1-learning-bash"><a class="header" href="#workflow-1-learning-bash">Workflow 1: Learning Bash</a></h3>
+<p>Perfect for beginners and experienced users exploring new constructs:</p>
+<pre><code class="language-bash"><span class="boring"> Step 1: Start in explain mode
+</span>$ bashrs repl
+bashrs [normal]&gt; :mode explain
+Switched to explain mode
+
+<span class="boring"> Step 2: Explore bash constructs
+</span>bashrs [explain]&gt; ${var:-default}
+📖 Parameter Expansion: ${parameter:-word}
+   Use Default Value
+
+If parameter is unset or null, expand to 'word'.
+Example:
+  $ var=""
+  $ echo "${var:-fallback}"  # Outputs: fallback
+
+<span class="boring"> Step 3: Try variations
+</span>bashrs [explain]&gt; ${var:=default}
+📖 Parameter Expansion: ${parameter:=word}
+   Assign Default Value...
+
+<span class="boring"> Step 4: Test with parse
+</span>bashrs [explain]&gt; :parse echo ${var:-default}
+✓ Parse successful!
+
+<span class="boring"> Step 5: Switch to normal mode and try it
+</span>bashrs [explain]&gt; :mode normal
+bashrs [normal]&gt; echo ${missing:-"fallback"}
+fallback
+</code></pre>
+<h3 id="workflow-2-script-development"><a class="header" href="#workflow-2-script-development">Workflow 2: Script Development</a></h3>
+<p>Iterative development with immediate feedback:</p>
+<pre><code class="language-bash"><span class="boring"> Step 1: Start in normal mode, load your script
+</span>$ bashrs repl
+bashrs [normal]&gt; :load myapp.sh
+✓ Loaded: myapp.sh (3 functions, 50 lines)
+
+<span class="boring"> Step 2: Check for issues in lint mode
+</span>bashrs [normal]&gt; :mode lint
+bashrs [lint]&gt; :load myapp.sh
+Found 5 issue(s):
+  ⚠ 3 warning(s)
+  ℹ 2 info
+
+<span class="boring"> Step 3: Fix issues in your editor
+</span><span class="boring"> (Edit myapp.sh externally)
+</span>
+<span class="boring"> Step 4: Reload and verify
+</span>bashrs [lint]&gt; :reload
+Reloading: myapp.sh
+✓ No issues found!
+
+<span class="boring"> Step 5: Check purification
+</span>bashrs [lint]&gt; :mode purify
+bashrs [purify]&gt; :load myapp.sh
+✓ Script is already purified!
+</code></pre>
+<h3 id="workflow-3-quick-validation"><a class="header" href="#workflow-3-quick-validation">Workflow 3: Quick Validation</a></h3>
+<p>Validate bash snippets before committing:</p>
+<pre><code class="language-bash"><span class="boring"> Step 1: Copy code to clipboard
+</span><span class="boring"> (e.g., from your editor)
+</span>
+<span class="boring"> Step 2: Start REPL in lint mode
+</span>$ bashrs repl
+bashrs [normal]&gt; :mode lint
+Switched to lint mode
+
+<span class="boring"> Step 3: Paste and check
+</span>bashrs [lint]&gt; rm -rf $TEMP_DIR &amp;&amp; mkdir $TEMP_DIR
+Found 2 issue(s):
+  ⚠ 2 warning(s)
+
+[1] ⚠ SC2086 - Unquoted variable: TEMP_DIR
+[2] ⚠ SC2086 - Unquoted variable: TEMP_DIR
+
+<span class="boring"> Step 4: Get purified version
+</span>bashrs [lint]&gt; :mode purify
+bashrs [purify]&gt; rm -rf $TEMP_DIR &amp;&amp; mkdir $TEMP_DIR
+✓ Purified:
+rm -rf "$TEMP_DIR" &amp;&amp; mkdir -p "$TEMP_DIR"
+
+<span class="boring"> Step 5: Copy purified code back to your editor
+</span></code></pre>
+<h3 id="workflow-4-read-a-complex-script"><a class="header" href="#workflow-4-read-a-complex-script">Workflow 4: Read a Complex Script</a></h3>
+<p>Look at a script one piece at a time:</p>
+<pre><code class="language-bash"><span class="boring"> Step 1: Load a complex script
+</span>bashrs [normal]&gt; :load complex_deploy.sh
+✓ Loaded: complex_deploy.sh (10 functions, 300 lines)
+
+<span class="boring"> Step 2: Parse specific sections
+</span>bashrs [normal]&gt; :parse cat complex_deploy.sh | grep "function validate"
+✓ Parse successful!
+
+<span class="boring"> Step 3: Explain confusing constructs
+</span>bashrs [normal]&gt; :mode explain
+bashrs [explain]&gt; ${VERSION:?Error: VERSION not set}
+📖 Parameter Expansion: ${parameter:?word}
+   Error if Null or Unset...
+
+<span class="boring"> Step 4: Test in normal mode
+</span>bashrs [explain]&gt; :mode normal
+bashrs [normal]&gt; unset VERSION
+bashrs [normal]&gt; echo ${VERSION:?Error: VERSION not set}
+bash: VERSION: Error: VERSION not set
+</code></pre>
+<h3 id="workflow-5-cicd-pipeline-development"><a class="header" href="#workflow-5-cicd-pipeline-development">Workflow 5: CI/CD Pipeline Development</a></h3>
+<p>Build and test deployment scripts:</p>
+<pre><code class="language-bash"><span class="boring"> Step 1: Create variables for your environment
+</span>bashrs [normal]&gt; env=staging
+bashrs [normal]&gt; region=us-west-2
+bashrs [normal]&gt; app_version=v2.1.0
+
+<span class="boring"> Step 2: Test deployment commands
+</span>bashrs [normal]&gt; echo "Deploying $app_version to $env in $region"
+Deploying v2.1.0 to staging in us-west-2
+
+<span class="boring"> Step 3: Check for issues
+</span>bashrs [normal]&gt; :lint docker build -t $app_version .
+Found 1 issue(s):
+  ⚠ 1 warning(s)
+
+<span class="boring"> Step 4: Build purified script
+</span>bashrs [normal]&gt; :mode purify
+bashrs [purify]&gt; docker build -t $app_version .
+✓ Purified:
+docker build -t "$app_version" .
+
+<span class="boring"> Step 5: Save history to script file
+</span>bashrs [purify]&gt; :history
+Command History (...)
+<span class="boring"> Copy relevant commands to deploy.sh
+</span></code></pre>
+<h2 id="advanced-tips"><a class="header" href="#advanced-tips">Advanced Tips</a></h2>
+<h3 id="tip-1-combine-modes-with-explicit-commands"><a class="header" href="#tip-1-combine-modes-with-explicit-commands">Tip 1: Combine Modes with Explicit Commands</a></h3>
+<p>Even in purify/lint mode, you can use explicit commands:</p>
+<pre><code class="language-bash">bashrs [purify]&gt; mkdir /tmp/test
+✓ Purified: mkdir -p "/tmp/test"
+
+<span class="boring"> But you can still parse or lint explicitly
+</span>bashrs [purify]&gt; :parse mkdir /tmp/test
+✓ Parse successful!
+
+bashrs [purify]&gt; :lint mkdir /tmp/test
+✓ No issues found!
+</code></pre>
+<h3 id="tip-2-use-variables-for-complex-commands"><a class="header" href="#tip-2-use-variables-for-complex-commands">Tip 2: Use Variables for Complex Commands</a></h3>
+<p>Build up complex commands incrementally:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; host=example.com
+bashrs [normal]&gt; port=8080
+bashrs [normal]&gt; protocol=https
+
+bashrs [normal]&gt; url="$protocol://$host:$port/api"
+✓ Variable set: url = https://example.com:8080/api
+
+bashrs [normal]&gt; curl $url/health
+<span class="boring"> Test the command
+</span></code></pre>
+<h3 id="tip-3-load-multiple-scripts"><a class="header" href="#tip-3-load-multiple-scripts">Tip 3: Load Multiple Scripts</a></h3>
+<p>Build a development environment:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :load lib/utils.sh
+✓ Loaded: lib/utils.sh (5 functions)
+
+bashrs [normal]&gt; :load lib/deploy.sh
+✓ Loaded: lib/deploy.sh (3 functions)
+
+bashrs [normal]&gt; :functions
+Available functions (8 total):
+  1 log_info
+  2 log_error
+  3 check_deps
+  4 validate_env
+  5 retry_command
+  6 deploy_app
+  7 rollback_app
+  8 health_check
+</code></pre>
+<h3 id="tip-4-use-history-search"><a class="header" href="#tip-4-use-history-search">Tip 4: Use History Search</a></h3>
+<p>Find previous commands quickly:</p>
+<pre><code class="language-bash"><span class="boring"> Press Ctrl-R, then type search term
+</span>(reverse-i-search)'purify': :purify mkdir /tmp/app
+
+<span class="boring"> Press Ctrl-R again to cycle through matches
+</span></code></pre>
+<h3 id="tip-5-clear-screen-for-fresh-start"><a class="header" href="#tip-5-clear-screen-for-fresh-start">Tip 5: Clear Screen for Fresh Start</a></h3>
+<p>Keep your terminal organized:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :clear
+<span class="boring"> Or use Ctrl-L
+</span>
+<span class="boring"> Fresh prompt, clean slate
+</span>bashrs [normal]&gt;
+</code></pre>
+<h2 id="configuration-options"><a class="header" href="#configuration-options">Configuration Options</a></h2>
+<p>The REPL runs each command with your permissions. It has no sandbox and no limits, so
+use a container for a script that you do not trust.</p>
+<h3 id="available-options"><a class="header" href="#available-options">Available Options</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--debug</code></td><td></td><td>No effect yet, prints a warning</td></tr>
+<tr><td><code>--max-memory</code>, <code>--timeout</code>, <code>--max-depth</code></td><td></td><td>No effect, prints a warning</td></tr>
+<tr><td><code>--sandboxed</code></td><td></td><td>Refused since 8.1.0, because it never restricted anything</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
+<h3 id="problem-repl-wont-start"><a class="header" href="#problem-repl-wont-start">Problem: REPL Won’t Start</a></h3>
+<p><strong>Symptoms</strong>:</p>
+<pre><code class="language-bash">$ bashrs repl
+Failed to initialize REPL: Terminal error
+</code></pre>
+<p><strong>Solutions</strong>:</p>
+<ol>
+<li>
+<p>Check terminal compatibility:</p>
+<pre><code class="language-bash">$ echo $TERM
+<span class="boring"> Should show: xterm-256color, screen-256color, etc.
+</span></code></pre>
+</li>
+<li>
+<p>Test ANSI support:</p>
+<pre><code class="language-bash">$ echo -e "\e[1mBold\e[0m"
+<span class="boring"> Should display "Bold" in bold text
+</span></code></pre>
+</li>
+<li>
+<p>Try a different terminal (e.g., iTerm2, GNOME Terminal, Windows Terminal)</p>
+</li>
+</ol>
+<h3 id="problem-history-not-persisting"><a class="header" href="#problem-history-not-persisting">Problem: History Not Persisting</a></h3>
+<p><strong>Symptoms</strong>: Commands not saved across sessions</p>
+<p><strong>Solutions</strong>:</p>
+<ol>
+<li>
+<p>Check history file permissions:</p>
+<pre><code class="language-bash">$ ls -la ~/.bashrs_history
+<span class="boring"> Should be readable/writable by your user
+</span>
+$ chmod 600 ~/.bashrs_history
+</code></pre>
+</li>
+<li>
+<p>Check disk space:</p>
+<pre><code class="language-bash">$ df -h ~
+</code></pre>
+</li>
+<li>
+<p>Verify write permissions:</p>
+<pre><code class="language-bash">$ touch ~/.bashrs_history
+$ echo "test" &gt;&gt; ~/.bashrs_history
+</code></pre>
+</li>
+</ol>
+<h3 id="problem-tab-completion-not-working"><a class="header" href="#problem-tab-completion-not-working">Problem: Tab Completion Not Working</a></h3>
+<p><strong>Symptoms</strong>: Tab key doesn’t complete commands</p>
+<p><strong>Solutions</strong>:</p>
+<ol>
+<li>Ensure you’re using a compatible terminal</li>
+<li>Update to latest bashrs version</li>
+<li>Check if Ctrl-I works as alternative to Tab</li>
+</ol>
+<h3 id="problem-multiline-input-stuck"><a class="header" href="#problem-multiline-input-stuck">Problem: Multiline Input Stuck</a></h3>
+<p><strong>Symptoms</strong>: REPL shows <code>... &gt;</code> prompt indefinitely</p>
+<p><strong>Solutions</strong>:</p>
+<ol>
+<li>Press <code>Ctrl-C</code> to cancel multiline input</li>
+<li>Complete the construct (add missing <code>fi</code>, <code>done</code>, <code>}</code>, etc.)</li>
+<li>Check for unclosed quotes</li>
+</ol>
+<h3 id="problem-variables-not-expanding"><a class="header" href="#problem-variables-not-expanding">Problem: Variables Not Expanding</a></h3>
+<p><strong>Symptoms</strong>: <code>echo $var</code> shows literal <code>$var</code></p>
+<p><strong>Solutions</strong>:</p>
+<ol>
+<li>
+<p>Ensure variable was set:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :vars
+</code></pre>
+</li>
+<li>
+<p>Check variable name syntax (must start with letter/underscore)</p>
+</li>
+<li>
+<p>Verify you’re in normal mode (variable expansion works in all modes)</p>
+</li>
+</ol>
+<h2 id="best-practices"><a class="header" href="#best-practices">Best Practices</a></h2>
+<h3 id="1-start-in-normal-mode"><a class="header" href="#1-start-in-normal-mode">1. Start in Normal Mode</a></h3>
+<p>Begin every session in normal mode to establish your environment:</p>
+<pre><code class="language-bash">$ bashrs repl
+bashrs [normal]&gt; # Set up variables
+bashrs [normal]&gt; env=production
+bashrs [normal]&gt; region=us-east-1
+</code></pre>
+<h3 id="2-use-modes-for-specific-tasks"><a class="header" href="#2-use-modes-for-specific-tasks">2. Use Modes for Specific Tasks</a></h3>
+<p>Switch to specialized modes when needed:</p>
+<ul>
+<li><strong>Purify mode</strong>: When fixing idempotency issues</li>
+<li><strong>Lint mode</strong>: When checking security</li>
+<li><strong>Explain mode</strong>: When learning new constructs</li>
+<li><strong>Debug mode</strong>: When troubleshooting complex scripts</li>
+</ul>
+<h3 id="3-leverage-tab-completion"><a class="header" href="#3-leverage-tab-completion">3. Leverage Tab Completion</a></h3>
+<p>Save time and reduce errors:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :mo&lt;TAB&gt;pur&lt;TAB&gt;&lt;ENTER&gt;
+<span class="boring"> Result: :mode purify
+</span></code></pre>
+<h3 id="4-use-history-to-build-scripts"><a class="header" href="#4-use-history-to-build-scripts">4. Use :history to Build Scripts</a></h3>
+<p>Review your session and extract working commands:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :history
+<span class="boring"> Copy successful commands to a script file
+</span></code></pre>
+<h3 id="5-load-scripts-early"><a class="header" href="#5-load-scripts-early">5. Load Scripts Early</a></h3>
+<p>Start with your script loaded for context:</p>
+<pre><code class="language-bash">$ bashrs repl
+bashrs [normal]&gt; :load myproject.sh
+bashrs [normal]&gt; # Now work with your script context
+</code></pre>
+<h3 id="6-combine-linting-and-purification"><a class="header" href="#6-combine-linting-and-purification">6. Combine Linting and Purification</a></h3>
+<p>Always check both:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; :lint rm $FILE
+<span class="boring"> Check for issues
+</span>
+bashrs [normal]&gt; :purify rm $FILE
+<span class="boring"> Get safe version
+</span></code></pre>
+<h3 id="7-use-variables-for-repetitive-values"><a class="header" href="#7-use-variables-for-repetitive-values">7. Use Variables for Repetitive Values</a></h3>
+<p>Reduce typing and errors:</p>
+<pre><code class="language-bash">bashrs [normal]&gt; base_dir=/var/lib/myapp
+bashrs [normal]&gt; config_dir=$base_dir/config
+bashrs [normal]&gt; data_dir=$base_dir/data
+</code></pre>
+<h2 id="keyboard-shortcuts-reference"><a class="header" href="#keyboard-shortcuts-reference">Keyboard Shortcuts Reference</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Shortcut</th><th>Action</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Tab</code></td><td>Auto-complete commands, modes, files</td></tr>
+<tr><td><code>Ctrl-C</code></td><td>Cancel current line / Cancel multiline input</td></tr>
+<tr><td><code>Ctrl-D</code></td><td>Exit REPL (EOF)</td></tr>
+<tr><td><code>Ctrl-L</code></td><td>Clear screen (alias for <code>:clear</code>)</td></tr>
+<tr><td><code>Ctrl-U</code></td><td>Delete line before cursor</td></tr>
+<tr><td><code>Ctrl-K</code></td><td>Delete line after cursor</td></tr>
+<tr><td><code>Ctrl-W</code></td><td>Delete word before cursor</td></tr>
+<tr><td><code>↑</code></td><td>Previous command (history)</td></tr>
+<tr><td><code>↓</code></td><td>Next command (history)</td></tr>
+<tr><td><code>Ctrl-R</code></td><td>Reverse search history</td></tr>
+<tr><td><code>Ctrl-A</code></td><td>Move cursor to start of line</td></tr>
+<tr><td><code>Ctrl-E</code></td><td>Move cursor to end of line</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="next-steps"><a class="header" href="#next-steps">Next Steps</a></h2>
+<p>Now that you understand the REPL fundamentals, explore:</p>
+<ol>
+<li><strong><a href="./tutorial.html">Tutorial: Your First REPL Session</a></strong> - Hands-on walkthrough</li>
+<li><strong><a href="../reference/repl-commands.html">REPL Commands Reference</a></strong> - Complete command reference</li>
+<li><strong><a href="../concepts/purification.html">Purification Concepts</a></strong> - Understanding transformations</li>
+<li><strong><a href="../linting/security.html">Linting Rules</a></strong> - Security and quality rules</li>
+</ol>
+<h2 id="see-also"><a class="header" href="#see-also">See Also</a></h2>
+<ul>
+<li><a href="../getting-started/repl.html">Interactive REPL (Getting Started)</a> - Quick start guide</li>
+<li><a href="../reference/cli.html">CLI Commands Reference</a> - bashrs CLI documentation</li>
+<li><a href="../reference/configuration.html">Configuration</a> - Configuration options</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../repl/tutorial.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../concepts/purification.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../repl/tutorial.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../concepts/purification.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+        <script src="../ace-2a3cd908.js"></script>
+        <script src="../mode-rust-2c9d5c9a.js"></script>
+        <script src="../editor-16ca416c.js"></script>
+        <script src="../theme-dawn-4493f9c8.js"></script>
+        <script src="../theme-tomorrow_night-9dbe62a9.js"></script>
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-c2a407aa.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-a0b12cfe.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

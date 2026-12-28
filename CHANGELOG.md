@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A command as a condition is judged by its exit status** (#1387). `if exec("true")` and `if grep("-q", …)` tested whether the command printed something, so the first took the `else` branch. The same holds for `while`, `!`, `&&` and `||`.
 - **`let x = fs_exists("f")` is `true` or `false`** (#1387). It was an empty text, and a file that is not there ended the script. The same holds for `fs_is_file`, `fs_is_dir`, `string_contains`, `string_starts_with` and `string_ends_with`.
 - **A function of the program comes before a builtin with the same name** (#1387). A program with its own `string_len` or `array_len` ran the one of bashrs.
+- **The settings of a step in `installer.toml` have their effect** (#1419): `timing` with `timeout` and `retry`, `on_failure`, `checkpoint` with `rollback` and `state_files`, `environment`, `privileges`, `constraints`, `uses_artifacts`, `verification`, and the conditions `file_mode`, `user_in_group` and `env_matches`. So do `[installer.environment]`, the `os`, `arch` and `privileges` of `[installer.requirements]`, and `[[artifact]]` with its SHA-256. Before, a warning said that they do nothing, or `run` refused the file.
+- **`ContainerTestMatrix::simulate` invents no results** (#1419). It reported 7 passed steps for a platform that never ran. It reports each platform as skipped now, and is deprecated.
+- **SEC008 and SEC015 report a download into `/bin/sh`, `sudo -E bash` or `env X=1 sh`** (#1493), as they do for `| sh`. `curl … || sh other.sh` is no longer reported: `||` is no pipe.
 - **`return p(x);` runs `p`** where neither function has a value (#1503). In `main` the script printed a debug text instead.
 - **`bashrs lint` reports a script that no shell can read** (#1455). `if` without `fi`, `for` without `done` and the like had no finding and exit status 0. They are an error now, SC1073, which names the missing word and the line of what it closes. On 625 real scripts it reports each one that `bash -n` rejects, except for an open quote, which stays SC1078, and none that `bash -n` accepts. zsh, ksh and fish scripts are not judged.
 - **`bashrs lint --fix` leaves a path in `/tmp` as it is** (#1504). It put `$(mktemp)` there, so `touch /tmp/a.log` became `touch $(mktemp)g`, and two lines with one path got two files. In 499 real scripts this changed 1,446 lines of 52 files. SEC006, SEC013 and REL005 still report the path and advise `mktemp`.
@@ -43,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`bashrs lint` can fail for a script that passed**, because of SC1073. Such a script does not run. `--ignore SC1073` and `# shellcheck disable=SC1073` turn the rule off.
+- **`bashrs lint` can fail for a script that passed**, because of SC1073. Such a script does not run. `--ignore SC1073` and `# shellcheck disable=SC1073` turn the rule off. So it can because of SEC008 and SEC015, which find more downloads into a shell.
+- **`bashrs installer run` can stop where it went on**: on a system that `[installer.requirements]` does not name, without root, or after a timeout.
 - Four corpus entries (B-701, B-955, B-1257, M-17150) had a single `{` in a format string, which `rustc` does not accept. They have `{{` now.
 - 22 corpus entries expected a line of the old script, 18 of them the line that saved a loop variable. They expect the line that is there now.
 - **The corpus score compares the result of a script with the result of its Rust program** (#1388). Before, a script had to end in time, and what it printed did not count. The outcomes of the programs were recorded once with `rustc` and are part of bashrs, so a run needs no compiler. The score falls from 84.7 to 83.5 for this reason and because more programs are refused.

@@ -246,33 +246,19 @@ impl ContainerTestMatrix {
         Ok(())
     }
 
-    /// Simulate running the matrix (for testing/dry-run)
-    pub fn simulate(&mut self) -> MatrixSummary {
-        let start = std::time::Instant::now();
-
-        for platform in &self.config.platforms {
-            // Simulate test result based on platform
-            let result = self.simulate_platform(platform);
-            self.results.push(result);
-        }
-
-        self.generate_summary(start.elapsed())
+    /// Records the result of a platform.
+    pub fn add_result(&mut self, result: PlatformResult) {
+        self.results.push(result);
     }
 
-    /// Simulate a single platform test
-    fn simulate_platform(&self, platform: &Platform) -> PlatformResult {
-        // Simulate based on platform characteristics
-        let duration = Duration::from_secs(60 + (platform.image.len() as u64 * 5));
-
-        // Alpine might have compatibility issues
-        if platform.image.contains("alpine") {
-            return PlatformResult::skipped(platform.clone(), "musl libc may be incompatible");
+    /// Reports each platform as skipped, because nothing runs here. Up to 8.3.1 it invented
+    /// results (#1419).
+    #[deprecated(since = "8.4.0", note = "runs nothing; use `add_result` with a real result")]
+    pub fn simulate(&mut self) -> MatrixSummary {
+        for platform in self.config.platforms.clone() {
+            self.add_result(PlatformResult::skipped(platform, "bashrs did not run it"));
         }
-
-        // Simulate step count based on installer
-        let steps = 7; // Typical installer has ~7 steps
-
-        PlatformResult::passed(platform.clone(), duration, steps)
+        self.generate_summary(Duration::ZERO)
     }
 
     /// Generate summary from results
