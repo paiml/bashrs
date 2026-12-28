@@ -413,7 +413,9 @@ impl Editor {
         } else {
             ""
         };
-        let after = if last.contains('#') || last.ends_with('\\') {
+        // The end word of a here-document stands alone on its line (#1411).
+        let may_end_a_text = code.contains("<<") && code.contains('\n') && !code.ends_with('\n');
+        let after = if may_end_a_text || last.contains('#') || last.ends_with('\\') {
             "\n"
         } else {
             ""
