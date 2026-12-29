@@ -6,7 +6,7 @@
 //! PATH/LD_PRELOAD manipulation.
 
 use crate::linter::constants::Constants;
-use crate::linter::shell_words::{Script, ScriptCommand};
+use crate::linter::shell_words::{Reach, Script, ScriptCommand};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -33,44 +33,53 @@ static RE_AUTHKEYS: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r">>\s*(?:\S*/)?\.?ssh/authorized_keys").expect("valid regex")
 });
 
-fn is_single_quoted_echo_literal(line: &str) -> bool {
-    let t = line.trim();
-    if !(t.starts_with("echo ") || t.starts_with("printf "))
-        || t.contains("$'")
-        || t.ends_with('\\')
-    {
+fn line_byte_offset(source: &str, line_num: usize) -> usize {
+    source
+        .split_inclusive('\n')
+        .take(line_num.saturating_sub(1))
+        .map(str::len)
+        .sum()
+}
+
+fn is_pure_single_quoted(raw: &str) -> bool {
+    raw.len() >= 2
+        && raw.starts_with('\'')
+        && raw.ends_with('\'')
+        && !raw[1..raw.len() - 1].contains('\'')
+}
+
+fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
+    let line_start = line_byte_offset(source, line_num);
+    let line = script.line(line_num);
+    let mut matches = RE_AUTHKEYS.find_iter(line).peekable();
+    if matches.peek().is_none() {
         return false;
     }
-    let (b, mut sq, mut sq0, mut dq, mut i) = (t.as_bytes(), Vec::new(), None, false, 0);
-    while i < b.len() {
-        match (sq0, dq, b[i]) {
-            (Some(s), _, b'\'') => {
-                sq.push(s..i);
-                sq0 = None;
-            }
-            (None, _, b'\\') if i + 1 < b.len() => {
-                i += 2;
-                continue;
-            }
-            (None, true, b'"') => dq = false,
-            (None, true, c) if c == b'`' || b[i..].starts_with(b"$(") => return false,
-            (None, false, b'\'') => sq0 = Some(i),
-            (None, false, b'"') => dq = true,
-            (None, false, c)
-                if matches!(c, b';' | b'|' | b'&' | b'>' | b'<' | b'`')
-                    || b[i..].starts_with(b"$(") =>
-            {
-                return false
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    sq0.is_none()
-        && !dq
-        && RE_AUTHKEYS
-            .find_iter(t)
-            .all(|m| sq.iter().any(|r| m.start() > r.start && m.start() < r.end))
+    let commands = script.commands();
+    matches.all(|m| {
+        let abs_start = line_start + m.start();
+        let abs_end = line_start + m.end();
+        commands.iter().any(|c| {
+            c.reach == Reach::Code
+                && (c.is_named("echo") || c.is_named("printf"))
+                && c.parent.is_none()
+                && c.blocks.is_empty()
+                && c.redirects.is_empty()
+                && commands
+                    .iter()
+                    .filter(|o| o.reach == Reach::Code && o.pipeline == c.pipeline)
+                    .count()
+                    == 1
+                && c.words()
+                    .iter()
+                    .all(|w| w.substitutions.is_empty() && !w.raw.starts_with("-v"))
+                && c.words().iter().any(|w| {
+                    let w_start = w.col.saturating_sub(1);
+                    let w_end = w_start + w.raw.len();
+                    is_pure_single_quoted(&w.raw) && w_start < abs_start && abs_end < w_end
+                })
+        })
+    })
 }
 
 static RE_LD_PRELOAD: LazyLock<regex::Regex> =
@@ -130,6 +139,9 @@ fn asks_for_key(ask: &ScriptCommand, add: &ScriptCommand) -> bool {
 /// Check for privilege escalation patterns.
 pub fn check(source: &str) -> LintResult {
     let mut diagnostics = Vec::new();
+    let script = source
+        .contains("authorized_keys")
+        .then(|| Script::new(source));
 
     for (line_num, line) in source.lines().enumerate() {
         let ln = line_num + 1;
@@ -188,7 +200,11 @@ pub fn check(source: &str) -> LintResult {
             ));
         }
 
-        if RE_AUTHKEYS.is_match(line) && !is_single_quoted_echo_literal(line) {
+        if RE_AUTHKEYS.is_match(line)
+            && !script
+                .as_ref()
+                .is_some_and(|s| is_inert_authkeys_literal(s, source, ln))
+        {
             let (severity, message) = if adds_constant_keys_once(source, ln) {
                 (
                     Severity::Warning,
@@ -335,6 +351,10 @@ mod tests {
             "echo '>> ~/.ssh/authorized_keys' | sh\n",
             "echo 'ok' 1>> ~/.ssh/authorized_keys\n",
             "echo \"$(evil)\" '>> ~/.ssh/authorized_keys'\n",
+            "echo \"${x+\"'\"}$key\" >> ~/.ssh/authorized_keys # '\n",
+            "{\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "eval \"$(\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n)\"\n",
+            "printf -v cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\neval \"$cmd\"\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

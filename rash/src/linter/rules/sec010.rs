@@ -40,6 +40,7 @@
 //! fi
 //! ```
 
+use crate::linter::shell_words::{Script, ShellWord, WordRole};
 use crate::linter::taint::{self, TaintKind, TaintMap};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
@@ -129,9 +130,21 @@ pub fn check(source: &str) -> LintResult {
     // rule fires on a line the script never executes.
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
 
+    let script = Script::new(source);
+    let child_analysis = analyze_child_shells(&script, &taint);
+    for (line_1based, line_len) in child_analysis.unsafe_lines {
+        let span = Span::new(line_1based, 1, line_1based, line_len);
+        result.add(Diagnostic::new(
+            "SEC010",
+            Severity::Error,
+            "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'",
+            span,
+        ));
+    }
+    let masked_source = apply_masks(source, &child_analysis.masks);
+
     let mut cwd = CwdTaint::default();
-    let (mut in_child, mut child_op, mut pending_args) = (false, false, false);
-    for (line_num, line) in source.lines().enumerate() {
+    for (line_num, (line, masked)) in source.lines().zip(masked_source.lines()).enumerate() {
         let trimmed = line.trim();
 
         if trimmed.starts_with('#')
@@ -140,32 +153,10 @@ pub fn check(source: &str) -> LintResult {
         {
             continue;
         }
-        if pending_args {
-            check_child_forwarded_args(line, line_num, &taint, &mut result);
-            pending_args = line.trim_end_matches('\r').ends_with('\\');
-        }
+
+        check_file_ops(masked, line_num, &taint, &mut result);
         check_traversal_patterns(line, line_num, &mut result);
-        let was_in_child = in_child;
-        let cl = mask_child_shell_line(line, &mut in_child);
-        if was_in_child {
-            child_op |= cl.closed_op;
-            if !cl.closed {
-                continue;
-            }
-            if child_op {
-                check_child_forwarded_args(&cl.masked, line_num, &taint, &mut result);
-                pending_args = line.trim_end_matches('\r').ends_with('\\');
-            }
-            child_op = cl.open_op;
-        } else if in_child {
-            child_op = cl.open_op;
-        }
-        if cl.single_op {
-            check_child_forwarded_args(&cl.masked, line_num, &taint, &mut result);
-            pending_args |= line.trim_end_matches('\r').ends_with('\\');
-        }
-        check_file_ops(&cl.masked, line_num, &taint, &mut result);
-        track_cwd_taint(&cl.masked, line_num, &taint, &mut cwd, &mut result);
+        track_cwd_taint(masked, line_num, &taint, &mut cwd, &mut result);
     }
 
     result
@@ -227,101 +218,129 @@ fn track_cwd_taint(
     }
 }
 
-fn check_child_forwarded_args(
-    line: &str,
-    line_num: usize,
-    taint: &TaintMap,
-    result: &mut LintResult,
-) {
-    if taint::var_names(line)
+fn is_pure_single_quoted(raw: &str) -> bool {
+    raw.len() >= 2
+        && raw.starts_with('\'')
+        && raw.ends_with('\'')
+        && !raw[1..raw.len() - 1].contains('\'')
+}
+
+fn is_shell_name(name: &str) -> bool {
+    matches!(name, "sh" | "bash" | "dash" | "zsh" | "ksh")
+}
+
+fn is_positional_or_special(v: &str) -> bool {
+    v.bytes().all(|b| b.is_ascii_digit())
+        || matches!(v, "@" | "*" | "#" | "?" | "-" | "$" | "!" | "_")
+}
+
+fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> bool {
+    taint::raw_var_names(&w.raw)
         .iter()
-        .any(|v| taint.var_taint(line_num, v) == TaintKind::External)
-    {
-        let span = Span::new(line_num + 1, 1, line_num + 1, line.len());
-        result.add(Diagnostic::new("SEC010", Severity::Error, "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'", span));
-    }
+        .any(|v| taint.var_taint(cmd_line, v) == TaintKind::External)
+        || taint::has_external_cmd(&w.raw)
+        || w.substitutions
+            .iter()
+            .any(|s| taint::has_external_cmd(&s.text))
 }
 
-fn is_unquoted_code_pos(s: &str, target: usize) -> bool {
-    if s.contains("$'") {
-        return false;
-    }
-    let (b, mut q, mut i) = (s.as_bytes(), None, 0);
-    while i < target && i < b.len() {
-        if taint::quote_step(b, &mut i, &mut q) {
-            continue;
-        }
-        if b[i] == b'#' && (i == 0 || b" \t;|&({".contains(&b[i - 1])) {
-            return false;
-        }
-        i += 1;
-    }
-    q.is_none()
-}
-
-struct ChildLine {
-    masked: String,
-    closed: bool,
-    closed_op: bool,
-    open_op: bool,
-    single_op: bool,
+struct ChildShellAnalysis {
+    masks: Vec<(usize, usize)>,
+    unsafe_lines: Vec<(usize, usize)>,
 }
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
 /// scope; its `$1` is that child's own positional, not this script's input.
-/// Blank it (same length, so spans stay valid) before the rule looks at the line.
-fn mask_child_shell_line(line: &str, in_child: &mut bool) -> ChildLine {
-    static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)'").unwrap()
-    });
-    static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'[^']*$").unwrap()
-    });
-    let (mut out, mut scan_from, mut closed, mut closed_op) = (line.to_string(), 0, false, false);
-    if *in_child {
-        let Some(close) = line.find('\'') else {
-            return ChildLine {
-                masked: String::new(),
-                closed: false,
-                closed_op: contains_file_operation(line),
-                open_op: false,
-                single_op: false,
-            };
+/// Compute interior byte ranges of proven-safe single-quoted `-c` bodies so we
+/// can blank them while preserving line numbers 1-for-1. For unsafe `-c`
+/// invocations whose first body line immediately follows `'` and contains a
+/// file operation, also report `(line_1based, line_len)` directly so single-line
+/// forms like `sh -c 'rm -rf "$1"' _ "$1"` are never missed.
+fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnalysis {
+    let code_cmds: Vec<_> = script.code().collect();
+    let mut masks = Vec::new();
+    let mut unsafe_lines = Vec::new();
+    for c in &code_cmds {
+        let words = c.words();
+        let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
+        let Some(cmd_idx) = words.iter().enumerate().position(|(i, w)| {
+            w.expansions.is_empty()
+                && w.substitutions.is_empty()
+                && is_shell_name(w.literal.rsplit('/').next().unwrap_or(&w.literal))
+                && (w.role == WordRole::CommandName
+                    || (has_wrapper
+                        && w.role == WordRole::Argument
+                        && words[i + 1..].iter().any(|f| {
+                            f.raw.starts_with('-')
+                                && !f.raw.starts_with("--")
+                                && f.raw.contains('c')
+                        })))
+        }) else {
+            continue;
         };
-        closed_op = contains_file_operation(&line[..close]);
-        out.replace_range(..=close, &" ".repeat(close + 1));
-        (*in_child, closed, scan_from) = (false, true, close + 1);
-    }
-    let (tail, mut last_end, mut open_op, mut single_op) = (&line[scan_from..], 0, false, false);
-    for caps in CHILD.captures_iter(tail) {
-        let (m, body) = (caps.get(0).expect("g0"), caps.get(1).expect("g1"));
-        if is_unquoted_code_pos(tail, m.start()) {
-            single_op |= contains_file_operation(body.as_str());
-            out.replace_range(
-                scan_from + body.start()..scan_from + body.end(),
-                &" ".repeat(body.len()),
-            );
-            last_end = m.end();
+        let Some(c_flag_rel) = words[cmd_idx + 1..].iter().position(|w| {
+            w.raw.starts_with('-') && !w.raw.starts_with("--") && w.raw.contains('c')
+        }) else {
+            continue;
+        };
+        let body_idx = cmd_idx + 1 + c_flag_rel + 1;
+        let Some(body_w) = words.get(body_idx) else {
+            continue;
+        };
+        if !is_pure_single_quoted(&body_w.raw) {
+            continue;
+        }
+        let cmd_line_1based = script.position(c.start()).0;
+        let cmd_line = cmd_line_1based.saturating_sub(1);
+        let same_stage_exec = code_cmds
+            .iter()
+            .filter(|o| o.pipeline == c.pipeline && o.stage == c.stage)
+            .count()
+            > 1;
+        let other_words_safe = !same_stage_exec
+            && words.iter().enumerate().all(|(i, w)| {
+                i == body_idx
+                    || (!w.raw.contains("{}")
+                        && w.literal != "xargs"
+                        && !word_has_external_taint(w, cmd_line, taint))
+            });
+        let body_vars_safe = taint::raw_var_names(&body_w.raw)
+            .iter()
+            .filter(|v| !is_positional_or_special(v))
+            .all(|v| taint.var_taint(cmd_line, v) != TaintKind::External);
+        if other_words_safe && body_vars_safe {
+            let w_start = body_w.col.saturating_sub(1);
+            let w_end = w_start + body_w.raw.len();
+            if w_start + 1 < w_end.saturating_sub(1) {
+                masks.push((w_start + 1, w_end - 1));
+            }
+        } else {
+            let inner = &body_w.raw[1..body_w.raw.len() - 1];
+            if inner.lines().next().is_some_and(contains_file_operation) {
+                unsafe_lines.push((cmd_line_1based, script.line(cmd_line_1based).len()));
+            }
         }
     }
-    if let Some(m) = CHILD_OPEN
-        .find(&tail[last_end..])
-        .filter(|m| is_unquoted_code_pos(tail, last_end + m.start()))
-    {
-        let abs = scan_from + last_end + m.start();
-        if let Some(q) = line[abs..].find('\'') {
-            open_op = contains_file_operation(&line[abs + q + 1..]);
-            out.replace_range(abs + q + 1.., &" ".repeat(line.len() - (abs + q + 1)));
+    ChildShellAnalysis {
+        masks,
+        unsafe_lines,
+    }
+}
+
+fn apply_masks(source: &str, masks: &[(usize, usize)]) -> String {
+    if masks.is_empty() {
+        return source.to_string();
+    }
+    let mut bytes = source.as_bytes().to_vec();
+    for &(start, end) in masks {
+        let hi = end.min(bytes.len());
+        for b in bytes.get_mut(start..hi).into_iter().flatten() {
+            if *b != b'\n' && *b != b'\r' {
+                *b = b' ';
+            }
         }
-        *in_child = true;
     }
-    ChildLine {
-        masked: out,
-        closed,
-        closed_op,
-        open_op,
-        single_op,
-    }
+    String::from_utf8(bytes).unwrap_or_else(|_| source.to_string())
 }
 
 /// Find a command in a line (word boundary detection)
@@ -534,7 +553,7 @@ mod only_path_env_var_tests {
 }
 
 #[cfg(test)]
-mod sec010_v3_tests {
+mod sec010_child_and_taint_tests {
     use super::*;
 
     fn has_error(s: &str) -> bool {
@@ -557,10 +576,16 @@ mod sec010_v3_tests {
             "t=$(mktemp /tmp/x.XXXXXX)\nsh -c '\n  rm -f \"$1\"\n' _ \"$t\"\n"
         ));
         assert!(!has_error(
+            "t=$(mktemp /tmp/x.XXXXXX)\nsudo -u user sh -c '\n  cd \"$1\"\n' _ \"$t\"\n"
+        ));
+        assert!(!has_error(
             "t=$(mktemp /tmp/x.XXXXXX)\nsh -c 'rm -f \"$1\"' _ \"$t\"\n"
         ));
         assert!(!has_error(
             "find /tmp/work -type f | while read -r f; do\n  rm -f \"$f\"\ndone\n"
+        ));
+        assert!(!has_error(
+            "d=/tmp/work\nl=/tmp/locks\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'NR==FNR{a[$2];next} !($0 in a)' \"$l\"/*.sha256 - | while read -r f; do\n  rm -f \"$f\"\ndone\n"
         ));
         assert!(!has_error(
             "d=/tmp/work\n(cd \"$d\" && find . -type f) | cut -f2 \\\n  | awk '{print $1}' | while read -r f; do\n  rm -f \"$f\"\ndone\n"
@@ -576,6 +601,8 @@ mod sec010_v3_tests {
             "x=$'a\\'b'\"$1\"\nrm -rf \"$x\"\n",
             "x=\"$(echo case) ' $1\"\nrm -rf \"$x\"\n",
             "x=\"$(case a in a) echo \"$(echo ok)\" \"it's $1\";; esac)\"\nrm -rf \"$x\"\n",
+            "x=\"`: \"'\"`$1\"\nrm -rf \"$x\"\n",
+            "x=\"${y+\"'\"}$1\"\nrm -rf \"$x\"\n",
             "x=$(\"/usr/bin/curl\" -s https://example.org/p)\nrm -rf \"$x\"\n",
             "x=$(/usr/bin/env curl -s https://example.org/p)\nrm -rf \"$x\"\n",
             "x=$(2>/dev/null curl -s https://example.org/p)\nrm -rf \"$x\"\n",
@@ -583,16 +610,22 @@ mod sec010_v3_tests {
             "x=$(eval curl -s https://example.org/p)\nrm -rf \"$x\"\n",
             "x=$(sh -c 'curl -s https://example.org/p')\nrm -rf \"$x\"\n",
             "x=$(./curl -s https://example.org/p)\nrm -rf \"$x\"\n",
-            "echo $'a\\'|'; curl -s https://example.org/l | while read -r f; do rm -rf \"$f\"; done\n",
+            "x=$(ssh-keyscan example.org)\nrm -rf \"$x\"\n",
+            ": # ; find /tmp -type f | \\\nread -r f\nrm -rf \"$f\"\n",
+            "echo hi | read -r dummy && \\\nx=\"$1\"\nrm -rf \"$x\"\n",
+            "echo $'a\\'|'; curl -s https://example.org/l | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "x=a; case \"$x\" in a|b) read -r f;; esac\nrm -rf \"$f\"\n",
             "echo ok | true & read -r f\nrm -rf \"$f\"\n",
-            "head - | while read -r f; do rm -rf \"$f\"; done\n",
-            "head -n 10 <&0 | while read -r f; do rm -rf \"$f\"; done\n",
-            "tee /tmp/log | while read -r f; do rm -rf \"$f\"; done\n",
-            "curl -s https://example.org/l | while read -r f; do rm -rf \"$f\"; done\n",
-            "curl -s https://example.org/l | while read -r f; do printf \"$(rm -rf \"$f\")\"; done\n",
-            "curl -s https://example.org/l | while read -r f; do printf '%s' \"$f\" | xargs rm -rf; done\n",
-            "curl -s https://example.org/l | while read -r f; do printf '%s' \"$f\"; rm -rf \"$f\"; done\n",
+            "head - | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "head -n 10 <&0 | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "tee /tmp/log | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "curl -s https://example.org/l | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "exec 3<&0\nfind /dev/null | head -n 10 <&3 | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "find /tmp -maxdepth 0 | python3 -c \"print(1)\" | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "exec 3<&0\nfind /dev/null | while read -r f <&3; do\n  rm -rf \"$f\"\ndone\n",
+            "find /tmp -type f | while read -r f <<< \"$1\"; do\n  rm -rf \"$f\"\ndone\n",
+            "find /dev/null -exec sh -c 'head -n 100' + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "find /dev/null | : \"`: \"'\"`\" ; read -r f # '\nrm -rf \"$f\"\n",
             "cat \"$1\" | while read -r p; do printf '%s\\n' \"$p\"; done\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
@@ -602,8 +635,18 @@ mod sec010_v3_tests {
     #[test]
     fn test_sec010_child_shell_and_heredoc_bypasses_stay_red() {
         for s in [
+            "(true)# sh -c '\nrm -rf \"$1\"\n",
             "true;# sh -c '\nrm -rf \"$1\"\n",
             "echo $'a\\' sh -c '\nrm -rf \"$1\"\n",
+            "sh -c '\n  echo ok\n# '\nrm -rf \"$1\"\n",
+            "sh -c '\n  rm -rf \"$1\"\n# ' _ \"$1\"\n",
+            "cat <<EOF\nsh -c '\nEOF\nrm -rf \"$1\"\n",
+            "msg='hello\nsh -c '\nrm -rf \"$1\"\n",
+            "TARGET=\"$1\"\nexport TARGET\nsh -c '\n  rm -rf \"$TARGET\"\n'\n",
+            "X=\"$1\" sh -c '\n  rm -rf \"$X\"\n'\n",
+            "sh -c '\n  rm -rf \"$2\"\n' _ \"\n\" \"$1\"\n",
+            "find \"$1\" -exec sh -c '\n  rm -rf \"$1\"\n' _ {} \\;\n",
+            "echo \"${x+\" sh -c ' \"}\"\nrm -rf \"$1\"\n",
             "sh -c '\n  echo ok\n' ; echo \\' ; rm -rf \"$1\" ; sh -c '\n  echo ok\n'\n",
             "sh -c '\n  rm -rf \"$1\"\n' _ \\\n  \"$1\"\n",
             "sh -c 'rm -rf \"$1\"' _ \"$1\"\n",
