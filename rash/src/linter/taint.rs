@@ -779,16 +779,25 @@ fn count_keywords(code: &str, words: &[&str]) -> usize {
 // statement recognisers
 // ---------------------------------------------------------------------------
 
-fn apply_external_only_assignments(ctx: &mut Ctx, line: &str, from: usize, starts_quoted: bool) {
-    let mut cur = line;
-    while !cur.is_empty() {
-        let stmt = first_statement(cur);
-        if let Some((name, rhs)) = split_assignment(stmt) {
-            if compute_rhs_fresh(ctx, rhs, starts_quoted) == TaintKind::External {
-                ctx.set(name, TaintKind::External, from);
-            }
+fn apply_external_only_assignments(
+    ctx: &mut Ctx,
+    script: &Script<'_>,
+    line: &str,
+    from: usize,
+    starts_quoted: bool,
+) {
+    apply_read(ctx, script, line, from, starts_quoted);
+    let mut scratch = Ctx {
+        current: ctx.current.clone(),
+        in_function: ctx.in_function,
+        ..Ctx::default()
+    };
+    apply_for_loop(&mut scratch, line, from);
+    apply_assignment(&mut scratch, line, from, None, starts_quoted);
+    for (name, kind) in scratch.current {
+        if kind == TaintKind::External {
+            ctx.set(name, TaintKind::External, from);
         }
-        cur = next_statement_tail(cur);
     }
 }
 
@@ -817,7 +826,7 @@ fn apply_line_or_array(
                     .flatten();
             }
         } else {
-            apply_external_only_assignments(ctx, line, from, starts_quoted);
+            apply_external_only_assignments(ctx, script, line, from, starts_quoted);
         }
         return;
     }
@@ -893,10 +902,7 @@ fn apply_line(
     block: Option<usize>,
     starts_quoted: bool,
 ) {
-    let had_read = apply_read(ctx, script, line, from, starts_quoted);
-    if had_read && !line.contains([';', '&', '|']) {
-        return;
-    }
+    apply_read(ctx, script, line, from, starts_quoted);
     let had_for = apply_for_loop(ctx, line, from);
     if had_for && !line.contains([';', '&', '|']) {
         return;
@@ -1768,22 +1774,7 @@ fn is_sanitizer_rhs(rhs: &str) -> bool {
         || rhs.contains("readlink --canonicalize")
 }
 
-fn apply_single_read(
-    ctx: &mut Ctx,
-    script: &Script<'_>,
-    stmt: &str,
-    from: usize,
-    starts_quoted: bool,
-) -> bool {
-    if !starts_quoted {
-        let words = split_statement_words(stmt);
-        if !stmt_head_cmd(&words)
-            .as_deref()
-            .is_some_and(|c| READ_COMMANDS.contains(&c))
-        {
-            return false;
-        }
-    }
+fn apply_single_read(ctx: &mut Ctx, script: &Script<'_>, stmt: &str, from: usize) -> bool {
     let Some(args) = read_command_args(stmt) else {
         return false;
     };
@@ -1823,13 +1814,13 @@ fn apply_read(
     starts_quoted: bool,
 ) -> bool {
     if starts_quoted {
-        return apply_single_read(ctx, script, line, from, true);
+        return apply_single_read(ctx, script, line, from);
     }
     let mut cur = line;
     let mut assigned = false;
     while !cur.is_empty() {
         let stmt = first_statement(cur);
-        if apply_single_read(ctx, script, stmt, from, false) {
+        if apply_single_read(ctx, script, stmt, from) {
             assigned = true;
         }
         cur = next_statement_tail(cur);
@@ -1987,14 +1978,19 @@ fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
     }
 }
 
-fn word_touches_shell_env(lit: &str) -> bool {
+pub(crate) fn word_touches_shell_env(lit: &str) -> bool {
     if matches!(
         lit,
         "PATH=/usr/bin:/bin" | "PATH=/bin:/usr/bin" | "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
     ) {
         return false;
     }
-    if lit.contains("BASH_FUNC_") {
+    if lit.contains("BASH_FUNC_")
+        || lit.starts_with("LD_")
+        || lit
+            .rsplit_once('=')
+            .is_some_and(|(_, r)| r.starts_with("LD_"))
+    {
         return true;
     }
     const SHELL_ENV_VARS: &[&str] = &[
@@ -2006,6 +2002,13 @@ fn word_touches_shell_env(lit: &str) -> bool {
         "BASH_CMDS",
         "BASH_ALIASES",
         "ZDOTDIR",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "FPATH",
+        "BASH_LOADABLES_PATH",
+        "GLOBIGNORE",
     ];
     SHELL_ENV_VARS.iter().any(|&v| {
         lit == v
@@ -2019,16 +2022,25 @@ fn word_touches_shell_env(lit: &str) -> bool {
 }
 
 fn word_expands_shell_env_assign(w: &ShellWord) -> bool {
-    if w.raw.contains("BASH_ENV")
-        || w.raw.contains("BASH_CMDS")
-        || w.raw.contains("BASH_ALIASES")
-        || w.raw.contains("LD_PRELOAD")
-    {
+    const ALWAYS_BAD: &[&str] = &[
+        "BASH_ENV",
+        "BASH_CMDS",
+        "BASH_ALIASES",
+        "LD_PRELOAD",
+        "BASH_FUNC_",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PROMPT_COMMAND",
+        "BASH_LOADABLES_PATH",
+        "ZDOTDIR",
+        "LD_",
+    ];
+    if ALWAYS_BAD.iter().any(|k| w.raw.contains(k)) {
         return true;
     }
     w.raw.contains("${")
         && w.raw.contains('=')
-        && ["PATH", "ENV", "CDPATH"]
+        && ["PATH", "ENV", "CDPATH", "PS4", "FPATH", "GLOBIGNORE"]
             .iter()
             .any(|v| word_pos(&w.raw, v).is_some())
 }
@@ -2079,6 +2091,7 @@ fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
                 | "history"
                 | "histexpand"
                 | "fc"
+                | "shopt"
         );
     let bad_dot = w.literal == "."
         && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
@@ -2243,7 +2256,17 @@ fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
 /// alongside SEC010/SEC022 exemptions (`=~`, same-line `${...` + `$(` / `` ` ``,
 /// `$(` with `case`/`[[`, or `=(` with `$(`/`[[`/`case`).
 pub(crate) fn source_has_exotic_parser_syntax(source: &str) -> bool {
-    if source.contains("=~") || source.contains("<(") || source.contains(">(") {
+    if source.contains("=~")
+        || source.contains("<(")
+        || source.contains(">(")
+        || word_pos(source, "shopt").is_some()
+    {
+        return true;
+    }
+    let has_extglob = ["+(", "@(", "*(", "?(", "!("]
+        .iter()
+        .any(|p| source.contains(p));
+    if source.contains("[[") && has_extglob {
         return true;
     }
     let has_sub = source.contains("$(") || source.contains('`');
@@ -4239,6 +4262,13 @@ mod taint_script_tests {
             ),
             ("t=/tmp/safe\nx='\na=(\n'\nt=\"$1\"\n: ')'\n", 5, "t"),
             ("t=/tmp/safe\na+=1 command export t=\"$1\"\n", 2, "t"),
+            ("eval read -r t\n", 1, "t"),
+            ("case a=b in\n*=*) read -r t ;;\nesac\n", 2, "t"),
+            (
+                "a=(\"$(case $(echo a) in a|[[) : ;; esac)\")\nread -r t\n",
+                2,
+                "t",
+            ),
         ] {
             assert_eq!(
                 analyze(src).var_taint(line_idx, var),

@@ -1096,6 +1096,10 @@ pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
     let mut stack = vec![b'('];
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
+        if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
+            i = find_close_paren(bytes, i + 1).saturating_add(1);
+            continue;
+        }
         if let Some(next) = skip_find_close_quoted(bytes, i, b)
             .or_else(|| skip_paren_comment(bytes, start, i))
             .or_else(|| step_case_branch_end(bytes, i, &mut stack))
@@ -1532,7 +1536,7 @@ fn command_name_of(w: &ShellWord) -> Option<String> {
 /// place that fixes every caller at once, without touching `find_close` or
 /// the three lexer call sites that each independently choose to fall back to
 /// `bytes.len()` on purpose (documented as total/panic-free above).
-fn to_shell_word(text: &str, base: usize, w: &RawWord) -> ShellWord {
+pub(super) fn to_shell_word(text: &str, base: usize, w: &RawWord) -> ShellWord {
     let end = w.end.min(text.len());
     ShellWord {
         col: base + w.start + 1,

@@ -637,11 +637,7 @@ impl<'f> Reader<'f> {
             }
         }
         if st.started_in_array || st.started_in_db {
-            self.read_substitutions(
-                &text,
-                text.toks.get(st.start..toks.len()).unwrap_or(&[]),
-                place,
-            );
+            self.emit_as_args(&text, st.start..toks.len(), place);
         } else {
             self.emit(
                 &text,
@@ -650,6 +646,30 @@ impl<'f> Reader<'f> {
                 (st.before, Link::Other, st.stage),
             );
         }
+    }
+
+    fn emit_as_args(&mut self, text: &Text<'_>, range: std::ops::Range<usize>, place: Place) {
+        let toks = text.toks.get(range).unwrap_or(&[]);
+        let words: Vec<ShellWord> = toks
+            .iter()
+            .filter_map(|t| match t {
+                Tok::Word(w) => Some(super::to_shell_word(text.text, text.base, w)),
+                _ => None,
+            })
+            .collect();
+        if !words.is_empty() {
+            self.commands.push(ScriptCommand {
+                command: SimpleCommand { name: None, words },
+                reach: place.reach,
+                blocks: self.blocks.clone(),
+                guarded: true,
+                pipeline: self.pipeline,
+                stage: 0,
+                parent: place.parent,
+                redirects: Vec::new(),
+            });
+        }
+        self.read_substitutions(text, toks, place);
     }
 
     fn step_word(
@@ -665,11 +685,7 @@ impl<'f> Reader<'f> {
             if uncont == "]]" {
                 self.in_double_bracket = false;
                 if st.started_in_db {
-                    self.read_substitutions(
-                        text,
-                        text.toks.get(st.start..=k).unwrap_or(&[]),
-                        place,
-                    );
+                    self.emit_as_args(text, st.start..k + 1, place);
                     st.start = k + 1;
                     st.started_in_db = false;
                 }
@@ -711,7 +727,7 @@ impl<'f> Reader<'f> {
         if self.in_double_bracket {
             self.in_double_bracket = false;
             if st.started_in_db {
-                self.read_substitutions(text, text.toks.get(st.start..k).unwrap_or(&[]), place);
+                self.emit_as_args(text, st.start..k, place);
                 st.start = k + 1;
                 st.started_in_db = false;
                 return;
@@ -719,7 +735,7 @@ impl<'f> Reader<'f> {
         }
         if !self.in_case_head() && Self::step_array_sep(text, k, b, pos, &mut self.array_depth) {
             if self.array_depth == 0 && st.started_in_array {
-                self.read_substitutions(text, text.toks.get(st.start..=k).unwrap_or(&[]), place);
+                self.emit_as_args(text, st.start..k + 1, place);
                 st.start = k + 1;
                 st.started_in_array = false;
             }

@@ -424,6 +424,7 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 | "history"
                 | "histexpand"
                 | "fc"
+                | "shopt"
         ) || (base == "local"
             && c.words()[1..].iter().any(|a| a.literal.starts_with('-')))
             || w.literal == ".";
@@ -514,7 +515,7 @@ fn is_c_flag(raw: &str) -> bool {
     raw.starts_with('-')
         && !raw.starts_with("--")
         && raw.contains('c')
-        && !raw.contains(['i', 'l'])
+        && !raw.contains(['i', 'l', 'x'])
 }
 
 fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<(usize, usize)> {
@@ -537,17 +538,15 @@ fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<(usize, usize)> {
 fn is_unsafe_child_shell_flag(lit: &str) -> bool {
     matches!(
         lit,
-        "-i" | "-l" | "--rcfile" | "--init-file" | "--login" | "--interactive"
+        "-i" | "-l" | "-x" | "--rcfile" | "--init-file" | "--login" | "--interactive"
     ) || lit.starts_with("--rcfile=")
         || lit.starts_with("--init-file=")
-        || (lit.starts_with('-') && !lit.starts_with("--") && lit.contains(['i', 'l']))
+        || (lit.starts_with('-') && !lit.starts_with("--") && lit.contains(['i', 'l', 'x']))
 }
 
 fn is_unsafe_child_env_word(lit: &str) -> bool {
-    lit.starts_with("ZDOTDIR=")
-        || lit.starts_with("ENV=")
-        || lit.starts_with("BASH_ENV=")
-        || lit.contains("BASH_FUNC_")
+    taint::word_touches_shell_env(lit)
+        || lit.starts_with("IFS=")
         || (lit.starts_with("HOME=") && lit != "HOME=/nonexistent")
 }
 
@@ -1206,6 +1205,14 @@ mod sec010_child_and_taint_tests {
             "printf 'set -- \"%s\"\\n' \"$1\" > ~/.zshenv\nzsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             "export ZDOTDIR=/tmp/evil\nprintf 'set -- \"%s\"\\n' \"$1\" > /tmp/evil/.zshenv\nzsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             "t=/tmp/safe\na+=1 command export t=\"$1\"\nrm -rf \"$t\"\n",
+            "mkdir -p /tmp/d\na=(\n  \"${BASH_CMDS[find]:=/tmp/fake_find}\"\n)\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "a=(\n  \"${BASH_CMDS[bash]:=/tmp/fake_bash}\"\n)\nbash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "[[\n  -n \"${BASH_CMDS[bash]:=/tmp/fake_bash}\"\n]]\nbash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "eval read -r t\nrm -rf \"$t\"\n",
+            "case a=b in\n*=*) read -r t ;;\nesac\nrm -rf \"$t\"\n",
+            "a=(\"$(case $(echo a) in a|[[) : ;; esac)\")\nread -r t\nrm -rf \"$t\"\n",
+            "export PS4='$(sh /tmp/x)'\nenv SHELLOPTS=xtrace bash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "shopt -s extglob\n: +(a) [[\nexport BASH_ENV=/tmp/evil.sh\n: ]]\nbash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
