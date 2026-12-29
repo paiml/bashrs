@@ -538,7 +538,8 @@ fn collect_unsafe_child_lines(
     unsafe_lines: &mut Vec<(usize, usize, Severity)>,
 ) {
     for (i, line) in inner.lines().enumerate() {
-        let has_dynamic = contains_file_operation(line)
+        let unquoted = line.replace(['"', '\''], " ");
+        let has_dynamic = contains_file_operation(&unquoted)
             && (!taint::raw_var_names(line).is_empty()
                 || line.contains("$(")
                 || line.contains('`'));
