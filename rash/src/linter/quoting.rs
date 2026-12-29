@@ -104,6 +104,8 @@ pub(crate) struct LineLayout {
     /// The line continues the one before it: a quote, a substitution, a `\`, `|`, `&&` or
     /// a here-document is still open where it starts.
     pub(crate) joins: bool,
+    /// A quote, substitution, arithmetic, or here-document body is open at line start.
+    pub(crate) open_construct: bool,
     /// The line ends in a `\` that continues it.
     pub(crate) continued: bool,
     /// 0-based byte offset of the `#` that starts a comment.
@@ -149,6 +151,8 @@ pub struct QuotedRegions {
     heredoc_body: std::collections::HashSet<usize>,
     /// A quote opened and never closed. See [`unterminated_quote`].
     unterminated: Option<UnterminatedQuote>,
+    /// 0-based line where an unclosed construct or heredoc began, if any.
+    unclosed_from: Option<usize>,
     /// Indexed by `line - 1`.
     layout: Vec<LineLayout>,
 }
@@ -196,7 +200,8 @@ impl QuotedRegions {
         // read as a part of it.
         let open_line = scanner.construct_open_at;
         let heredoc_line = scanner.body.as_ref().map(|open| open.body_start - 1);
-        if let Some(line) = open_line.into_iter().chain(heredoc_line).min() {
+        let unclosed_from = open_line.into_iter().chain(heredoc_line).min();
+        if let Some(line) = unclosed_from {
             layout
                 .iter_mut()
                 .skip(line)
@@ -217,6 +222,7 @@ impl QuotedRegions {
                 .quote_open_at
                 .zip(scanner.quote_open_kind)
                 .map(|((line, col), kind)| UnterminatedQuote { kind, line, col }),
+            unclosed_from,
         }
     }
 
@@ -242,6 +248,14 @@ impl QuotedRegions {
 
     pub(crate) fn layout(&self) -> &[LineLayout] {
         &self.layout
+    }
+
+    pub(crate) fn unclosed_from(&self) -> Option<usize> {
+        self.unclosed_from
+    }
+
+    pub(crate) fn unterminated_quote(&self) -> Option<UnterminatedQuote> {
+        self.unterminated
     }
 
     /// The literal ranges on a 1-indexed line, in ascending order.
@@ -734,6 +748,7 @@ impl Scanner {
         self.inert = vec![false; bytes.len()];
         self.layout = LineLayout {
             joins: self.construct_open_at.is_some() || self.continued || self.operator_open,
+            open_construct: self.construct_open_at.is_some() || self.body.is_some(),
             ..LineLayout::default()
         };
         self.word_open &= self.continued;

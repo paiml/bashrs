@@ -6,7 +6,7 @@
 //! PATH/LD_PRELOAD manipulation.
 
 use crate::linter::constants::Constants;
-use crate::linter::shell_words::{Reach, Script, ScriptCommand, WordRole};
+use crate::linter::shell_words::{Reach, Script, ScriptCommand, WordRole, WRAPPER_COMMANDS};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -64,6 +64,23 @@ fn is_bare_command(c: &ScriptCommand, name: &str) -> bool {
 fn script_has_dangerous_cmd(script: &Script<'_>) -> bool {
     script.commands().iter().any(|o| {
         let wrapped = o.words().first().is_some_and(|f| f.role == WordRole::Reserved);
+        let wrapper_saturated = o
+            .words()
+            .iter()
+            .filter(|w| w.role == WordRole::Reserved)
+            .count()
+            >= 8;
+        let has_wrapper = o.words().iter().any(|w| {
+            let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+            WRAPPER_COMMANDS.contains(&base)
+        });
+        let wrapped_dynamic = has_wrapper
+            && o.words()
+                .iter()
+                .any(|w| !w.expansions.is_empty() || !w.substitutions.is_empty());
+        if wrapper_saturated || wrapped_dynamic {
+            return true;
+        }
         o.words().iter().any(|w| {
             let dynamic_cmd = w.role == WordRole::CommandName
                 && (!w.expansions.is_empty() || !w.substitutions.is_empty());
@@ -157,11 +174,7 @@ fn adds_constant_keys_once(script: &Script<'_>, source: &str, line_num: usize) -
                 && asks_for_key(ask, add)
         })
     };
-    let start = source
-        .lines()
-        .take(line_num - 1)
-        .map(|l| l.len() + 1)
-        .sum::<usize>();
+    let start = line_byte_offset(source, line_num);
     let mut appends = RE_AUTHKEYS.find_iter(script.line(line_num)).peekable();
     appends.peek().is_some() && appends.all(|m| is_safe(start + m.start()))
 }
@@ -417,6 +430,10 @@ mod tests {
             "command -p -p -p -p -p -p -p -p eval 'exec > >(sh)'\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "trap 'trap - DEBUG; exec > >(sh)' DEBUG\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "{\n  command -v } >/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  A=1 } 2>/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  time command -v } >/dev/null 2>&1 || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "e=exec\ncommand -p -p -p -p -p -p -p -p \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "e=exec\nenv -u FOO \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",
         ];
         for s in must_flag {
@@ -426,5 +443,13 @@ mod tests {
                 "expected SEC022 Error for: {s:?}"
             );
         }
+        let crlf_const = "set -eu\r\nKEY='ssh-ed25519 AAAA user@host'\r\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\r\n";
+        assert!(
+            !check(crlf_const)
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "CRLF constant-key append must not escalate to SEC022 Error"
+        );
     }
 }

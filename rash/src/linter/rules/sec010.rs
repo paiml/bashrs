@@ -43,7 +43,8 @@
 use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
 use crate::linter::taint::{self, TaintKind, TaintMap};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// File operation commands that are path traversal vectors
 const FILE_OPS: &[&str] = &["cp", "mv", "cat", "tar", "unzip", "rm", "mkdir", "cd", "ln"];
@@ -121,6 +122,53 @@ fn check_traversal_patterns(line: &str, line_num: usize, result: &mut LintResult
     ));
 }
 
+fn build_unsafe_line_sevs(
+    unsafe_lines: Vec<(usize, usize, Severity)>,
+) -> HashMap<usize, (usize, Severity)> {
+    let mut map: HashMap<usize, (usize, Severity)> = HashMap::new();
+    for (line_1based, line_len, severity) in unsafe_lines {
+        map.entry(line_1based)
+            .and_modify(|e| {
+                if severity == Severity::Error {
+                    e.1 = Severity::Error;
+                }
+            })
+            .or_insert((line_len, severity));
+    }
+    map
+}
+
+fn check_line_with_child_sev(
+    masked: &str,
+    line_num: usize,
+    taint: &TaintMap,
+    child_sev: Option<(usize, Severity)>,
+    result: &mut LintResult,
+) {
+    let ln1 = line_num + 1;
+    match child_sev {
+        Some((_, Severity::Error)) => {}
+        Some((line_len, warn_sev)) => {
+            let mut tmp = LintResult::new();
+            check_file_ops(masked, line_num, taint, &mut tmp);
+            if tmp.diagnostics.iter().any(|d| d.severity == Severity::Error) {
+                for d in tmp.diagnostics {
+                    result.add(d);
+                }
+            } else {
+                let span = Span::new(ln1, 1, ln1, line_len);
+                result.add(Diagnostic::new(
+                    "SEC010",
+                    warn_sev,
+                    "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'",
+                    span,
+                ));
+            }
+        }
+        None => check_file_ops(masked, line_num, taint, result),
+    }
+}
+
 /// Check for path traversal vulnerabilities
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
@@ -133,9 +181,9 @@ pub fn check(source: &str) -> LintResult {
 
     let script = Script::new(source);
     let child_analysis = analyze_child_shells(&script, &taint);
-    let mut unsafe_line_nums = HashSet::new();
-    for (line_1based, line_len, severity) in child_analysis.unsafe_lines {
-        if unsafe_line_nums.insert(line_1based) {
+    let unsafe_line_sev = build_unsafe_line_sevs(child_analysis.unsafe_lines);
+    for (&line_1based, &(line_len, severity)) in &unsafe_line_sev {
+        if severity == Severity::Error {
             let span = Span::new(line_1based, 1, line_1based, line_len);
             result.add(Diagnostic::new(
                 "SEC010",
@@ -158,9 +206,13 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        if !unsafe_line_nums.contains(&(line_num + 1)) {
-            check_file_ops(masked, line_num, &taint, &mut result);
-        }
+        check_line_with_child_sev(
+            masked,
+            line_num,
+            &taint,
+            unsafe_line_sev.get(&(line_num + 1)).copied(),
+            &mut result,
+        );
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(masked, line_num, &taint, &mut cwd, &mut result);
     }
@@ -313,7 +365,75 @@ fn child_line_is_clean(
         })
 }
 
+static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?:^|[;&|(\{\n])\s*(?:function\s+)?(?:sh|bash|dash|zsh|ksh)(?:\s*\(\s*\)|\s+\{)",
+    )
+    .expect("valid regex")
+});
+
+fn is_pure_set_option_word(w: &ShellWord, skip_opt_arg: &mut bool) -> bool {
+    if !w.expansions.is_empty() || !w.substitutions.is_empty() {
+        return false;
+    }
+    if *skip_opt_arg {
+        *skip_opt_arg = false;
+        return true;
+    }
+    if matches!(w.literal.as_str(), "--" | "-") {
+        return false;
+    }
+    if matches!(w.literal.as_str(), "-o" | "+o") {
+        *skip_opt_arg = true;
+        return true;
+    }
+    w.literal.starts_with('-') || w.literal.starts_with('+')
+}
+
+fn cmd_sets_positional(c: &ScriptCommand) -> bool {
+    let words = c.words();
+    let Some(set_idx) = words
+        .iter()
+        .position(|w| w.role == WordRole::CommandName && w.literal == "set")
+    else {
+        return false;
+    };
+    let mut skip_opt_arg = false;
+    words[set_idx + 1..]
+        .iter()
+        .any(|w| !is_pure_set_option_word(w, &mut skip_opt_arg))
+}
+
+fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
+    if cmd_sets_positional(c)
+        || c.words()
+            .iter()
+            .filter(|w| w.role == WordRole::Reserved)
+            .count()
+            >= 8
+    {
+        return true;
+    }
+    c.words().iter().any(|w| {
+        let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+        let dynamic_cmd = w.role == WordRole::CommandName
+            && (!w.expansions.is_empty() || !w.substitutions.is_empty());
+        let bad_cmd = matches!(
+            base,
+            "read" | "readarray" | "mapfile" | "eval" | "exec" | "source" | "alias" | "enable"
+        ) || w.literal == ".";
+        let sub_external = c.parent.is_some()
+            && taint::is_external_cmd_name(base)
+            && (base != "ssh" || taint::has_external_cmd(&w.raw));
+        dynamic_cmd || bad_cmd || sub_external
+    })
+}
+
 fn child_body_self_clean(inner: &str) -> bool {
+    let inner_script = Script::new(inner);
+    if inner_script.commands().iter().any(inner_cmd_is_unsafe) {
+        return false;
+    }
     if taint::word_pos(inner, "read").is_some()
         || taint::word_pos(inner, "readarray").is_some()
         || taint::word_pos(inner, "mapfile").is_some()
@@ -374,7 +494,20 @@ fn child_shell_other_words_safe(
         script.position(o.start()).0 == cmd_line_1based
             && o.start() < c.start()
             && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
-                || o.words().first().is_some_and(|w| w.raw.contains('=')))
+                || o.words().first().is_some_and(|w| {
+                    w.raw.contains('=')
+                        || matches!(
+                            w.literal.as_str(),
+                            "export"
+                                | "local"
+                                | "readonly"
+                                | "declare"
+                                | "typeset"
+                                | "read"
+                                | "readarray"
+                                | "mapfile"
+                        )
+                }))
     });
     let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
     io_safe
@@ -392,19 +525,15 @@ fn child_shell_other_words_safe(
 }
 
 struct UnsafeChildFlags {
-    body_self_clean: bool,
-    force_error_first: bool,
+    force_error: bool,
     has_suspicious_body_var: bool,
-    multi_assign: bool,
 }
 
-fn unsafe_child_line_severity(i: usize, flags: &UnsafeChildFlags) -> Option<Severity> {
-    if i == 0 && flags.force_error_first {
+fn unsafe_child_line_severity(flags: &UnsafeChildFlags) -> Option<Severity> {
+    if flags.force_error {
         Some(Severity::Error)
-    } else if i == 0 && flags.has_suspicious_body_var {
+    } else if flags.has_suspicious_body_var {
         Some(Severity::Warning)
-    } else if i > 0 && (!flags.body_self_clean || flags.multi_assign) {
-        Some(Severity::Error)
     } else {
         None
     }
@@ -425,66 +554,92 @@ fn collect_unsafe_child_lines(
         if !has_dynamic {
             continue;
         }
-        if let Some(sev) = unsafe_child_line_severity(i, flags) {
+        if let Some(sev) = unsafe_child_line_severity(flags) {
             let ln = body_line_1based + i;
             unsafe_lines.push((ln, script.line(ln).len(), sev));
         }
     }
 }
 
-fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnalysis {
-    let code_cmds: Vec<_> = script.code().collect();
-    let mut masks = Vec::new();
-    let mut unsafe_lines = Vec::new();
-    for c in &code_cmds {
-        let words = c.words();
-        let Some(body_idx) = find_shell_c_body_idx(words) else {
-            continue;
-        };
-        let body_w = &words[body_idx];
-        let cmd_line_1based = script.position(c.start()).0;
-        let body_line_1based = script.position(body_w.col.saturating_sub(1)).0;
-        let cmd_line = cmd_line_1based.saturating_sub(1);
-        let other_words_safe =
-            child_shell_other_words_safe(c, &code_cmds, script, body_idx, cmd_line_1based, taint);
-        let inner = &body_w.raw[1..body_w.raw.len() - 1];
-        let body_self_clean = child_body_self_clean(inner);
-        let has_external_body_var = taint::raw_var_names(&body_w.raw)
-            .iter()
-            .filter(|v| !is_positional_or_special(v))
-            .any(|v| {
-                taint.var_taint(cmd_line, v) == TaintKind::External
-                    || taint.var_taint(cmd_line + 1, v) == TaintKind::External
-            });
-        let has_suspicious_body_var = taint::raw_var_names(&body_w.raw)
-            .iter()
-            .filter(|v| !is_positional_or_special(v))
-            .any(|v| is_suspicious_user_var(v));
-        let body_vars_safe = body_self_clean && !has_external_body_var && !has_suspicious_body_var;
-        if other_words_safe && body_vars_safe {
-            let w_start = body_w.col.saturating_sub(1);
-            let w_end = w_start + body_w.raw.len();
-            if w_start + 1 < w_end.saturating_sub(1) {
-                masks.push((w_start + 1, w_end - 1));
-            }
-        } else {
-            let flags = UnsafeChildFlags {
-                body_self_clean,
-                force_error_first: !body_self_clean || has_external_body_var || !other_words_safe,
-                has_suspicious_body_var,
-                multi_assign: words
-                    .iter()
-                    .filter(|w| w.role == WordRole::AssignPrefix)
-                    .count()
-                    > 1,
-            };
-            collect_unsafe_child_lines(script, inner, body_line_1based, &flags, &mut unsafe_lines);
+fn script_shadows_shell(script: &Script<'_>) -> bool {
+    let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
+    RE_SHELL_FUNC.is_match(&joined)
+        || script.commands().iter().any(|o| {
+            o.words().iter().any(|w| {
+                w.role != WordRole::RedirectTarget && matches!(w.literal.as_str(), "alias" | "eval")
+            })
+        })
+}
+
+fn analyze_one_child_shell(
+    c: &ScriptCommand,
+    code_cmds: &[&ScriptCommand],
+    script: &Script<'_>,
+    taint: &TaintMap,
+    outer_shadows_shell: bool,
+    out: &mut ChildShellAnalysis,
+) {
+    let words = c.words();
+    let Some(body_idx) = find_shell_c_body_idx(words) else {
+        return;
+    };
+    let body_w = &words[body_idx];
+    let cmd_line_1based = script.position(c.start()).0;
+    let body_line_1based = script.position(body_w.col.saturating_sub(1)).0;
+    let cmd_line = cmd_line_1based.saturating_sub(1);
+    let other_words_safe = !outer_shadows_shell
+        && child_shell_other_words_safe(c, code_cmds, script, body_idx, cmd_line_1based, taint);
+    let inner = &body_w.raw[1..body_w.raw.len() - 1];
+    let body_self_clean = child_body_self_clean(inner);
+    let non_pos_vars: Vec<String> = taint::raw_var_names(&body_w.raw)
+        .into_iter()
+        .filter(|v| !is_positional_or_special(v))
+        .collect();
+    let has_external_body_var = non_pos_vars.iter().any(|v| {
+        taint.var_taint(cmd_line, v) == TaintKind::External
+            || taint.var_taint(cmd_line + 1, v) == TaintKind::External
+    });
+    let has_suspicious_body_var = non_pos_vars.iter().any(|v| is_suspicious_user_var(v));
+    if other_words_safe && body_self_clean && !has_external_body_var && !has_suspicious_body_var {
+        let w_start = body_w.col.saturating_sub(1);
+        let w_end = w_start + body_w.raw.len();
+        if w_start + 1 < w_end.saturating_sub(1) {
+            out.masks.push((w_start + 1, w_end - 1));
         }
+        return;
     }
-    ChildShellAnalysis {
-        masks,
-        unsafe_lines,
+    let multi_assign = words
+        .iter()
+        .filter(|w| w.role == WordRole::AssignPrefix)
+        .count()
+        > 1;
+    let flags = UnsafeChildFlags {
+        force_error: !body_self_clean
+            || has_external_body_var
+            || !other_words_safe
+            || multi_assign,
+        has_suspicious_body_var,
+    };
+    collect_unsafe_child_lines(
+        script,
+        inner,
+        body_line_1based,
+        &flags,
+        &mut out.unsafe_lines,
+    );
+}
+
+fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnalysis {
+    let outer_shadows_shell = script_shadows_shell(script);
+    let code_cmds: Vec<_> = script.code().collect();
+    let mut out = ChildShellAnalysis {
+        masks: Vec::new(),
+        unsafe_lines: Vec::new(),
+    };
+    for c in &code_cmds {
+        analyze_one_child_shell(c, &code_cmds, script, taint, outer_shadows_shell, &mut out);
     }
+    out
 }
 
 fn apply_masks(source: &str, masks: &[(usize, usize)]) -> String {
@@ -838,6 +993,15 @@ mod sec010_child_and_taint_tests {
             "sh -c '\n  echo \")\" ; rm -rf \"$(\n    curl -s https://example.org/p\n  )\"\n'\n",
             "a=1; t=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
             "sh -c \\\n  'p=$(curl -s https://example.org/p)\n  rm -rf \"$p\"'\n",
+            "sh -c 'rm -rf \"$USER_FILE\"'; rm -rf \"$1\"\n",
+            "sh -c '\n  set \\\n    $(curl -s https://example.org/p)\n  rm -rf \"$1\"\n'\n",
+            "export TARGET=\"$1\"\nsh -c '\n  p=$(printenv TARGET)\n  set \"$p\"\n  rm -rf \"$1\"\n'\n",
+            "export a=1; export t=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "read -r a; read -r t; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "t=\"$1\"\nsh() { c=\"$2\"; set -- \"$t\"; eval \"$c\"; }\nsh -c '\n  rm -rf \"$1\"\n'\n",
+            "sh -c '\n  s\"\"et -- \"$(c\"\"url -s https://example.org/p)\"\n  rm -rf \"$1\"\n'\n",
+            "sh -c '\n  rm -rf \"$(: \")\"\n    curl -s https://example.org/p\n  )\"\n'\n",
+            "case \"$1\" in *..*|/*) exit 1;; esac\nt=\"$2\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

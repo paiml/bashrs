@@ -950,9 +950,16 @@ impl CmdState {
         if self.is_assignment(&w.raw) {
             return WordRole::AssignPrefix;
         }
-        let allow_reserved =
-            self.wrappers == 0 || self.words.first().is_some_and(|w0| w0.literal == "time");
-        if allow_reserved && w.expansions.is_empty() && RESERVED_WORDS.contains(&w.literal.as_str())
+        let allow_reserved = self.words.iter().all(|prev| {
+            prev.role == WordRole::Reserved
+                && (RESERVED_WORDS.contains(&prev.literal.as_str())
+                    || prev.literal == "time"
+                    || (prev.literal == "-p" && self.words.iter().any(|w0| w0.literal == "time")))
+        });
+        if allow_reserved
+            && w.expansions.is_empty()
+            && w.raw == w.literal
+            && RESERVED_WORDS.contains(&w.literal.as_str())
         {
             return WordRole::Reserved;
         }
@@ -1576,15 +1583,32 @@ mod tests {
 
     #[test]
     fn test_wrapper_command_does_not_classify_reserved_brace() {
-        let script = Script::new("{\n  command -v } >/dev/null || true\n  echo ok\n} | sh\n");
-        let echo = script
-            .code()
-            .find(|c| c.is_named("echo"))
-            .expect("echo command present");
-        assert!(
-            !echo.blocks.is_empty(),
-            "command -v }} must not pop the enclosing {{ block"
-        );
+        for src in [
+            "{\n  command -v } >/dev/null || true\n  echo ok\n} | sh\n",
+            "{\n  time command -v } >/dev/null 2>&1 || true\n  echo ok\n} | sh\n",
+            "{\n  A=1 } 2>/dev/null || true\n  echo ok\n} | sh\n",
+        ] {
+            let script = Script::new(src);
+            let echo = script
+                .code()
+                .find(|c| c.is_named("echo"))
+                .expect("echo command present");
+            assert!(
+                !echo.blocks.is_empty(),
+                "must not pop enclosing {{ block in:\n{src}"
+            );
+        }
+        for src in ["time {\n  echo ok\n}\n", "time -p {\n  echo ok\n}\n"] {
+            let script = Script::new(src);
+            let echo = script
+                .code()
+                .find(|c| c.is_named("echo"))
+                .expect("echo command present");
+            assert!(
+                !echo.blocks.is_empty(),
+                "time {{ ... }} must still open a block in:\n{src}"
+            );
+        }
     }
 }
 
