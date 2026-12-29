@@ -457,6 +457,7 @@ struct Reader<'f> {
     closed_cases: Vec<(usize, usize)>,
     last_block: u32,
     pipeline: u32,
+    array_depth: u32,
 }
 
 /// One text and its tokens.
@@ -466,24 +467,12 @@ struct Text<'t> {
     toks: &'t [Tok],
 }
 
+#[derive(Default)]
 struct ReadState {
     start: usize,
     before: Link,
     stage: u32,
     in_double_bracket: bool,
-    array_depth: u32,
-}
-
-impl Default for ReadState {
-    fn default() -> Self {
-        Self {
-            start: 0,
-            before: Link::Other,
-            stage: 0,
-            in_double_bracket: false,
-            array_depth: 0,
-        }
-    }
 }
 
 impl<'f> Reader<'f> {
@@ -497,7 +486,15 @@ impl<'f> Reader<'f> {
             closed_cases: Vec::new(),
             last_block: 0,
             pipeline: 0,
+            array_depth: 0,
         }
+    }
+
+    fn in_case_head(&self) -> bool {
+        matches!(
+            self.cases.last().map(|(s, _)| *s),
+            Some(Case::Pattern | Case::Word)
+        )
     }
 
     fn read_chunk(&mut self, source: &str, line_starts: &[usize], chunk: &Chunk) {
@@ -509,6 +506,13 @@ impl<'f> Reader<'f> {
             substitutions: true,
         };
         self.read(&chunk.text, chunk.base, place);
+        if self.array_depth > 0
+            && !source
+                .get(chunk.base + chunk.text.len()..)
+                .is_some_and(|rest| rest.contains(')'))
+        {
+            self.array_depth = 0;
+        }
         let is_run = self
             .commands
             .iter()
@@ -546,10 +550,12 @@ impl<'f> Reader<'f> {
         }
         let blocks = self.blocks.clone();
         let cases = std::mem::take(&mut self.cases);
+        let array_depth = std::mem::take(&mut self.array_depth);
         self.open_block();
         self.read(text, base, place);
         self.blocks = blocks;
         self.cases = cases;
+        self.array_depth = array_depth;
     }
 
     fn is_array_open(text: &Text<'_>, k: usize, b: u8, pos: usize) -> bool {
@@ -624,10 +630,10 @@ impl<'f> Reader<'f> {
             st.in_double_bracket = uncont != "]]";
             return;
         }
-        if st.array_depth > 0 {
+        if self.array_depth > 0 {
             return;
         }
-        if uncont == "[[" && starts_command(text, st.start, k) {
+        if !self.in_case_head() && uncont == "[[" && starts_command(text, st.start, k) {
             st.in_double_bracket = true;
         }
         let first = st.start;
@@ -657,7 +663,7 @@ impl<'f> Reader<'f> {
             return;
         }
         st.in_double_bracket = false;
-        if Self::step_array_sep(text, k, b, pos, &mut st.array_depth) {
+        if !self.in_case_head() && Self::step_array_sep(text, k, b, pos, &mut self.array_depth) {
             return;
         }
         let link = link_at(text.toks, k);
@@ -910,6 +916,16 @@ fn step_time_raw(raw: &str, st: &mut CmdStartState) -> bool {
     false
 }
 
+fn is_valid_ident(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
     if st.expect_name {
         st.expect_name = false;
@@ -933,7 +949,7 @@ fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
         return true;
     }
     let had_coproc = std::mem::replace(&mut st.saw_coproc, false);
-    had_coproc && !raw.is_empty()
+    had_coproc && is_valid_ident(raw)
 }
 
 /// Are all words from `start` to `k` such that a command still has to follow?

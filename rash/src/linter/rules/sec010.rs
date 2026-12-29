@@ -310,8 +310,11 @@ fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> 
 }
 
 fn line_sets_positional(line: &str) -> bool {
-    taint::word_pos(line, "set").is_some()
-        && (line.contains("$(") || line.contains('`') || line.contains(" --"))
+    let Some(pos) = taint::word_pos(line, "set") else {
+        return false;
+    };
+    let rest = line.get(pos + 3..).unwrap_or("");
+    rest.contains("$(") || rest.contains('`') || rest.contains(" --") || rest.contains('$')
 }
 
 struct ChildShellAnalysis {
@@ -321,7 +324,7 @@ struct ChildShellAnalysis {
 
 static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:\bfunction\s+(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\b|\b(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\s*\(\s*\))",
+        r"(?:\bfunction\s+(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time|busybox)\b|\b(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time|busybox)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
@@ -475,6 +478,10 @@ fn child_body_self_clean(inner: &str) -> bool {
             .commands()
             .iter()
             .any(|c| !(c.parent.is_some() && child_sub_cmd_is_pure_query(c)) && inner_cmd_is_unsafe(c))
+        || inner_script
+            .case_patterns()
+            .iter()
+            .any(taint::word_is_case_pattern_dangerous)
     {
         return false;
     }
@@ -1090,6 +1097,9 @@ mod sec010_child_and_taint_tests {
             "t=\"$1\"\nenv() { /bin/sh -c \"$3\" _ \"$t\"; }\nenv sh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             "git init -q /tmp/r\nexport GIT_DIR=/tmp/r/.git\nexport GIT_WORK_TREE=\"$1\"\nsh -c '\n  p=\"\"$(git rev-parse --show-toplevel)\n  rm -rf \"$p\"\n'\n",
             "t=\"$1\"\na=s; b=h\n: \"${x:-'}\" ; eval \"$a$b() { /bin/sh -c \\\"\\$2\\\" _ \\\"\\$t\\\"; }\" ; : \"'}\"\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "export X=\"$1\"\nbash -c '\n  case x in\n  [[|x)\n    declare -n p=X\n    set \"$p\"\n    ;;\n  esac\n  rm -rf \"$1\"\n'\n",
+            "t=\"$1\"\n: ${x:-$(: ${a:+(})} ; case a in a) eval 's''h() { /bin/sh -c \"$2\" _ \"$t\"; }' ;; esac ; : }\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "a=1; t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

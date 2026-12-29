@@ -131,7 +131,19 @@ fn other_line_is_inert_plain(line: &str) -> bool {
         "histexpand",
         "fc",
         "-H",
+        "read",
+        "getopts",
+        "let",
+        "local",
+        "readonly",
+        "xtrace",
+        "PS4",
     ];
+    let mut words = t.split_whitespace();
+    let is_set = words.next() == Some("set");
+    if is_set && words.any(|w| w.starts_with('-') && w.contains('x')) {
+        return false;
+    }
     !t.split_whitespace()
         .any(|w| FORBIDDEN_OTHER_WORDS.contains(&w))
 }
@@ -485,6 +497,10 @@ mod tests {
             "mkdir -p /var/tmp/d\ncd /var/tmp/d\ntouch /var/tmp/d/enable\nln -sf /bin/sh /var/tmp/d/echo\nenabl[e] -n echo\nPATH=/var/tmp/d:/usr/bin:/bin\necho '-c' 'echo ssh-ed25519 AAAAkey >> ~/.ssh/authorized_keys'\n",
             "\x0c# 2>/dev/null; : '\necho ' ; echo \"$key\" >> ~/.ssh/authorized_keys # '\n",
             "set -o history\nset -o histexpand\ncd ~\necho 'x/echo ssh-ed25519 AAAAkey >>.x' '>> ~/.ssh/authorized_keys'\n!!:1:t:r .ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\ncase x in\n[[|x)\n  KEY=\"$1\"\n  ;;\nesac\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "if false; then\n  a=(\n    1\n  )\n  KEY='ssh-ed25519 AAAA_fake'\nfi\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA default'\n: ${x:-$(: ${a:+(})} ; case a in a) KEY=\"$1\" ;; esac ; : }\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA default'\ncoproc /bin/echo case\necho in\nKEY=\"$1\"\necho esac\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

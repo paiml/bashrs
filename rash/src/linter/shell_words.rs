@@ -836,6 +836,12 @@ fn skip_find_close_quoted(bytes: &[u8], i: usize, b: u8) -> Option<usize> {
     if b == b'$' && bytes.get(i + 1) == Some(&b'\'') {
         return Some(skip_ansi(bytes, i + 1));
     }
+    if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+        return Some(find_close_brace(bytes, i + 1, false).saturating_add(1));
+    }
+    if b == b'`' {
+        return Some(skip_backtick(bytes, i));
+    }
     if b == b'\'' || b == b'"' {
         return Some(skip_quoted(bytes, i, b));
     }

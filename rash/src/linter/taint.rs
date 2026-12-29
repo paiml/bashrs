@@ -780,7 +780,8 @@ fn apply_line(
     block: Option<usize>,
     starts_quoted: bool,
 ) {
-    if apply_read(ctx, script, line, from) {
+    let had_read = apply_read(ctx, script, line, from);
+    if had_read && !line.contains([';', '&', '|']) {
         return;
     }
     if apply_for_loop(ctx, line, from) {
@@ -815,14 +816,26 @@ fn first_statement(rhs: &str) -> &str {
     rhs
 }
 
-fn apply_assignment(
+fn next_statement_tail(s: &str) -> &str {
+    let first = first_statement(s);
+    if first.len() >= s.len() {
+        return "";
+    }
+    s[first.len()..].trim_start_matches([';', '&', '|', ' ', '\t'])
+}
+
+fn apply_single_assignment(
     ctx: &mut Ctx,
-    line: &str,
+    stmt: &str,
+    full_line: &str,
     from: usize,
     block: Option<usize>,
     starts_quoted: bool,
 ) -> bool {
-    let Some((name, rhs)) = split_assignment(line) else {
+    if read_command_args(stmt).is_some() {
+        return false;
+    }
+    let Some((name, rhs)) = split_assignment(stmt) else {
         return false;
     };
     let rhs = first_statement(rhs);
@@ -838,10 +851,7 @@ fn apply_assignment(
     } else {
         rhs_taint(ctx, rhs)
     };
-    // A *straight-line* reassignment from a literal really does clean a
-    // variable, and one from input really does re-taint it. A conditional one
-    // cannot lower the taint: the other branch may have run instead.
-    let kind = if block.is_some() || assignment_is_guarded(line, &name) {
+    let kind = if block.is_some() || assignment_is_guarded(full_line, &name) {
         merged_kind(ctx, &name, fresh, block)
     } else {
         fresh
@@ -849,6 +859,25 @@ fn apply_assignment(
     ctx.blocks.insert(name.clone(), block);
     ctx.set(name, kind, from);
     true
+}
+
+fn apply_assignment(
+    ctx: &mut Ctx,
+    line: &str,
+    from: usize,
+    block: Option<usize>,
+    starts_quoted: bool,
+) -> bool {
+    let mut cur = line;
+    let mut any = false;
+    while !cur.is_empty() {
+        let stmt = first_statement(cur);
+        if apply_single_assignment(ctx, stmt, line, from, block, starts_quoted) {
+            any = true;
+        }
+        cur = next_statement_tail(cur);
+    }
+    any
 }
 
 /// Merge a conditional assignment with the taint the variable already carries,
@@ -1362,7 +1391,7 @@ fn bare_cmd_name(u: &ScriptCommand) -> Option<&str> {
 
 static RE_SHADOW_FIND_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:\bfunction\s+(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\b|\b(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\s*\(\s*\))",
+        r"(?:\bfunction\s+(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time|busybox)\b|\b(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time|busybox)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
@@ -1659,7 +1688,7 @@ fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
     if script
         .commands()
         .iter()
-        .any(|o| bare_cmd_name(o) == Some("cd"))
+        .any(|o| matches!(bare_cmd_name(o), Some("cd" | "pushd")))
     {
         return true;
     }
@@ -2059,7 +2088,8 @@ fn awk_word_no_split(w: &ShellWord) -> bool {
 }
 
 fn awk_operand_is_safe(w: &ShellWord) -> bool {
-    w.literal == "-" || (awk_word_no_split(w) && has_literal_ext_suffix(&w.raw))
+    w.literal == "-"
+        || (!w.literal.contains('=') && awk_word_no_split(w) && has_literal_ext_suffix(&w.raw))
 }
 
 fn awk_flag_advance(words: &[ShellWord], i: usize) -> Option<usize> {
@@ -2362,24 +2392,68 @@ fn awk_v_flag_is_safe(words: &[ShellWord], i: usize) -> bool {
     !BAD_AWK_VARS.contains(&lhs)
 }
 
-fn awk_guard_body_is_safe(body: &str) -> bool {
-    const FORBIDDEN_BODY: &[&str] = &[
-        "if", "else", "while", "for", "do", "exit", "break", "continue", "return", "FILENAME",
-        "NR", "FNR", "print", "printf", "sub", "gsub", "gensub",
+fn awk_array_key_is_safe(key: &str) -> bool {
+    const BAD_KEY: &[&str] = &[
+        "system", "getline", "print", "printf", "ORS", "OFS", "RS", "FS", "FILENAME", "NR", "FNR",
     ];
-    if body.contains(['{', '}', '?', ':']) || body.contains("&&") || body.contains("||") {
+    !key.is_empty()
+        && !key.contains(['=', ';', '#', '\n', '\r', '"', '\''])
+        && !BAD_KEY.iter().any(|kw| word_pos(key, kw).is_some())
+}
+
+fn awk_array_insert_stmt_is_safe(stmt: &str) -> bool {
+    const BAD_ARR: &[&str] = &[
+        "if", "else", "while", "for", "do", "exit", "break", "continue", "return", "delete",
+        "print", "printf", "sub", "gsub", "gensub", "next",
+    ];
+    let Some((arr, rest)) = stmt.split_once('[') else {
+        return false;
+    };
+    let arr_ok = !arr.is_empty()
+        && arr
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && arr
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !BAD_ARR.contains(&arr);
+    let Some((key, after)) = rest.rsplit_once(']') else {
+        return false;
+    };
+    let after = after.trim();
+    let rhs_ok = after.is_empty()
+        || after.strip_prefix('=').is_some_and(|v| {
+            let v = v.trim();
+            !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+        });
+    arr_ok && awk_array_key_is_safe(key) && rhs_ok
+}
+
+fn awk_guard_body_is_safe(body: &str) -> bool {
+    if body.contains(['{', '}', '?', ':', '#', '\n', '\r', '"', '\''])
+        || body.contains("&&")
+        || body.contains("||")
+    {
         return false;
     }
-    if FORBIDDEN_BODY.iter().any(|kw| word_pos(body, kw).is_some()) {
-        return false;
-    }
-    let last_stmt = body.split(';').map(str::trim).rfind(|s| !s.is_empty());
-    last_stmt == Some("next")
+    let stmts: Vec<&str> = body
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    stmts.last() == Some(&"next")
+        && stmts[..stmts.len() - 1]
+            .iter()
+            .all(|s| awk_array_insert_stmt_is_safe(s))
 }
 
 fn awk_guard_tail_is_safe(tail: &str) -> bool {
-    const FORBIDDEN_TAIL: &[&str] = &["print", "printf", "sub", "gsub", "gensub"];
-    if tail.contains(['{', '}']) || tail.contains("++") || tail.contains("--") {
+    const FORBIDDEN_TAIL: &[&str] = &[
+        "print", "printf", "sub", "gsub", "gensub", "ORS", "OFS", "RS", "FS", "FILENAME", "NR",
+        "FNR",
+    ];
+    if tail.contains(['{', '}', '#', '\n', '\r']) || tail.contains("++") || tail.contains("--") {
         return false;
     }
     if FORBIDDEN_TAIL.iter().any(|kw| word_pos(tail, kw).is_some()) {
@@ -2470,25 +2544,51 @@ fn cmd_creates_symlink(o: &ScriptCommand) -> bool {
     const SYMLINK_TOOLS: &[&str] = &[
         "ln", "mkfifo", "mknod", "python", "python2", "python3", "perl", "ruby", "node", "nodejs",
         "php", "lua", "tar", "unzip", "cpio", "rsync", "gcc", "cc", "clang", "socat", "nc", "sh",
-        "bash", "dash", "zsh", "ksh", "xargs", "cp", "mv", "dd", "tee", "install",
+        "bash", "dash", "zsh", "ksh", "xargs", "cp", "mv", "dd", "tee", "install", "split",
+        "csplit", "patch", "sponge", "sqlite3",
     ];
     o.words().iter().any(|w| {
         w.role != WordRole::RedirectTarget && {
             let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
-            SYMLINK_TOOLS.contains(&base) || EXTERNAL_DATA_CMDS.contains(&base)
+            let write_flag = matches!(w.literal.as_str(), "-o" | "-O" | "-i" | "--in-place")
+                || w.literal.starts_with("--output")
+                || w.literal.starts_with("--in-place=");
+            SYMLINK_TOOLS.contains(&base) || EXTERNAL_DATA_CMDS.contains(&base) || write_flag
         }
     })
 }
 
+fn redirect_is_safe_stderr(o: &ScriptCommand, source: &str, pos: usize) -> bool {
+    let out_count = o.redirects.iter().filter(|&&(op, _)| op == b'>').count();
+    if out_count == 1 && source.get(pos..pos + 3) == Some(">&2") {
+        return true;
+    }
+    let is_fd2 = source.as_bytes().get(pos.wrapping_sub(1)) == Some(&b'2')
+        && !source
+            .as_bytes()
+            .get(pos.wrapping_sub(2))
+            .is_some_and(u8::is_ascii_digit);
+    if !is_fd2 {
+        return false;
+    }
+    let after = source
+        .get(pos + 1..)
+        .unwrap_or("")
+        .trim_start_matches([' ', '\t']);
+    after.strip_prefix("/dev/null").is_some_and(|rest| {
+        rest.is_empty()
+            || matches!(
+                rest.as_bytes()[0],
+                b' ' | b'\t' | b'\n' | b'\r' | b';' | b'|' | b'&' | b')'
+            )
+    })
+}
+
 fn cmd_writes_via_redirect(o: &ScriptCommand, source: &str, exec_cat_name: Option<&str>) -> bool {
-    let has_file_out = o.redirects.iter().any(|&(op, pos)| {
-        if op != b'>' {
-            return false;
-        }
-        let is_stderr_fd = source.as_bytes().get(pos.wrapping_sub(1)) == Some(&b'2');
-        let is_to_stderr = source.get(pos..pos + 3) == Some(">&2");
-        !is_stderr_fd && !is_to_stderr
-    });
+    let has_file_out = o
+        .redirects
+        .iter()
+        .any(|&(op, pos)| op == b'>' && !redirect_is_safe_stderr(o, source, pos));
     if !has_file_out {
         return false;
     }
@@ -3208,6 +3308,13 @@ mod taint_script_tests {
             "p=/proc/self\nf=fd\ncd \"$p/$f\"\nfind 0 -name a.b , -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
             "t=\"$1\"\na=fi; b=nd\n: \"${x:-'}\" ; eval \"$a$b() { printf \\\"%s\\\\n\\\" \\\"\\$t\\\"; }\" ; : \"'}\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
             "t=\"$1\"\na=fi; b=nd\n: ${x:-{} ; eval \"$a$b() { printf \\\"%s\\\\n\\\" \\\"\\$t\\\"; }\" ; : }\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "printf '%s\\n' \"$1\" > /tmp/p.txt\nfind /dev/null | awk 'FILENAME != \"-\" { # ; next\n} 1' /tmp/p.txt - | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "printf '%s\\n' \"$1\" > /tmp/e.txt\nfind /dev/null | awk 'FILENAME != \"-\" { ORS = \"\\n\" $0 \"\\n\"; next } 1' /tmp/e.txt - | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" 2>/tmp/d/x.txt >&2\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" | sort -o /tmp/d/x.txt\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\ncase x in\n[[|x)\n  head -n1 > /tmp/d/x.txt\n  ;;\nesac\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "t=\"$1\"\n: ${x:-$(: ${a:+(})} ; case a in a) eval 'fi''nd() { printf \"%s\\n\" \"$t\"; }' ;; esac ; : }\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "a=1; d=\"$1\"\nfind \"$d/.\" -type f | while read -r f; do\n  echo \"$f\"\ndone\n",
             "export TARGET=\"$1\"\ne=-exec\nfind \"${e:-'\"'}/\"}${!:+ '\"'}\"}\" /bin/sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; -quit | while read -r f; do\n  echo \"$f\"\ndone\n",
             "a='ex'\nb='ec <'\nc='<< \"$1\"'\nfind /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  trap \"$a$b$c\" HUP\n  kill -HUP $$\ndone\n",
             "PATH[0]=/tmp/hijack:$PATH\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
