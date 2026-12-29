@@ -311,7 +311,7 @@ fn is_c_flag(raw: &str) -> bool {
     raw.starts_with('-') && !raw.starts_with("--") && raw.contains('c')
 }
 
-fn find_shell_c_body_idx(words: &[crate::linter::shell_words::Word]) -> Option<usize> {
+fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<usize> {
     let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
     let cmd_idx = words.iter().enumerate().position(|(i, w)| {
         w.expansions.is_empty()
