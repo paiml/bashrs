@@ -375,7 +375,12 @@ fn cmd_sets_positional(c: &ScriptCommand) -> bool {
 }
 
 fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
+    let bad_set_hist = c.words().iter().any(|w| w.literal == "set")
+        && c.words().iter().any(|w| {
+            w.literal.starts_with('-') && !w.literal.starts_with("--") && w.literal.contains('H')
+        });
     if cmd_sets_positional(c)
+        || bad_set_hist
         || c.words()
             .iter()
             .filter(|w| w.role == WordRole::Reserved)
@@ -416,6 +421,9 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 | "zsh"
                 | "ksh"
                 | "getopts"
+                | "history"
+                | "histexpand"
+                | "fc"
         ) || (base == "local"
             && c.words()[1..].iter().any(|a| a.literal.starts_with('-')))
             || w.literal == ".";
@@ -1125,6 +1133,18 @@ mod sec010_child_and_taint_tests {
             "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" | sed -n 'w /tmp/d/x.txt'\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "mkdir -p /tmp/d\nfind / -maxdepth 0 -fprintf /tmp/d/x.txt \"$1\"\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "getopts \"a:\" t\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "t=\"$1/read\"\nrm -rf \"$t\"\n",
+            "USER_FILE=/tmp/safe\nUSER_FILE=\"read/$1\"\nrm -rf \"$USER_FILE\"\n",
+            ">/dev/null t=\"$1\"\nrm -rf \"$t\"\n",
+            "> /dev/null t=\"$1\"\nrm -rf \"$t\"\n",
+            "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" | sort -o/tmp/d/x.txt\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" | sort -uo /tmp/d/x.txt\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\nprintf '%s\\n' \"$1\" | uniq - /tmp/d/x.txt\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "t=\"$1\"\ncmd='s''h() { /bin/sh -c \"$2\" _ \"$t\"; }'\n: \"${x:-$(echo then case) : }\" ; eval \"$cmd\"\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "a=\"$(case x in x) echo '\"' ;; esac)\"; t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "for t; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\ndone\n",
+            "t=(\n  \"$1\"\n)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "t=\"$1\"\nset -o history\nset -o histexpand\n: 'x/sXh() { /bin/sh -c \"$2\" _ \"$t\"; }.x'\n!!:1:t:r:s/X//\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

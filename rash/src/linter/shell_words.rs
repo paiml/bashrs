@@ -868,29 +868,63 @@ fn is_kw_delim_before(bytes: &[u8], start: usize, i: usize) -> bool {
         || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
 }
 
-fn is_cmd_start_at(bytes: &[u8], start: usize, i: usize, in_case: bool, allow_in: bool) -> bool {
-    if !is_kw_delim_before(bytes, start, i) {
+fn is_paren_ident(tok: &[u8]) -> bool {
+    let Some(&first) = tok.first() else {
         return false;
-    }
-    let mut j = i;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && tok.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn prev_paren_word(bytes: &[u8], start: usize, mut j: usize) -> Option<(usize, usize)> {
     while j > start + 1 && matches!(bytes[j - 1], b' ' | b'\t') {
         j -= 1;
     }
     if j == start + 1 || matches!(bytes[j - 1], b'\n' | b'\r' | b';' | b'&' | b'|' | b'(') {
-        return true;
-    }
-    if bytes[j - 1] == b')' && in_case {
-        return true;
+        return None;
     }
     let end = j;
     while j > start + 1
         && !bytes[j - 1].is_ascii_whitespace()
-        && !matches!(bytes[j - 1], b';' | b'&' | b'|' | b'(' | b')')
+        && !matches!(bytes[j - 1], b';' | b'&' | b'|' | b'(')
     {
         j -= 1;
     }
-    let tok = &bytes[j..end];
-    (allow_in && in_case && tok == b"in")
+    Some((j, end))
+}
+
+fn ends_with_paren_func(bytes: &[u8], start: usize, end: usize) -> bool {
+    if end < start + 3 || bytes[end - 1] != b')' {
+        return false;
+    }
+    let mut k = end - 1;
+    while k > start + 1 && matches!(bytes[k - 1], b' ' | b'\t') {
+        k -= 1;
+    }
+    k > start + 1 && bytes[k - 1] == b'('
+}
+
+fn is_paren_cmd_start_word(
+    bytes: &[u8],
+    start: usize,
+    ws: usize,
+    we: usize,
+    in_case: bool,
+    allow_in: bool,
+) -> bool {
+    let tok = &bytes[ws..we];
+    if tok == b"-p" {
+        return prev_paren_word(bytes, start, ws).is_some_and(|(s, e)| &bytes[s..e] == b"time");
+    }
+    if tok == b"--" {
+        return prev_paren_word(bytes, start, ws).is_some_and(|(s, e)| {
+            &bytes[s..e] == b"time"
+                || (&bytes[s..e] == b"-p"
+                    && prev_paren_word(bytes, start, s)
+                        .is_some_and(|(ps, pe)| &bytes[ps..pe] == b"time"))
+        });
+    }
+    if (allow_in && in_case && tok == b"in")
         || matches!(
             tok,
             b"then"
@@ -903,8 +937,45 @@ fn is_cmd_start_at(bytes: &[u8], start: usize, i: usize, in_case: bool, allow_in
                 | b"!"
                 | b"time"
                 | b"{"
+                | b"function"
                 | b"coproc"
         )
+    {
+        return true;
+    }
+    prev_paren_word(bytes, start, ws).is_some_and(|(s, e)| {
+        &bytes[s..e] == b"function" || (&bytes[s..e] == b"coproc" && is_paren_ident(tok))
+    })
+}
+
+fn is_paren_case_pat_end(bytes: &[u8], ws: usize, we: usize, in_case: bool) -> bool {
+    in_case
+        && bytes[we - 1] == b')'
+        && !(we >= 2 && bytes[we - 2] == b'\\')
+        && !bytes[ws..we].contains(&b'$')
+        && !bytes[ws..we].contains(&b'(')
+}
+
+fn is_cmd_start_at(
+    bytes: &[u8],
+    start: usize,
+    i: usize,
+    in_case: bool,
+    mut allow_in: bool,
+) -> bool {
+    if !is_kw_delim_before(bytes, start, i) {
+        return false;
+    }
+    let mut j = i;
+    while let Some((ws, we)) = prev_paren_word(bytes, start, j) {
+        if !is_paren_cmd_start_word(bytes, start, ws, we, in_case, allow_in) {
+            return is_paren_case_pat_end(bytes, ws, we, in_case)
+                || ends_with_paren_func(bytes, start, we);
+        }
+        allow_in = false;
+        j = ws;
+    }
+    true
 }
 
 fn matches_paren_kw(
@@ -922,7 +993,8 @@ fn matches_paren_kw(
 
 fn step_paren_bracket(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>) -> usize {
     if bytes[i..].starts_with(b"]]")
-        && is_kw_delim_before(bytes, start, i)
+        && i > start + 1
+        && bytes[i - 1].is_ascii_whitespace()
         && is_kw_delim_after(bytes, i + 2)
     {
         stack.pop();
@@ -989,11 +1061,8 @@ pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Byte index of the `close` byte matching the `open` byte at `start`, honouring
-/// quotes and backslash escapes. Returns `bytes.len()` when unbalanced.
-fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
-    if open == b'(' && close == b')' {
-        return find_close_paren(bytes, start);
-    }
+/// quotes and backslash escapes (no `case`/`[[` keyword logic — safe for array literals).
+pub(super) fn find_close_simple(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
     let mut depth = 1usize;
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
@@ -1012,6 +1081,23 @@ fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
         i += 1;
     }
     bytes.len()
+}
+
+/// Byte index of the `close` byte matching the `open` byte at `start`, honouring
+/// quotes and backslash escapes. Returns `bytes.len()` when unbalanced.
+fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
+    if open == b'(' && close == b')' {
+        return find_close_paren(bytes, start);
+    }
+    find_close_simple(bytes, start, open, close)
+}
+
+pub(super) fn skip_backtick_pub(bytes: &[u8], start: usize) -> usize {
+    skip_backtick(bytes, start)
+}
+
+pub(super) fn find_close_brace_pub(bytes: &[u8], start: usize, in_double: bool) -> usize {
+    find_close_brace(bytes, start, in_double)
 }
 
 fn skip_backtick(bytes: &[u8], start: usize) -> usize {

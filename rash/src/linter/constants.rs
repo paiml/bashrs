@@ -287,8 +287,12 @@ fn word_in_array_literal(script: &Script<'_>, c: &ScriptCommand, w: &ShellWord) 
         .filter(|prev| is_list(script, prev))
         .any(|prev| {
             let open = prev.col.saturating_sub(1) + prev.raw.len();
-            let close =
-                crate::linter::shell_words::find_close_paren(script.source().as_bytes(), open);
+            let close = crate::linter::shell_words::find_close_simple(
+                script.source().as_bytes(),
+                open,
+                b'(',
+                b')',
+            );
             pos > open && pos < close
         })
 }

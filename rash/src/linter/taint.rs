@@ -250,19 +250,15 @@ pub fn analyze(source: &str) -> TaintMap {
     let quoted_start = line_starts_quoted(source);
 
     let mut ctx = Ctx::default();
+    let mut open_array: Option<String> = None;
     for (idx, line) in lines.iter().enumerate() {
         if heredoc_body.contains(&(idx + 1)) || line.trim_start().starts_with('#') {
             continue;
         }
         ctx.in_function = in_function.contains(&idx);
-        apply_line(
-            &mut ctx,
-            &script,
-            line,
-            idx + 1,
-            blocks.get(idx).copied().flatten(),
-            quoted_start.get(idx).copied().unwrap_or(false),
-        );
+        let sq = quoted_start.get(idx).copied().unwrap_or(false);
+        let blk = blocks.get(idx).copied().flatten();
+        apply_line_or_array(&mut ctx, &script, line, idx + 1, blk, sq, &mut open_array);
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
         apply_parameter_change(&mut ctx, line, idx + 1);
@@ -769,6 +765,83 @@ fn count_keywords(code: &str, words: &[&str]) -> usize {
 // statement recognisers
 // ---------------------------------------------------------------------------
 
+fn apply_line_or_array(
+    ctx: &mut Ctx,
+    script: &Script<'_>,
+    line: &str,
+    from: usize,
+    block: Option<usize>,
+    starts_quoted: bool,
+    open_array: &mut Option<String>,
+) {
+    if let Some(arr_name) = open_array.clone() {
+        let (body, tail) = split_array_close(line);
+        let fresh = if starts_quoted {
+            raw_var_names(body)
+                .into_iter()
+                .map(|n| ctx.get(&n))
+                .max()
+                .unwrap_or_default()
+                .max(cmd_sub_taint(body))
+        } else {
+            rhs_taint(ctx, body)
+        };
+        let merged = ctx.get(&arr_name).max(fresh);
+        ctx.set(arr_name, merged, from);
+        if let Some(rest) = tail {
+            *open_array = None;
+            if !rest.trim().is_empty() {
+                apply_line(ctx, script, rest, from, block, starts_quoted);
+                *open_array = opened_array_var(rest);
+            }
+        }
+        return;
+    }
+    apply_line(ctx, script, line, from, block, starts_quoted);
+    *open_array = opened_array_var(line);
+}
+
+fn split_array_close(line: &str) -> (&str, Option<&str>) {
+    let bytes = line.as_bytes();
+    let mut scan = StmtScan::default();
+    let mut i = 0;
+    while i < bytes.len() {
+        let (top, next) = scan.step(bytes, i);
+        if top && bytes[i] == b')' {
+            return (
+                line.get(..i).unwrap_or(line),
+                Some(line.get(i + 1..).unwrap_or("")),
+            );
+        }
+        if top && bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return (line.get(..i).unwrap_or(line), None);
+        }
+        i = next;
+    }
+    (line, None)
+}
+
+fn opened_array_var(line: &str) -> Option<String> {
+    let mut cur = line;
+    let mut last_open: Option<String> = None;
+    while !cur.is_empty() {
+        let stmt = first_statement(cur);
+        for &w in strip_case_header(&split_statement_words(stmt)) {
+            if let Some((name, rhs, _)) = split_word_assignment(w) {
+                let bytes = rhs.as_bytes();
+                if bytes.first() == Some(&b'(')
+                    && crate::linter::shell_words::find_close_simple(bytes, 0, b'(', b')')
+                        == bytes.len()
+                {
+                    last_open = Some(name);
+                }
+            }
+        }
+        cur = next_statement_tail(cur);
+    }
+    last_open
+}
+
 fn apply_line(
     ctx: &mut Ctx,
     script: &Script<'_>,
@@ -799,7 +872,6 @@ enum StmtQuote {
 struct StmtScan {
     quote: Option<StmtQuote>,
     escaped: bool,
-    sub_stack: Vec<Option<StmtQuote>>,
 }
 
 impl StmtScan {
@@ -839,9 +911,16 @@ impl StmtScan {
             return (false, i + 1);
         }
         if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
-            self.sub_stack.push(Some(StmtQuote::Double));
-            self.quote = None;
-            return (false, i + 2);
+            let end = crate::linter::shell_words::find_close_paren(bytes, i + 1);
+            return (false, end.saturating_add(1).min(bytes.len()));
+        }
+        if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            let end = crate::linter::shell_words::find_close_brace_pub(bytes, i + 1, true);
+            return (false, end.saturating_add(1).min(bytes.len()));
+        }
+        if b == b'`' {
+            let end = crate::linter::shell_words::skip_backtick_pub(bytes, i);
+            return (false, end.min(bytes.len()));
         }
         (false, i + 1)
     }
@@ -857,18 +936,20 @@ impl StmtScan {
                 (false, i + 2)
             }
             b'$' if bytes.get(i + 1) == Some(&b'(') => {
-                self.sub_stack.push(None);
-                (false, i + 2)
+                let end = crate::linter::shell_words::find_close_paren(bytes, i + 1);
+                (false, end.saturating_add(1).min(bytes.len()))
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                let end = crate::linter::shell_words::find_close_brace_pub(bytes, i + 1, false);
+                (false, end.saturating_add(1).min(bytes.len()))
+            }
+            b'`' => {
+                let end = crate::linter::shell_words::skip_backtick_pub(bytes, i);
+                (false, end.min(bytes.len()))
             }
             b'(' => {
-                self.sub_stack.push(None);
-                (false, i + 1)
-            }
-            b')' => {
-                if let Some(outer) = self.sub_stack.pop() {
-                    self.quote = outer;
-                }
-                (false, i + 1)
+                let end = crate::linter::shell_words::find_close_simple(bytes, i, b'(', b')');
+                (false, end.saturating_add(1).min(bytes.len()))
             }
             b'\'' => {
                 self.quote = Some(StmtQuote::Single);
@@ -878,7 +959,7 @@ impl StmtScan {
                 self.quote = Some(StmtQuote::Double);
                 (false, i + 1)
             }
-            _ => (self.sub_stack.is_empty(), i + 1),
+            _ => (true, i + 1),
         }
     }
 }
@@ -1003,29 +1084,64 @@ fn is_assign_head_skip(w: &str) -> bool {
         || (!w.contains('=') && w.ends_with(')'))
 }
 
+fn redir_word_needs_target(w: &str) -> Option<bool> {
+    let trimmed = w.trim_start_matches(|c: char| c.is_ascii_digit());
+    let trimmed = trimmed.strip_prefix('&').unwrap_or(trimmed);
+    if !trimmed.starts_with(['>', '<']) {
+        return None;
+    }
+    Some(matches!(
+        trimmed,
+        ">" | ">>" | ">|" | ">&" | "<" | "<>" | "<&" | "<<<" | "<<" | "<<-"
+    ))
+}
+
+fn try_skip_assign_prefix(
+    w: &str,
+    at_head: bool,
+    in_declarer: &mut bool,
+    skip_redir_target: &mut bool,
+) -> Option<AssignWordAction<'static>> {
+    if w.is_empty() || (at_head && is_assign_head_skip(w)) {
+        return Some(AssignWordAction::Skip);
+    }
+    if !*in_declarer {
+        if let Some(needs_target) = redir_word_needs_target(w) {
+            *skip_redir_target = needs_target;
+            return Some(AssignWordAction::Skip);
+        }
+    }
+    if at_head && matches!(w, "for" | "select") {
+        return Some(AssignWordAction::Stop);
+    }
+    if !*in_declarer && matches!(w, "export" | "local" | "readonly" | "declare" | "typeset") {
+        *in_declarer = true;
+        return Some(AssignWordAction::Skip);
+    }
+    if *in_declarer && w.starts_with('-') {
+        return Some(AssignWordAction::Skip);
+    }
+    None
+}
+
 fn classify_assign_word<'a>(
     raw_w: &'a str,
     in_declarer: &mut bool,
     seen_assign: bool,
+    skip_redir_target: &mut bool,
 ) -> AssignWordAction<'a> {
+    if *skip_redir_target {
+        *skip_redir_target = false;
+        return AssignWordAction::Skip;
+    }
     let at_head = !seen_assign && !*in_declarer;
     let w = if at_head {
         raw_w.trim_start_matches(['(', '{'])
     } else {
         raw_w
     };
-    if w.is_empty() || (at_head && is_assign_head_skip(w)) {
-        return AssignWordAction::Skip;
-    }
-    if at_head && matches!(w, "for" | "select") {
-        return AssignWordAction::Stop;
-    }
-    if !*in_declarer && matches!(w, "export" | "local" | "readonly" | "declare" | "typeset") {
-        *in_declarer = true;
-        return AssignWordAction::Skip;
-    }
-    if *in_declarer && w.starts_with('-') {
-        return AssignWordAction::Skip;
+    if let Some(action) = try_skip_assign_prefix(w, at_head, in_declarer, skip_redir_target) {
+        return action;
     }
     match split_word_assignment(w) {
         Some(parsed) => AssignWordAction::Assign(parsed),
@@ -1044,10 +1160,14 @@ fn strip_case_header<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
     if words[first].trim_start_matches(['(', '{']) != "case" {
         return words;
     }
-    words[first + 1..]
+    let Some(in_rel) = words[first + 1..].iter().position(|&w| w == "in") else {
+        return words;
+    };
+    let after_in = first + 1 + in_rel + 1;
+    words[after_in..]
         .iter()
-        .position(|w| !w.contains('=') && w.ends_with(')'))
-        .map_or(words, |rel| &words[first + 1 + rel + 1..])
+        .position(|w| w.ends_with(')'))
+        .map_or(words, |rel| &words[after_in + rel + 1..])
 }
 
 fn apply_single_assignment(
@@ -1058,14 +1178,12 @@ fn apply_single_assignment(
     block: Option<usize>,
     starts_quoted: bool,
 ) -> bool {
-    if read_command_args(stmt).is_some() {
-        return false;
-    }
     let words = split_statement_words(stmt);
     let mut in_declarer = false;
     let mut seen_assign = false;
+    let mut skip_redir_target = false;
     for &raw_w in strip_case_header(&words) {
-        match classify_assign_word(raw_w, &mut in_declarer, seen_assign) {
+        match classify_assign_word(raw_w, &mut in_declarer, seen_assign, &mut skip_redir_target) {
             AssignWordAction::Skip => {}
             AssignWordAction::Stop => break,
             AssignWordAction::Assign(parsed) => {
@@ -1790,6 +1908,9 @@ fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
                 | "coproc"
                 | "hash"
                 | "getopts"
+                | "history"
+                | "histexpand"
+                | "fc"
         );
     let bad_dot = w.literal == "."
         && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
@@ -1851,7 +1972,18 @@ pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
         .iter()
         .any(|w| w.role != WordRole::RedirectTarget && w.literal == "trap")
         && !trap_cmd_is_safe(o);
-    if wrapper_saturated || wrapped_dynamic || bad_trap || cmd_writes_dynamic_var(o) {
+    let bad_set_hist = o
+        .words()
+        .iter()
+        .any(|w| w.role != WordRole::RedirectTarget && w.literal == "set")
+        && o.words().iter().any(|w| {
+            w.role != WordRole::RedirectTarget
+                && w.literal.starts_with('-')
+                && !w.literal.starts_with("--")
+                && w.literal.contains('H')
+        });
+    if wrapper_saturated || wrapped_dynamic || bad_trap || bad_set_hist || cmd_writes_dynamic_var(o)
+    {
         return true;
     }
     o.words()
@@ -2809,12 +2941,7 @@ const SAFE_FIND_CAT_CMDS: &[&str] = &[
     "cut",
     "tr",
     "wc",
-    "sort",
-    "uniq",
     "rev",
-    "comm",
-    "cmp",
-    "diff",
     "dirname",
     "basename",
     "readlink",
@@ -2827,38 +2954,34 @@ const SAFE_FIND_CAT_CMDS: &[&str] = &[
     "hostname",
     "date",
     "sleep",
-    "seq",
-    "expr",
     "sha256sum",
     "md5sum",
     "cksum",
-    "file",
     "pgrep",
     "pidof",
     "ps",
-    "ss",
-    "ip",
     "systemctl",
-    "journalctl",
-    "getent",
-    "logger",
     "mktemp",
     "mkdir",
     "rm",
     "rmdir",
-    "chmod",
-    "chown",
-    "kill",
-    "pkill",
 ];
 
-fn has_file_write_flag(w: &ShellWord) -> bool {
-    w.role != WordRole::RedirectTarget
-        && (matches!(
-            w.literal.as_str(),
-            "-o" | "-O" | "-i" | "--in-place" | "-fprint" | "-fprint0" | "-fprintf" | "-fls"
-        ) || w.literal.starts_with("--output")
-            || w.literal.starts_with("--in-place="))
+fn has_file_write_flag(w: &ShellWord, is_grep: bool) -> bool {
+    if w.role == WordRole::RedirectTarget {
+        return false;
+    }
+    let lit = w.literal.as_str();
+    let short_o = !is_grep && lit.starts_with('-') && !lit.starts_with("--") && lit.contains('o');
+    short_o
+        || matches!(
+            lit,
+            "-O" | "-i" | "--in-place" | "-fprint" | "-fprint0" | "-fprintf" | "-fls"
+        )
+        || lit.starts_with("-O")
+        || lit.starts_with("-i")
+        || lit.starts_with("--output")
+        || lit.starts_with("--in-place=")
 }
 
 fn cmd_can_write_files_for_find_cat(
@@ -2868,7 +2991,8 @@ fn cmd_can_write_files_for_find_cat(
     producer_cmds: &[&ScriptCommand],
     filter_cmds: &[&ScriptCommand],
 ) -> bool {
-    if o.words().iter().any(has_file_write_flag) {
+    let is_grep = matches!(o.command.name.as_deref(), Some("grep" | "egrep" | "fgrep"));
+    if o.words().iter().any(|w| has_file_write_flag(w, is_grep)) {
         return true;
     }
     let has_disallowed_wrapper = o.words().iter().any(|w| {
@@ -3070,24 +3194,45 @@ fn read_command_args(line: &str) -> Option<&str> {
     None
 }
 
-fn apply_for_loop(ctx: &mut Ctx, line: &str, from: usize) -> bool {
-    let Some((name, words)) = split_for(line) else {
+fn apply_single_for_loop(ctx: &mut Ctx, stmt: &str, from: usize) -> bool {
+    let words = split_statement_words(stmt);
+    let Some(first) = words
+        .iter()
+        .position(|w| !is_assign_head_skip(w.trim_start_matches(['(', '{'])))
+    else {
         return false;
     };
-    let kind = rhs_taint(ctx, words);
-    ctx.set(name, kind, from);
+    let head = words[first].trim_start_matches(['(', '{']);
+    if !matches!(head, "for" | "select") {
+        return false;
+    }
+    let Some(&name) = words.get(first + 1) else {
+        return false;
+    };
+    if !is_valid_name(name) {
+        return false;
+    }
+    let kind = if words.get(first + 2) == Some(&"in") {
+        let joined = words[first + 3..].join(" ");
+        rhs_taint(ctx, &joined)
+    } else {
+        ctx.get("@")
+    };
+    ctx.set(name.to_string(), kind, from);
     true
 }
 
-fn split_for(line: &str) -> Option<(String, &str)> {
-    let rest = line.trim().strip_prefix("for ")?;
-    let mut parts = rest.splitn(2, " in ");
-    let name = parts.next()?.trim();
-    let words = parts.next()?;
-    if !is_valid_name(name) {
-        return None;
+fn apply_for_loop(ctx: &mut Ctx, line: &str, from: usize) -> bool {
+    let mut cur = line;
+    let mut any = false;
+    while !cur.is_empty() {
+        let stmt = first_statement(cur);
+        if apply_single_for_loop(ctx, stmt, from) {
+            any = true;
+        }
+        cur = next_statement_tail(cur);
     }
-    Some((name.to_string(), words))
+    any
 }
 
 // ---------------------------------------------------------------------------
@@ -3871,6 +4016,17 @@ mod taint_script_tests {
             ("a=$'\\''; t=\"$1\"\n", 1, "t"),
             ("a=\"$(echo '\"')\"; t=\"$1\"\n", 1, "t"),
             ("read -r a; read -r t\n", 1, "t"),
+            ("t=\"$1/read\"\n", 1, "t"),
+            (">/dev/null t=\"$1\"\n", 1, "t"),
+            ("> /dev/null t=\"$1\"\n", 1, "t"),
+            (
+                "a=\"$(case x in x) echo '\"' ;; esac)\"; t=\"$1\"\n",
+                1,
+                "t",
+            ),
+            ("case \"$x\" in a=b) t=\"$1\" ;; esac\n", 1, "t"),
+            ("for t; do\n  echo \"$t\"\ndone\n", 1, "t"),
+            ("t=(\n  \"$1\"\n)\n", 3, "t"),
         ] {
             assert_eq!(
                 analyze(src).var_taint(line_idx, var),
