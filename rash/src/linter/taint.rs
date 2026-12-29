@@ -1137,6 +1137,45 @@ fn block_ids(lines: &[&str], heredoc_body: &HashSet<usize>) -> Vec<Option<usize>
     out
 }
 
+#[cfg(test)]
+const ASSIGN_DELIMS: &[u8] = b" \t;&|(){}";
+
+#[cfg(test)]
+fn split_assignment(line: &str) -> Option<(String, &str)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'=' {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i + 1) == Some(&b'=') {
+            i += 2;
+            continue;
+        }
+        if let Some(name) = name_before(bytes, i) {
+            return Some((name, line.get(i + 1..)?));
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+fn name_before(bytes: &[u8], eq: usize) -> Option<String> {
+    let mut start = eq;
+    while start > 0 && is_name_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == eq || bytes[start].is_ascii_digit() {
+        return None;
+    }
+    if start > 0 && !ASSIGN_DELIMS.contains(&bytes[start - 1]) {
+        return None;
+    }
+    Some(slice_string(bytes, start, eq))
+}
+
 fn rhs_taint(ctx: &Ctx, rhs: &str) -> TaintKind {
     let from_vars = var_names(rhs)
         .into_iter()
