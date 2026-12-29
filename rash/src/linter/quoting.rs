@@ -1150,7 +1150,6 @@ impl Scanner {
                 let case_pat_end = in_case
                     && bytes[end - 1] == b')'
                     && !(end >= 2 && bytes[end - 2] == b'\\')
-                    && !bytes[start..end].contains(&b'$')
                     && !bytes[start..end].contains(&b'(');
                 return case_pat_end || Self::ends_with_func_parens(bytes, end);
             }

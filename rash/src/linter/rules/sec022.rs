@@ -208,6 +208,9 @@ static RE_WORLD_WRITABLE: LazyLock<regex::Regex> =
 /// Is every append to `authorized_keys` on the line `grep -q key file || printf … key >> file`,
 /// with a key that the file proves constant (#1492)?
 fn adds_constant_keys_once(script: &Script<'_>, source: &str, line_num: usize) -> bool {
+    if crate::linter::taint::source_has_exotic_parser_syntax(source) {
+        return false;
+    }
     let constants = Constants::new(script);
     let is_safe = |at: usize| {
         let commands = script.commands();
@@ -516,6 +519,12 @@ mod tests {
             "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(echo then case)}\" ; KEY=\"$1\"\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$([[ a =~ (]]) ]]; : '\"')}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(time -p case a in a) : '\"' ;; esac)}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\ndeclare a=($([[ a =~ [(]? ]])) KEY=\"$1\"\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\ndeclare a=(b=x$( [[ a =~ [(] ]] || true )) KEY=\"$1\"\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$([[ (1)]]; : '\"')}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(case a in\n[[|a) : '\"' ;;\nesac)}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$([[ a =~ \\ ]] && a =~ [)] ]] ; : '\"')}\" ; KEY=\"$1\" ; : '}\"' # '\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "a=x\nKEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(case a in $a) case b in b) : ;; esac ;; c) : '\"' ;; esac)}\" ; KEY=\"$1\" ; : '}\"' # '\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

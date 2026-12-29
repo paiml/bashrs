@@ -258,7 +258,19 @@ pub fn analyze(source: &str) -> TaintMap {
         ctx.in_function = in_function.contains(&idx);
         let sq = quoted_start.get(idx).copied().unwrap_or(false);
         let blk = blocks.get(idx).copied().flatten();
-        apply_line_or_array(&mut ctx, &script, line, idx + 1, blk, sq, &mut open_array);
+        let has_later_rparen = lines
+            .get(idx + 1..)
+            .is_some_and(|rest| rest.iter().any(|l| l.contains(')')));
+        apply_line_or_array(
+            &mut ctx,
+            &script,
+            line,
+            idx + 1,
+            blk,
+            sq,
+            has_later_rparen,
+            &mut open_array,
+        );
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
         apply_parameter_change(&mut ctx, line, idx + 1);
@@ -765,6 +777,7 @@ fn count_keywords(code: &str, words: &[&str]) -> usize {
 // statement recognisers
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn apply_line_or_array(
     ctx: &mut Ctx,
     script: &Script<'_>,
@@ -772,6 +785,7 @@ fn apply_line_or_array(
     from: usize,
     block: Option<usize>,
     starts_quoted: bool,
+    has_later_rparen: bool,
     open_array: &mut Option<String>,
 ) {
     if let Some(arr_name) = open_array.clone() {
@@ -792,13 +806,13 @@ fn apply_line_or_array(
             *open_array = None;
             if !rest.trim().is_empty() {
                 apply_line(ctx, script, rest, from, block, starts_quoted);
-                *open_array = opened_array_var(rest);
+                *open_array = has_later_rparen.then(|| opened_array_var(rest)).flatten();
             }
         }
         return;
     }
     apply_line(ctx, script, line, from, block, starts_quoted);
-    *open_array = opened_array_var(line);
+    *open_array = has_later_rparen.then(|| opened_array_var(line)).flatten();
 }
 
 fn split_array_close(line: &str) -> (&str, Option<&str>) {
@@ -1006,6 +1020,11 @@ fn split_statement_words(stmt: &str) -> Vec<&str> {
                     out.push(w);
                 }
             }
+        } else if top && bytes[i] == b')' {
+            let s = start.take().unwrap_or(i);
+            if let Some(w) = stmt.get(s..=i) {
+                out.push(w);
+            }
         } else if start.is_none() {
             start = Some(i);
         }
@@ -1080,13 +1099,27 @@ enum AssignWordAction<'a> {
 
 fn is_assign_head_skip(w: &str) -> bool {
     STATEMENT_KEYWORDS.contains(&w)
-        || matches!(w, "else" | "elif" | "{" | "(" | "!")
+        || matches!(
+            w,
+            "else" | "elif" | "{" | "(" | "!" | "command" | "builtin" | "-p"
+        )
         || (!w.contains('=') && w.ends_with(')'))
 }
 
-fn redir_word_needs_target(w: &str) -> Option<bool> {
+fn strip_fd_prefix(w: &str) -> &str {
+    if let Some(rest) = w.strip_prefix('{') {
+        if let Some((name, after)) = rest.split_once('}') {
+            if is_valid_name(name) {
+                return after;
+            }
+        }
+    }
     let trimmed = w.trim_start_matches(|c: char| c.is_ascii_digit());
-    let trimmed = trimmed.strip_prefix('&').unwrap_or(trimmed);
+    trimmed.strip_prefix('&').unwrap_or(trimmed)
+}
+
+fn redir_word_needs_target(w: &str) -> Option<bool> {
+    let trimmed = strip_fd_prefix(w);
     if !trimmed.starts_with(['>', '<']) {
         return None;
     }
@@ -1170,6 +1203,26 @@ fn strip_case_header<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
         .map_or(words, |rel| &words[after_in + rel + 1..])
 }
 
+fn stmt_head_cmd<'a>(words: &[&'a str]) -> Option<&'a str> {
+    let mut skip_target = false;
+    for &raw_w in strip_case_header(words) {
+        if skip_target {
+            skip_target = false;
+            continue;
+        }
+        let w = raw_w.trim_start_matches(['(', '{']);
+        if w.is_empty() || is_assign_head_skip(w) {
+            continue;
+        }
+        if let Some(needs_target) = redir_word_needs_target(w) {
+            skip_target = needs_target;
+            continue;
+        }
+        return Some(w);
+    }
+    None
+}
+
 fn apply_single_assignment(
     ctx: &mut Ctx,
     stmt: &str,
@@ -1190,6 +1243,24 @@ fn apply_single_assignment(
                 record_word_assignment(ctx, parsed, full_line, from, block, starts_quoted);
                 seen_assign = true;
             }
+        }
+    }
+    if !seen_assign
+        && !matches!(
+            stmt_head_cmd(&words),
+            Some("for" | "select" | "read" | "readarray" | "mapfile")
+        )
+    {
+        if let Some((name, rhs)) = split_assignment(stmt) {
+            record_word_assignment(
+                ctx,
+                (name, rhs, false),
+                full_line,
+                from,
+                block,
+                starts_quoted,
+            );
+            return true;
         }
     }
     seen_assign
@@ -1271,10 +1342,8 @@ fn block_ids(lines: &[&str], heredoc_body: &HashSet<usize>) -> Vec<Option<usize>
     out
 }
 
-#[cfg(test)]
 const ASSIGN_DELIMS: &[u8] = b" \t;&|(){}";
 
-#[cfg(test)]
 fn split_assignment(line: &str) -> Option<(String, &str)> {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -1295,7 +1364,6 @@ fn split_assignment(line: &str) -> Option<(String, &str)> {
     None
 }
 
-#[cfg(test)]
 fn name_before(bytes: &[u8], eq: usize) -> Option<String> {
     let mut start = eq;
     while start > 0 && is_name_byte(bytes[start - 1]) {
@@ -1630,6 +1698,10 @@ fn is_sanitizer_rhs(rhs: &str) -> bool {
 }
 
 fn apply_single_read(ctx: &mut Ctx, script: &Script<'_>, stmt: &str, from: usize) -> bool {
+    let words = split_statement_words(stmt);
+    if !stmt_head_cmd(&words).is_some_and(|c| READ_COMMANDS.contains(&c)) {
+        return false;
+    }
     let Some(args) = read_command_args(stmt) else {
         return false;
     };
@@ -2071,7 +2143,27 @@ fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
     })
 }
 
+/// Fail-closed detector for exotic parser syntax that no benign recipe uses
+/// alongside SEC010/SEC022 exemptions (`=~`, same-line `${...` + `$(` / `` ` ``,
+/// `$(` with `case`/`[[`, or `=(` with `$(`/`[[`/`case`).
+pub(crate) fn source_has_exotic_parser_syntax(source: &str) -> bool {
+    if source.contains("=~") {
+        return true;
+    }
+    let same_line_brace_sub = source
+        .lines()
+        .any(|l| l.contains("${") && (l.contains("$(") || l.contains('`')));
+    let sub_with_compound =
+        source.contains("$(") && (word_pos(source, "case").is_some() || source.contains("[["));
+    let array_with_exotic = source.contains("=(")
+        && (source.contains("$(") || source.contains("[[") || word_pos(source, "case").is_some());
+    same_line_brace_sub || sub_with_compound || array_with_exotic
+}
+
 fn script_allows_safe_find(script: &Script<'_>, ctx: &Ctx) -> bool {
+    if source_has_exotic_parser_syntax(script.source()) {
+        return false;
+    }
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
     if script
         .commands_that_run()
@@ -2973,13 +3065,14 @@ fn has_file_write_flag(w: &ShellWord, is_grep: bool) -> bool {
     }
     let lit = w.literal.as_str();
     let short_o = !is_grep && lit.starts_with('-') && !lit.starts_with("--") && lit.contains('o');
+    let short_i = !is_grep && lit.starts_with("-i");
     short_o
+        || short_i
         || matches!(
             lit,
-            "-O" | "-i" | "--in-place" | "-fprint" | "-fprint0" | "-fprintf" | "-fls"
+            "-O" | "--in-place" | "-fprint" | "-fprint0" | "-fprintf" | "-fls"
         )
         || lit.starts_with("-O")
-        || lit.starts_with("-i")
         || lit.starts_with("--output")
         || lit.starts_with("--in-place=")
 }
@@ -4027,6 +4120,13 @@ mod taint_script_tests {
             ("case \"$x\" in a=b) t=\"$1\" ;; esac\n", 1, "t"),
             ("for t; do\n  echo \"$t\"\ndone\n", 1, "t"),
             ("t=(\n  \"$1\"\n)\n", 3, "t"),
+            ("t=/tmp/safe\na=($([[ a =~ [(]? ]]))\nt=\"$1\"\n", 3, "t"),
+            ("t=/tmp/safe\n{fd}>/dev/null t=\"$1\"\n", 2, "t"),
+            ("t=/tmp/safe\ncase a in a)t=\"$1\";; esac\n", 2, "t"),
+            ("command export t=\"$1\"\n", 1, "t"),
+            ("builtin declare t=\"$1\"\n", 1, "t"),
+            ("t=( # )\n  \"$1\"\n)\n", 3, "t"),
+            ("t=\"read x $1\"\n", 1, "t"),
         ] {
             assert_eq!(
                 analyze(src).var_taint(line_idx, var),

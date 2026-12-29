@@ -511,10 +511,13 @@ fn child_body_self_clean(inner: &str) -> bool {
 }
 
 fn is_c_flag(raw: &str) -> bool {
-    raw.starts_with('-') && !raw.starts_with("--") && raw.contains('c')
+    raw.starts_with('-')
+        && !raw.starts_with("--")
+        && raw.contains('c')
+        && !raw.contains(['i', 'l'])
 }
 
-fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<usize> {
+fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<(usize, usize)> {
     let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
     let cmd_idx = words.iter().enumerate().position(|(i, w)| {
         w.expansions.is_empty()
@@ -528,14 +531,30 @@ fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<usize> {
     let c_flag_rel = words[cmd_idx + 1..].iter().position(|w| is_c_flag(&w.raw))?;
     let body_idx = cmd_idx + 1 + c_flag_rel + 1;
     let body_w = words.get(body_idx)?;
-    is_pure_single_quoted(&body_w.raw).then_some(body_idx)
+    is_pure_single_quoted(&body_w.raw).then_some((cmd_idx, body_idx))
+}
+
+fn is_unsafe_child_shell_flag(lit: &str) -> bool {
+    matches!(
+        lit,
+        "-i" | "-l" | "--rcfile" | "--init-file" | "--login" | "--interactive"
+    ) || lit.starts_with("--rcfile=")
+        || lit.starts_with("--init-file=")
+        || (lit.starts_with('-') && !lit.starts_with("--") && lit.contains(['i', 'l']))
+}
+
+fn is_unsafe_child_env_word(lit: &str) -> bool {
+    lit.starts_with("ZDOTDIR=")
+        || lit.starts_with("ENV=")
+        || lit.starts_with("BASH_ENV=")
+        || (lit.starts_with("HOME=") && lit != "HOME=/nonexistent")
 }
 
 fn child_shell_other_words_safe(
     c: &ScriptCommand,
     code_cmds: &[&ScriptCommand],
     script: &Script<'_>,
-    body_idx: usize,
+    (cmd_idx, body_idx): (usize, usize),
     cmd_line_1based: usize,
     taint: &TaintMap,
 ) -> bool {
@@ -574,11 +593,15 @@ fn child_shell_other_words_safe(
             if i == body_idx {
                 return true;
             }
+            if i > cmd_idx && i < body_idx && is_unsafe_child_shell_flag(&w.literal) {
+                return false;
+            }
             let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
             w.substitutions.is_empty()
                 && !w.raw.contains("$(")
                 && !w.raw.contains('`')
                 && !w.raw.contains("{}")
+                && !is_unsafe_child_env_word(&w.literal)
                 && !matches!(base, "xargs" | "find" | "eval" | "coproc" | "source" | ".")
                 && !word_has_external_taint(w, cmd_line, taint)
         })
@@ -623,6 +646,9 @@ fn collect_unsafe_child_lines(
 }
 
 fn script_shadows_shell(script: &Script<'_>) -> bool {
+    if taint::source_has_exotic_parser_syntax(script.source()) {
+        return true;
+    }
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
     RE_SHELL_FUNC.is_match(&joined)
         || script
@@ -643,7 +669,7 @@ fn analyze_one_child_shell(
     out: &mut ChildShellAnalysis,
 ) {
     let words = c.words();
-    let Some(body_idx) = find_shell_c_body_idx(words) else {
+    let Some((cmd_idx, body_idx)) = find_shell_c_body_idx(words) else {
         return;
     };
     let body_w = &words[body_idx];
@@ -651,7 +677,14 @@ fn analyze_one_child_shell(
     let body_line_1based = script.position(body_w.col.saturating_sub(1)).0;
     let cmd_line = cmd_line_1based.saturating_sub(1);
     let other_words_safe = !outer_shadows_shell
-        && child_shell_other_words_safe(c, code_cmds, script, body_idx, cmd_line_1based, taint);
+        && child_shell_other_words_safe(
+            c,
+            code_cmds,
+            script,
+            (cmd_idx, body_idx),
+            cmd_line_1based,
+            taint,
+        );
     let inner = &body_w.raw[1..body_w.raw.len() - 1];
     let body_self_clean = child_body_self_clean(inner);
     let non_pos_vars: Vec<String> = taint::raw_var_names(&body_w.raw)
@@ -1145,6 +1178,19 @@ mod sec010_child_and_taint_tests {
             "for t; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\ndone\n",
             "t=(\n  \"$1\"\n)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
             "t=\"$1\"\nset -o history\nset -o histexpand\n: 'x/sXh() { /bin/sh -c \"$2\" _ \"$t\"; }.x'\n!!:1:t:r:s/X//\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=/tmp/safe\na=($([[ a =~ [(]? ]]))\nt=\"$1\"\nrm -rf \"$t\"\n",
+            "a=(x$( [[ a =~ [(] ]] || true ))\nt=\"$1\"\nrm -rf \"$t\"\n",
+            "t=\"$1\"\n: \"${x:-$([[ (1)]]; : '\"')}\" ; eval \"s\"\"h() { /bin/sh -c \\\"\\$2\\\" _ \\\"\\$t\\\"; }\" ; : '\"'\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\ncmd='s''h() { /bin/sh -c \"$2\" _ \"$t\"; }'\n: \"${x:-$([[ a =~ \\ ]] && a =~ [)] ]] ; : '\"')}\" ; eval \"$cmd\" ; : '}\"' # '\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "a=x\nt=\"$1\"\ncmd='s''h() { /bin/sh -c \"$2\" _ \"$t\"; }'\n: \"${x:-$(case a in $a) case b in b) : ;; esac ;; c) : '\"' ;; esac)}\" ; eval \"$cmd\" ; : '}\"' # '\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "printf 'set -- \"%s\"\\n' \"$1\" > /tmp/evil\nbash --rcfile /tmp/evil -ic '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "HOME=/tmp/evil bash -lc '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=/tmp/safe\n{fd}>/dev/null t=\"$1\"\nrm -rf \"$t\"\n",
+            "t=/tmp/safe\ncase a in a)t=\"$1\";; esac\nrm -rf \"$t\"\n",
+            "command export t=\"$1\"\nrm -rf \"$t\"\n",
+            "builtin declare t=\"$1\"\nrm -rf \"$t\"\n",
+            "t=( # )\n  \"$1\"\n)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "t=\"read x $1\"\nrm -rf \"$t\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

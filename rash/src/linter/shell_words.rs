@@ -952,7 +952,6 @@ fn is_paren_case_pat_end(bytes: &[u8], ws: usize, we: usize, in_case: bool) -> b
     in_case
         && bytes[we - 1] == b')'
         && !(we >= 2 && bytes[we - 2] == b'\\')
-        && !bytes[ws..we].contains(&b'$')
         && !bytes[ws..we].contains(&b'(')
 }
 
@@ -991,12 +990,22 @@ fn matches_paren_kw(
         && is_kw_delim_after(bytes, i + kw.len())
 }
 
+fn is_escaped_at(bytes: &[u8], idx: usize) -> bool {
+    let mut k = idx;
+    let mut count = 0usize;
+    while k > 0 && bytes[k - 1] == b'\\' {
+        count += 1;
+        k -= 1;
+    }
+    count % 2 == 1
+}
+
 fn step_paren_bracket(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>) -> usize {
-    if bytes[i..].starts_with(b"]]")
-        && i > start + 1
-        && bytes[i - 1].is_ascii_whitespace()
-        && is_kw_delim_after(bytes, i + 2)
-    {
+    let valid_prev = i > start + 1
+        && !is_escaped_at(bytes, i - 1)
+        && (bytes[i - 1].is_ascii_whitespace()
+            || (bytes[i - 1] == b')' && !bytes[start..i].windows(2).any(|w| w == b"=~")));
+    if bytes[i..].starts_with(b"]]") && valid_prev && is_kw_delim_after(bytes, i + 2) {
         stack.pop();
         return i + 2;
     }
@@ -1007,17 +1016,21 @@ fn step_paren_keyword(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>)
     if stack.last() == Some(&b'[') {
         return Some(step_paren_bracket(bytes, start, i, stack));
     }
-    let in_case = stack.last() == Some(&b'c');
+    let top = stack.last().copied();
+    let in_case = matches!(top, Some(b'p' | b'c'));
+    if in_case && matches_paren_kw(bytes, start, i, b"esac", true, true) {
+        stack.pop();
+        return Some(i + 4);
+    }
+    if top == Some(b'p') {
+        return None;
+    }
     if matches_paren_kw(bytes, start, i, b"[[", in_case, false) {
         stack.push(b'[');
         return Some(i + 2);
     }
     if matches_paren_kw(bytes, start, i, b"case", in_case, false) {
-        stack.push(b'c');
-        return Some(i + 4);
-    }
-    if in_case && matches_paren_kw(bytes, start, i, b"esac", true, true) {
-        stack.pop();
+        stack.push(b'p');
         return Some(i + 4);
     }
     None
@@ -1034,6 +1047,40 @@ fn skip_paren_comment(bytes: &[u8], start: usize, i: usize) -> Option<usize> {
     Some(j)
 }
 
+fn step_case_branch_end(bytes: &[u8], i: usize, stack: &mut [u8]) -> Option<usize> {
+    if stack.last() != Some(&b'c') || bytes[i] != b';' {
+        return None;
+    }
+    if matches!(bytes.get(i + 1), Some(b';' | b'&')) {
+        if let Some(top) = stack.last_mut() {
+            *top = b'p';
+        }
+        return Some(i + 2);
+    }
+    None
+}
+
+fn step_paren_delim(b: u8, stack: &mut Vec<u8>) -> bool {
+    if b == b'(' {
+        stack.push(b'(');
+        return false;
+    }
+    if b != b')' {
+        return false;
+    }
+    if stack.last() == Some(&b'p') {
+        if let Some(top) = stack.last_mut() {
+            *top = b'c';
+        }
+        return false;
+    }
+    if stack.last() == Some(&b'c') {
+        return false;
+    }
+    stack.pop();
+    stack.is_empty()
+}
+
 /// Byte index of the `)` matching the `(` at `start`, honouring quotes,
 /// `#` comments, `[[ ... ]]`, and `case ... esac` patterns.
 pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
@@ -1042,18 +1089,14 @@ pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
     while let Some(&b) = bytes.get(i) {
         if let Some(next) = skip_find_close_quoted(bytes, i, b)
             .or_else(|| skip_paren_comment(bytes, start, i))
+            .or_else(|| step_case_branch_end(bytes, i, &mut stack))
             .or_else(|| step_paren_keyword(bytes, start, i, &mut stack))
         {
             i = next;
             continue;
         }
-        if b == b'(' {
-            stack.push(b'(');
-        } else if b == b')' && stack.last() != Some(&b'c') {
-            stack.pop();
-            if stack.is_empty() {
-                return i;
-            }
+        if step_paren_delim(b, &mut stack) {
+            return i;
         }
         i += 1;
     }
@@ -1061,12 +1104,19 @@ pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Byte index of the `close` byte matching the `open` byte at `start`, honouring
-/// quotes and backslash escapes (no `case`/`[[` keyword logic — safe for array literals).
+/// quotes, backslash escapes, `$(...)`, and `#` comments (no top-level `case`/`[[`
+/// keyword logic — safe for array literals).
 pub(super) fn find_close_simple(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
     let mut depth = 1usize;
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
-        if let Some(next) = skip_find_close_quoted(bytes, i, b) {
+        if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
+            i = find_close_paren(bytes, i + 1).saturating_add(1);
+            continue;
+        }
+        if let Some(next) =
+            skip_find_close_quoted(bytes, i, b).or_else(|| skip_paren_comment(bytes, start, i))
+        {
             i = next;
             continue;
         }
