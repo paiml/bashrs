@@ -400,6 +400,12 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 | "coproc"
                 | "declare"
                 | "typeset"
+                | "xargs"
+                | "sh"
+                | "bash"
+                | "dash"
+                | "zsh"
+                | "ksh"
         ) || (base == "local"
             && c.words()[1..].iter().any(|a| a.literal.starts_with('-')))
             || w.literal == ".";
@@ -412,7 +418,13 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
 }
 
 fn child_body_self_clean(inner: &str) -> bool {
-    if inner.contains("()") || inner.contains("$(") || inner.contains('`') {
+    if inner.contains("()")
+        || inner.contains("$(")
+        || inner.contains('`')
+        || inner.contains("ENVIRON")
+        || inner.contains("SYMTAB")
+        || inner.contains("/proc")
+    {
         return false;
     }
     let inner_script = Script::new(inner);
@@ -547,6 +559,10 @@ fn script_shadows_shell(script: &Script<'_>) -> bool {
             .commands()
             .iter()
             .any(taint::cmd_is_shell_meta_dangerous)
+        || script
+            .case_patterns()
+            .iter()
+            .any(taint::word_is_case_pattern_dangerous)
 }
 
 fn analyze_one_child_shell(
@@ -1000,6 +1016,9 @@ mod sec010_child_and_taint_tests {
             "export TARGET=\"$1\"\nbash -c '\n  rm -rf \"${1:-$TARGET}\"\n'\n",
             "bash -c '\n  rm -rf \"$1\"\n' _ \"${PWD:+$1}\"\n",
             "export T=\"$1\"\nprintf 'set -- \"$T\"\\n' > /tmp/bash_env.sh\nexport BASH_ENV=/tmp/bash_env.sh\nbash -c '\n  rm -rf \"$1\"\n'\n",
+            "TARGET=\"$1\"\nexport TARGET\nsh -c '\n  awk \"BEGIN { print ENVIRON[\\\"TARGET\\\"] }\" | xargs -I{} sh -c \"rm -rf \\\"\\$1\\\"\" _ {}\n'\n",
+            "export TARGET=\"$1\"\nhash -p /tmp/fake_sh sh\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\ntime -- [[ 1 && case ]]\necho in\neval 'func''tion s''h { /bin/sh -c \"$2\" _ \"$t\"; }'\n: esac\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

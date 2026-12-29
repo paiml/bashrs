@@ -879,7 +879,7 @@ fn strings(w: &ShellWord) -> impl Iterator<Item = (usize, &str, bool)> {
 
 struct CmdStartState {
     saw_time: bool,
-    prev_was_time: bool,
+    time_phase: u8,
     expect_name: bool,
 }
 
@@ -890,17 +890,24 @@ fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
     }
     if raw == "time" && !st.saw_time {
         st.saw_time = true;
-        st.prev_was_time = true;
+        st.time_phase = 1;
+        return true;
+    }
+    if raw == "-p" && st.time_phase == 1 {
+        st.time_phase = 2;
+        return true;
+    }
+    if raw == "--" && matches!(st.time_phase, 1 | 2) {
+        st.time_phase = 0;
         return true;
     }
     if raw == "function" {
-        st.prev_was_time = false;
+        st.time_phase = 0;
         st.expect_name = true;
         return true;
     }
-    let ok = (raw == "-p" && st.prev_was_time) || super::CMD_START_KEYWORDS.contains(&raw);
-    st.prev_was_time = false;
-    ok
+    st.time_phase = 0;
+    super::CMD_START_KEYWORDS.contains(&raw)
 }
 
 /// Are all words from `start` to `k` such that a command still has to follow?
@@ -908,7 +915,7 @@ fn starts_command(text: &Text<'_>, start: usize, k: usize) -> bool {
     let words = text.toks.get(start..k).unwrap_or(&[]);
     let mut st = CmdStartState {
         saw_time: false,
-        prev_was_time: false,
+        time_phase: 0,
         expect_name: false,
     };
     words.iter().all(|t| match t {

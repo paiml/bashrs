@@ -939,18 +939,20 @@ struct CmdState {
 
 fn can_precede_reserved(words: &[ShellWord]) -> bool {
     let mut saw_time = false;
-    let mut prev_was_time = false;
+    let mut time_phase: u8 = 0;
     for prev in words {
-        if prev.role != WordRole::Reserved || prev.raw != prev.literal {
+        if prev.role != WordRole::Reserved || prev.raw.contains(['\'', '"']) {
             return false;
         }
         if prev.literal == "time" && !saw_time {
             saw_time = true;
-            prev_was_time = true;
-        } else if (prev.literal == "-p" && prev_was_time)
-            || CMD_START_KEYWORDS.contains(&prev.literal.as_str())
-        {
-            prev_was_time = false;
+            time_phase = 1;
+        } else if prev.literal == "-p" && time_phase == 1 {
+            time_phase = 2;
+        } else if prev.literal == "--" && matches!(time_phase, 1 | 2) {
+            time_phase = 0;
+        } else if CMD_START_KEYWORDS.contains(&prev.literal.as_str()) {
+            time_phase = 0;
         } else {
             return false;
         }
@@ -981,10 +983,14 @@ impl CmdState {
         if self.is_assignment(&w.raw) {
             return WordRole::AssignPrefix;
         }
+        let is_time_dashdash = w.literal == "--"
+            && self.words.last().is_some_and(|p| {
+                p.role == WordRole::Reserved && matches!(p.literal.as_str(), "time" | "-p")
+            });
         if can_precede_reserved(&self.words)
             && w.expansions.is_empty()
-            && w.raw == w.literal
-            && RESERVED_WORDS.contains(&w.literal.as_str())
+            && !w.raw.contains(['\'', '"'])
+            && (RESERVED_WORDS.contains(&w.literal.as_str()) || is_time_dashdash)
         {
             return WordRole::Reserved;
         }
@@ -1046,7 +1052,7 @@ impl CmdState {
         if w.role == WordRole::CommandName {
             self.name = command_name_of(&w);
             self.stage = Stage::Args;
-        } else if w.role == WordRole::Reserved && w.raw == "[[" {
+        } else if w.role == WordRole::Reserved && w.literal == "[[" {
             self.stage = Stage::Args;
         }
         self.words.push(w);

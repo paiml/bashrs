@@ -812,7 +812,7 @@ impl Scanner {
             line
         };
         self.layout.joins = true;
-        if candidate.trim_end() == doc.delim {
+        if candidate.strip_suffix('\r').unwrap_or(candidate) == doc.delim {
             self.layout.heredoc = HeredocLine::End;
             self.body = self.take_pending();
             return true;
@@ -1111,9 +1111,17 @@ impl Scanner {
 
     fn is_cmd_start_word(bytes: &[u8], start: usize, end: usize) -> bool {
         let tok = &bytes[start..end];
-        if matches!(tok, b"-p" | b"--") {
+        if tok == b"-p" {
             return Self::prev_word_range(bytes, start)
                 .is_some_and(|(s, e)| &bytes[s..e] == b"time");
+        }
+        if tok == b"--" {
+            return Self::prev_word_range(bytes, start).is_some_and(|(s, e)| {
+                &bytes[s..e] == b"time"
+                    || (&bytes[s..e] == b"-p"
+                        && Self::prev_word_range(bytes, s)
+                            .is_some_and(|(ps, pe)| &bytes[ps..pe] == b"time"))
+            });
         }
         if matches!(
             tok,
