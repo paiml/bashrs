@@ -1111,26 +1111,97 @@ fn is_dash_c(w: &ShellWord) -> bool {
         && w.literal.len() >= 2
 }
 
+#[derive(Default)]
+struct BuildFlags {
+    in_double_bracket: bool,
+    array_depth: u32,
+}
+
+fn is_array_open_tok(text: &str, toks: &[Tok], k: usize, b: u8, pos: usize) -> bool {
+    b == b'('
+        && k > 0
+        && matches!(
+            toks.get(k - 1),
+            Some(Tok::Word(w)) if w.end == pos && text.get(w.start..w.end).is_some_and(|s| s.ends_with('='))
+        )
+}
+
+fn step_build_sep(
+    text: &str,
+    toks: &[Tok],
+    k: usize,
+    (b, pos): (u8, usize),
+    st: &mut CmdState,
+    flags: &mut BuildFlags,
+) -> bool {
+    if flags.in_double_bracket && !matches!(b, b'\n' | b';') {
+        return true;
+    }
+    flags.in_double_bracket = false;
+    if flags.array_depth == 0 && is_array_open_tok(text, toks, k, b, pos) {
+        flags.array_depth = 1;
+        st.stage = Stage::Args;
+        return true;
+    }
+    if flags.array_depth > 0 {
+        flags.array_depth = match b {
+            b'(' => flags.array_depth + 1,
+            b')' => flags.array_depth - 1,
+            _ => flags.array_depth,
+        };
+        return true;
+    }
+    false
+}
+
+fn step_build_word(
+    word: ShellWord,
+    st: &mut CmdState,
+    flags: &mut BuildFlags,
+    exec_host: &mut bool,
+    out: &mut Vec<SimpleCommand>,
+) {
+    if flags.in_double_bracket {
+        flags.in_double_bracket = word.raw != "]]";
+        st.push_word(word);
+        return;
+    }
+    let split = flags.array_depth == 0 && *exec_host && is_exec_predicate(&word);
+    let opens_db = flags.array_depth == 0 && word.raw == "[[";
+    st.push_word(word);
+    if opens_db
+        && st
+            .words
+            .last()
+            .is_some_and(|lw| lw.role == WordRole::Reserved && lw.raw == "[[")
+    {
+        flags.in_double_bracket = true;
+    }
+    *exec_host |= st.name.as_deref().is_some_and(|n| EXEC_HOSTS.contains(&n));
+    if split {
+        // The predicate ends this command; the next word is a name.
+        st.finish(out);
+    }
+}
+
 fn build_commands(text: &str, base: usize, toks: &[Tok], out: &mut Vec<SimpleCommand>) {
     let mut st = CmdState::new();
     // Sticky for the whole pipeline stage so `-exec a \; -exec b \;` both split.
     let mut exec_host = false;
-    for tok in toks {
+    let mut flags = BuildFlags::default();
+    for (k, tok) in toks.iter().enumerate() {
         match tok {
-            Tok::Sep(..) => {
+            Tok::Sep(b, pos) => {
+                if step_build_sep(text, toks, k, (*b, *pos), &mut st, &mut flags) {
+                    continue;
+                }
                 st.finish(out);
                 exec_host = false;
             }
             Tok::Redir(..) => st.redirect = true,
             Tok::Word(w) => {
                 let word = to_shell_word(text, base, w);
-                let split = exec_host && is_exec_predicate(&word);
-                st.push_word(word);
-                exec_host |= st.name.as_deref().is_some_and(|n| EXEC_HOSTS.contains(&n));
-                if split {
-                    // The predicate ends this command; the next word is a name.
-                    st.finish(out);
-                }
+                step_build_word(word, &mut st, &mut flags, &mut exec_host, out);
             }
         }
     }

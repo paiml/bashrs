@@ -1317,6 +1317,20 @@ fn upstream_cmd_clean(u: &ScriptCommand, ctx: &Ctx) -> bool {
         })
 }
 
+fn is_assign_word(raw: &str) -> bool {
+    let Some((lhs, _)) = raw.split_once('=') else {
+        return false;
+    };
+    let lhs = lhs.strip_suffix('+').unwrap_or(lhs);
+    let lhs = lhs.split_once('[').map_or(lhs, |(name, _)| name);
+    !lhs.is_empty()
+        && lhs
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && lhs.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn has_prior_same_line_assign(
     r: &ScriptCommand,
     code_cmds: &[&ScriptCommand],
@@ -1328,7 +1342,7 @@ fn has_prior_same_line_assign(
             && o.start() < r.start()
             && o.words().iter().any(|w| {
                 w.role == WordRole::AssignPrefix
-                    || w.raw.contains('=')
+                    || is_assign_word(&w.raw)
                     || matches!(
                         w.literal.as_str(),
                         "export"
@@ -2317,6 +2331,12 @@ mod taint_script_tests {
             "export TARGET=\"$1\"\ne=\"/dev/null -exec \"\nfind \"\"$e\"/bin/sh\" -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  echo \"$f\"\ndone\n",
             "export TARGET=\"$1\"\na='x=1 BEGIN{print(ENVIRON[\"TARGET\"])}'\nfind /dev/null | awk -v $a - | while read -r f; do\n  echo \"$f\"\ndone\n",
             "export TARGET=\"$1\"\np=\"/proc/self/environ \"\nfind /dev/null | awk 'BEGIN{RS=\"\\0\"} /^TARGET=/{print substr($0,8)}' \"\"$p\"\".a | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /var/log -name '*.log' | while read -r f; do\n  echo \"$f\"\n  $\"exec\" 0< /tmp/evil\ndone\n",
+            "cd /proc; find /var/log | grep 'x' 'self/environ' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "cd /proc; find /var/log | awk '{print}' self/environ | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /var/log | awk -b '{print}' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "if true; then f=$1; fi; find /var/log | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "if true; then find() { echo \"$1\"; }; fi\nfind /var/log | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
@@ -2400,48 +2420,6 @@ mod taint_script_tests {
         let ssh_semi = "x=$(echo ~/.ssh/id_ed25519; ssh host cmd)\nrm -rf \"$x\"\n";
         assert_eq!(
             analyze(ssh_semi).line_taint(1, "rm -rf \"$x\""),
-            TaintKind::External
-        );
-        let dollar_dq_find = "find /var/log -name '*.log' | while read -r f; do rm -rf \"$f\"; done\n$\"exec\" 0< /tmp/evil\n";
-        assert_eq!(
-            analyze(dollar_dq_find).line_taint(
-                0,
-                "find /var/log -name '*.log' | while read -r f; do rm -rf \"$f\"; done"
-            ),
-            TaintKind::External
-        );
-        let grep_file = "cd /proc; find /var/log | grep 'x' 'self/environ' | while read -r f; do rm -rf \"$f\"; done\n";
-        assert_eq!(
-            analyze(grep_file).line_taint(0, "cd /proc; find /var/log | grep 'x' 'self/environ' | while read -r f; do rm -rf \"$f\"; done"),
-            TaintKind::External
-        );
-        let awk_file = "cd /proc; find /var/log | awk '{print}' self/environ | while read -r f; do rm -rf \"$f\"; done\n";
-        assert_eq!(
-            analyze(awk_file).line_taint(0, "cd /proc; find /var/log | awk '{print}' self/environ | while read -r f; do rm -rf \"$f\"; done"),
-            TaintKind::External
-        );
-        let awk_nonallow_flag =
-            "find /var/log | awk -b '{print}' | while read -r f; do rm -rf \"$f\"; done\n";
-        assert_eq!(
-            analyze(awk_nonallow_flag).line_taint(
-                0,
-                "find /var/log | awk -b '{print}' | while read -r f; do rm -rf \"$f\"; done"
-            ),
-            TaintKind::External
-        );
-        let same_line_if_assign =
-            "if true; then f=$1; fi; find /var/log | while read -r f; do rm -rf \"$f\"; done\n";
-        assert_eq!(
-            analyze(same_line_if_assign).line_taint(
-                0,
-                "if true; then f=$1; fi; find /var/log | while read -r f; do rm -rf \"$f\"; done"
-            ),
-            TaintKind::External
-        );
-        let shadow_then_find = "if true; then find() { echo \"$1\"; }; fi\nfind /var/log | while read -r f; do rm -rf \"$f\"; done\n";
-        assert_eq!(
-            analyze(shadow_then_find)
-                .line_taint(1, "find /var/log | while read -r f; do rm -rf \"$f\"; done"),
             TaintKind::External
         );
     }
