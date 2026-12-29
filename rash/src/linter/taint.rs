@@ -389,7 +389,11 @@ pub(crate) fn raw_var_names(text: &str) -> Vec<String> {
         match read_var_at(bytes, i) {
             Some((name, next)) => {
                 out.push(name);
-                i = next;
+                i = if bytes.get(i + 1) == Some(&b'{') {
+                    i + 2
+                } else {
+                    next
+                };
             }
             None => i += 1,
         }
@@ -452,6 +456,59 @@ fn step_quote_state(
     }
 }
 
+fn is_heredoc_delim_end(b: Option<&u8>) -> bool {
+    b.is_none_or(|c| {
+        c.is_ascii_whitespace() || matches!(c, b';' | b'|' | b'&' | b'>' | b'<' | b'#')
+    })
+}
+
+fn is_simple_heredoc_opener(after_ltlt: &str) -> bool {
+    let s = after_ltlt
+        .strip_prefix('-')
+        .unwrap_or(after_ltlt)
+        .trim_start_matches([' ', '\t']);
+    let bytes = s.as_bytes();
+    match bytes.first() {
+        Some(&q @ (b'\'' | b'"')) => {
+            let Some(close) = bytes[1..].iter().position(|&b| b == q) else {
+                return false;
+            };
+            close > 0 && is_heredoc_delim_end(bytes.get(close + 2))
+        }
+        Some(_) => {
+            let start = usize::from(bytes[0] == b'\\');
+            let Some(&first) = bytes.get(start) else {
+                return false;
+            };
+            if !(first.is_ascii_alphabetic() || first == b'_') {
+                return false;
+            }
+            let mut end = start + 1;
+            while bytes
+                .get(end)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            {
+                end += 1;
+            }
+            is_heredoc_delim_end(bytes.get(end))
+        }
+        None => false,
+    }
+}
+
+fn has_risky_heredoc_line(
+    line: &str,
+    next_heredoc: Option<crate::linter::quoting::HeredocLine>,
+) -> bool {
+    let no_hs = line.replace("<<<", "");
+    let Some(pos) = no_hs.find("<<") else {
+        return false;
+    };
+    no_hs[pos + 2..].contains("<<")
+        || next_heredoc.is_some_and(|h| h == crate::linter::quoting::HeredocLine::None)
+        || !is_simple_heredoc_opener(&no_hs[pos + 2..])
+}
+
 fn line_starts_quoted(source: &str) -> Vec<bool> {
     let regions = crate::linter::quoting::QuotedRegions::analyze(source);
     let unclosed = regions.unclosed_from();
@@ -469,12 +526,8 @@ fn line_starts_quoted(source: &str) -> Vec<bool> {
                 || open_here
                 || unclosed.is_some_and(|u| idx >= u)
                 || unterm_q.is_some_and(|u| idx >= u);
-            let unparsed_heredoc = line.contains("<<")
-                && !line.contains("<<<")
-                && regions
-                    .layout()
-                    .get(idx + 1)
-                    .is_some_and(|n| n.heredoc == crate::linter::quoting::HeredocLine::None);
+            let unparsed_heredoc =
+                has_risky_heredoc_line(line, regions.layout().get(idx + 1).map(|n| n.heredoc));
             if (line.contains("${") && line.contains('\''))
                 || line.contains("=~")
                 || ((line.contains("$(") || open_here)
@@ -496,6 +549,8 @@ fn needs_raw_var_fallback(text: &str) -> bool {
         || has_complex_braced_expansion(text)
         || text.contains('`')
         || word_pos(text, "case").is_some()
+        || word_pos(text, "eval").is_some()
+        || word_pos(text, "trap").is_some()
 }
 
 /// Every variable name expanded in `text`, in order of appearance.
@@ -1327,14 +1382,11 @@ fn trap_cmd_is_safe(o: &ScriptCommand) -> bool {
         w.expansions.is_empty()
             && w.substitutions.is_empty()
             && !has_dollar_quote(w)
-            && matches!(
-                w.literal.as_str(),
-                "EXIT" | "0" | "INT" | "TERM" | "HUP" | "QUIT"
-            )
+            && matches!(w.literal.as_str(), "EXIT" | "0")
     });
     const BAD_TRAP_TOKENS: &[&str] = &[
         "exec", "eval", "source", "alias", "enable", "function", "()", "PATH", "<", ">", "|", "`",
-        "$(", "find", "read",
+        "$(", "find", "read", "=",
     ];
     let action_ok = is_pure_single_quoted_word(&words[1].raw)
         && words[1].expansions.is_empty()
@@ -1363,12 +1415,14 @@ fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
         .unwrap_or(&words[cmd_idx].literal);
     let args = &words[cmd_idx + 1..];
     match base {
-        "printf" => args.iter().any(|w| {
+        "printf" => args.first().is_some_and(|w| {
             w.literal == "-v"
                 || (w.literal.starts_with('-')
                     && !w.literal.starts_with("--")
                     && w.literal.contains('v'))
-                || (!w.expansions.is_empty() && w.raw.starts_with('-'))
+                || !w.expansions.is_empty()
+                || !w.substitutions.is_empty()
+                || has_dollar_quote(w)
         }),
         "declare" | "typeset" | "local" => args.iter().any(|w| {
             (w.literal.starts_with('-') && !w.literal.starts_with("--") && w.literal.contains('n'))
@@ -1380,6 +1434,19 @@ fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
         }),
         _ => false,
     }
+}
+
+fn word_touches_shell_env(lit: &str) -> bool {
+    const SHELL_ENV_VARS: &[&str] = &["PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "CDPATH"];
+    SHELL_ENV_VARS.iter().any(|&v| {
+        lit == v
+            || lit
+                .strip_prefix(v)
+                .is_some_and(|r| r.starts_with('=') || r.starts_with("+=") || r.starts_with('['))
+            || lit.rsplit_once('=').is_some_and(|(_, rhs)| {
+                rhs == v || rhs.strip_prefix(v).is_some_and(|r| r.starts_with('['))
+            })
+    })
 }
 
 fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
@@ -1395,13 +1462,8 @@ fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
         );
     let bad_dot = w.literal == "."
         && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
-    let bad_path = w.literal == "PATH"
-        || w.literal.starts_with("PATH=")
-        || w.literal.starts_with("PATH+=")
-        || w.literal.starts_with("PATH[")
-        || w.literal.ends_with("=PATH")
-        || w.literal.contains("=PATH[");
-    dynamic_cmd || bad_builtin || bad_dot || bad_path
+    let bad_env = word_touches_shell_env(&w.literal);
+    dynamic_cmd || bad_builtin || bad_dot || bad_env
 }
 
 pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
@@ -1446,7 +1508,10 @@ fn script_allows_safe_find(script: &Script<'_>) -> bool {
         return false;
     }
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
-    !joined.contains("/proc") && !RE_SHADOW_FIND_FUNC.is_match(&joined)
+    !joined.contains("/proc")
+        && !joined.contains("/dev/stdin")
+        && !joined.contains("/dev/fd")
+        && !RE_SHADOW_FIND_FUNC.is_match(&joined)
 }
 
 fn has_forbidden_upstream_token(s: &str) -> bool {
@@ -1646,7 +1711,8 @@ fn matching_flat_subshell_open(script: &Script<'_>, close_paren: usize) -> Optio
     }
     let open = scan.opens.pop()?;
     let had_nested = scan.nested.pop().unwrap_or(true);
-    (!had_nested).then_some(line_start + open)
+    let at_line_start = line_prefix.get(..open).is_some_and(|p| p.trim().is_empty());
+    (!had_nested && at_line_start).then_some(line_start + open)
 }
 
 fn split_find_producers_and_filters<'a>(
@@ -2136,7 +2202,15 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
             .iter()
             .any(|u| bare_cmd_name(u) == Some("find"));
         let has_exec_cat = producer_cmds.iter().any(|u| is_find_exec_cat(u));
+        let symlink_risk = has_exec_cat
+            && script.commands().iter().any(|o| {
+                o.words().iter().any(|w| {
+                    let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+                    w.role == WordRole::CommandName && matches!(base, "ln" | "mkfifo" | "mknod")
+                })
+            });
         let producers_ok = has_find
+            && !symlink_risk
             && producer_cmds
                 .iter()
                 .all(|u| find_producer_is_safe(u, has_exec_cat));
@@ -2742,6 +2816,12 @@ mod taint_script_tests {
             "a='ex'\nb='ec <'\nc='<< \"$1\"'\nfind /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  trap \"$a$b$c\" HUP\n  kill -HUP $$\ndone\n",
             "PATH[0]=/tmp/hijack:$PATH\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
             "p=PA\nprintf -v \"${p}TH\" '/var/tmp/hijack:%s' \"$PATH\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find \"${PWD:+$1}/.\" -maxdepth 0 | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /etc/hosts | while read -r f; do\n  trap 'f=\"$1\"' HUP\n  kill -HUP $$\n  echo \"$f\"\ndone\n",
+            "opt=-v\np=PA\nprintf \"$opt\" \"${p}TH\" '/tmp/hijack:%s' \"$PATH\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "(\n  printf '%s\\n' \"$1\"\n  : ${x:+(} ; find /dev/null -type d ) | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "e=eval\n[[ 1 ]\\\n] && \"$e\" 'fi''nd() { printf \"%s\\n\" \"$1\"; }'\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "mkdir -p /tmp/d\nln -sf /dev/stdin /tmp/d/x.txt\nfind /tmp/d -name x.txt -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
@@ -2880,6 +2960,16 @@ mod taint_script_tests {
         let num_hdoc = "cat <<1 >/dev/null\n\"\n1\nx=\"\na' \"; rm -rf \"$1\"; : \"'\n\"\ncat <<1 >/dev/null\n\"\n1\n";
         assert_eq!(
             analyze(num_hdoc).line_taint(4, "a' \"; rm -rf \"$1\"; : \"'"),
+            TaintKind::External
+        );
+        let num_hdoc_cmt = "cat <<1 >/dev/null # <<<\n\"\n1\nx=\"\na' \"; rm -rf \"$1\"; : \"'\n\"\ncat <<1 >/dev/null # <<<\n\"\n1\n";
+        assert_eq!(
+            analyze(num_hdoc_cmt).line_taint(4, "a' \"; rm -rf \"$1\"; : \"'"),
+            TaintKind::External
+        );
+        let esc_hdoc = "cat <<E\\OF >/dev/null\nE\n\"\nEOF\nx=\"\na' \"; rm -rf \"$1\"; : \"'\n\"\ncat <<E\\OF >/dev/null\nE\n\"\nEOF\n";
+        assert_eq!(
+            analyze(esc_hdoc).line_taint(5, "a' \"; rm -rf \"$1\"; : \"'"),
             TaintKind::External
         );
         for s in [

@@ -619,14 +619,15 @@ impl<'f> Reader<'f> {
         place: Place,
         st: &mut ReadState,
     ) {
+        let uncont = raw.replace("\\\r\n", "").replace("\\\n", "");
         if st.in_double_bracket {
-            st.in_double_bracket = raw != "]]";
+            st.in_double_bracket = uncont != "]]";
             return;
         }
         if st.array_depth > 0 {
             return;
         }
-        if raw == "[[" && starts_command(text, st.start, k) {
+        if uncont == "[[" && starts_command(text, st.start, k) {
             st.in_double_bracket = true;
         }
         let first = st.start;

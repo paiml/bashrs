@@ -1162,18 +1162,19 @@ fn step_build_word(
     out: &mut Vec<SimpleCommand>,
 ) {
     if flags.in_double_bracket {
-        flags.in_double_bracket = word.raw != "]]";
+        flags.in_double_bracket = !(!word.raw.contains(['\'', '"']) && word.literal == "]]");
         st.push_word(word);
         return;
     }
     let split = flags.array_depth == 0 && *exec_host && is_exec_predicate(&word);
-    let opens_db = flags.array_depth == 0 && word.raw == "[[";
+    let opens_db =
+        flags.array_depth == 0 && !word.raw.contains(['\'', '"']) && word.literal == "[[";
     st.push_word(word);
     if opens_db
         && st
             .words
             .last()
-            .is_some_and(|lw| lw.role == WordRole::Reserved && lw.raw == "[[")
+            .is_some_and(|lw| lw.role == WordRole::Reserved && lw.literal == "[[")
     {
         flags.in_double_bracket = true;
     }

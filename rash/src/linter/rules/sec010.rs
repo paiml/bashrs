@@ -930,6 +930,8 @@ mod sec010_child_and_taint_tests {
             "x=$(a=.ssh; \"${a#.}\" host cat p)\nrm -rf \"$x\"\n",
             "x=$(/tmp/.ssh host cat /tmp/path)\nrm -rf \"$x\"\n",
             "x=\"$([[ a =~ [)] ]]; : \"'\"; printf %s \"$1\"; : \"'\")\"\nrm -rf \"$x\"\n",
+            "eval ' rm -rf \"$1\"'\n",
+            "trap ' rm -rf \"$1\"' EXIT\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
@@ -995,6 +997,9 @@ mod sec010_child_and_taint_tests {
             "export X=\"$1\"\nbash -c '\n  declare -n p=X\n  rm -rf \"$p\"\n'\n",
             "sh -c '\n  rm -rf \"$1\"\n' _ \"$(read -r x; printf '%s' \"$x\")\"\n",
             "export TARGET=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$(env | sed -n 's/^TARGET=//p')\"\n",
+            "export TARGET=\"$1\"\nbash -c '\n  rm -rf \"${1:-$TARGET}\"\n'\n",
+            "bash -c '\n  rm -rf \"$1\"\n' _ \"${PWD:+$1}\"\n",
+            "export T=\"$1\"\nprintf 'set -- \"$T\"\\n' > /tmp/bash_env.sh\nexport BASH_ENV=/tmp/bash_env.sh\nbash -c '\n  rm -rf \"$1\"\n'\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

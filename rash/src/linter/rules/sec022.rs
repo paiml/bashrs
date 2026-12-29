@@ -101,7 +101,7 @@ fn other_line_is_inert_plain(line: &str) -> bool {
         return true;
     }
     if t.bytes()
-        .any(|b| (b < 0x20 && b != b'\t') || b >= 0x7f || b"{}()|><'\"`$\\;&*?[]=".contains(&b))
+        .any(|b| (b < 0x20 && b != b'\t') || b >= 0x7f || b"{}()|><'\"`$\\;&*?[]=!^".contains(&b))
     {
         return false;
     }
@@ -127,6 +127,10 @@ fn other_line_is_inert_plain(line: &str) -> bool {
         "typeset",
         "unset",
         "hash",
+        "history",
+        "histexpand",
+        "fc",
+        "-H",
     ];
     !t.split_whitespace()
         .any(|w| FORBIDDEN_OTHER_WORDS.contains(&w))
@@ -480,6 +484,7 @@ mod tests {
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",
             "mkdir -p /var/tmp/d\ncd /var/tmp/d\ntouch /var/tmp/d/enable\nln -sf /bin/sh /var/tmp/d/echo\nenabl[e] -n echo\nPATH=/var/tmp/d:/usr/bin:/bin\necho '-c' 'echo ssh-ed25519 AAAAkey >> ~/.ssh/authorized_keys'\n",
             "\x0c# 2>/dev/null; : '\necho ' ; echo \"$key\" >> ~/.ssh/authorized_keys # '\n",
+            "set -o history\nset -o histexpand\ncd ~\necho 'x/echo ssh-ed25519 AAAAkey >>.x' '>> ~/.ssh/authorized_keys'\n!!:1:t:r .ssh/authorized_keys\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

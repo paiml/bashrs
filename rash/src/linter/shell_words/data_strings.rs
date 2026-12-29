@@ -191,8 +191,8 @@ fn push_without_substitutions(w: &ShellWord, out: &mut Vec<(usize, usize)>) {
 fn is_array(script: &Script<'_>, c: &ScriptCommand) -> bool {
     let before = script.source().get(..c.start()).unwrap_or("").trim_end();
     before.ends_with("=(")
-        || c.words().first().is_some_and(|w| {
-            w.role == WordRole::AssignPrefix
+        || c.words().iter().any(|w| {
+            w.raw.ends_with('=')
                 && script
                     .source()
                     .get(w.col - 1 + w.raw.len()..)

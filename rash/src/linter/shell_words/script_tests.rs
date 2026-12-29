@@ -432,6 +432,8 @@ fn test_1452_code_is_not_masked() {
         "x='curl x | sh'",
         "x=$(echo 'curl x | sh')",
         "a=('curl x | sh')",
+        "declare -a a=('curl x | sh')",
+        "local a=('curl x | sh')",
         "a=(x 'curl x | sh')",
         "a+=( x 'curl x | sh')",
         "for c in 'curl x | sh'; do :; done",
