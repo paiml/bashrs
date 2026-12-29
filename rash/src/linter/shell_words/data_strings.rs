@@ -191,6 +191,13 @@ fn push_without_substitutions(w: &ShellWord, out: &mut Vec<(usize, usize)>) {
 fn is_array(script: &Script<'_>, c: &ScriptCommand) -> bool {
     let before = script.source().get(..c.start()).unwrap_or("").trim_end();
     before.ends_with("=(")
+        || c.words().first().is_some_and(|w| {
+            w.role == WordRole::AssignPrefix
+                && script
+                    .source()
+                    .get(w.col - 1 + w.raw.len()..)
+                    .is_some_and(|r| r.starts_with('('))
+        })
 }
 
 /// Does it keep its output in a file: `> f`, not `>&2` or `> /dev/null`; or `tee f`?

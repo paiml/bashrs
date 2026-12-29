@@ -1230,7 +1230,7 @@ fn apply_read(ctx: &mut Ctx, script: &Script<'_>, line: &str, from: usize) -> bo
             continue;
         }
         if !is_valid_name(token) {
-            break;
+            continue;
         }
         ctx.set(token.to_string(), kind, from);
         assigned = true;
