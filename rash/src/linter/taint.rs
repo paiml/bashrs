@@ -2493,17 +2493,20 @@ fn cmd_writes_via_redirect(o: &ScriptCommand, source: &str, exec_cat_name: Optio
     if !has_file_out {
         return false;
     }
-    let is_numeric_echo = bare_cmd_name(o) == Some("echo")
-        && o.words()
-            .iter()
-            .filter(|w| w.role == WordRole::Argument)
-            .all(|w| {
+    let is_numeric_echo = o.is_named("echo")
+        && o.words().iter().all(|w| match w.role {
+            WordRole::CommandName => {
+                w.expansions.is_empty() && w.substitutions.is_empty() && w.literal == "echo"
+            }
+            WordRole::Argument => {
                 w.expansions.is_empty()
                     && w.substitutions.is_empty()
                     && !has_dollar_quote(w)
                     && !w.literal.is_empty()
                     && w.literal.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            });
+            }
+            _ => true,
+        });
     let touches_cat_target = exec_cat_name.is_some_and(|name| {
         o.words()
             .iter()
