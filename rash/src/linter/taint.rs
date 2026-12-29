@@ -469,11 +469,18 @@ fn line_starts_quoted(source: &str) -> Vec<bool> {
                 || open_here
                 || unclosed.is_some_and(|u| idx >= u)
                 || unterm_q.is_some_and(|u| idx >= u);
+            let unparsed_heredoc = line.contains("<<")
+                && !line.contains("<<<")
+                && regions
+                    .layout()
+                    .get(idx + 1)
+                    .is_some_and(|n| n.heredoc == crate::linter::quoting::HeredocLine::None);
             if (line.contains("${") && line.contains('\''))
                 || line.contains("=~")
                 || ((line.contains("$(") || open_here)
                     && (word_pos(line, "case").is_some() || line.contains("esac")))
                 || word_pos(line, "coproc").is_some()
+                || unparsed_heredoc
             {
                 risky_prev = true;
             }
@@ -887,17 +894,40 @@ fn rhs_taint(ctx: &Ctx, rhs: &str) -> TaintKind {
     from_vars.max(cmd_sub_taint(rhs))
 }
 
-fn is_plain_nonwrapper_cmd(tok: &str) -> bool {
-    if tok.contains(['\\', '"', '\'', '$', '*', '?', '[']) {
-        return false;
-    }
-    let base = tok.rsplit('/').next().unwrap_or(tok);
-    !WRAPPER_COMMANDS.contains(&base)
-        && !matches!(
-            base,
-            "exec" | "eval" | "builtin" | "sh" | "bash" | "dash" | "zsh" | "ksh"
-        )
-}
+const SAFE_SSH_PATH_CMDS: &[&str] = &[
+    "mktemp",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "awk",
+    "sed",
+    "cut",
+    "tr",
+    "wc",
+    "sort",
+    "uniq",
+    "stat",
+    "ls",
+    "basename",
+    "dirname",
+    "readlink",
+    "realpath",
+    "sha256sum",
+    "md5sum",
+    "cksum",
+    "file",
+    "test",
+    "[",
+    "echo",
+    "printf",
+    "find",
+    "chmod",
+    "chown",
+    "ssh-keygen",
+];
 
 fn ssh_not_in_cmd_pos(rhs: &str, pos: usize) -> bool {
     let b = rhs.as_bytes();
@@ -913,25 +943,17 @@ fn ssh_not_in_cmd_pos(rhs: &str, pos: usize) -> bool {
         Some(sep) => before[sep + 1..].trim(),
         None => before.trim(),
     };
-    let mut toks = after_sep.split_whitespace();
-    while let Some(tok) = toks.next() {
-        let is_prefix = tok.contains('=')
-            || matches!(
-                tok,
-                "!" | "then" | "do" | "else" | "elif" | "while" | "until" | "time"
-            );
-        if is_prefix {
-            continue;
-        }
-        if tok.contains('<') || tok.contains('>') {
-            if tok.ends_with(['<', '>']) {
-                toks.next();
-            }
-            continue;
-        }
-        return is_plain_nonwrapper_cmd(tok);
+    let Some(first) = after_sep.split_whitespace().next() else {
+        return false;
+    };
+    if first.contains(['\\', '"', '\'', '$', '*', '?', '[', '=', '<', '>']) {
+        return false;
     }
-    false
+    let base = first
+        .strip_prefix("/usr/bin/")
+        .or_else(|| first.strip_prefix("/bin/"))
+        .unwrap_or(first);
+    SAFE_SSH_PATH_CMDS.contains(&base)
 }
 
 fn ssh_occurrence_is_exempt(rhs: &str, pos: usize, end: usize) -> bool {
@@ -948,9 +970,7 @@ fn ssh_occurrence_is_exempt(rhs: &str, pos: usize, end: usize) -> bool {
     let b = rhs.as_bytes();
     let dot_ssh_path = b.get(pos.wrapping_sub(1)) == Some(&b'.')
         && b.get(pos.wrapping_sub(2)) == Some(&b'/')
-        && (b.get(end) == Some(&b'/')
-            || b.get(end)
-                .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'"' | b'\'')))
+        && b.get(end) == Some(&b'/')
         && ssh_not_in_cmd_pos(rhs, pos);
     let slash_ssh_slash = b.get(pos.wrapping_sub(1)) == Some(&b'/')
         && b.get(end) == Some(&b'/')
@@ -1316,12 +1336,72 @@ fn trap_cmd_is_safe(o: &ScriptCommand) -> bool {
         "exec", "eval", "source", "alias", "enable", "function", "()", "PATH", "<", ">", "|", "`",
         "$(", "find", "read",
     ];
-    let action_ok = !has_dollar_quote(&words[1])
+    let action_ok = is_pure_single_quoted_word(&words[1].raw)
+        && words[1].expansions.is_empty()
+        && !has_dollar_quote(&words[1])
         && words[1].substitutions.is_empty()
         && BAD_TRAP_TOKENS
             .iter()
             .all(|tok| !words[1].literal.contains(tok));
     head_ok && sigs_ok && action_ok
+}
+
+fn word_has_dynamic_lhs(w: &ShellWord) -> bool {
+    let lhs = w.raw.split_once('=').map_or(w.raw.as_str(), |(l, _)| l);
+    lhs.contains('$') || lhs.contains('`') || has_dollar_quote(w)
+}
+
+fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
+    let words = o.words();
+    let Some(cmd_idx) = words.iter().position(|w| w.role == WordRole::CommandName) else {
+        return false;
+    };
+    let base = words[cmd_idx]
+        .literal
+        .rsplit('/')
+        .next()
+        .unwrap_or(&words[cmd_idx].literal);
+    let args = &words[cmd_idx + 1..];
+    match base {
+        "printf" => args.iter().any(|w| {
+            w.literal == "-v"
+                || (w.literal.starts_with('-')
+                    && !w.literal.starts_with("--")
+                    && w.literal.contains('v'))
+                || (!w.expansions.is_empty() && w.raw.starts_with('-'))
+        }),
+        "declare" | "typeset" | "local" => args.iter().any(|w| {
+            (w.literal.starts_with('-') && !w.literal.starts_with("--") && w.literal.contains('n'))
+                || word_has_dynamic_lhs(w)
+        }),
+        "export" | "readonly" | "unset" => args.iter().any(word_has_dynamic_lhs),
+        "read" => args.iter().any(|w| {
+            !w.expansions.is_empty() || !w.substitutions.is_empty() || has_dollar_quote(w)
+        }),
+        _ => false,
+    }
+}
+
+fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
+    let dynamic_cmd = w.role == WordRole::CommandName
+        && (!w.expansions.is_empty()
+            || !w.substitutions.is_empty()
+            || has_dollar_quote(w)
+            || w.raw.contains(['*', '?', '[']));
+    let bad_builtin = w.role != WordRole::RedirectTarget
+        && matches!(
+            w.literal.as_str(),
+            "exec" | "alias" | "eval" | "source" | "enable" | "mapfile" | "readarray" | "coproc"
+        );
+    let bad_dot = w.literal == "."
+        && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
+    let bad_path = w.literal == "PATH"
+        || w.literal.starts_with("PATH=")
+        || w.literal.starts_with("PATH+=")
+        || w.literal.starts_with("PATH[")
+        || w.literal.ends_with("=PATH")
+        || w.literal.contains("=PATH[");
+    dynamic_cmd || bad_builtin || bad_dot || bad_path
 }
 
 pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
@@ -1353,35 +1433,12 @@ pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
         .iter()
         .any(|w| w.role != WordRole::RedirectTarget && w.literal == "trap")
         && !trap_cmd_is_safe(o);
-    if wrapper_saturated || wrapped_dynamic || bad_trap {
+    if wrapper_saturated || wrapped_dynamic || bad_trap || cmd_writes_dynamic_var(o) {
         return true;
     }
-    o.words().iter().any(|w| {
-        let dynamic_cmd = w.role == WordRole::CommandName
-            && (!w.expansions.is_empty()
-                || !w.substitutions.is_empty()
-                || has_dollar_quote(w)
-                || w.raw.contains(['*', '?', '[']));
-        let bad_builtin = w.role != WordRole::RedirectTarget
-            && matches!(
-                w.literal.as_str(),
-                "exec"
-                    | "alias"
-                    | "eval"
-                    | "source"
-                    | "enable"
-                    | "mapfile"
-                    | "readarray"
-                    | "coproc"
-            );
-        let bad_dot = w.literal == "."
-            && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
-        let bad_path = w.literal == "PATH"
-            || w.literal.starts_with("PATH=")
-            || w.literal.starts_with("PATH+=")
-            || w.literal.ends_with("=PATH");
-        dynamic_cmd || bad_builtin || bad_dot || bad_path
-    })
+    o.words()
+        .iter()
+        .any(|w| word_is_shell_meta_dangerous(w, wrapped))
 }
 
 fn script_allows_safe_find(script: &Script<'_>) -> bool {
@@ -1486,9 +1543,13 @@ fn read_stage_clean(
                 && w.expansions.is_empty()
                 && w.substitutions.is_empty())
     });
-    let read_has_fd_opt = r.words()[read_idx + 1..]
-        .iter()
-        .any(|w| w.literal == "-u" || (w.literal.starts_with('-') && w.literal.contains('u')));
+    let read_has_fd_opt = r.words()[read_idx + 1..].iter().any(|w| {
+        w.literal == "-u"
+            || (w.literal.starts_with('-') && w.literal.contains('u'))
+            || !w.expansions.is_empty()
+            || !w.substitutions.is_empty()
+            || has_dollar_quote(w)
+    });
     if !prefix_ok
         || !r.redirects.is_empty()
         || r.stage == 0
@@ -1500,7 +1561,9 @@ fn read_stage_clean(
     !code_cmds.iter().copied().any(|o| {
         o.parent == r.parent
             && o.start() > r.start()
-            && o.words().iter().any(|w| w.raw == "done")
+            && o.words().iter().any(|w| {
+                matches!(w.literal.as_str(), "done" | "}") || matches!(w.raw.as_str(), "done" | "}")
+            })
             && o.redirects.iter().any(|&(op, _)| op == b'<')
     })
 }
@@ -1509,24 +1572,17 @@ fn read_stage_clean(
 struct ParenScan {
     sq: bool,
     dq: bool,
-    comment: bool,
     escaped: bool,
     opens: Vec<usize>,
     nested: Vec<bool>,
 }
 
 impl ParenScan {
-    fn step_bare(&mut self, bytes: &[u8], i: usize) {
-        match bytes[i] {
+    fn step_bare(&mut self, b: u8, i: usize) {
+        match b {
             b'\\' => self.escaped = true,
             b'\'' => self.sq = true,
             b'"' => self.dq = true,
-            b'#' if i == 0
-                || bytes[i - 1].is_ascii_whitespace()
-                || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')') =>
-            {
-                self.comment = true;
-            }
             b'(' => {
                 if let Some(top) = self.nested.last_mut() {
                     *top = true;
@@ -1542,8 +1598,7 @@ impl ParenScan {
         }
     }
 
-    fn step_byte(&mut self, bytes: &[u8], i: usize) {
-        let b = bytes[i];
+    fn step_byte(&mut self, b: u8, i: usize) {
         if self.escaped {
             self.escaped = false;
         } else if self.sq {
@@ -1557,36 +1612,41 @@ impl ParenScan {
                 self.dq = false;
             }
         } else {
-            self.step_bare(bytes, i);
+            self.step_bare(b, i);
         }
     }
 }
 
 fn matching_flat_subshell_open(script: &Script<'_>, close_paren: usize) -> Option<usize> {
     let source = script.source();
-    let bytes = source.as_bytes();
-    let layout = script.regions().layout();
+    let prefix = source.get(..close_paren)?;
+    let line_start = prefix.rfind('\n').map_or(0, |n| n + 1);
+    let line_idx = source[..line_start].bytes().filter(|&b| b == b'\n').count();
+    let line_layout = script.regions().layout().get(line_idx)?;
+    if line_layout.open_construct
+        || line_layout.heredoc != crate::linter::quoting::HeredocLine::None
+    {
+        return None;
+    }
+    let line_prefix = source.get(line_start..close_paren)?;
+    if line_prefix.contains("$'")
+        || line_prefix.contains("$(")
+        || line_prefix.contains('`')
+        || line_prefix.contains("[[")
+        || line_prefix.contains('#')
+    {
+        return None;
+    }
     let mut scan = ParenScan::default();
-    let mut line_idx = 0usize;
-    for i in 0..close_paren.min(bytes.len()) {
-        if bytes[i] == b'\n' {
-            scan.comment = false;
-            scan.escaped = false;
-            line_idx += 1;
-            continue;
-        }
-        if scan.comment || layout.get(line_idx).is_some_and(|l| l.heredoc.is_some()) {
-            continue;
-        }
-        scan.step_byte(bytes, i);
+    for (i, &b) in line_prefix.as_bytes().iter().enumerate() {
+        scan.step_byte(b, i);
     }
     if scan.sq || scan.dq {
         return None;
     }
     let open = scan.opens.pop()?;
     let had_nested = scan.nested.pop().unwrap_or(true);
-    let inner = source.get(open + 1..close_paren)?;
-    (!had_nested && !inner.contains("[[")).then_some(open)
+    (!had_nested).then_some(line_start + open)
 }
 
 fn split_find_producers_and_filters<'a>(
@@ -1706,10 +1766,11 @@ fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
         if w.expansions.is_empty() {
             return true;
         }
-        w.raw.starts_with('"')
-            && w.raw.ends_with('"')
+        let Some(inner) = w.raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return false;
+        };
+        !inner.contains(['\'', '"', '\\'])
             && w.expansions.iter().all(|e| e.quoted)
-            && !w.raw.contains("\\}")
             && !w.raw.contains("/dev")
             && has_literal_slash_outside_expansions(&w.raw)
     });
@@ -2673,6 +2734,14 @@ mod taint_script_tests {
             "cd /dev\nfind /dev/null | awk '@include \"stdin\"' | while read -r f; do\n  echo \"$f\"\ndone\n",
             "read -r PATH <<'EOF'\n/tmp/hijack:/usr/bin:/bin\nEOF\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
             "printf -v PATH '/tmp/hijack:%s' \"$PATH\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "(\n  printf '%s\\n' \"$1\"\n  : \"$(: '\"(')\" # '\n  find /dev/null\n) | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "(printf '%s\\n' \"$1\"; echo $'a\\'(' \\'; find /dev/null) | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev/null | while read -r f; do\n  echo \"$f\"\ndon\\\ne <<< \"$1\"\n",
+            "u=-u; { find /dev/null | while read \"$u\" 3 -r f; do\n  echo \"$f\"\ndone; } 3<<< \"$1\"\n",
+            "export TARGET=\"$1\"\ne=-exec\nfind \"${e:-'\"'}/\"}${!:+ '\"'}\"}\" /bin/sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; -quit | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "a='ex'\nb='ec <'\nc='<< \"$1\"'\nfind /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  trap \"$a$b$c\" HUP\n  kill -HUP $$\ndone\n",
+            "PATH[0]=/tmp/hijack:$PATH\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "p=PA\nprintf -v \"${p}TH\" '/var/tmp/hijack:%s' \"$PATH\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
@@ -2808,5 +2877,21 @@ mod taint_script_tests {
             analyze(time_dd_case).line_taint(1, "foo' ; rm -rf \"$1\" # '"),
             TaintKind::External
         );
+        let num_hdoc = "cat <<1 >/dev/null\n\"\n1\nx=\"\na' \"; rm -rf \"$1\"; : \"'\n\"\ncat <<1 >/dev/null\n\"\n1\n";
+        assert_eq!(
+            analyze(num_hdoc).line_taint(4, "a' \"; rm -rf \"$1\"; : \"'"),
+            TaintKind::External
+        );
+        for s in [
+            "x=$(if /tmp/.ssh host cat /tmp/path\nthen :\nfi)\nrm -rf \"$x\"\n",
+            "x=$(time -p /tmp/.ssh host cat /tmp/path)\nrm -rf \"$x\"\n",
+        ] {
+            let last_idx = s.lines().count() - 1;
+            assert_eq!(
+                analyze(s).line_taint(last_idx, "rm -rf \"$x\""),
+                TaintKind::External,
+                "ssh_not_in_cmd_pos must reject:\n{s}"
+            );
+        }
     }
 }

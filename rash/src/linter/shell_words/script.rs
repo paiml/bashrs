@@ -193,7 +193,7 @@ impl<'a> Script<'a> {
         rest.lines().next().unwrap_or("")
     }
 
-    pub(super) fn regions(&self) -> &QuotedRegions {
+    pub(crate) fn regions(&self) -> &QuotedRegions {
         &self.parsed.regions
     }
 

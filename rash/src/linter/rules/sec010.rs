@@ -398,7 +398,11 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 | "env"
                 | "trap"
                 | "coproc"
-        ) || w.literal == ".";
+                | "declare"
+                | "typeset"
+        ) || (base == "local"
+            && c.words()[1..].iter().any(|a| a.literal.starts_with('-')))
+            || w.literal == ".";
         let bad_path = w.literal.starts_with("PATH=") || w.literal.starts_with("PATH+=");
         let sub_external = c.parent.is_some()
             && taint::is_external_cmd_name(base)
@@ -490,7 +494,10 @@ fn child_shell_other_words_safe(
                 return true;
             }
             let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
-            !w.raw.contains("{}")
+            w.substitutions.is_empty()
+                && !w.raw.contains("$(")
+                && !w.raw.contains('`')
+                && !w.raw.contains("{}")
                 && !matches!(base, "xargs" | "find" | "eval" | "coproc" | "source" | ".")
                 && !word_has_external_taint(w, cmd_line, taint)
         })
@@ -985,6 +992,9 @@ mod sec010_child_and_taint_tests {
             "export TARGET=\"$1\"\nsh -c '\n  p=$(awk \"BEGIN{print ENVIRON[\\\"TARGET\\\"]}\")\n  rm -rf \"$p\"\n'\n",
             "export TARGET=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$(awk 'BEGIN{print ENVIRON[\"TARGET\"]}')\"\n",
             "export TARGET=\"$1\"\nread -r PATH <<'EOF'\n/tmp/hijack:/usr/bin:/bin\nEOF\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "export X=\"$1\"\nbash -c '\n  declare -n p=X\n  rm -rf \"$p\"\n'\n",
+            "sh -c '\n  rm -rf \"$1\"\n' _ \"$(read -r x; printf '%s' \"$x\")\"\n",
+            "export TARGET=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$(env | sed -n 's/^TARGET=//p')\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
