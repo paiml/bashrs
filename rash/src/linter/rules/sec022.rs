@@ -529,6 +529,9 @@ mod tests {
             "KEY=''\na=(\n  \"${KEY:=$1}\"\n)\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY=''\n[[\n  -n \"${KEY:=$1}\"\n]]\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "shopt -s extglob\nKEY='ssh-ed25519 AAAA_const'\n: +(a) [[\nKEY=\"$1\"\n: ]]\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "s''hopt -s extglob\nKEY='ssh-ed25519 AAAA_const'\n: +(a) case\necho in\nKEY=\"$1\"\n: esac\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\nx=$\\\n'a\\''\nKEY=\"$1\"\n: # '\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\ncat <<1 >/dev/null\n'\n1\nKEY=\"$1\"\ncat <<1 >/dev/null\n'\n1\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

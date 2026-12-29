@@ -1090,14 +1090,17 @@ fn step_paren_delim(b: u8, stack: &mut Vec<u8>) -> bool {
     stack.is_empty()
 }
 
-/// Byte index of the `)` matching the `(` at `start`, honouring quotes,
-/// `#` comments, `[[ ... ]]`, and `case ... esac` patterns.
-pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
+const MAX_PAREN_DEPTH: u8 = 32;
+
+fn find_close_paren_depth(bytes: &[u8], start: usize, depth: u8) -> usize {
+    if depth >= MAX_PAREN_DEPTH {
+        return bytes.len();
+    }
     let mut stack = vec![b'('];
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
         if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
-            i = find_close_paren(bytes, i + 1).saturating_add(1);
+            i = find_close_paren_depth(bytes, i + 1, depth + 1).saturating_add(1);
             continue;
         }
         if let Some(next) = skip_find_close_quoted(bytes, i, b)
@@ -1114,6 +1117,12 @@ pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
         i += 1;
     }
     bytes.len()
+}
+
+/// Byte index of the `)` matching the `(` at `start`, honouring quotes,
+/// `#` comments, `[[ ... ]]`, and `case ... esac` patterns.
+pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
+    find_close_paren_depth(bytes, start, 0)
 }
 
 /// Byte index of the `close` byte matching the `open` byte at `start`, honouring
