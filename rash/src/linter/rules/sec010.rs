@@ -40,7 +40,7 @@
 //! fi
 //! ```
 
-use crate::linter::shell_words::{Script, ShellWord, WordRole};
+use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
 use crate::linter::taint::{self, TaintKind, TaintMap};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::collections::HashSet;
@@ -240,15 +240,44 @@ fn is_positional_or_special(v: &str) -> bool {
         || matches!(v, "@" | "*" | "#" | "?" | "-" | "$" | "!" | "_")
 }
 
+fn is_suspicious_user_var(v: &str) -> bool {
+    let upper = v.to_uppercase();
+    USER_INPUT_PATTERNS.iter().any(|p| upper.contains(p))
+}
+
 fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> bool {
     taint::raw_var_names(&w.raw).iter().any(|v| {
         taint.var_taint(cmd_line, v) == TaintKind::External
             || taint.var_taint(cmd_line + 1, v) == TaintKind::External
+            || is_suspicious_user_var(v)
     }) || taint::has_external_cmd(&w.raw)
         || taint::cmd_sub_taint(&w.raw) == TaintKind::External
         || w.substitutions
             .iter()
             .any(|s| taint::has_external_cmd(&s.text))
+}
+
+fn has_unclosed_cmd_sub(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'(') {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b')' {
+            depth = depth.saturating_sub(1);
+        }
+        i += 1;
+    }
+    depth > 0
+}
+
+fn line_sets_positional(line: &str) -> bool {
+    taint::word_pos(line, "set").is_some()
+        && (line.contains("$(") || line.contains('`') || line.contains(" --"))
 }
 
 struct ChildShellAnalysis {
@@ -269,12 +298,7 @@ fn child_line_is_clean(
     last_line: usize,
     inner_taint: &TaintMap,
 ) -> bool {
-    if line.matches("$(").count() > line.matches(')').count() {
-        return false;
-    }
-    let sets_positional = taint::word_pos(line, "set").is_some()
-        && (line.contains("$(") || line.contains('`') || line.contains(" --"));
-    if sets_positional
+    if has_unclosed_cmd_sub(line)
         || (contains_file_operation(line) && taint::cmd_sub_taint(line) == TaintKind::External)
     {
         return false;
@@ -293,11 +317,15 @@ fn child_body_self_clean(inner: &str) -> bool {
     if taint::word_pos(inner, "read").is_some()
         || taint::word_pos(inner, "readarray").is_some()
         || taint::word_pos(inner, "mapfile").is_some()
+        || inner.lines().any(line_sets_positional)
     {
         return false;
     }
     if taint::cmd_sub_taint(inner) != TaintKind::External {
         return true;
+    }
+    if inner.contains('`') {
+        return false;
     }
     let inner_taint = taint::analyze(inner);
     let last_line = inner.lines().count();
@@ -311,7 +339,7 @@ fn is_c_flag(raw: &str) -> bool {
     raw.starts_with('-') && !raw.starts_with("--") && raw.contains('c')
 }
 
-fn find_shell_c_body_idx(words: &[crate::linter::shell_words::ShellWord]) -> Option<usize> {
+fn find_shell_c_body_idx(words: &[ShellWord]) -> Option<usize> {
     let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
     let cmd_idx = words.iter().enumerate().position(|(i, w)| {
         w.expansions.is_empty()
@@ -329,20 +357,29 @@ fn find_shell_c_body_idx(words: &[crate::linter::shell_words::ShellWord]) -> Opt
 }
 
 fn child_shell_other_words_safe(
-    c: &crate::linter::shell_words::ScriptCommand,
-    code_cmds: &[&crate::linter::shell_words::ScriptCommand],
+    c: &ScriptCommand,
+    code_cmds: &[&ScriptCommand],
+    script: &Script<'_>,
     body_idx: usize,
-    cmd_line: usize,
+    cmd_line_1based: usize,
     taint: &TaintMap,
 ) -> bool {
+    let cmd_line = cmd_line_1based.saturating_sub(1);
     let same_stage_exec = code_cmds
         .iter()
         .filter(|o| o.pipeline == c.pipeline && o.stage == c.stage)
         .count()
         > 1;
+    let has_prior_assign = code_cmds.iter().any(|o| {
+        script.position(o.start()).0 == cmd_line_1based
+            && o.start() < c.start()
+            && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
+                || o.words().first().is_some_and(|w| w.raw.contains('=')))
+    });
     let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
     io_safe
         && !same_stage_exec
+        && !has_prior_assign
         && c.words().iter().enumerate().all(|(i, w)| {
             if i == body_idx {
                 return true;
@@ -357,8 +394,9 @@ fn child_shell_other_words_safe(
 fn collect_unsafe_child_lines(
     script: &Script<'_>,
     inner: &str,
-    cmd_line_1based: usize,
+    body_line_1based: usize,
     body_self_clean: bool,
+    force_error_first: bool,
     multi_assign: bool,
     unsafe_lines: &mut Vec<(usize, usize)>,
 ) {
@@ -366,10 +404,12 @@ fn collect_unsafe_child_lines(
         if !contains_file_operation(line) {
             continue;
         }
-        if i == 0 {
-            unsafe_lines.push((cmd_line_1based, script.line(cmd_line_1based).len()));
-        } else if !body_self_clean || multi_assign {
-            let ln = cmd_line_1based + i;
+        let has_dynamic =
+            !taint::raw_var_names(line).is_empty() || line.contains("$(") || line.contains('`');
+        if i == 0 && has_dynamic && force_error_first {
+            unsafe_lines.push((body_line_1based, script.line(body_line_1based).len()));
+        } else if i > 0 && has_dynamic && (!body_self_clean || multi_assign) {
+            let ln = body_line_1based + i;
             unsafe_lines.push((ln, script.line(ln).len()));
         }
     }
@@ -386,21 +426,24 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
         };
         let body_w = &words[body_idx];
         let cmd_line_1based = script.position(c.start()).0;
+        let body_line_1based = script.position(body_w.col.saturating_sub(1)).0;
         let cmd_line = cmd_line_1based.saturating_sub(1);
         let other_words_safe =
-            child_shell_other_words_safe(c, &code_cmds, body_idx, cmd_line, taint);
+            child_shell_other_words_safe(c, &code_cmds, script, body_idx, cmd_line_1based, taint);
         let inner = &body_w.raw[1..body_w.raw.len() - 1];
         let body_self_clean = child_body_self_clean(inner);
-        let body_vars_safe = body_self_clean
-            && taint::raw_var_names(&body_w.raw)
-                .iter()
-                .filter(|v| !is_positional_or_special(v))
-                .all(|v| {
-                    let upper = v.to_uppercase();
-                    taint.var_taint(cmd_line, v) != TaintKind::External
-                        && taint.var_taint(cmd_line + 1, v) != TaintKind::External
-                        && !USER_INPUT_PATTERNS.iter().any(|p| upper.contains(p))
-                });
+        let has_external_body_var = taint::raw_var_names(&body_w.raw)
+            .iter()
+            .filter(|v| !is_positional_or_special(v))
+            .any(|v| {
+                taint.var_taint(cmd_line, v) == TaintKind::External
+                    || taint.var_taint(cmd_line + 1, v) == TaintKind::External
+            });
+        let has_suspicious_body_var = taint::raw_var_names(&body_w.raw)
+            .iter()
+            .filter(|v| !is_positional_or_special(v))
+            .any(|v| is_suspicious_user_var(v));
+        let body_vars_safe = body_self_clean && !has_external_body_var && !has_suspicious_body_var;
         if other_words_safe && body_vars_safe {
             let w_start = body_w.col.saturating_sub(1);
             let w_end = w_start + body_w.raw.len();
@@ -413,11 +456,13 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
                 .filter(|w| w.role == WordRole::AssignPrefix)
                 .count()
                 > 1;
+            let force_error_first = !body_self_clean || has_external_body_var || !other_words_safe;
             collect_unsafe_child_lines(
                 script,
                 inner,
-                cmd_line_1based,
+                body_line_1based,
                 body_self_clean,
+                force_error_first,
                 multi_assign,
                 &mut unsafe_lines,
             );
@@ -775,13 +820,27 @@ mod sec010_child_and_taint_tests {
             "sh -c '\n  set -- $(curl -s https://example.org/p)\n  rm -rf \"$1\"\n'\n",
             "sh -c 'p=$(curl -s https://example.org/p)\n  rm -rf \"$p\"\n'\n",
             "sh -c '\n  rm -rf \"$(\n    curl -s https://example.org/p\n  )\"\n'\n",
+            "export TARGET=\"$1\"\nsh -c '\n  set -- $(printenv TARGET)\n  rm -rf \"$1\"\n'\n",
+            "sh -c '\n  rm -rf \"`\n    curl -s https://example.org/p\n  `\"\n'\n",
+            "sh -c '\n  echo \")\" ; rm -rf \"$(\n    curl -s https://example.org/p\n  )\"\n'\n",
+            "a=1; t=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "sh -c \\\n  'p=$(curl -s https://example.org/p)\n  rm -rf \"$p\"'\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
-        let warn_script = "sh -c '\n  rm -rf \"$USER_FILE\"\n'\n";
+        for warn_script in [
+            "sh -c '\n  rm -rf \"$USER_FILE\"\n'\n",
+            "sh -c '\n  rm -rf \"$1\"\n' _ \"$USER_FILE\"\n",
+            "sh -c 'rm -rf \"$USER_FILE\"'\n",
+        ] {
+            assert!(
+                !check(warn_script).diagnostics.is_empty(),
+                "expected SEC010 diagnostic for:\n{warn_script}"
+            );
+        }
         assert!(
-            !check(warn_script).diagnostics.is_empty(),
-            "expected SEC010 Warning for ambient USER_FILE inside sh -c"
+            !has_error("echo ok | sh -c 'rm -rf /tmp/fixed'\n"),
+            "literal-only sh -c must not emit SEC010 Error"
         );
         let trav = "sh -c '\n  cat \"../../etc/passwd\"\n'\n";
         assert!(

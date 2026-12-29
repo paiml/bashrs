@@ -52,7 +52,7 @@ fn is_pure_single_quoted(raw: &str) -> bool {
         && !raw[1..raw.len() - 1].contains('\'')
 }
 
-fn is_bare_command(c: &crate::linter::shell_words::ScriptCommand, name: &str) -> bool {
+fn is_bare_command(c: &ScriptCommand, name: &str) -> bool {
     c.words().first().is_some_and(|w| {
         w.role == WordRole::CommandName
             && w.literal == name
@@ -61,18 +61,27 @@ fn is_bare_command(c: &crate::linter::shell_words::ScriptCommand, name: &str) ->
     })
 }
 
-fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
-    let joined = source.replace("\\\r\n", "").replace("\\\n", "");
-    let has_dangerous_builtin = script.code().any(|o| {
+fn script_has_dangerous_cmd(script: &Script<'_>) -> bool {
+    script.commands().iter().any(|o| {
+        let wrapped = o.words().first().is_some_and(|f| f.role == WordRole::Reserved);
         o.words().iter().any(|w| {
-            matches!(w.role, WordRole::CommandName | WordRole::Reserved)
+            let dynamic_cmd = w.role == WordRole::CommandName
+                && (!w.expansions.is_empty() || !w.substitutions.is_empty());
+            let bad_builtin = w.role != WordRole::RedirectTarget
                 && matches!(
                     w.literal.as_str(),
-                    "exec" | "alias" | "eval" | "source" | "." | "enable"
-                )
+                    "exec" | "alias" | "eval" | "source" | "enable" | "trap"
+                );
+            let bad_dot = w.literal == "."
+                && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
+            dynamic_cmd || bad_builtin || bad_dot
         })
-    });
-    if RE_ECHO_FUNC.is_match(&joined) || has_dangerous_builtin {
+    })
+}
+
+fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
+    let joined = source.replace("\\\r\n", "").replace("\\\n", "");
+    if RE_ECHO_FUNC.is_match(&joined) || script_has_dangerous_cmd(script) {
         return false;
     }
     let line_start = line_byte_offset(source, line_num);
@@ -89,8 +98,12 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
             let safe_printer = is_bare_command(c, "echo")
                 || (is_bare_command(c, "printf")
                     && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-')));
+            let followed_by_pipe = source
+                .get(c.end()..)
+                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('|'));
             c.reach == Reach::Code
                 && safe_printer
+                && !followed_by_pipe
                 && c.parent.is_none()
                 && c.blocks.is_empty()
                 && c.redirects.is_empty()
@@ -123,9 +136,8 @@ static RE_WORLD_WRITABLE: LazyLock<regex::Regex> =
 
 /// Is every append to `authorized_keys` on the line `grep -q key file || printf … key >> file`,
 /// with a key that the file proves constant (#1492)?
-fn adds_constant_keys_once(source: &str, line_num: usize) -> bool {
-    let script = Script::new(source);
-    let constants = Constants::new(&script);
+fn adds_constant_keys_once(script: &Script<'_>, source: &str, line_num: usize) -> bool {
+    let constants = Constants::new(script);
     let is_safe = |at: usize| {
         let commands = script.commands();
         let owner = commands
@@ -137,7 +149,7 @@ fn adds_constant_keys_once(source: &str, line_num: usize) -> bool {
             let between = source.get(ask.start()..add.start()).unwrap_or("");
             between.trim_end().ends_with("||")
                 && (add.is_named("printf") || add.is_named("echo"))
-                && constants.proves(&script, text, add.start())
+                && constants.proves(script, text, add.start())
                 && asks_for_key(ask, add)
         })
     };
@@ -227,7 +239,10 @@ pub fn check(source: &str) -> LintResult {
                 .as_ref()
                 .is_some_and(|s| is_inert_authkeys_literal(s, source, ln))
         {
-            let (severity, message) = if adds_constant_keys_once(source, ln) {
+            let (severity, message) = if script
+                .as_ref()
+                .is_some_and(|s| adds_constant_keys_once(s, source, ln))
+            {
                 (
                     Severity::Warning,
                     "authorized_keys append of a constant key — this key gets access for good",
@@ -353,12 +368,16 @@ mod tests {
 
     #[test]
     fn test_authorized_keys_single_quoted_echo_literal_safe() {
-        let script = "echo 'command=\"/usr/local/bin/sync\",no-pty >> ~/.ssh/authorized_keys'\n";
-        let diags = check(script).diagnostics;
-        assert!(
-            diags.is_empty(),
-            "single-quoted echo literal should not trigger SEC022: {diags:?}"
-        );
+        for script in [
+            "echo 'command=\"/usr/local/bin/sync\",no-pty >> ~/.ssh/authorized_keys'\n",
+            "printf '%s\\n' 'unobservable: echo key >> ~/.ssh/authorized_keys'\n",
+        ] {
+            let diags = check(script).diagnostics;
+            assert!(
+                diags.is_empty(),
+                "single-quoted literal should not trigger SEC022: {diags:?}"
+            );
+        }
     }
 
     #[test]
@@ -390,6 +409,11 @@ mod tests {
             "eval 'exec > >(sh)'\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "ec\\\nho() { eval \"$*\"; }\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "PATH=/var/tmp/d:/usr/bin env echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "e=exec\n\"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "command -p -p -p -p -p -p -p -p eval 'exec > >(sh)'\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "trap 'trap - DEBUG; exec > >(sh)' DEBUG\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "{\n  command -v } >/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

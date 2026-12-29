@@ -748,22 +748,27 @@ fn is_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+fn skip_find_close_quoted(bytes: &[u8], i: usize, b: u8) -> Option<usize> {
+    if b == b'$' && bytes.get(i + 1) == Some(&b'\'') {
+        return Some(skip_ansi(bytes, i + 1));
+    }
+    if b == b'\'' || b == b'"' {
+        return Some(skip_quoted(bytes, i, b));
+    }
+    if b == b'\\' {
+        return Some(i + 2);
+    }
+    None
+}
+
 /// Byte index of the `close` byte matching the `open` byte at `start`, honouring
 /// quotes and backslash escapes. Returns `bytes.len()` when unbalanced.
 fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
     let mut depth = 1usize;
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
-        if b == b'$' && bytes.get(i + 1) == Some(&b'\'') {
-            i = skip_ansi(bytes, i + 1);
-            continue;
-        }
-        if b == b'\'' || b == b'"' {
-            i = skip_quoted(bytes, i, b);
-            continue;
-        }
-        if b == b'\\' {
-            i += 2;
+        if let Some(next) = skip_find_close_quoted(bytes, i, b) {
+            i = next;
             continue;
         }
         if b == open {
@@ -945,7 +950,10 @@ impl CmdState {
         if self.is_assignment(&w.raw) {
             return WordRole::AssignPrefix;
         }
-        if w.expansions.is_empty() && RESERVED_WORDS.contains(&w.literal.as_str()) {
+        let allow_reserved =
+            self.wrappers == 0 || self.words.first().is_some_and(|w0| w0.literal == "time");
+        if allow_reserved && w.expansions.is_empty() && RESERVED_WORDS.contains(&w.literal.as_str())
+        {
             return WordRole::Reserved;
         }
         // `$sh_c 'docker version'`: the name is a variable, so it is unresolvable.
@@ -1564,6 +1572,19 @@ mod tests {
         for x in &e {
             assert_eq!((x.col, x.end_col), (14, 18));
         }
+    }
+
+    #[test]
+    fn test_wrapper_command_does_not_classify_reserved_brace() {
+        let script = Script::new("{\n  command -v } >/dev/null || true\n  echo ok\n} | sh\n");
+        let echo = script
+            .code()
+            .find(|c| c.is_named("echo"))
+            .expect("echo command present");
+        assert!(
+            !echo.blocks.is_empty(),
+            "command -v }} must not pop the enclosing {{ block"
+        );
     }
 }
 
