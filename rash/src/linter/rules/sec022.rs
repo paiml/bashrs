@@ -141,7 +141,7 @@ fn other_line_is_inert_plain(line: &str) -> bool {
     ];
     let mut words = t.split_whitespace();
     let is_set = words.next() == Some("set");
-    if is_set && words.any(|w| w.starts_with('-') && w.contains('x')) {
+    if is_set && words.any(|w| w.starts_with('-') && w.contains(['x', 'H'])) {
         return false;
     }
     !t.split_whitespace()
@@ -501,6 +501,13 @@ mod tests {
             "if false; then\n  a=(\n    1\n  )\n  KEY='ssh-ed25519 AAAA_fake'\nfi\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY='ssh-ed25519 AAAA default'\n: ${x:-$(: ${a:+(})} ; case a in a) KEY=\"$1\" ;; esac ; : }\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY='ssh-ed25519 AAAA default'\ncoproc /bin/echo case\necho in\nKEY=\"$1\"\necho esac\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "a=(\n  KEY='ssh-ed25519 AAAA_const'\n)\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "declare -a a=( KEY='ssh-ed25519 AAAA_const' )\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "[[\n  KEY='ssh-ed25519 AAAA_const'\n]]\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\nKEY=(\n  \"$1\"\n)\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(case a in a) : '\"' ;; esac)}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(\n  # )\n  : '\"'\n)}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "set -eH\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

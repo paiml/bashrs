@@ -851,9 +851,149 @@ fn skip_find_close_quoted(bytes: &[u8], i: usize, b: u8) -> Option<usize> {
     None
 }
 
+fn is_paren_comment_before(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b'(')
+}
+
+fn is_kw_delim_after(bytes: &[u8], end: usize) -> bool {
+    bytes.get(end).is_none_or(|b| {
+        b.is_ascii_whitespace()
+            || matches!(b, b';' | b'&' | b'|' | b')' | b'(' | b'#' | b'>' | b'<')
+    })
+}
+
+fn is_kw_delim_before(bytes: &[u8], start: usize, i: usize) -> bool {
+    i == start + 1
+        || bytes[i - 1].is_ascii_whitespace()
+        || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
+}
+
+fn is_cmd_start_at(bytes: &[u8], start: usize, i: usize, in_case: bool, allow_in: bool) -> bool {
+    if !is_kw_delim_before(bytes, start, i) {
+        return false;
+    }
+    let mut j = i;
+    while j > start + 1 && matches!(bytes[j - 1], b' ' | b'\t') {
+        j -= 1;
+    }
+    if j == start + 1 || matches!(bytes[j - 1], b'\n' | b'\r' | b';' | b'&' | b'|' | b'(') {
+        return true;
+    }
+    if bytes[j - 1] == b')' && in_case {
+        return true;
+    }
+    let end = j;
+    while j > start + 1
+        && !bytes[j - 1].is_ascii_whitespace()
+        && !matches!(bytes[j - 1], b';' | b'&' | b'|' | b'(' | b')')
+    {
+        j -= 1;
+    }
+    let tok = &bytes[j..end];
+    (allow_in && in_case && tok == b"in")
+        || matches!(
+            tok,
+            b"then"
+                | b"else"
+                | b"elif"
+                | b"do"
+                | b"if"
+                | b"while"
+                | b"until"
+                | b"!"
+                | b"time"
+                | b"{"
+                | b"coproc"
+        )
+}
+
+fn matches_paren_kw(
+    bytes: &[u8],
+    start: usize,
+    i: usize,
+    kw: &[u8],
+    in_case: bool,
+    allow_in: bool,
+) -> bool {
+    bytes[i..].starts_with(kw)
+        && is_cmd_start_at(bytes, start, i, in_case, allow_in)
+        && is_kw_delim_after(bytes, i + kw.len())
+}
+
+fn step_paren_bracket(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>) -> usize {
+    if bytes[i..].starts_with(b"]]")
+        && is_kw_delim_before(bytes, start, i)
+        && is_kw_delim_after(bytes, i + 2)
+    {
+        stack.pop();
+        return i + 2;
+    }
+    i + 1
+}
+
+fn step_paren_keyword(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>) -> Option<usize> {
+    if stack.last() == Some(&b'[') {
+        return Some(step_paren_bracket(bytes, start, i, stack));
+    }
+    let in_case = stack.last() == Some(&b'c');
+    if matches_paren_kw(bytes, start, i, b"[[", in_case, false) {
+        stack.push(b'[');
+        return Some(i + 2);
+    }
+    if matches_paren_kw(bytes, start, i, b"case", in_case, false) {
+        stack.push(b'c');
+        return Some(i + 4);
+    }
+    if in_case && matches_paren_kw(bytes, start, i, b"esac", true, true) {
+        stack.pop();
+        return Some(i + 4);
+    }
+    None
+}
+
+fn skip_paren_comment(bytes: &[u8], start: usize, i: usize) -> Option<usize> {
+    if bytes[i] != b'#' || !(i == start + 1 || is_paren_comment_before(bytes[i - 1])) {
+        return None;
+    }
+    let mut j = i + 1;
+    while bytes.get(j).is_some_and(|&c| c != b'\n') {
+        j += 1;
+    }
+    Some(j)
+}
+
+/// Byte index of the `)` matching the `(` at `start`, honouring quotes,
+/// `#` comments, `[[ ... ]]`, and `case ... esac` patterns.
+pub(super) fn find_close_paren(bytes: &[u8], start: usize) -> usize {
+    let mut stack = vec![b'('];
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if let Some(next) = skip_find_close_quoted(bytes, i, b)
+            .or_else(|| skip_paren_comment(bytes, start, i))
+            .or_else(|| step_paren_keyword(bytes, start, i, &mut stack))
+        {
+            i = next;
+            continue;
+        }
+        if b == b'(' {
+            stack.push(b'(');
+        } else if b == b')' && stack.last() != Some(&b'c') {
+            stack.pop();
+            if stack.is_empty() {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 /// Byte index of the `close` byte matching the `open` byte at `start`, honouring
 /// quotes and backslash escapes. Returns `bytes.len()` when unbalanced.
 fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
+    if open == b'(' && close == b')' {
+        return find_close_paren(bytes, start);
+    }
     let mut depth = 1usize;
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {

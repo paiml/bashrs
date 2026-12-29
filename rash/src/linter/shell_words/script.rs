@@ -458,6 +458,7 @@ struct Reader<'f> {
     last_block: u32,
     pipeline: u32,
     array_depth: u32,
+    in_double_bracket: bool,
 }
 
 /// One text and its tokens.
@@ -471,7 +472,8 @@ struct ReadState {
     start: usize,
     before: Link,
     stage: u32,
-    in_double_bracket: bool,
+    started_in_array: bool,
+    started_in_db: bool,
 }
 
 impl Default for ReadState {
@@ -480,7 +482,8 @@ impl Default for ReadState {
             start: 0,
             before: Link::Other,
             stage: 0,
-            in_double_bracket: false,
+            started_in_array: false,
+            started_in_db: false,
         }
     }
 }
@@ -497,6 +500,7 @@ impl<'f> Reader<'f> {
             last_block: 0,
             pipeline: 0,
             array_depth: 0,
+            in_double_bracket: false,
         }
     }
 
@@ -522,6 +526,13 @@ impl<'f> Reader<'f> {
                 .is_some_and(|rest| rest.contains(')'))
         {
             self.array_depth = 0;
+        }
+        if self.in_double_bracket
+            && !source
+                .get(chunk.base + chunk.text.len()..)
+                .is_some_and(|rest| rest.contains("]]"))
+        {
+            self.in_double_bracket = false;
         }
         let is_run = self
             .commands
@@ -561,11 +572,13 @@ impl<'f> Reader<'f> {
         let blocks = self.blocks.clone();
         let cases = std::mem::take(&mut self.cases);
         let array_depth = std::mem::take(&mut self.array_depth);
+        let in_double_bracket = std::mem::take(&mut self.in_double_bracket);
         self.open_block();
         self.read(text, base, place);
         self.blocks = blocks;
         self.cases = cases;
         self.array_depth = array_depth;
+        self.in_double_bracket = in_double_bracket;
     }
 
     fn is_array_open(text: &Text<'_>, k: usize, b: u8, pos: usize) -> bool {
@@ -601,7 +614,11 @@ impl<'f> Reader<'f> {
             base,
             toks: &toks,
         };
-        let mut st = ReadState::default();
+        let mut st = ReadState {
+            started_in_array: self.array_depth > 0,
+            started_in_db: self.in_double_bracket,
+            ..ReadState::default()
+        };
         self.pipeline += 1;
         for (k, tok) in toks.iter().enumerate() {
             match tok {
@@ -619,12 +636,20 @@ impl<'f> Reader<'f> {
                 Tok::Sep(b, pos) => self.step_sep(&text, k, *b, *pos, place, &mut st),
             }
         }
-        self.emit(
-            &text,
-            st.start..toks.len(),
-            place,
-            (st.before, Link::Other, st.stage),
-        );
+        if st.started_in_array || st.started_in_db {
+            self.read_substitutions(
+                &text,
+                text.toks.get(st.start..toks.len()).unwrap_or(&[]),
+                place,
+            );
+        } else {
+            self.emit(
+                &text,
+                st.start..toks.len(),
+                place,
+                (st.before, Link::Other, st.stage),
+            );
+        }
     }
 
     fn step_word(
@@ -636,15 +661,26 @@ impl<'f> Reader<'f> {
         st: &mut ReadState,
     ) {
         let uncont = raw.replace("\\\r\n", "").replace("\\\n", "");
-        if st.in_double_bracket {
-            st.in_double_bracket = uncont != "]]";
+        if self.in_double_bracket {
+            if uncont == "]]" {
+                self.in_double_bracket = false;
+                if st.started_in_db {
+                    self.read_substitutions(
+                        text,
+                        text.toks.get(st.start..=k).unwrap_or(&[]),
+                        place,
+                    );
+                    st.start = k + 1;
+                    st.started_in_db = false;
+                }
+            }
             return;
         }
         if self.array_depth > 0 {
             return;
         }
         if !self.in_case_head() && uncont == "[[" && starts_command(text, st.start, k) {
-            st.in_double_bracket = true;
+            self.in_double_bracket = true;
         }
         let first = st.start;
         st.start = self.read_word(
@@ -669,11 +705,24 @@ impl<'f> Reader<'f> {
         place: Place,
         st: &mut ReadState,
     ) {
-        if st.in_double_bracket && b != b';' {
+        if self.in_double_bracket && b != b';' {
             return;
         }
-        st.in_double_bracket = false;
+        if self.in_double_bracket {
+            self.in_double_bracket = false;
+            if st.started_in_db {
+                self.read_substitutions(text, text.toks.get(st.start..k).unwrap_or(&[]), place);
+                st.start = k + 1;
+                st.started_in_db = false;
+                return;
+            }
+        }
         if !self.in_case_head() && Self::step_array_sep(text, k, b, pos, &mut self.array_depth) {
+            if self.array_depth == 0 && st.started_in_array {
+                self.read_substitutions(text, text.toks.get(st.start..=k).unwrap_or(&[]), place);
+                st.start = k + 1;
+                st.started_in_array = false;
+            }
             return;
         }
         let link = link_at(text.toks, k);

@@ -66,34 +66,49 @@ impl Constants {
         let mut unproven = names_in_arithmetic(script.source());
         let mut values: Vec<(String, &ShellWord, usize)> = Vec::new();
         for (at, c) in script.commands().iter().enumerate() {
-            unproven.extend(written_names(c));
-            for w in c.words().iter().filter(|w| is_assignment(c, w)) {
-                let Some((name, value)) = w.raw.split_once('=') else {
-                    continue;
-                };
-                out.splits_text |= name == "IFS" && splits_text(value);
-                if !is_name(name) || is_list(script, w) {
-                    unproven.insert(target_name(&w.raw));
-                    continue;
-                }
-                values.push((name.to_string(), w, at));
-                out.bindings
-                    .entry(name.to_string())
-                    .or_default()
-                    .push(Binding {
-                        offset: w.col - 1,
-                        blocks: c.blocks.clone(),
-                        // `A=1 cmd` sets A for `cmd` alone.
-                        always_runs: !c.guarded
-                            && c.reach == Reach::Code
-                            && (c.command.name.is_none() || w.role != WordRole::AssignPrefix),
-                        parts: names_in_text(value),
-                    });
-            }
+            out.record_command_assignments(script, at, c, &mut unproven, &mut values);
         }
         out.bindings.retain(|name, _| !unproven.contains(name));
         out.drop_dependents(script, &values);
         out
+    }
+
+    fn record_command_assignments<'a>(
+        &mut self,
+        script: &Script<'a>,
+        at: usize,
+        c: &'a ScriptCommand,
+        unproven: &mut HashSet<String>,
+        values: &mut Vec<(String, &'a ShellWord, usize)>,
+    ) {
+        unproven.extend(written_names(c));
+        for w in c
+            .words()
+            .iter()
+            .filter(|w| is_assignment(c, w) && !word_in_array_literal(script, c, w))
+        {
+            let Some((name, value)) = w.raw.split_once('=') else {
+                continue;
+            };
+            self.splits_text |= name == "IFS" && splits_text(value);
+            if !is_name(name) || is_list(script, w) {
+                unproven.insert(target_name(&w.raw));
+                continue;
+            }
+            values.push((name.to_string(), w, at));
+            self.bindings
+                .entry(name.to_string())
+                .or_default()
+                .push(Binding {
+                    offset: w.col - 1,
+                    blocks: c.blocks.clone(),
+                    // `A=1 cmd` sets A for `cmd` alone.
+                    always_runs: !c.guarded
+                        && c.reach == Reach::Code
+                        && (c.command.name.is_none() || w.role != WordRole::AssignPrefix),
+                    parts: names_in_text(value),
+                });
+        }
     }
 
     /// Drop a name when a value of it is not constant, until nothing changes.
@@ -259,6 +274,23 @@ fn dollars(w: &ShellWord) -> usize {
 fn is_assignment(c: &ScriptCommand, w: &ShellWord) -> bool {
     w.role == WordRole::AssignPrefix
         || (DECLARERS.iter().any(|d| c.is_named(d)) && assignment_name(&w.raw).is_some())
+}
+
+fn word_in_array_literal(script: &Script<'_>, c: &ScriptCommand, w: &ShellWord) -> bool {
+    if w.role == WordRole::AssignPrefix {
+        return false;
+    }
+    let pos = w.col.saturating_sub(1);
+    c.words()
+        .iter()
+        .take_while(|prev| prev.col < w.col)
+        .filter(|prev| is_list(script, prev))
+        .any(|prev| {
+            let open = prev.col.saturating_sub(1) + prev.raw.len();
+            let close =
+                crate::linter::shell_words::find_close_paren(script.source().as_bytes(), open);
+            pos > open && pos < close
+        })
 }
 
 /// `x=(…)`: the lexer ends the word before the parenthesis.
