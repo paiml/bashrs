@@ -1134,7 +1134,7 @@ fn step_build_sep(
     st: &mut CmdState,
     flags: &mut BuildFlags,
 ) -> bool {
-    if flags.in_double_bracket && !matches!(b, b'\n' | b';') {
+    if flags.in_double_bracket && b != b';' {
         return true;
     }
     flags.in_double_bracket = false;

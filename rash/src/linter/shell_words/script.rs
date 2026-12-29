@@ -645,7 +645,7 @@ impl<'f> Reader<'f> {
         place: Place,
         st: &mut ReadState,
     ) {
-        if st.in_double_bracket && !matches!(b, b'\n' | b';') {
+        if st.in_double_bracket && b != b';' {
             return;
         }
         st.in_double_bracket = false;
@@ -892,7 +892,7 @@ fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
         st.prev_was_time = true;
         return true;
     }
-    if matches!(raw, "function" | "coproc") {
+    if raw == "function" {
         st.prev_was_time = false;
         st.expect_name = true;
         return true;

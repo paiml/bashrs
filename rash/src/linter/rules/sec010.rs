@@ -309,24 +309,6 @@ fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> 
             .any(|s| taint::has_external_cmd(&s.text))
 }
 
-fn has_unclosed_cmd_sub(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'(') {
-            depth += 1;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b')' {
-            depth = depth.saturating_sub(1);
-        }
-        i += 1;
-    }
-    depth > 0
-}
-
 fn line_sets_positional(line: &str) -> bool {
     taint::word_pos(line, "set").is_some()
         && (line.contains("$(") || line.contains('`') || line.contains(" --"))
@@ -335,34 +317,6 @@ fn line_sets_positional(line: &str) -> bool {
 struct ChildShellAnalysis {
     masks: Vec<(usize, usize)>,
     unsafe_lines: Vec<(usize, usize, Severity)>,
-}
-
-/// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
-/// scope; its `$1` is that child's own positional, not this script's input.
-/// Compute interior byte ranges of proven-safe single-quoted `-c` bodies so we
-/// can blank them while preserving line numbers 1-for-1. For unsafe `-c`
-/// invocations whose first body line immediately follows `'` and contains a
-/// file operation, also report `(line_1based, line_len)` directly so single-line
-/// forms like `sh -c 'rm -rf "$1"' _ "$1"` are never missed.
-fn child_line_is_clean(
-    line: &str,
-    idx: usize,
-    last_line: usize,
-    inner_taint: &TaintMap,
-) -> bool {
-    if has_unclosed_cmd_sub(line)
-        || (contains_file_operation(line) && taint::cmd_sub_taint(line) == TaintKind::External)
-    {
-        return false;
-    }
-    taint::raw_var_names(line)
-        .into_iter()
-        .filter(|v| !is_positional_or_special(v))
-        .all(|v| {
-            inner_taint.var_taint(idx, &v) != TaintKind::External
-                && inner_taint.var_taint(idx + 1, &v) != TaintKind::External
-                && inner_taint.var_taint(last_line, &v) != TaintKind::External
-        })
 }
 
 static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -427,7 +381,8 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
             && (!w.expansions.is_empty()
                 || !w.substitutions.is_empty()
                 || w.raw.contains("$'")
-                || w.raw.contains("$\""));
+                || w.raw.contains("$\"")
+                || w.raw.contains(['*', '?', '[']));
         let bad_cmd = matches!(
             base,
             "read"
@@ -439,11 +394,16 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 | "alias"
                 | "enable"
                 | "function"
+                | "printenv"
+                | "env"
+                | "trap"
+                | "coproc"
         ) || w.literal == ".";
+        let bad_path = w.literal.starts_with("PATH=") || w.literal.starts_with("PATH+=");
         let sub_external = c.parent.is_some()
             && taint::is_external_cmd_name(base)
             && (w.role == WordRole::CommandName || base != "ssh" || taint::has_external_cmd(&w.raw));
-        dynamic_cmd || bad_cmd || sub_external
+        dynamic_cmd || bad_cmd || bad_path || sub_external
     })
 }
 
@@ -462,18 +422,7 @@ fn child_body_self_clean(inner: &str) -> bool {
     {
         return false;
     }
-    if taint::cmd_sub_taint(inner) != TaintKind::External {
-        return true;
-    }
-    if inner.contains('`') {
-        return false;
-    }
-    let inner_taint = taint::analyze(inner);
-    let last_line = inner.lines().count();
-    inner
-        .lines()
-        .enumerate()
-        .all(|(i, line)| child_line_is_clean(line, i, last_line, &inner_taint))
+    taint::cmd_sub_taint(inner) != TaintKind::External
 }
 
 fn is_c_flag(raw: &str) -> bool {
@@ -972,6 +921,8 @@ mod sec010_child_and_taint_tests {
             "export TARGET=\"$1\"\ne=-exec\nfind /dev/null \"$e\" sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "d=\"$1\"; find \"$d\" -type f | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "x=$(a=.ssh; \"${a#.}\" host cat p)\nrm -rf \"$x\"\n",
+            "x=$(/tmp/.ssh host cat /tmp/path)\nrm -rf \"$x\"\n",
+            "x=\"$([[ a =~ [)] ]]; : \"'\"; printf %s \"$1\"; : \"'\")\"\nrm -rf \"$x\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
@@ -1028,6 +979,9 @@ mod sec010_child_and_taint_tests {
             "t=\"$1\"\ntrap 'sh() { /bin/sh -c \"$2\" _ \"$t\"; }' DEBUG\nsh -c '\n  rm -rf \"$1\"\n'\n",
             "bash -c '\n  p=$(head -n1)\n  $\"set\" \"$p\"\n  rm -rf \"$1\"\n'\n",
             "export TARGET=\"$1\"\nbash -c '\n  function f {\n    rm -rf \"$1\"\n  }\n  f \"$(printenv TARGET)\"\n'\n",
+            "export TARGET=\"$1\"\nsh -c '\n  p=$(printenv TARGET)\n  rm -rf \"$p\"\n'\n",
+            "sh -c '\n  p=$(: \")\";\n    cat\n  )\n  rm -rf \"$p\"\n'\n",
+            "export TARGET=\"$1\"\nPATH=/var/tmp/d:$PATH\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

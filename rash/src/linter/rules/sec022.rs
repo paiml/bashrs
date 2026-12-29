@@ -98,7 +98,7 @@ fn other_line_is_inert_plain(line: &str) -> bool {
     if t.is_empty() || t.starts_with('#') {
         return true;
     }
-    if t.bytes().any(|b| b"{}()|><'\"`$\\;&".contains(&b)) {
+    if t.bytes().any(|b| b"{}()|><'\"`$\\;&*?[]=".contains(&b)) {
         return false;
     }
     const FORBIDDEN_OTHER_WORDS: &[&str] = &[
@@ -118,9 +118,25 @@ fn other_line_is_inert_plain(line: &str) -> bool {
         "command",
         "env",
         "case",
+        "export",
+        "declare",
+        "typeset",
+        "unset",
+        "hash",
     ];
     !t.split_whitespace()
         .any(|w| FORBIDDEN_OTHER_WORDS.contains(&w))
+}
+
+fn find_print_end(lines: &[&str], start: usize, idx: usize) -> Option<usize> {
+    let mut end = idx;
+    while end < lines.len() {
+        if lines[end].trim_end_matches([' ', '\t', '\r']).ends_with('\'') {
+            return is_pure_single_quoted_print_span(lines, start, end).then_some(end);
+        }
+        end += 1;
+    }
+    None
 }
 
 fn find_print_span(lines: &[&str], idx: usize) -> Option<(usize, usize)> {
@@ -132,21 +148,15 @@ fn find_print_span(lines: &[&str], idx: usize) -> Option<(usize, usize)> {
             || t.starts_with("printf ")
             || t.starts_with("printf\t")
         {
-            break;
+            if let Some(end) = find_print_end(lines, start, idx) {
+                return Some((start, end));
+            }
         }
         if start == 0 {
             return None;
         }
         start -= 1;
     }
-    let mut end = idx;
-    while end < lines.len() {
-        if lines[end].trim_end_matches([' ', '\t', '\r']).ends_with('\'') {
-            return is_pure_single_quoted_print_span(lines, start, end).then_some((start, end));
-        }
-        end += 1;
-    }
-    None
 }
 
 fn is_inert_authkeys_literal(source: &str, line_num: usize) -> bool {
@@ -464,6 +474,7 @@ mod tests {
             "e=exec\ncommand -p -p -p -p -p -p -p -p \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "e=exec\nenv -u FOO \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",
+            "mkdir -p /var/tmp/d\ncd /var/tmp/d\ntouch /var/tmp/d/enable\nln -sf /bin/sh /var/tmp/d/echo\nenabl[e] -n echo\nPATH=/var/tmp/d:/usr/bin:/bin\necho '-c' 'echo ssh-ed25519 AAAAkey >> ~/.ssh/authorized_keys'\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;
