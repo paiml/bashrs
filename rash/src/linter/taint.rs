@@ -864,7 +864,7 @@ fn apply_line(
     block: Option<usize>,
     starts_quoted: bool,
 ) {
-    let had_read = apply_read(ctx, script, line, from);
+    let had_read = apply_read(ctx, script, line, from, starts_quoted);
     if had_read && !line.contains([';', '&', '|']) {
         return;
     }
@@ -1697,10 +1697,18 @@ fn is_sanitizer_rhs(rhs: &str) -> bool {
         || rhs.contains("readlink --canonicalize")
 }
 
-fn apply_single_read(ctx: &mut Ctx, script: &Script<'_>, stmt: &str, from: usize) -> bool {
-    let words = split_statement_words(stmt);
-    if !stmt_head_cmd(&words).is_some_and(|c| READ_COMMANDS.contains(&c)) {
-        return false;
+fn apply_single_read(
+    ctx: &mut Ctx,
+    script: &Script<'_>,
+    stmt: &str,
+    from: usize,
+    starts_quoted: bool,
+) -> bool {
+    if !starts_quoted {
+        let words = split_statement_words(stmt);
+        if !stmt_head_cmd(&words).is_some_and(|c| READ_COMMANDS.contains(&c)) {
+            return false;
+        }
     }
     let Some(args) = read_command_args(stmt) else {
         return false;
@@ -1732,12 +1740,21 @@ fn apply_single_read(ctx: &mut Ctx, script: &Script<'_>, stmt: &str, from: usize
     assigned
 }
 
-fn apply_read(ctx: &mut Ctx, script: &Script<'_>, line: &str, from: usize) -> bool {
+fn apply_read(
+    ctx: &mut Ctx,
+    script: &Script<'_>,
+    line: &str,
+    from: usize,
+    starts_quoted: bool,
+) -> bool {
+    if starts_quoted {
+        return apply_single_read(ctx, script, line, from, true);
+    }
     let mut cur = line;
     let mut assigned = false;
     while !cur.is_empty() {
         let stmt = first_statement(cur);
-        if apply_single_read(ctx, script, stmt, from) {
+        if apply_single_read(ctx, script, stmt, from, false) {
             assigned = true;
         }
         cur = next_statement_tail(cur);
