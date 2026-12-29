@@ -475,7 +475,10 @@ fn child_body_self_clean(inner: &str) -> bool {
     }
     let inner_script = Script::new(inner);
     if !child_body_subs_are_safe(inner, &inner_script)
-        || inner_script.commands().iter().any(inner_cmd_is_unsafe)
+        || inner_script
+            .commands()
+            .iter()
+            .any(|c| !(c.parent.is_some() && child_sub_cmd_is_pure_query(c)) && inner_cmd_is_unsafe(c))
     {
         return false;
     }
@@ -486,7 +489,7 @@ fn child_body_self_clean(inner: &str) -> bool {
     {
         return false;
     }
-    taint::cmd_sub_taint(inner) != TaintKind::External
+    true
 }
 
 fn is_c_flag(raw: &str) -> bool {

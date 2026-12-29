@@ -557,7 +557,7 @@ impl<'a> WordLexer<'a> {
             (Some(b'{'), _) => {
                 let end = find_close(self.bytes, d + 1, b'{', b'}');
                 self.push_brace(d, end);
-                self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()), true);
+                self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()));
                 self.i = end + 1;
             }
             // `$[ … ]`, the old spelling of `$(( … ))` in bash.
@@ -640,36 +640,25 @@ impl<'a> WordLexer<'a> {
 
     /// Record executed substitutions inside double-quoted sections of `${ … }`
     /// without adding unquoted SC2046 expansion markers.
-    fn scan_quoted_brace_sub(&mut self, k: usize, to: usize, push_subs: bool) -> Option<usize> {
+    fn scan_quoted_brace_sub(&mut self, k: usize, to: usize) -> Option<usize> {
         let b = self.bytes[k];
         if b == b'$' && self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) != Some(&b'(')
         {
             let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
-            if push_subs {
-                self.push_sub(k + 2, end);
-            }
+            self.push_sub(k + 2, end);
             return Some(end + 1);
         }
         if b == b'`' {
             let end = self.scan_backtick_end(k + 1, to);
-            if push_subs {
-                self.push_sub(k + 1, end);
-            }
+            self.push_sub(k + 1, end);
             return Some(end + 1);
         }
         None
     }
 
-    fn step_quoted_brace(
-        &mut self,
-        q: u8,
-        k: usize,
-        to: usize,
-        push_subs: bool,
-        quote: &mut Option<u8>,
-    ) -> usize {
+    fn step_quoted_brace(&mut self, q: u8, k: usize, to: usize, quote: &mut Option<u8>) -> usize {
         if q == b'"' {
-            if let Some(next) = self.scan_quoted_brace_sub(k, to, push_subs) {
+            if let Some(next) = self.scan_quoted_brace_sub(k, to) {
                 return next;
             }
         }
@@ -684,12 +673,12 @@ impl<'a> WordLexer<'a> {
     /// (`${var:-$(date)}`) is expanded and word-split with the word, and the
     /// scanner SC2046 used before this module owned substitutions saw it.
     /// Record it, skipping any quoted part of the body, where it is not split.
-    fn scan_brace_substitutions(&mut self, from: usize, to: usize, push_subs: bool) {
+    fn scan_brace_substitutions(&mut self, from: usize, to: usize) {
         let mut k = from;
         let mut quote: Option<u8> = None;
         while k < to {
             if let Some(q) = quote {
-                k = self.step_quoted_brace(q, k, to, push_subs, &mut quote);
+                k = self.step_quoted_brace(q, k, to, &mut quote);
                 continue;
             }
             let b = self.bytes[k];
@@ -703,20 +692,18 @@ impl<'a> WordLexer<'a> {
                     k + 1
                 }
                 b'\\' => k + 2,
-                b'$' => self.brace_dollar(k, to, push_subs),
-                b'`' => self.brace_backtick(k, to, push_subs),
+                b'$' => self.brace_dollar(k, to),
+                b'`' => self.brace_backtick(k, to),
                 _ => k + 1,
             };
         }
     }
 
     /// A `$( … )` (not `$(( … ))`) at `k` inside a brace body: record it and return the index after it.
-    fn brace_dollar(&mut self, k: usize, to: usize, push_subs: bool) -> usize {
+    fn brace_dollar(&mut self, k: usize, to: usize) -> usize {
         if self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) == Some(&b'(') {
             let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
-            if push_subs {
-                self.scan_arith_subs(k + 3, end);
-            }
+            self.scan_arith_subs(k + 3, end);
             return end + 1;
         }
         let is_sub = self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) != Some(&b'(');
@@ -724,21 +711,15 @@ impl<'a> WordLexer<'a> {
             return k + 1;
         }
         let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
-        if push_subs {
-            self.push_sub(k + 2, end);
-        }
+        self.push_sub(k + 2, end);
         self.add_sub_expansion(k, end, false);
-        // bashrs#679: a substitution nested in this one is a command of its own, so record it too.
-        self.scan_brace_substitutions(k + 2, end, false);
         end + 1
     }
 
     /// A backtick substitution at `k` inside a brace body: record it and return the index after it.
-    fn brace_backtick(&mut self, k: usize, to: usize, push_subs: bool) -> usize {
+    fn brace_backtick(&mut self, k: usize, to: usize) -> usize {
         let end = self.scan_backtick_end(k + 1, to);
-        if push_subs {
-            self.push_sub(k + 1, end);
-        }
+        self.push_sub(k + 1, end);
         self.add_sub_expansion(k, end, true);
         end + 1
     }
