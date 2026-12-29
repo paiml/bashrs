@@ -6,7 +6,7 @@
 //! PATH/LD_PRELOAD manipulation.
 
 use crate::linter::constants::Constants;
-use crate::linter::shell_words::{Reach, Script, ScriptCommand};
+use crate::linter::shell_words::{Reach, Script, ScriptCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -33,6 +33,10 @@ static RE_AUTHKEYS: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r">>\s*(?:\S*/)?\.?ssh/authorized_keys").expect("valid regex")
 });
 
+static RE_ECHO_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?:\bfunction\s+(?:echo|printf)\b|\b(?:echo|printf)\s*\(\s*\))").expect("valid regex")
+});
+
 fn line_byte_offset(source: &str, line_num: usize) -> usize {
     source
         .split_inclusive('\n')
@@ -49,6 +53,13 @@ fn is_pure_single_quoted(raw: &str) -> bool {
 }
 
 fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
+    if RE_ECHO_FUNC.is_match(source)
+        || !script
+            .code()
+            .all(|o| !o.words().iter().any(|w| matches!(w.role, WordRole::CommandName | WordRole::Reserved) && matches!(w.literal.as_str(), "exec" | "alias")))
+    {
+        return false;
+    }
     let line_start = line_byte_offset(source, line_num);
     let line = script.line(line_num);
     let mut matches = RE_AUTHKEYS.find_iter(line).peekable();
@@ -61,10 +72,11 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
         let abs_end = line_start + m.end();
         commands.iter().any(|c| {
             c.reach == Reach::Code
-                && (c.is_named("echo") || c.is_named("printf"))
+                && (c.is_named("echo") || (c.is_named("printf") && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-'))))
                 && c.parent.is_none()
                 && c.blocks.is_empty()
                 && c.redirects.is_empty()
+                && !c.guarded
                 && commands
                     .iter()
                     .filter(|o| o.reach == Reach::Code && o.pipeline == c.pipeline)
@@ -72,8 +84,8 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
                     == 1
                 && c.words()
                     .iter()
-                    .all(|w| w.substitutions.is_empty() && !w.raw.starts_with("-v"))
-                && c.words().iter().any(|w| {
+                    .all(|w| w.substitutions.is_empty() && w.expansions.is_empty())
+                && c.words().iter().skip(1).any(|w| {
                     let w_start = w.col.saturating_sub(1);
                     let w_end = w_start + w.raw.len();
                     is_pure_single_quoted(&w.raw) && w_start < abs_start && abs_end < w_end
@@ -355,6 +367,11 @@ mod tests {
             "{\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
             "eval \"$(\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n)\"\n",
             "printf -v cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\neval \"$cmd\"\n",
+            "printf '-v' cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\neval \"$cmd\"\n",
+            "printf \"-v\" cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\n",
+            "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' | (sh)\n",
+            "echo() { eval \"$*\"; }\necho 'printf \"%s\\n\" \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "exec > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

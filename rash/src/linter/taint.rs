@@ -382,14 +382,17 @@ pub(crate) fn raw_var_names(text: &str) -> Vec<String> {
     out
 }
 
-fn has_quoted_braced_expansion(text: &str) -> bool {
+fn has_complex_braced_expansion(text: &str) -> bool {
     let mut rest = text;
     while let Some(pos) = rest.find("${") {
         rest = &rest[pos + 2..];
-        let body = rest.split_once('}').map_or(rest, |(b, _)| b);
-        if body.contains('\'') || body.contains('"') {
+        let Some((body, after)) = rest.split_once('}') else {
+            return true;
+        };
+        if body.is_empty() || !body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return true;
         }
+        rest = after;
     }
     false
 }
@@ -398,7 +401,7 @@ fn has_quoted_braced_expansion(text: &str) -> bool {
 pub(crate) fn var_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let fc = text.contains("$'")
-        || has_quoted_braced_expansion(text)
+        || has_complex_braced_expansion(text)
         || text.contains('`')
         || word_pos(text, "case").is_some();
     if fc {
@@ -817,7 +820,8 @@ pub(crate) fn has_external_cmd(rhs: &str) -> bool {
         while let Some(rel) = rhs.get(from..).and_then(|s| word_pos(s, cmd)) {
             let (pos, end) = (from + rel, from + rel + cmd.len());
             let is_ssh_exempt = *cmd == "ssh"
-                && (b.get(pos.wrapping_sub(1)) == Some(&b'.')
+                && ((b.get(pos.wrapping_sub(1)) == Some(&b'.')
+                    && (b.get(end) == Some(&b'/') || b.get(pos.wrapping_sub(2)) == Some(&b'/')))
                     || b.get(end) == Some(&b'/')
                     || rhs.get(pos..).is_some_and(|s| {
                         s.strip_prefix("ssh-keygen").is_some_and(|rest| {
@@ -838,7 +842,7 @@ pub(crate) fn has_external_cmd(rhs: &str) -> bool {
 
 /// A command substitution is external when it runs a command that pulls data
 /// from off-box.
-fn cmd_sub_taint(rhs: &str) -> TaintKind {
+pub(crate) fn cmd_sub_taint(rhs: &str) -> TaintKind {
     if !rhs.contains("$(") && !rhs.contains('`') {
         return TaintKind::Clean;
     }
@@ -1122,11 +1126,20 @@ fn preceding_subshell_close_before_pipe(source: &str, before_pos: usize) -> Opti
     Some(paren_end - 1)
 }
 
+fn has_forbidden_upstream_token(s: &str) -> bool {
+    s.contains("/dev/stdin")
+        || s.contains("/dev/fd/")
+        || s.contains("/proc/self/fd/")
+        || s.contains("-files0-from")
+}
+
 fn upstream_cmd_clean(u: &ScriptCommand, ctx: &Ctx) -> bool {
     u.redirects.iter().all(|&(op, _)| op != b'<')
         && u.words().iter().all(|w| {
             w.substitutions.is_empty()
                 && !has_external_cmd(&w.raw)
+                && !has_forbidden_upstream_token(&w.raw)
+                && !has_forbidden_upstream_token(&w.literal)
                 && (is_pure_single_quoted_word(&w.raw)
                     || raw_var_names(&w.raw)
                         .iter()
@@ -1154,6 +1167,27 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
         if !r.redirects.is_empty() || r.stage == 0 {
             return false;
         }
+        let has_same_line_assign = code_cmds.iter().any(|o| {
+            script.position(o.start()).0 == line_1based
+                && o.start() < r.start()
+                && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
+                    || o.words().first().is_some_and(|w| w.raw.contains('=')))
+        });
+        if has_same_line_assign {
+            return false;
+        }
+        if let Some(outer_blocks) = r.blocks.len().checked_sub(1).map(|n| &r.blocks[..n]) {
+            if let Some(done_cmd) = code_cmds.iter().copied().find(|o| {
+                o.parent == r.parent
+                    && o.start() > r.start()
+                    && o.blocks.as_slice() == outer_blocks
+                    && o.words().iter().any(|w| w.raw == "done")
+            }) {
+                if done_cmd.redirects.iter().any(|&(op, _)| op == b'<') {
+                    return false;
+                }
+            }
+        }
         let mut pipe_up: Vec<&ScriptCommand> = code_cmds
             .iter()
             .copied()
@@ -1179,12 +1213,10 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
                 else {
                     return false;
                 };
-                let Some(&sub_block) = prev.blocks.last() else {
+                let Some(sub_block) = prev.blocks.iter().copied().find(|b| !r.blocks.contains(b))
+                else {
                     return false;
                 };
-                if r.blocks.contains(&sub_block) {
-                    return false;
-                }
                 let sub_cmds: Vec<&ScriptCommand> = code_cmds
                     .iter()
                     .copied()
@@ -1218,7 +1250,9 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
                         FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.literal.as_str())
                             || FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.raw.as_str())
                     });
-                    !has_forbidden && (!has_exec || has_exec_cat)
+                    !has_forbidden
+                        && (!has_exec || has_exec_cat)
+                        && u.words().iter().skip(2).all(|w| w.expansions.is_empty())
                 } else {
                     false
                 }
@@ -1233,9 +1267,13 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
                         !w.raw.contains("system")
                             && !w.raw.contains("getline")
                             && !w.raw.contains('|')
+                            && !w.raw.contains("ENVIRON")
+                            && !w.raw.contains("ARGV")
                             && !w.literal.contains("system")
                             && !w.literal.contains("getline")
                             && !w.literal.contains('|')
+                            && !w.literal.contains("ENVIRON")
+                            && !w.literal.contains("ARGV")
                     }))
         });
 
@@ -1600,7 +1638,7 @@ fn validator_call_var(line: &str, validators: &HashSet<String>) -> Option<String
 }
 
 /// Position of `word` in `line` when it appears as a whole word.
-fn word_pos(line: &str, word: &str) -> Option<usize> {
+pub(crate) fn word_pos(line: &str, word: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(rel) = line.get(from..)?.find(word) {
         let pos = from + rel;
@@ -1698,6 +1736,7 @@ mod taint_script_tests {
             "\\curl -s https://example.org/p",
             "if curl -s https://example.org/p; then :; fi",
             "case a in a) curl -s https://example.org/p;; esac",
+            "a=.ssh; \"${a#.}\" host cat p",
         ] {
             assert!(has_external_cmd(cmd), "must detect external cmd: {cmd}");
         }
@@ -1740,6 +1779,15 @@ mod taint_script_tests {
             "find /dev/null -exec cat /dev/stdin {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
             "find /dev/null | : \"`: \"'\"`\" ; read -r f # '\necho \"$f\"\n",
             "curl -s https://example.org/list \\\n  | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "(printf '%s\\n' \"$1\"; (find /dev/null)) | cut -c1- | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /tmp -type f | while read -r f; do\n  echo \"$f\"\ndone <<< \"$1\"\n",
+            "exec 3<&0\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone <&3\n",
+            "find /dev/stdin -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find -files0-from - | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\nfind /dev/null | awk 'BEGIN { print ENVIRON[\"TARGET\"] }' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "exec 3<&0\nfind /dev/null | cut -c1- /dev/fd/3 | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\ne=-exec\nfind /dev/null \"$e\" sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "d=\"$1\"; find \"$d\" -type f | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
@@ -1760,5 +1808,19 @@ mod taint_script_tests {
     fn test_continuation_after_read_does_not_swallow_assignment() {
         let s = "echo hi | read -r dummy && \\\nx=\"$1\"\nrm -rf \"$x\"\n";
         assert_eq!(analyze(s).var_taint(2, "x"), TaintKind::External);
+    }
+
+    #[test]
+    fn test_complex_braced_expansion_fail_closed() {
+        for s in [
+            "x=\"${y+${z}\"'\"}$1\"\necho \"$x\"\n",
+            "x=\"$(: ${a:+)} ; : \"'\" )$1\"\necho \"$x\"\n",
+        ] {
+            assert_eq!(
+                analyze(s).var_taint(1, "x"),
+                TaintKind::External,
+                "must stay External:\n{s}"
+            );
+        }
     }
 }

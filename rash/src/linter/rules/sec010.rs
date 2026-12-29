@@ -43,6 +43,7 @@
 use crate::linter::shell_words::{Script, ShellWord, WordRole};
 use crate::linter::taint::{self, TaintKind, TaintMap};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
+use std::collections::HashSet;
 
 /// File operation commands that are path traversal vectors
 const FILE_OPS: &[&str] = &["cp", "mv", "cat", "tar", "unzip", "rm", "mkdir", "cd", "ln"];
@@ -132,14 +133,17 @@ pub fn check(source: &str) -> LintResult {
 
     let script = Script::new(source);
     let child_analysis = analyze_child_shells(&script, &taint);
+    let mut unsafe_line_nums = HashSet::new();
     for (line_1based, line_len) in child_analysis.unsafe_lines {
-        let span = Span::new(line_1based, 1, line_1based, line_len);
-        result.add(Diagnostic::new(
-            "SEC010",
-            Severity::Error,
-            "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'",
-            span,
-        ));
+        if unsafe_line_nums.insert(line_1based) {
+            let span = Span::new(line_1based, 1, line_1based, line_len);
+            result.add(Diagnostic::new(
+                "SEC010",
+                Severity::Error,
+                "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'",
+                span,
+            ));
+        }
     }
     let masked_source = apply_masks(source, &child_analysis.masks);
 
@@ -154,7 +158,9 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        check_file_ops(masked, line_num, &taint, &mut result);
+        if !unsafe_line_nums.contains(&(line_num + 1)) {
+            check_file_ops(masked, line_num, &taint, &mut result);
+        }
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(masked, line_num, &taint, &mut cwd, &mut result);
     }
@@ -230,15 +236,16 @@ fn is_shell_name(name: &str) -> bool {
 }
 
 fn is_positional_or_special(v: &str) -> bool {
-    v.bytes().all(|b| b.is_ascii_digit())
+    (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
         || matches!(v, "@" | "*" | "#" | "?" | "-" | "$" | "!" | "_")
 }
 
 fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> bool {
-    taint::raw_var_names(&w.raw)
-        .iter()
-        .any(|v| taint.var_taint(cmd_line, v) == TaintKind::External)
-        || taint::has_external_cmd(&w.raw)
+    taint::raw_var_names(&w.raw).iter().any(|v| {
+        taint.var_taint(cmd_line, v) == TaintKind::External
+            || taint.var_taint(cmd_line + 1, v) == TaintKind::External
+    }) || taint::has_external_cmd(&w.raw)
+        || taint::cmd_sub_taint(&w.raw) == TaintKind::External
         || w.substitutions
             .iter()
             .any(|s| taint::has_external_cmd(&s.text))
@@ -256,6 +263,35 @@ struct ChildShellAnalysis {
 /// invocations whose first body line immediately follows `'` and contains a
 /// file operation, also report `(line_1based, line_len)` directly so single-line
 /// forms like `sh -c 'rm -rf "$1"' _ "$1"` are never missed.
+fn child_body_self_clean(inner: &str) -> bool {
+    if taint::word_pos(inner, "read").is_some()
+        || taint::word_pos(inner, "readarray").is_some()
+        || taint::word_pos(inner, "mapfile").is_some()
+    {
+        return false;
+    }
+    if taint::cmd_sub_taint(inner) != TaintKind::External {
+        return true;
+    }
+    let inner_taint = taint::analyze(inner);
+    let last_line = inner.lines().count();
+    for (i, line) in inner.lines().enumerate() {
+        if contains_file_operation(line) && taint::cmd_sub_taint(line) == TaintKind::External {
+            return false;
+        }
+        for v in taint::raw_var_names(line) {
+            if !is_positional_or_special(&v)
+                && (inner_taint.var_taint(i, &v) == TaintKind::External
+                    || inner_taint.var_taint(i + 1, &v) == TaintKind::External
+                    || inner_taint.var_taint(last_line, &v) == TaintKind::External)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnalysis {
     let code_cmds: Vec<_> = script.code().collect();
     let mut masks = Vec::new();
@@ -297,17 +333,29 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
             .filter(|o| o.pipeline == c.pipeline && o.stage == c.stage)
             .count()
             > 1;
-        let other_words_safe = !same_stage_exec
+        let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
+        let other_words_safe = io_safe
+            && !same_stage_exec
             && words.iter().enumerate().all(|(i, w)| {
-                i == body_idx
-                    || (!w.raw.contains("{}")
-                        && w.literal != "xargs"
-                        && !word_has_external_taint(w, cmd_line, taint))
+                if i == body_idx {
+                    return true;
+                }
+                let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+                !w.raw.contains("{}")
+                    && base != "xargs"
+                    && base != "find"
+                    && !word_has_external_taint(w, cmd_line, taint)
             });
-        let body_vars_safe = taint::raw_var_names(&body_w.raw)
-            .iter()
-            .filter(|v| !is_positional_or_special(v))
-            .all(|v| taint.var_taint(cmd_line, v) != TaintKind::External);
+        let inner = &body_w.raw[1..body_w.raw.len() - 1];
+        let body_self_clean = child_body_self_clean(inner);
+        let body_vars_safe = body_self_clean
+            && taint::raw_var_names(&body_w.raw)
+                .iter()
+                .filter(|v| !is_positional_or_special(v))
+                .all(|v| {
+                    taint.var_taint(cmd_line, v) != TaintKind::External
+                        && taint.var_taint(cmd_line + 1, v) != TaintKind::External
+                });
         if other_words_safe && body_vars_safe {
             let w_start = body_w.col.saturating_sub(1);
             let w_end = w_start + body_w.raw.len();
@@ -627,6 +675,18 @@ mod sec010_child_and_taint_tests {
             "find /dev/null -exec sh -c 'head -n 100' + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
             "find /dev/null | : \"`: \"'\"`\" ; read -r f # '\nrm -rf \"$f\"\n",
             "cat \"$1\" | while read -r p; do printf '%s\\n' \"$p\"; done\n",
+            "x=\"${y+${z}\"'\"}$1\"\nrm -rf \"$x\"\n",
+            "x=\"$(: ${a:+)} ; : \"'\" )$1\"\nrm -rf \"$x\"\n",
+            "(printf '%s\\n' \"$1\"; (find /dev/null)) | cut -c1- | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "find /tmp -type f | while read -r f; do\n  rm -rf \"$f\"\ndone <<< \"$1\"\n",
+            "exec 3<&0\nfind /dev/null | while read -r f; do\n  rm -rf \"$f\"\ndone <&3\n",
+            "find /dev/stdin -exec cat {} + | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "find -files0-from - | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\nfind /dev/null | awk 'BEGIN { print ENVIRON[\"TARGET\"] }' | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "exec 3<&0\nfind /dev/null | cut -c1- /dev/fd/3 | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\ne=-exec\nfind /dev/null \"$e\" sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "d=\"$1\"; find \"$d\" -type f | while read -r f; do\n  rm -rf \"$f\"\ndone\n",
+            "x=$(a=.ssh; \"${a#.}\" host cat p)\nrm -rf \"$x\"\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
@@ -651,6 +711,12 @@ mod sec010_child_and_taint_tests {
             "sh -c '\n  rm -rf \"$1\"\n' _ \\\n  \"$1\"\n",
             "sh -c 'rm -rf \"$1\"' _ \"$1\"\n",
             "cat<<'EOF' && rm -rf \"$1\"\nfoo\nEOF\n",
+            "sh -c '\n  p=$(curl -s https://example.org/path)\n  rm -rf \"$p\"\n'\n",
+            "sh -c '\n  read -r f\n  rm -rf \"$f\"\n'\n",
+            "printf '%s\\n' \"$1\" | sh -c '\n  read -r p\n  rm -rf \"$p\"\n'\n",
+            "TARGET=\"$1\"; export TARGET; sh -c '\n  rm -rf \"$TARGET\"\n'\n",
+            "sh -c '\n  rm -rf \"$1\"\n' _ \"$(cat)\"\n",
+            "printf '%s\\n' \"$1\" | sudo /usr/bin/xargs -n1 sh -c '\n  rm -rf \"$1\"\n' _\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
