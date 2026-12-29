@@ -660,22 +660,15 @@ fn apply_masks(source: &str, masks: &[(usize, usize)]) -> String {
 
 /// Find a command in a line (word boundary detection)
 fn find_command(line: &str, cmd: &str) -> Option<usize> {
-    if let Some(pos) = line.find(cmd) {
-        let before_ok = if pos == 0 {
-            true
-        } else {
-            let char_before = line.chars().nth(pos - 1);
-            matches!(char_before, Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n'))
-        };
-
-        let after_idx = pos + cmd.len();
-        let after_ok = if after_idx >= line.len() {
-            true
-        } else {
-            let char_after = line.chars().nth(after_idx);
-            matches!(char_after, Some(' ' | '\t' | ';' | '&' | '|' | ')'))
-        };
-
+    for (pos, _) in line.match_indices(cmd) {
+        let before_ok = line[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| matches!(c, ' ' | '\t' | ';' | '&' | '|' | '(' | '\n'));
+        let after_ok = line[pos + cmd.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| matches!(c, ' ' | '\t' | ';' | '&' | '|' | ')'));
         if before_ok && after_ok {
             return Some(pos);
         }
