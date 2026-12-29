@@ -321,7 +321,7 @@ struct ChildShellAnalysis {
 
 static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:\bfunction\s+(?:sh|bash|dash|zsh|ksh)\b|\b(?:sh|bash|dash|zsh|ksh)\s*\(\s*\))",
+        r"(?:\bfunction\s+(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\b|\b(?:sh|bash|dash|zsh|ksh|sudo|doas|env|nice|nohup|timeout|stdbuf|ionice|chrt|taskset|setsid|xargs|command|builtin|time)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
@@ -420,7 +420,7 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
 fn child_sub_cmd_is_pure_query(c: &ScriptCommand) -> bool {
     let words = c.words();
     c.redirects.is_empty()
-        && words.len() >= 2
+        && words.len() >= 3
         && words.iter().all(|w| {
             w.expansions.is_empty()
                 && w.substitutions.is_empty()
@@ -429,16 +429,13 @@ fn child_sub_cmd_is_pure_query(c: &ScriptCommand) -> bool {
         })
         && words[0].role == WordRole::CommandName
         && words[0].literal == "git"
-        && matches!(
-            words[1].literal.as_str(),
-            "rev-list" | "rev-parse" | "status" | "branch"
-        )
+        && words[1].literal == "rev-list"
+        && words[2..].iter().any(|w| w.literal == "--count")
         && words[2..].iter().all(|w| {
-            !w.literal.starts_with("-c")
-                && !w.literal.starts_with("--exec")
-                && !w.literal.starts_with("--git-dir")
-                && !w.literal.starts_with("--work-tree")
-                && !w.literal.contains('=')
+            matches!(
+                w.literal.as_str(),
+                "--count" | "--merges" | "--no-merges" | "--all" | "HEAD"
+            )
         })
 }
 
@@ -446,12 +443,11 @@ fn child_body_subs_are_safe(inner: &str, inner_script: &Script<'_>) -> bool {
     if !inner.contains("$(") {
         return true;
     }
-    if inner.contains("=$(") || inner.contains("=\"$(") {
-        return false;
-    }
-    if inner.lines().any(|l| {
-        l.contains("$(") && contains_file_operation(&l.replace(['"', '\''], " "))
-    }) {
+    if inner
+        .lines()
+        .filter(|l| l.contains("$("))
+        .any(|l| !l.trim_start().starts_with("[ \"$(git rev-list "))
+    {
         return false;
     }
     let sub_cmds: Vec<&ScriptCommand> = inner_script
@@ -954,7 +950,10 @@ mod sec010_child_and_taint_tests {
             "t=$(sudo -u user mktemp -d)\nsudo -u user env -i HOME=/nonexistent PATH=/usr/bin:/bin sh -c '\n  cd \"$1\" && git init -q -b main r && cd r &&\n  [ \"$(git rev-list --count --merges HEAD)\" = 1 ]' _ \"$t\"\n"
         ));
         assert!(!has_error(
-            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r p; do\n  v=$(cat \"$proc/$p/oom_score_adj\" 2>/dev/null) || continue\ndone\n"
+            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nif [ -n \"$pid\" ]; then echo -1000 > \"$proc/$pid/oom_score_adj\"; fi\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r p; do\n  v=$(cat \"$proc/$p/oom_score_adj\" 2>/dev/null) || continue\n  if [ \"$v\" = -1000 ]; then echo 0 > \"$proc/$p/oom_score_adj\" || true; fi\ndone\n"
+        ));
+        assert!(!has_error(
+            "set -eu\nl=/usr/local/lib/android-libs\nd=/opt/ci-tools/android-libs\nnew=\"$(mktemp -d /opt/ci-tools/.android-libs.XXXXXX)\"\ntrap 'rm -rf \"${new:?}\"' EXIT\nfrom() { cat \"$l/$1\"-*.sha256 | cut -c67- | while read -r p; do printf 'url = \"%s/%s\"\\n' \"$2\" \"$p\"; done; }\nfrom google https://dl.google.com/dl/android/maven2 > \"$new/get\"\ncurl -sSfL -K \"$new/get\"\n(cd \"$new/tree\" && find . -type f) | while read -r f; do mkdir -p \"$d/${f%/*}\"; mv -f \"$new/tree/$f\" \"$d/$f\"; done\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'FILENAME != \"-\" { on[substr($0, 67)] = 1; next } !($0 in on) && $0 != \"offline.init.gradle.kts\"' \"$l\"/*.sha256 - | while read -r f; do rm -f \"${d:?}/$f\"; done\n"
         ));
     }
 
@@ -1081,6 +1080,10 @@ mod sec010_child_and_taint_tests {
             "t=\"$1\"\ninit() { rm -rf \"$t\"; }\ndeclare -fx init\nbash -c '\n  init\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             "t=\"$1\"\nti\\\nme [[ 1 && case ]]\necho in\neval 'func''tion s''h { /bin/sh -c \"$2\" _ \"$t\"; }'\n: esac\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             ": \"${BASH_ENV:=/tmp/evil.sh}\"\nbash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\nsudo() { /bin/sh -c \"$5\" _ \"$t\"; }\nsudo -u user sh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\nenv() { /bin/sh -c \"$3\" _ \"$t\"; }\nenv sh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "git init -q /tmp/r\nexport GIT_DIR=/tmp/r/.git\nexport GIT_WORK_TREE=\"$1\"\nsh -c '\n  p=\"\"$(git rev-parse --show-toplevel)\n  rm -rf \"$p\"\n'\n",
+            "t=\"$1\"\na=s; b=h\n: \"${x:-'}\" ; eval \"$a$b() { /bin/sh -c \\\"\\$2\\\" _ \\\"\\$t\\\"; }\" ; : \"'}\"\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

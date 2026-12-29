@@ -156,6 +156,8 @@ fn test_1469_other_ways_to_write_a_name() {
     assert!(proven("a=\nx $a"));
     assert!(proven("a=b\n(c)\nx $a"));
     assert!(!proven("a=()\nx $a"));
+    assert!(!proven("a=1\nb=() a=\"$1\"\nx $a"));
+    assert!(!proven("a=1\nb=(1) a=\"$1\"\nx $a"));
     for other in [
         "read b",
         "printf %s a",

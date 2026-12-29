@@ -555,7 +555,7 @@ impl<'a> WordLexer<'a> {
                 self.i = end + 1;
             }
             (Some(b'{'), _) => {
-                let end = find_close(self.bytes, d + 1, b'{', b'}');
+                let end = find_close_brace(self.bytes, d + 1, self.quote == Quote::Double);
                 self.push_brace(d, end);
                 self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()));
                 self.i = end + 1;
@@ -868,14 +868,90 @@ fn find_close(bytes: &[u8], start: usize, open: u8, close: u8) -> usize {
     bytes.len()
 }
 
-/// Byte index just past the closing `quote` byte. `"` honours `\` escapes; `'` does
-/// not (POSIX). Returns `bytes.len()` when the quote is never closed.
+fn skip_backtick(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == b'`' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn step_brace_inner(bytes: &[u8], i: usize, in_double: bool) -> Option<usize> {
+    let b = *bytes.get(i)?;
+    match b {
+        b'\\' => Some(i + 2),
+        b'\'' if !in_double => Some(skip_quoted(bytes, i, b'\'')),
+        b'"' => Some(skip_quoted(bytes, i, b'"')),
+        b'$' if !in_double && bytes.get(i + 1) == Some(&b'\'') => Some(skip_ansi(bytes, i + 1)),
+        b'$' if bytes.get(i + 1) == Some(&b'(') => {
+            Some(find_close(bytes, i + 1, b'(', b')').saturating_add(1))
+        }
+        b'`' => Some(skip_backtick(bytes, i)),
+        _ => None,
+    }
+}
+
+/// Byte index of the `}` closing a `${...}` opening at `start`.
+/// Matches `quoting.rs`: only `${` increments nesting depth (not bare `{`),
+/// and inside double quotes (`in_double`), `'` is literal (POSIX 2.2.3/2.6.2).
+fn find_close_brace(bytes: &[u8], start: usize, in_double: bool) -> usize {
+    let mut depth = 1usize;
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if let Some(next) = step_brace_inner(bytes, i, in_double) {
+            i = next;
+            continue;
+        }
+        if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn step_double_quoted(bytes: &[u8], i: usize) -> Option<usize> {
+    let b = *bytes.get(i)?;
+    if b == b'\\' {
+        return Some(i + 2);
+    }
+    if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
+        return Some(find_close(bytes, i + 1, b'(', b')').saturating_add(1));
+    }
+    if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+        return Some(find_close_brace(bytes, i + 1, true).saturating_add(1));
+    }
+    if b == b'`' {
+        return Some(skip_backtick(bytes, i));
+    }
+    None
+}
+
+/// Byte index just past the closing `quote` byte. `"` honours `\` escapes and
+/// nested `$(...)`/`${...}`/backticks; `'` does not (POSIX).
 fn skip_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
     let mut i = start + 1;
     while let Some(&b) = bytes.get(i) {
-        if quote == b'"' && b == b'\\' {
-            i += 2;
-            continue;
+        if quote == b'"' {
+            if let Some(next) = step_double_quoted(bytes, i) {
+                i = next;
+                continue;
+            }
         }
         if b == quote {
             return i + 1;
@@ -1229,6 +1305,9 @@ fn step_build_sep(
             b')' => flags.array_depth - 1,
             _ => flags.array_depth,
         };
+        if flags.array_depth == 0 && st.name.is_none() {
+            st.stage = Stage::Prefix;
+        }
         return true;
     }
     false

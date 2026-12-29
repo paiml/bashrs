@@ -631,7 +631,14 @@ impl<'f> Reader<'f> {
             st.in_double_bracket = true;
         }
         let first = st.start;
-        st.start = self.read_word(text, st.start..k, raw, place, (st.before, st.stage));
+        st.start = self.read_word(
+            text,
+            st.start..k,
+            &uncont,
+            raw.len(),
+            place,
+            (st.before, st.stage),
+        );
         if st.start != first {
             (st.before, st.stage) = (Link::Other, 0);
         }
@@ -671,7 +678,8 @@ impl<'f> Reader<'f> {
         &mut self,
         text: &Text<'_>,
         std::ops::Range { start, end: k }: std::ops::Range<usize>,
-        raw: &str,
+        uncont: &str,
+        raw_len: usize,
         place: Place,
         (before, stage): (Link, u32),
     ) -> usize {
@@ -680,26 +688,26 @@ impl<'f> Reader<'f> {
             _ => text.base,
         };
         match self.cases.last().map(|(state, _)| *state) {
-            Some(Case::Pattern) if raw == "esac" => {
-                self.close_case(at + raw.len(), place);
+            Some(Case::Pattern) if uncont == "esac" => {
+                self.close_case(at + raw_len, place);
                 k + 1
             }
             Some(Case::Pattern) => {
                 self.emit_pattern(text, k, place);
                 k + 1
             }
-            Some(Case::Word) if raw == "in" => {
+            Some(Case::Word) if uncont == "in" => {
                 let ends = (before, Link::Other, stage);
                 self.emit(text, start..k, place, ends);
                 self.set_case(Case::Pattern);
                 k + 1
             }
-            Some(Case::Body) if raw == "esac" && starts_command(text, start, k) => {
-                self.close_case(at + raw.len(), place);
+            Some(Case::Body) if uncont == "esac" && starts_command(text, start, k) => {
+                self.close_case(at + raw_len, place);
                 k + 1
             }
             _ => {
-                if raw == "case" && starts_command(text, start, k) {
+                if uncont == "case" && starts_command(text, start, k) {
                     self.cases.push((Case::Word, at));
                     self.open_block();
                 }
@@ -881,16 +889,14 @@ struct CmdStartState {
     saw_time: bool,
     time_phase: u8,
     expect_name: bool,
+    saw_coproc: bool,
 }
 
-fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
-    if st.expect_name {
-        st.expect_name = false;
-        return !raw.is_empty();
-    }
+fn step_time_raw(raw: &str, st: &mut CmdStartState) -> bool {
     if raw == "time" && !st.saw_time {
         st.saw_time = true;
         st.time_phase = 1;
+        st.saw_coproc = false;
         return true;
     }
     if raw == "-p" && st.time_phase == 1 {
@@ -901,13 +907,33 @@ fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
         st.time_phase = 0;
         return true;
     }
-    if raw == "function" {
-        st.time_phase = 0;
-        st.expect_name = true;
+    false
+}
+
+fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
+    if st.expect_name {
+        st.expect_name = false;
+        return !raw.is_empty();
+    }
+    if step_time_raw(raw, st) {
         return true;
     }
     st.time_phase = 0;
-    super::CMD_START_KEYWORDS.contains(&raw)
+    if raw == "function" {
+        st.saw_coproc = false;
+        st.expect_name = true;
+        return true;
+    }
+    if raw == "coproc" && !st.saw_coproc {
+        st.saw_coproc = true;
+        return true;
+    }
+    if super::CMD_START_KEYWORDS.contains(&raw) {
+        st.saw_coproc = false;
+        return true;
+    }
+    let had_coproc = std::mem::replace(&mut st.saw_coproc, false);
+    had_coproc && !raw.is_empty()
 }
 
 /// Are all words from `start` to `k` such that a command still has to follow?
@@ -917,6 +943,7 @@ fn starts_command(text: &Text<'_>, start: usize, k: usize) -> bool {
         saw_time: false,
         time_phase: 0,
         expect_name: false,
+        saw_coproc: false,
     };
     words.iter().all(|t| match t {
         Tok::Word(w) => {
