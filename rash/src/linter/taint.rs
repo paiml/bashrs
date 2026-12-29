@@ -238,13 +238,33 @@ pub fn analyze(source: &str) -> TaintMap {
     }
     let blocks = block_ids(&lines, &heredoc_body);
 
-    let mut ctx = Ctx::default();
+    let (mut ctx, mut cont) = (Ctx::default(), String::new());
     for (idx, line) in lines.iter().enumerate() {
         if heredoc_body.contains(&(idx + 1)) || line.trim_start().starts_with('#') {
             continue;
         }
         ctx.in_function = in_function.contains(&idx);
-        apply_line(&mut ctx, line, idx + 1, blocks.get(idx).copied().flatten());
+        let te = line.trim_end_matches('\r');
+        let is_cont = te.strip_suffix('\\').is_some_and(|s| !s.ends_with('\\'));
+        let logical = if is_cont {
+            cont.push_str(&te[..te.len() - 1]);
+            cont.push(' ');
+            None
+        } else if !cont.is_empty() {
+            cont.push_str(te);
+            Some(std::mem::take(&mut cont))
+        } else {
+            None
+        };
+        if !apply_read(
+            &mut ctx,
+            logical
+                .as_deref()
+                .unwrap_or(if is_cont { &cont } else { line }),
+            idx + 1,
+        ) {
+            apply_line(&mut ctx, line, idx + 1, blocks.get(idx).copied().flatten());
+        }
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
         apply_parameter_change(&mut ctx, line, idx + 1);
@@ -355,11 +375,55 @@ fn is_safe_env_var(name: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Every variable name expanded in `text`, in order of appearance.
-fn var_names(text: &str) -> Vec<String> {
+pub(crate) fn var_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
+    let fc = text.contains("$'") || word_pos(text, "case").is_some();
     let mut out = Vec::new();
     let mut i = 0;
+    let (mut sq, mut dq, mut sub) = (false, false, Vec::new());
     while i < bytes.len() {
+        if !fc {
+            match (sq, dq, bytes[i]) {
+                (true, _, c) => {
+                    sq = c != b'\'';
+                    i += 1;
+                    continue;
+                }
+                (false, _, b'\\') if i + 1 < bytes.len() => {
+                    i += 2;
+                    continue;
+                }
+                (false, false, b'\'') => {
+                    sq = true;
+                    i += 1;
+                    continue;
+                }
+                (false, _, b'"') => {
+                    dq = !dq;
+                    i += 1;
+                    continue;
+                }
+                (false, _, b'$') if bytes[i..].starts_with(b"$(") => {
+                    sub.push(dq);
+                    dq = false;
+                    i += 2;
+                    continue;
+                }
+                (false, false, b'(') => {
+                    sub.push(false);
+                    i += 1;
+                    continue;
+                }
+                (false, false, b')') => {
+                    if let Some(p) = sub.pop() {
+                        dq = p;
+                    }
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if bytes[i] != b'$' {
             i += 1;
             continue;
@@ -722,16 +786,29 @@ fn rhs_taint(ctx: &Ctx, rhs: &str) -> TaintKind {
     from_vars.max(cmd_sub_taint(rhs))
 }
 
+fn has_external_cmd(rhs: &str) -> bool {
+    let b = rhs.as_bytes();
+    EXTERNAL_DATA_CMDS.iter().any(|cmd| {
+        let mut from = 0;
+        while let Some(rel) = rhs.get(from..).and_then(|s| word_pos(s, cmd)) {
+            let (pos, end) = (from + rel, from + rel + cmd.len());
+            if b.get(pos.wrapping_sub(1)) != Some(&b'.') && !matches!(b.get(end), Some(b'-' | b'/'))
+            {
+                return true;
+            }
+            from = end;
+        }
+        false
+    })
+}
+
 /// A command substitution is external when it runs a command that pulls data
 /// from off-box.
 fn cmd_sub_taint(rhs: &str) -> TaintKind {
     if !rhs.contains("$(") && !rhs.contains('`') {
         return TaintKind::Clean;
     }
-    if EXTERNAL_DATA_CMDS
-        .iter()
-        .any(|cmd| word_pos(rhs, cmd).is_some())
-    {
+    if has_external_cmd(rhs) {
         return TaintKind::External;
     }
     if cat_reads_stdin(rhs) {
@@ -925,11 +1002,17 @@ fn is_sanitizer_rhs(rhs: &str) -> bool {
 }
 
 fn apply_read(ctx: &mut Ctx, line: &str, from: usize) -> bool {
-    let Some(args) = read_command_args(line) else {
+    let Some((before, args)) = read_command_split(line) else {
         return false;
     };
+    let kind = read_taint_kind(ctx, before);
     let masked = mask_quoted(args);
     let head = masked.split([';', '<', '|', '&']).next().unwrap_or("");
+    let eff = if same_line_body_safe(args, &masked) {
+        from
+    } else {
+        from.saturating_sub(1)
+    };
     let mut assigned = false;
     let mut skip_next = false;
     for token in head.split_whitespace() {
@@ -944,10 +1027,148 @@ fn apply_read(ctx: &mut Ctx, line: &str, from: usize) -> bool {
         if !is_valid_name(token) {
             break;
         }
-        ctx.set(token.to_string(), TaintKind::External, from);
+        ctx.set(token.to_string(), kind, eff);
         assigned = true;
     }
     assigned
+}
+
+fn same_line_body_safe(args: &str, masked: &str) -> bool {
+    let Some((_, raw)) = args.split_once(';') else {
+        return true;
+    };
+    if raw.contains("$(") || raw.contains('`') || raw.contains("$'") {
+        return false;
+    }
+    let body = masked.split_once(';').map_or("", |(_, b)| b);
+    if body.bytes().any(|b| matches!(b, b'|' | b'>' | b'<' | b'&')) {
+        return false;
+    }
+    body.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|stmt| {
+            if matches!(stmt, "do" | "done" | "}") {
+                return true;
+            }
+            let s = stmt
+                .strip_prefix("do")
+                .filter(|r| r.starts_with(char::is_whitespace))
+                .map_or(stmt, str::trim_start);
+            matches!(s.split_whitespace().next(), Some("printf" | "echo"))
+        })
+}
+
+fn read_taint_kind(ctx: &Ctx, before: &str) -> TaintKind {
+    if before.contains("$'") || word_pos(before, "case").is_some() {
+        return TaintKind::External;
+    }
+    let Some(up) = pipe_upstream(before)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return TaintKind::External;
+    };
+    let bad = has_external_cmd(up)
+        || cat_reads_stdin(up)
+        || var_names(up)
+            .iter()
+            .any(|v| ctx.get(v) == TaintKind::External);
+    if bad || !is_safe_local_find_producer(up) {
+        TaintKind::External
+    } else {
+        TaintKind::Ambient
+    }
+}
+
+pub(crate) fn quote_step(b: &[u8], i: &mut usize, q: &mut Option<u8>) -> bool {
+    match (*q, b[*i]) {
+        (Some(b'"') | None, b'\\') if *i + 1 < b.len() => {
+            *i += 2;
+            true
+        }
+        (Some(c), x) => {
+            if c == x {
+                *q = None;
+            }
+            *i += 1;
+            true
+        }
+        (None, c @ (b'\'' | b'"')) => {
+            *q = Some(c);
+            *i += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn pipe_upstream(before: &str) -> Option<&str> {
+    let (b, mut q, mut i, mut st) = (before.as_bytes(), None, 0, vec![(0usize, None)]);
+    while i < b.len() {
+        if quote_step(b, &mut i, &mut q) {
+            continue;
+        }
+        match b[i] {
+            b'(' => st.push((i + 1, None)),
+            b')' if st.len() > 1 => {
+                st.pop();
+            }
+            b'|' | b'&' if b.get(i + 1) == Some(&b[i]) => {
+                *st.last_mut().unwrap() = (i + 2, None);
+                i += 2;
+                continue;
+            }
+            b'|' => st.last_mut().unwrap().1 = Some(i),
+            b';' => *st.last_mut().unwrap() = (i + 1, None),
+            b'&' if !matches!(b.get(i.wrapping_sub(1)), Some(b'>' | b'<'))
+                && b.get(i + 1) != Some(&b'>') =>
+            {
+                *st.last_mut().unwrap() = (i + 1, None)
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let &(s, p) = st.last()?;
+    before.get(s..p?)
+}
+
+fn is_safe_local_find_producer(up: &str) -> bool {
+    let (b, mut q, mut i) = (up.as_bytes(), None, 0);
+    while i < b.len() {
+        if quote_step(b, &mut i, &mut q) {
+            continue;
+        }
+        if b[i] == b'|' {
+            if b.get(i + 1) == Some(&b'|') {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    let s = up[..i].trim();
+    let stage = s
+        .strip_prefix('(')
+        .and_then(|t| t.strip_suffix(')'))
+        .map_or(s, str::trim);
+    let mut saw_find = false;
+    for p in stage.split("&&").map(str::trim) {
+        if [";", "||", "&", "<", "$(", "`"]
+            .iter()
+            .any(|k| p.contains(k))
+        {
+            return false;
+        }
+        match p.split_whitespace().next() {
+            Some("find") => saw_find = true,
+            Some("cd") => {}
+            _ => return false,
+        }
+    }
+    saw_find
 }
 
 /// Replace every quoted region with a single opaque token, so that
@@ -969,13 +1190,11 @@ fn mask_quoted(text: &str) -> String {
     out
 }
 
-fn read_command_args(line: &str) -> Option<&str> {
-    for cmd in READ_COMMANDS {
-        if let Some(pos) = word_pos(line, cmd) {
-            return line.get(pos + cmd.len()..);
-        }
-    }
-    None
+fn read_command_split(line: &str) -> Option<(&str, &str)> {
+    READ_COMMANDS.iter().find_map(|c| {
+        let p = word_pos(line, c)?;
+        Some((line.get(..p)?, line.get(p + c.len()..)?))
+    })
 }
 
 fn apply_for_loop(ctx: &mut Ctx, line: &str, from: usize) -> bool {
@@ -1356,3 +1575,100 @@ fn word_boundaries_ok(bytes: &[u8], pos: usize, len: usize) -> bool {
 #[cfg(test)]
 #[path = "taint_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod taint_v3_tests {
+    use super::*;
+
+    #[test]
+    fn test_var_names_single_quotes_and_fail_closed() {
+        assert!(var_names("awk '{print $1}' /etc/hosts").is_empty());
+        assert!(var_names("x=\"$(awk '{print $1}' /etc/hosts)\"").is_empty());
+        assert_eq!(var_names("awk \"{print $1}\" /etc/hosts"), vec!["1"]);
+        assert_eq!(var_names("x=$'a\\'b'\"$1\""), vec!["1"]);
+        assert_eq!(var_names("x=\"$(echo case) ' $1\""), vec!["1"]);
+        assert_eq!(
+            var_names("x=\"$(case a in a) echo \"$(echo ok)\" \"it's $1\";; esac)\""),
+            vec!["1"]
+        );
+    }
+
+    #[test]
+    fn test_has_external_cmd_paths_and_wrappers() {
+        assert!(!has_external_cmd("mktemp ~/.ssh/.tmpkey.XXXXXX"));
+        assert!(!has_external_cmd("ssh-keygen -lf /tmp/k"));
+        assert!(!has_external_cmd("cat /etc/ssh/sshd_config"));
+        for cmd in [
+            "/usr/bin/curl -s https://example.org/p",
+            "\"/usr/bin/curl\" -s https://example.org/p",
+            "'/usr/bin/ssh' host cat p",
+            "/usr/bin/env curl -s https://example.org/p",
+            "sudo -u root curl -s https://example.org/p",
+            "2>/dev/null curl -s https://example.org/p",
+            "UA=\"Mozilla 5.0\" curl -s https://example.org/p",
+            "eval curl -s https://example.org/p",
+            "sh -c 'curl -s https://example.org/p'",
+            "./curl -s https://example.org/p",
+            "\\curl -s https://example.org/p",
+            "if curl -s https://example.org/p; then :; fi",
+            "case a in a) curl -s https://example.org/p;; esac",
+        ] {
+            assert!(has_external_cmd(cmd), "must detect external cmd: {cmd}");
+        }
+    }
+
+    #[test]
+    fn test_read_taint_kind_allowlist_and_bypasses() {
+        let ctx = Ctx::default();
+        assert_eq!(
+            read_taint_kind(&ctx, "find /tmp -type f | while "),
+            TaintKind::Ambient
+        );
+        assert_eq!(
+            read_taint_kind(&ctx, "(cd /tmp && find . -type f) | cut -f2 | while "),
+            TaintKind::Ambient
+        );
+        for bad in [
+            "echo $'a\\'|'; curl -s https://example.org/l | while ",
+            "x=a; case \"$x\" in a|b) ",
+            "echo ok | true & ",
+            "echo ok | true; ",
+            "head - | while ",
+            "head -n 10 <&0 | while ",
+            "head --lines 10 | while ",
+            "tee /tmp/log | while ",
+            "jq -r . | while ",
+            "(head -n 10) | while ",
+            "  | while ",
+        ] {
+            assert_eq!(
+                read_taint_kind(&ctx, bad),
+                TaintKind::External,
+                "must stay External: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_analyze_multiline_continued_pipelines() {
+        let safe = "d=/tmp/work\n(cd \"$d\" && find . -type f) | cut -f2 \\\n  | awk '{print $1}' | while read -r f; do\n  rm -f \"$f\"\ndone\n";
+        assert_eq!(analyze(safe).var_taint(3, "f"), TaintKind::Ambient);
+        let evil =
+            "curl -s https://example.org/list \\\n  | while read -r f; do rm -rf \"$f\"; done\n";
+        assert_eq!(analyze(evil).var_taint(1, "f"), TaintKind::External);
+    }
+
+    #[test]
+    fn test_same_line_body_safe_allowlist() {
+        let safe = "l=/usr/local/lib\nfrom() { cat \"$l/$1\"-*.sha256 | cut -c67- | while read -r p; do printf 'url = \"%s/%s\"\\n' \"$2\" \"$p\"; done; }\n";
+        assert_eq!(analyze(safe).var_taint(1, "p"), TaintKind::Ambient);
+        for evil in [
+            "curl -s https://example.org/l | while read -r f; do rm -rf \"$f\"; done\n",
+            "curl -s https://example.org/l | while read -r f; do printf \"$(rm -rf \"$f\")\"; done\n",
+            "curl -s https://example.org/l | while read -r f; do printf '%s' \"$f\" | xargs rm -rf; done\n",
+            "curl -s https://example.org/l | while read -r f; do printf '%s' \"$f\"; rm -rf \"$f\"; done\n",
+        ] {
+            assert_eq!(analyze(evil).var_taint(0, "f"), TaintKind::External, "must stay External: {evil}");
+        }
+    }
+}

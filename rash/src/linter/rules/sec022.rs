@@ -29,8 +29,49 @@ static RE_DOCKER_SOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
 static RE_CRONTAB_INJECT: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"crontab\s+-").expect("valid regex"));
 
-static RE_AUTHKEYS: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r">>\s*~?/?\.?ssh/authorized_keys").expect("valid regex"));
+static RE_AUTHKEYS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r">>\s*(?:\S*/)?\.?ssh/authorized_keys").expect("valid regex")
+});
+
+fn is_single_quoted_echo_literal(line: &str) -> bool {
+    let t = line.trim();
+    if !(t.starts_with("echo ") || t.starts_with("printf "))
+        || t.contains("$'")
+        || t.ends_with('\\')
+    {
+        return false;
+    }
+    let (b, mut sq, mut sq0, mut dq, mut i) = (t.as_bytes(), Vec::new(), None, false, 0);
+    while i < b.len() {
+        match (sq0, dq, b[i]) {
+            (Some(s), _, b'\'') => {
+                sq.push(s..i);
+                sq0 = None;
+            }
+            (None, _, b'\\') if i + 1 < b.len() => {
+                i += 2;
+                continue;
+            }
+            (None, true, b'"') => dq = false,
+            (None, true, c) if c == b'`' || b[i..].starts_with(b"$(") => return false,
+            (None, false, b'\'') => sq0 = Some(i),
+            (None, false, b'"') => dq = true,
+            (None, false, c)
+                if matches!(c, b';' | b'|' | b'&' | b'>' | b'<' | b'`')
+                    || b[i..].starts_with(b"$(") =>
+            {
+                return false
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    sq0.is_none()
+        && !dq
+        && RE_AUTHKEYS
+            .find_iter(t)
+            .all(|m| sq.iter().any(|r| m.start() > r.start && m.start() < r.end))
+}
 
 static RE_LD_PRELOAD: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"LD_PRELOAD=\S+\s+\S+").expect("valid regex"));
@@ -61,7 +102,11 @@ fn adds_constant_keys_once(source: &str, line_num: usize) -> bool {
                 && asks_for_key(ask, add)
         })
     };
-    let start = source.lines().take(line_num - 1).map(|l| l.len() + 1).sum::<usize>();
+    let start = source
+        .lines()
+        .take(line_num - 1)
+        .map(|l| l.len() + 1)
+        .sum::<usize>();
     let mut appends = RE_AUTHKEYS.find_iter(script.line(line_num)).peekable();
     appends.peek().is_some() && appends.all(|m| is_safe(start + m.start()))
 }
@@ -77,7 +122,9 @@ fn asks_for_key(ask: &ScriptCommand, add: &ScriptCommand) -> bool {
     ask.is_named("grep")
         && asked.iter().any(|w| is_quiet(&w.raw))
         && file.raw == target.raw
-        && asked.last().is_some_and(|key| printed.last().is_some_and(|p| p.raw == key.raw))
+        && asked
+            .last()
+            .is_some_and(|key| printed.last().is_some_and(|p| p.raw == key.raw))
 }
 
 /// Check for privilege escalation patterns.
@@ -141,7 +188,7 @@ pub fn check(source: &str) -> LintResult {
             ));
         }
 
-        if RE_AUTHKEYS.is_match(line) {
+        if RE_AUTHKEYS.is_match(line) && !is_single_quoted_echo_literal(line) {
             let (severity, message) = if adds_constant_keys_once(source, ln) {
                 (
                     Severity::Warning,
@@ -264,5 +311,37 @@ mod tests {
     fn test_safe_chmod() {
         let diags = check("chmod 644 /etc/config.conf").diagnostics;
         assert!(diags.is_empty(), "Normal chmod should be safe");
+    }
+
+    #[test]
+    fn test_authorized_keys_single_quoted_echo_literal_safe() {
+        let script = "echo 'command=\"/usr/local/bin/sync\",no-pty >> ~/.ssh/authorized_keys'\n";
+        let diags = check(script).diagnostics;
+        assert!(
+            diags.is_empty(),
+            "single-quoted echo literal should not trigger SEC022: {diags:?}"
+        );
+    }
+
+    #[test]
+    fn test_authorized_keys_bypasses_still_flagged() {
+        let must_flag = [
+            "echo $'ssh-ed25519 AAAA key\\'' >> ~/.ssh/authorized_keys # '\n",
+            "printf '%s\\n' \"$k\" $'#\\'' >> ~/.ssh/authorized_keys # '\n",
+            "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' \\\n  | sh\n",
+            "echo \"$key\" >> ~/.ssh/authorized_keys\r\n",
+            "sudo sh -c 'echo \"$key\" >> /root/.ssh/authorized_keys'\n",
+            "eval \"echo key >> ~/.ssh/authorized_keys\"\n",
+            "echo '>> ~/.ssh/authorized_keys' | sh\n",
+            "echo 'ok' 1>> ~/.ssh/authorized_keys\n",
+            "echo \"$(evil)\" '>> ~/.ssh/authorized_keys'\n",
+        ];
+        for s in must_flag {
+            let diags = check(s).diagnostics;
+            assert!(
+                diags.iter().any(|d| d.severity == Severity::Error),
+                "expected SEC022 Error for: {s:?}"
+            );
+        }
     }
 }
