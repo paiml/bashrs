@@ -134,12 +134,12 @@ pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
     let child_analysis = analyze_child_shells(&script, &taint);
     let mut unsafe_line_nums = HashSet::new();
-    for (line_1based, line_len) in child_analysis.unsafe_lines {
+    for (line_1based, line_len, severity) in child_analysis.unsafe_lines {
         if unsafe_line_nums.insert(line_1based) {
             let span = Span::new(line_1based, 1, line_1based, line_len);
             result.add(Diagnostic::new(
                 "SEC010",
-                Severity::Error,
+                severity,
                 "Path traversal risk in child shell - validate forwarded arguments don't contain '..' or start with '/'",
                 span,
             ));
@@ -282,7 +282,7 @@ fn line_sets_positional(line: &str) -> bool {
 
 struct ChildShellAnalysis {
     masks: Vec<(usize, usize)>,
-    unsafe_lines: Vec<(usize, usize)>,
+    unsafe_lines: Vec<(usize, usize, Severity)>,
 }
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
@@ -391,26 +391,43 @@ fn child_shell_other_words_safe(
         })
 }
 
+struct UnsafeChildFlags {
+    body_self_clean: bool,
+    force_error_first: bool,
+    has_suspicious_body_var: bool,
+    multi_assign: bool,
+}
+
+fn unsafe_child_line_severity(i: usize, flags: &UnsafeChildFlags) -> Option<Severity> {
+    if i == 0 && flags.force_error_first {
+        Some(Severity::Error)
+    } else if i == 0 && flags.has_suspicious_body_var {
+        Some(Severity::Warning)
+    } else if i > 0 && (!flags.body_self_clean || flags.multi_assign) {
+        Some(Severity::Error)
+    } else {
+        None
+    }
+}
+
 fn collect_unsafe_child_lines(
     script: &Script<'_>,
     inner: &str,
     body_line_1based: usize,
-    body_self_clean: bool,
-    force_error_first: bool,
-    multi_assign: bool,
-    unsafe_lines: &mut Vec<(usize, usize)>,
+    flags: &UnsafeChildFlags,
+    unsafe_lines: &mut Vec<(usize, usize, Severity)>,
 ) {
     for (i, line) in inner.lines().enumerate() {
-        if !contains_file_operation(line) {
+        let has_dynamic = contains_file_operation(line)
+            && (!taint::raw_var_names(line).is_empty()
+                || line.contains("$(")
+                || line.contains('`'));
+        if !has_dynamic {
             continue;
         }
-        let has_dynamic =
-            !taint::raw_var_names(line).is_empty() || line.contains("$(") || line.contains('`');
-        if i == 0 && has_dynamic && force_error_first {
-            unsafe_lines.push((body_line_1based, script.line(body_line_1based).len()));
-        } else if i > 0 && has_dynamic && (!body_self_clean || multi_assign) {
+        if let Some(sev) = unsafe_child_line_severity(i, flags) {
             let ln = body_line_1based + i;
-            unsafe_lines.push((ln, script.line(ln).len()));
+            unsafe_lines.push((ln, script.line(ln).len(), sev));
         }
     }
 }
@@ -451,21 +468,17 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
                 masks.push((w_start + 1, w_end - 1));
             }
         } else {
-            let multi_assign = words
-                .iter()
-                .filter(|w| w.role == WordRole::AssignPrefix)
-                .count()
-                > 1;
-            let force_error_first = !body_self_clean || has_external_body_var || !other_words_safe;
-            collect_unsafe_child_lines(
-                script,
-                inner,
-                body_line_1based,
+            let flags = UnsafeChildFlags {
                 body_self_clean,
-                force_error_first,
-                multi_assign,
-                &mut unsafe_lines,
-            );
+                force_error_first: !body_self_clean || has_external_body_var || !other_words_safe,
+                has_suspicious_body_var,
+                multi_assign: words
+                    .iter()
+                    .filter(|w| w.role == WordRole::AssignPrefix)
+                    .count()
+                    > 1,
+            };
+            collect_unsafe_child_lines(script, inner, body_line_1based, &flags, &mut unsafe_lines);
         }
     }
     ChildShellAnalysis {
