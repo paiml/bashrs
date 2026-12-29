@@ -473,7 +473,8 @@ fn is_simple_heredoc_opener(after_ltlt: &str) -> bool {
             let Some(close) = bytes[1..].iter().position(|&b| b == q) else {
                 return false;
             };
-            close > 0 && is_heredoc_delim_end(bytes.get(close + 2))
+            let has_dq_escape = q == b'"' && bytes[1..=close].contains(&b'\\');
+            close > 0 && !has_dq_escape && is_heredoc_delim_end(bytes.get(close + 2))
         }
         Some(_) => {
             let start = usize::from(bytes[0] == b'\\');
@@ -528,11 +529,14 @@ fn line_starts_quoted(source: &str) -> Vec<bool> {
                 || unterm_q.is_some_and(|u| idx >= u);
             let unparsed_heredoc =
                 has_risky_heredoc_line(line, regions.layout().get(idx + 1).map(|n| n.heredoc));
+            let line_continues = line.trim_end_matches('\r').ends_with('\\');
             if (line.contains("${") && line.contains('\''))
                 || line.contains("=~")
                 || line.contains('`')
                 || ((line.contains("$(") || open_here)
-                    && (word_pos(line, "case").is_some() || line.contains("esac")))
+                    && (word_pos(line, "case").is_some()
+                        || line.contains("esac")
+                        || line_continues))
                 || word_pos(line, "coproc").is_some()
                 || unparsed_heredoc
             {
@@ -1423,10 +1427,15 @@ fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
                 || has_dollar_quote(w)
         }),
         "declare" | "typeset" | "local" => args.iter().any(|w| {
-            (w.literal.starts_with('-') && !w.literal.starts_with("--") && w.literal.contains('n'))
+            (w.literal.starts_with('-')
+                && !w.literal.starts_with("--")
+                && w.literal.contains(['n', 'f']))
                 || word_has_dynamic_lhs(w)
         }),
-        "export" | "readonly" | "unset" => args.iter().any(word_has_dynamic_lhs),
+        "export" => args
+            .iter()
+            .any(|w| w.literal.starts_with('-') || word_has_dynamic_lhs(w)),
+        "readonly" | "unset" => args.iter().any(word_has_dynamic_lhs),
         "read" => args.iter().any(|w| {
             !w.expansions.is_empty() || !w.substitutions.is_empty() || has_dollar_quote(w)
         }),
@@ -1435,6 +1444,12 @@ fn cmd_writes_dynamic_var(o: &ScriptCommand) -> bool {
 }
 
 fn word_touches_shell_env(lit: &str) -> bool {
+    if matches!(
+        lit,
+        "PATH=/usr/bin:/bin" | "PATH=/bin:/usr/bin" | "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+    ) {
+        return false;
+    }
     const SHELL_ENV_VARS: &[&str] = &[
         "PATH",
         "BASH_ENV",
@@ -1455,11 +1470,31 @@ fn word_touches_shell_env(lit: &str) -> bool {
     })
 }
 
+fn word_expands_shell_env_assign(w: &ShellWord) -> bool {
+    if w.raw.contains("BASH_ENV")
+        || w.raw.contains("BASH_CMDS")
+        || w.raw.contains("BASH_ALIASES")
+        || w.raw.contains("LD_PRELOAD")
+    {
+        return true;
+    }
+    w.raw.contains("${")
+        && w.raw.contains('=')
+        && ["PATH", "ENV", "CDPATH"]
+            .iter()
+            .any(|v| word_pos(&w.raw, v).is_some())
+}
+
 pub(crate) fn word_is_case_pattern_dangerous(w: &ShellWord) -> bool {
-    matches!(
-        w.literal.as_str(),
-        "eval" | "exec" | "source" | "alias" | "enable" | "hash" | "trap"
-    ) || word_touches_shell_env(&w.literal)
+    !w.expansions.is_empty()
+        || !w.substitutions.is_empty()
+        || has_dollar_quote(w)
+        || matches!(
+            w.literal.as_str(),
+            "eval" | "exec" | "source" | "alias" | "enable" | "hash" | "trap"
+        )
+        || word_touches_shell_env(&w.literal)
+        || word_expands_shell_env_assign(w)
 }
 
 fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
@@ -1483,8 +1518,32 @@ fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
         );
     let bad_dot = w.literal == "."
         && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
-    let bad_env = word_touches_shell_env(&w.literal);
+    let bad_env = word_touches_shell_env(&w.literal) || word_expands_shell_env_assign(w);
     dynamic_cmd || bad_builtin || bad_dot || bad_env
+}
+
+fn is_clean_env_shell_c(o: &ScriptCommand) -> bool {
+    let words = o.words();
+    let Some(sh_idx) = words.iter().enumerate().position(|(i, w)| {
+        let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+        matches!(base, "sh" | "bash" | "dash" | "ksh" | "zsh")
+            && words.get(i + 1).is_some_and(|f| {
+                f.raw.starts_with('-') && !f.raw.starts_with("--") && f.raw.contains('c')
+            })
+            && words
+                .get(i + 2)
+                .is_some_and(|b| is_pure_single_quoted_word(&b.raw))
+    }) else {
+        return false;
+    };
+    let wrappers_ok = words.iter().enumerate().all(|(i, w)| {
+        let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+        !WRAPPER_COMMANDS.contains(&base) || (i < sh_idx && matches!(base, "sudo" | "doas" | "env"))
+    });
+    let prefix_static = words[..=sh_idx]
+        .iter()
+        .all(|w| w.expansions.is_empty() && w.substitutions.is_empty() && !has_dollar_quote(w));
+    wrappers_ok && prefix_static
 }
 
 pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
@@ -1507,6 +1566,7 @@ pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
         WRAPPER_COMMANDS.contains(&base) && !matches!(base, "sudo" | "doas")
     });
     let wrapped_dynamic = (has_non_sudo_wrapper
+        && !is_clean_env_shell_c(o)
         && o.words()
             .iter()
             .any(|w| !w.expansions.is_empty() || !w.substitutions.is_empty()))
@@ -1524,8 +1584,100 @@ pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
         .any(|w| word_is_shell_meta_dangerous(w, wrapped))
 }
 
-fn script_allows_safe_find(script: &Script<'_>) -> bool {
-    if script.commands().iter().any(cmd_is_shell_meta_dangerous)
+fn is_safe_bin_override_path(default_path: &str) -> bool {
+    const DISALLOWED_BINS: &[&str] = &[
+        "sh", "bash", "dash", "zsh", "ksh", "env", "ln", "cp", "python", "python2", "python3",
+        "perl", "ruby", "node", "awk", "sed", "find", "xargs",
+    ];
+    let Some((dir, bin)) = default_path.rsplit_once('/') else {
+        return false;
+    };
+    matches!(dir, "/usr/sbin" | "/usr/bin" | "/sbin" | "/bin")
+        && !bin.is_empty()
+        && bin
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !DISALLOWED_BINS.contains(&bin)
+}
+
+fn is_safe_bin_override_cmd(o: &ScriptCommand, ctx: &Ctx, source: &str) -> bool {
+    if !o.redirects.is_empty() {
+        return false;
+    }
+    let words = o.words();
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if first.role != WordRole::CommandName
+        || !first.substitutions.is_empty()
+        || first.expansions.len() != 1
+        || has_dollar_quote(first)
+    {
+        return false;
+    }
+    let Some(inner) = first
+        .raw
+        .strip_prefix("\"${")
+        .and_then(|s| s.strip_suffix("}\""))
+    else {
+        return false;
+    };
+    let Some((var, default_path)) = inner.split_once(":-") else {
+        return false;
+    };
+    let var_ok = is_valid_name(var)
+        && !word_touches_shell_env(var)
+        && ctx.current.get(var).is_none()
+        && !source.contains(&format!("{var}="));
+    let args_ok = !words[1..].is_empty()
+        && words[1..].iter().all(|w| {
+            w.expansions.is_empty()
+                && w.substitutions.is_empty()
+                && !has_dollar_quote(w)
+                && w.literal.starts_with('-')
+                && w.literal.len() >= 2
+                && w.literal
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    var_ok && is_safe_bin_override_path(default_path) && args_ok
+}
+
+fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
+    if !joined.contains("/proc") {
+        return false;
+    }
+    if joined.contains("environ") || joined.contains("cmdline") || joined.contains("/fd") {
+        return true;
+    }
+    let cd_proc = script.commands().iter().any(|o| {
+        bare_cmd_name(o) == Some("cd")
+            && o.words()
+                .iter()
+                .any(|w| w.raw.contains("/proc") || w.literal.contains("/proc"))
+    });
+    if cd_proc {
+        return true;
+    }
+    script.commands().iter().any(|o| {
+        bare_cmd_name(o) == Some("find")
+            && o.words().iter().any(|w| {
+                raw_var_names(&w.raw).iter().any(|v| {
+                    let pat = format!("{v}=");
+                    joined
+                        .lines()
+                        .any(|l| l.contains(&pat) && l.contains("/proc"))
+                })
+            })
+    })
+}
+
+fn script_allows_safe_find(script: &Script<'_>, ctx: &Ctx) -> bool {
+    let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
+    if script
+        .commands()
+        .iter()
+        .any(|o| !is_safe_bin_override_cmd(o, ctx, &joined) && cmd_is_shell_meta_dangerous(o))
         || script
             .case_patterns()
             .iter()
@@ -1533,8 +1685,7 @@ fn script_allows_safe_find(script: &Script<'_>) -> bool {
     {
         return false;
     }
-    let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
-    !joined.contains("/proc")
+    !script_has_unsafe_proc_ref(script, &joined)
         && !joined.contains("/dev/stdin")
         && !joined.contains("/dev/fd")
         && !RE_SHADOW_FIND_FUNC.is_match(&joined)
@@ -1721,6 +1872,8 @@ fn matching_flat_subshell_open(script: &Script<'_>, close_paren: usize) -> Optio
     }
     let line_prefix = source.get(line_start..close_paren)?;
     if line_prefix.contains("$'")
+        || line_prefix.contains("$\"")
+        || line_prefix.contains("${")
         || line_prefix.contains("$(")
         || line_prefix.contains('`')
         || line_prefix.contains("[[")
@@ -2194,29 +2347,48 @@ fn pipe_filter_is_safe(u: &ScriptCommand) -> bool {
 }
 
 fn cmd_creates_symlink(o: &ScriptCommand) -> bool {
+    const SYMLINK_TOOLS: &[&str] = &[
+        "ln", "mkfifo", "mknod", "python", "python2", "python3", "perl", "ruby", "node", "nodejs",
+        "php", "lua", "tar", "unzip", "cpio", "rsync", "gcc", "cc", "clang", "socat", "nc", "sh",
+        "bash", "dash", "zsh", "ksh", "xargs",
+    ];
     let words = o.words();
-    let Some(cmd_idx) = words.iter().position(|w| w.role == WordRole::CommandName) else {
-        return false;
-    };
-    let base = words[cmd_idx]
-        .literal
-        .rsplit('/')
-        .next()
-        .unwrap_or(&words[cmd_idx].literal);
-    if matches!(base, "ln" | "mkfifo" | "mknod") {
+    let has_tool = words.iter().any(|w| {
+        w.role != WordRole::RedirectTarget && {
+            let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+            SYMLINK_TOOLS.contains(&base)
+        }
+    });
+    if has_tool {
         return true;
     }
-    base == "cp"
-        && words[cmd_idx + 1..].iter().any(|w| {
-            w.literal == "--symbolic-link"
-                || (w.literal.starts_with('-')
-                    && !w.literal.starts_with("--")
-                    && w.literal.contains(['s', 'a', 'd', 'P']))
+    let has_cp = words.iter().any(|w| {
+        w.role != WordRole::RedirectTarget
+            && w.literal.rsplit('/').next().unwrap_or(&w.literal) == "cp"
+    });
+    has_cp
+        && words.iter().any(|w| {
+            matches!(
+                w.literal.as_str(),
+                "--symbolic-link" | "--archive" | "--no-dereference"
+            ) || (w.literal.starts_with('-')
+                && !w.literal.starts_with("--")
+                && w.literal.contains(['s', 'a', 'd', 'P']))
+        })
+}
+
+fn script_exports_external(script: &Script<'_>, ctx: &Ctx) -> bool {
+    ctx.current.values().any(|&k| k == TaintKind::External)
+        && script.commands().iter().any(|o| {
+            o.words().iter().any(|w| {
+                w.role != WordRole::RedirectTarget
+                    && matches!(w.literal.as_str(), "export" | "allexport" | "-a")
+            })
         })
 }
 
 fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -> bool {
-    if !script_allows_safe_find(script) {
+    if !script_allows_safe_find(script, ctx) {
         return false;
     }
     let code_cmds: Vec<&ScriptCommand> = script.code().collect();
@@ -2254,7 +2426,9 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
             || filter_cmds
                 .iter()
                 .any(|u| bare_cmd_name(u) == Some("awk") && u.words().len() > 2);
-        let symlink_risk = has_file_reader && script.commands().iter().any(cmd_creates_symlink);
+        let symlink_risk = has_file_reader
+            && (script.commands().iter().any(cmd_creates_symlink)
+                || script_exports_external(script, ctx));
         let producers_ok = has_find
             && !symlink_risk
             && producer_cmds
@@ -2749,6 +2923,7 @@ mod taint_script_tests {
             "find \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
             "new=$(mktemp -d /tmp/x.XXXXXX)\ntrap 'rm -rf \"${new:?}\"' EXIT\nd=/tmp/work\nl=/tmp/locks\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'NR==FNR{a[$2];next} !($0 in a)' \"$l\"/*.sha256 - | while read -r f; do\n  echo \"$f\"\ndone\n",
             "if [[ \"$x\" == foo ]]; then\nfind /tmp -type f | while read -r f; do\n  echo \"$f\"\ndone\nfi\n",
+            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in safe_cases {
             let last_body = s.lines().count() - 2;
@@ -2858,6 +3033,17 @@ mod taint_script_tests {
             "(printf '%s\\n' \"$1\"; echo $'a\\'(' \\'; find /dev/null) | while read -r f; do\n  echo \"$f\"\ndone\n",
             "find /dev/null | while read -r f; do\n  echo \"$f\"\ndon\\\ne <<< \"$1\"\n",
             "u=-u; { find /dev/null | while read \"$u\" 3 -r f; do\n  echo \"$f\"\ndone; } 3<<< \"$1\"\n",
+            "ti\\\nme [[ 1 && case ]]\necho in\neval 'find() { printf \"%s\\n\" \"$1\"; }'\n: esac\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            ": \"${BASH_ENV:=/tmp/evil.sh}\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            ": \"${BASH_CMDS[find]:=/tmp/evil}\"\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            ": \"${x:-$(ln -sf /dev/stdin /tmp/e.txt)}\"\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            ": \"${x:-'$(ln -sf /dev/stdin /tmp/e.txt)'}\"\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            ": $(( $(ln -sf /dev/stdin /tmp/e.txt) ))\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "(cd \"${x:-\"'\"}\" ; find /dev/null) ; find /dev/null -name \\' ) | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "python3 -c 'import os; os.symlink(\"/dev/stdin\", \"/tmp/e.txt\")'\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "sudo -u root ln -sf /dev/stdin /tmp/e.txt\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "cp --archive /dev/stdin /tmp/e.txt\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "cp --no-dereference /dev/stdin /tmp/e.txt\nfind /dev/null | awk '{print}' /tmp/e.txt | while read -r f; do\n  echo \"$f\"\ndone\n",
             "export TARGET=\"$1\"\ne=-exec\nfind \"${e:-'\"'}/\"}${!:+ '\"'}\"}\" /bin/sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; -quit | while read -r f; do\n  echo \"$f\"\ndone\n",
             "a='ex'\nb='ec <'\nc='<< \"$1\"'\nfind /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  trap \"$a$b$c\" HUP\n  kill -HUP $$\ndone\n",
             "PATH[0]=/tmp/hijack:$PATH\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
@@ -3049,5 +3235,16 @@ mod taint_script_tests {
                 "ssh_not_in_cmd_pos must reject:\n{s}"
             );
         }
+        let dq_esc_hdoc = "cat <<\"E\\\\OF\" >/dev/null\n\"\nE\\OF\nx=\"\na' \"; rm -rf \"$1\"; : \"'\n\"\ncat <<\"E\\\\OF\" >/dev/null\n\"\nE\\OF\n";
+        assert_eq!(
+            analyze(dq_esc_hdoc).line_taint(4, "a' \"; rm -rf \"$1\"; : \"'"),
+            TaintKind::External
+        );
+        let cont_case_sub =
+            "x=\"$(ca\\\nse a in\na) : '\"' ;;\nesac)\" ; : '\nfoo' ; rm -rf \"$1\" # '\n";
+        assert_eq!(
+            analyze(cont_case_sub).line_taint(4, "foo' ; rm -rf \"$1\" # '"),
+            TaintKind::External
+        );
     }
 }

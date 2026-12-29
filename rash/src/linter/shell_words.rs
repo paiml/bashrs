@@ -541,9 +541,12 @@ impl<'a> WordLexer<'a> {
         self.start_word();
         let d = self.i;
         match (self.bytes.get(d + 1), self.bytes.get(d + 2)) {
-            // `$(( … ))` arithmetic: no word splitting, nothing to report.
+            // `$(( … ))` arithmetic: no word splitting, nothing to report,
+            // but command substitutions inside still execute.
             (Some(b'('), Some(b'(')) => {
-                self.i = find_close(self.bytes, d + 1, b'(', b')') + 1;
+                let end = find_close(self.bytes, d + 1, b'(', b')');
+                self.scan_arith_subs(d + 3, end.min(self.bytes.len()));
+                self.i = end + 1;
             }
             (Some(b'('), _) => {
                 let end = find_close(self.bytes, d + 1, b'(', b')');
@@ -554,12 +557,14 @@ impl<'a> WordLexer<'a> {
             (Some(b'{'), _) => {
                 let end = find_close(self.bytes, d + 1, b'{', b'}');
                 self.push_brace(d, end);
-                self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()));
+                self.scan_brace_substitutions(d + 2, end.min(self.bytes.len()), true);
                 self.i = end + 1;
             }
             // `$[ … ]`, the old spelling of `$(( … ))` in bash.
             (Some(b'['), _) if find_close(self.bytes, d + 1, b'[', b']') < self.bytes.len() => {
-                self.i = find_close(self.bytes, d + 1, b'[', b']') + 1;
+                let end = find_close(self.bytes, d + 1, b'[', b']');
+                self.scan_arith_subs(d + 2, end);
+                self.i = end + 1;
             }
             (Some(b'\''), _) if self.quote == Quote::Bare => {
                 self.quote = Quote::Ansi;
@@ -597,55 +602,143 @@ impl<'a> WordLexer<'a> {
         self.i = end + 1;
     }
 
+    /// Scan `$(( … ))` / `$[ … ]` arithmetic bodies for executed command substitutions.
+    fn scan_arith_subs(&mut self, from: usize, to: usize) {
+        let mut k = from;
+        while k < to {
+            let b = self.bytes[k];
+            if b == b'\\' {
+                k += 2;
+                continue;
+            }
+            if b == b'$'
+                && self.bytes.get(k + 1) == Some(&b'(')
+                && self.bytes.get(k + 2) != Some(&b'(')
+            {
+                let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
+                self.push_sub(k + 2, end);
+                k = end + 1;
+                continue;
+            }
+            if b == b'`' {
+                let end = self.scan_backtick_end(k + 1, to);
+                self.push_sub(k + 1, end);
+                k = end + 1;
+                continue;
+            }
+            k += 1;
+        }
+    }
+
+    fn scan_backtick_end(&self, from: usize, to: usize) -> usize {
+        let mut j = from;
+        while j < to && self.bytes[j] != b'`' {
+            j += if self.bytes[j] == b'\\' { 2 } else { 1 };
+        }
+        j.min(to)
+    }
+
+    /// Record executed substitutions inside double-quoted sections of `${ … }`
+    /// without adding unquoted SC2046 expansion markers.
+    fn scan_quoted_brace_sub(&mut self, k: usize, to: usize, push_subs: bool) -> Option<usize> {
+        let b = self.bytes[k];
+        if b == b'$' && self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) != Some(&b'(')
+        {
+            let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
+            if push_subs {
+                self.push_sub(k + 2, end);
+            }
+            return Some(end + 1);
+        }
+        if b == b'`' {
+            let end = self.scan_backtick_end(k + 1, to);
+            if push_subs {
+                self.push_sub(k + 1, end);
+            }
+            return Some(end + 1);
+        }
+        None
+    }
+
+    fn step_quoted_brace(
+        &mut self,
+        q: u8,
+        k: usize,
+        to: usize,
+        push_subs: bool,
+        quote: &mut Option<u8>,
+    ) -> usize {
+        if q == b'"' {
+            if let Some(next) = self.scan_quoted_brace_sub(k, to, push_subs) {
+                return next;
+            }
+        }
+        let b = self.bytes[k];
+        if b == q {
+            *quote = None;
+        }
+        k + if b == b'\\' && q == b'"' { 2 } else { 1 }
+    }
+
     /// PMAT-250 review: a command substitution inside a `${ … }` body
     /// (`${var:-$(date)}`) is expanded and word-split with the word, and the
     /// scanner SC2046 used before this module owned substitutions saw it.
     /// Record it, skipping any quoted part of the body, where it is not split.
-    fn scan_brace_substitutions(&mut self, from: usize, to: usize) {
+    fn scan_brace_substitutions(&mut self, from: usize, to: usize, push_subs: bool) {
         let mut k = from;
         let mut quote: Option<u8> = None;
         while k < to {
-            let b = self.bytes[k];
             if let Some(q) = quote {
-                k += if b == b'\\' && q == b'"' { 2 } else { 1 };
-                if b == q {
-                    quote = None;
-                }
+                k = self.step_quoted_brace(q, k, to, push_subs, &mut quote);
                 continue;
             }
+            let b = self.bytes[k];
             k = match b {
-                b'\'' | b'"' => {
+                b'\'' if self.quote != Quote::Double => {
+                    quote = Some(b);
+                    k + 1
+                }
+                b'"' => {
                     quote = Some(b);
                     k + 1
                 }
                 b'\\' => k + 2,
-                b'$' => self.brace_dollar(k, to),
-                b'`' => self.brace_backtick(k, to),
+                b'$' => self.brace_dollar(k, to, push_subs),
+                b'`' => self.brace_backtick(k, to, push_subs),
                 _ => k + 1,
             };
         }
     }
 
     /// A `$( … )` (not `$(( … ))`) at `k` inside a brace body: record it and return the index after it.
-    fn brace_dollar(&mut self, k: usize, to: usize) -> usize {
+    fn brace_dollar(&mut self, k: usize, to: usize, push_subs: bool) -> usize {
+        if self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) == Some(&b'(') {
+            let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
+            if push_subs {
+                self.scan_arith_subs(k + 3, end);
+            }
+            return end + 1;
+        }
         let is_sub = self.bytes.get(k + 1) == Some(&b'(') && self.bytes.get(k + 2) != Some(&b'(');
         if !is_sub {
             return k + 1;
         }
         let end = find_close(self.bytes, k + 1, b'(', b')').min(to);
+        if push_subs {
+            self.push_sub(k + 2, end);
+        }
         self.add_sub_expansion(k, end, false);
         // bashrs#679: a substitution nested in this one is a command of its own, so record it too.
-        self.scan_brace_substitutions(k + 2, end);
+        self.scan_brace_substitutions(k + 2, end, false);
         end + 1
     }
 
     /// A backtick substitution at `k` inside a brace body: record it and return the index after it.
-    fn brace_backtick(&mut self, k: usize, to: usize) -> usize {
-        let mut j = k + 1;
-        while j < to && self.bytes[j] != b'`' {
-            j += if self.bytes[j] == b'\\' { 2 } else { 1 };
+    fn brace_backtick(&mut self, k: usize, to: usize, push_subs: bool) -> usize {
+        let end = self.scan_backtick_end(k + 1, to);
+        if push_subs {
+            self.push_sub(k + 1, end);
         }
-        let end = j.min(to);
         self.add_sub_expansion(k, end, true);
         end + 1
     }
@@ -1167,14 +1260,14 @@ fn step_build_word(
     exec_host: &mut bool,
     out: &mut Vec<SimpleCommand>,
 ) {
+    let uncont = word.raw.replace("\\\r\n", "").replace("\\\n", "");
     if flags.in_double_bracket {
-        flags.in_double_bracket = word.raw.contains(['\'', '"']) || word.literal != "]]";
+        flags.in_double_bracket = uncont != "]]";
         st.push_word(word);
         return;
     }
     let split = flags.array_depth == 0 && *exec_host && is_exec_predicate(&word);
-    let opens_db =
-        flags.array_depth == 0 && !word.raw.contains(['\'', '"']) && word.literal == "[[";
+    let opens_db = flags.array_depth == 0 && uncont == "[[";
     st.push_word(word);
     if opens_db
         && st

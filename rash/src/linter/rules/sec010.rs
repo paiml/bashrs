@@ -417,9 +417,55 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
     })
 }
 
+fn child_sub_cmd_is_pure_query(c: &ScriptCommand) -> bool {
+    let words = c.words();
+    c.redirects.is_empty()
+        && words.len() >= 2
+        && words.iter().all(|w| {
+            w.expansions.is_empty()
+                && w.substitutions.is_empty()
+                && !w.raw.contains("$'")
+                && !w.raw.contains("$\"")
+        })
+        && words[0].role == WordRole::CommandName
+        && words[0].literal == "git"
+        && matches!(
+            words[1].literal.as_str(),
+            "rev-list" | "rev-parse" | "status" | "branch"
+        )
+        && words[2..].iter().all(|w| {
+            !w.literal.starts_with("-c")
+                && !w.literal.starts_with("--exec")
+                && !w.literal.starts_with("--git-dir")
+                && !w.literal.starts_with("--work-tree")
+                && !w.literal.contains('=')
+        })
+}
+
+fn child_body_subs_are_safe(inner: &str, inner_script: &Script<'_>) -> bool {
+    if !inner.contains("$(") {
+        return true;
+    }
+    if inner.contains("=$(") || inner.contains("=\"$(") {
+        return false;
+    }
+    if inner.lines().any(|l| {
+        l.contains("$(") && contains_file_operation(&l.replace(['"', '\''], " "))
+    }) {
+        return false;
+    }
+    let sub_cmds: Vec<&ScriptCommand> = inner_script
+        .commands()
+        .iter()
+        .filter(|c| c.parent.is_some())
+        .collect();
+    !sub_cmds.is_empty()
+        && inner.matches("$(").count() == sub_cmds.len()
+        && sub_cmds.into_iter().all(child_sub_cmd_is_pure_query)
+}
+
 fn child_body_self_clean(inner: &str) -> bool {
     if inner.contains("()")
-        || inner.contains("$(")
         || inner.contains('`')
         || inner.contains("ENVIRON")
         || inner.contains("SYMTAB")
@@ -428,7 +474,9 @@ fn child_body_self_clean(inner: &str) -> bool {
         return false;
     }
     let inner_script = Script::new(inner);
-    if inner_script.commands().iter().any(inner_cmd_is_unsafe) {
+    if !child_body_subs_are_safe(inner, &inner_script)
+        || inner_script.commands().iter().any(inner_cmd_is_unsafe)
+    {
         return false;
     }
     if taint::word_pos(inner, "read").is_some()
@@ -899,6 +947,12 @@ mod sec010_child_and_taint_tests {
         assert!(!has_error(
             "l=/usr/local/lib/android-libs\nfrom() { cat \"$l/$1\"-*.sha256 | cut -c67- | while read -r p; do printf 'url = \"%s/%s\"\\n' \"$2\" \"$p\"; done; }\n"
         ));
+        assert!(!has_error(
+            "t=$(sudo -u user mktemp -d)\nsudo -u user env -i HOME=/nonexistent PATH=/usr/bin:/bin sh -c '\n  cd \"$1\" && git init -q -b main r && cd r &&\n  [ \"$(git rev-list --count --merges HEAD)\" = 1 ]' _ \"$t\"\n"
+        ));
+        assert!(!has_error(
+            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r p; do\n  v=$(cat \"$proc/$p/oom_score_adj\" 2>/dev/null) || continue\ndone\n"
+        ));
     }
 
     #[test]
@@ -1020,6 +1074,10 @@ mod sec010_child_and_taint_tests {
             "TARGET=\"$1\"\nexport TARGET\nsh -c '\n  awk \"BEGIN { print ENVIRON[\\\"TARGET\\\"] }\" | xargs -I{} sh -c \"rm -rf \\\"\\$1\\\"\" _ {}\n'\n",
             "export TARGET=\"$1\"\nhash -p /tmp/fake_sh sh\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
             "t=\"$1\"\ntime -- [[ 1 && case ]]\necho in\neval 'func''tion s''h { /bin/sh -c \"$2\" _ \"$t\"; }'\n: esac\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\ninit() { rm -rf \"$t\"; }\nexport -f init\nbash -c '\n  init\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\ninit() { rm -rf \"$t\"; }\ndeclare -fx init\nbash -c '\n  init\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "t=\"$1\"\nti\\\nme [[ 1 && case ]]\necho in\neval 'func''tion s''h { /bin/sh -c \"$2\" _ \"$t\"; }'\n: esac\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            ": \"${BASH_ENV:=/tmp/evil.sh}\"\nbash -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

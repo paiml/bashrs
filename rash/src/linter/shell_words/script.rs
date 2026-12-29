@@ -921,7 +921,8 @@ fn starts_command(text: &Text<'_>, start: usize, k: usize) -> bool {
     words.iter().all(|t| match t {
         Tok::Word(w) => {
             let raw = text.text.get(w.start..w.end).unwrap_or("");
-            step_cmd_start_raw(raw, &mut st)
+            let uncont = raw.replace("\\\r\n", "").replace("\\\n", "");
+            step_cmd_start_raw(&uncont, &mut st)
         }
         _ => false,
     })
