@@ -1787,6 +1787,7 @@ fn apply_single_read(
     let Some(args) = read_command_args(stmt) else {
         return false;
     };
+    let args = args.trim_start_matches(['\'', '"']);
     let kind = if is_safe_local_find_read(script, ctx, from) {
         TaintKind::Ambient
     } else {
