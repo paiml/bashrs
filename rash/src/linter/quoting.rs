@@ -944,11 +944,12 @@ impl Scanner {
         // `case … esac` is tracked so a pattern's `)` is not read as the close
         // of a command substitution. Neither context is literal, so this only
         // affects paren balance, never the mask.
-        if bytes[i] == b'c' && Self::keyword_at(bytes, i, b"case") {
+        let in_case = self.stack.last() == Some(&Ctx::Case);
+        if bytes[i] == b'c' && Self::keyword_at(bytes, i, b"case", in_case) {
             self.stack.push(Ctx::Case);
             return i + 4;
         }
-        if bytes[i] == b'e' && Self::keyword_at(bytes, i, b"esac") {
+        if bytes[i] == b'e' && Self::keyword_at(bytes, i, b"esac", in_case) {
             self.pop_if(Ctx::Case);
             return i + 4;
         }
@@ -959,7 +960,12 @@ impl Scanner {
                 i + 2
             }
             b'\'' => {
-                self.push_quote(Ctx::Single, i);
+                // POSIX 2.2.3/2.6.2: inside double-quoted `"${...}"`, `'` is literal.
+                let in_double_brace =
+                    self.stack.iter().rev().find(|c| **c != Ctx::Brace) == Some(&Ctx::Double);
+                if !in_double_brace {
+                    self.push_quote(Ctx::Single, i);
+                }
                 i + 1
             }
             b'"' => {
@@ -1092,13 +1098,24 @@ impl Scanner {
         Some((j, end))
     }
 
+    fn ends_with_func_parens(bytes: &[u8], j: usize) -> bool {
+        if j < 2 || bytes[j - 1] != b')' {
+            return false;
+        }
+        let mut k = j - 1;
+        while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+            k -= 1;
+        }
+        k > 0 && bytes[k - 1] == b'('
+    }
+
     fn is_cmd_start_word(bytes: &[u8], start: usize, end: usize) -> bool {
         let tok = &bytes[start..end];
         if tok == b"-p" {
             return Self::prev_word_range(bytes, start)
                 .is_some_and(|(s, e)| &bytes[s..e] == b"time");
         }
-        matches!(
+        if matches!(
             tok,
             b"then"
                 | b"else"
@@ -1110,16 +1127,22 @@ impl Scanner {
                 | b"!"
                 | b"time"
                 | b"{"
-        )
+                | b"coproc"
+                | b"function"
+        ) {
+            return true;
+        }
+        Self::prev_word_range(bytes, start)
+            .is_some_and(|(s, e)| matches!(&bytes[s..e], b"function" | b"coproc"))
     }
 
-    /// True when `bytes[..i]` ends at index 0, a command separator, or a chain
-    /// of command-introducing keywords (`then`, `else`, `do`, `time`, `{`, …)
-    /// preceded by one.
-    fn preceded_by_cmd_start(bytes: &[u8], mut j: usize) -> bool {
+    /// True when `bytes[..i]` ends at index 0, a command separator, a case pattern
+    /// `)`, a POSIX `f()` header, or a chain of command-introducing keywords.
+    fn preceded_by_cmd_start(bytes: &[u8], mut j: usize, in_case: bool) -> bool {
         while let Some((start, end)) = Self::prev_word_range(bytes, j) {
             if !Self::is_cmd_start_word(bytes, start, end) {
-                return false;
+                return (in_case && bytes[end - 1] == b')')
+                    || Self::ends_with_func_parens(bytes, end);
             }
             j = start;
         }
@@ -1127,12 +1150,7 @@ impl Scanner {
     }
 
     /// Is the word at `i` a shell keyword in *command* position?
-    ///
-    /// Deliberately strict: only after a newline, `;`, `|`, `&`, `(`, or a
-    /// command-introducing keyword (`then`, `do`, `time`, `{`, …). That keeps
-    /// `echo case` — where `case` is an ordinary argument — from opening a
-    /// construct that never closes.
-    fn keyword_at(bytes: &[u8], i: usize, word: &[u8]) -> bool {
+    fn keyword_at(bytes: &[u8], i: usize, word: &[u8], in_case: bool) -> bool {
         if !bytes[i..].starts_with(word) {
             return false;
         }
@@ -1143,7 +1161,7 @@ impl Scanner {
             Some(b')' | b'}') if word == b"esac" => {}
             _ => return false,
         }
-        Self::preceded_by_cmd_start(bytes, i)
+        Self::preceded_by_cmd_start(bytes, i, in_case)
     }
 
     fn pop_if(&mut self, ctx: Ctx) {

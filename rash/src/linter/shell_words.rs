@@ -565,6 +565,10 @@ impl<'a> WordLexer<'a> {
                 self.quote = Quote::Ansi;
                 self.i += 2;
             }
+            (Some(b'"'), _) if self.quote == Quote::Bare => {
+                self.quote = Quote::Double;
+                self.i += 2;
+            }
             (Some(&c), _) if is_name_byte(c) => self.read_name(d),
             _ => {
                 self.push_literal(b'$');
@@ -1611,6 +1615,10 @@ mod tests {
             "{\n  time command -v } >/dev/null 2>&1 || true\n  echo ok\n} | sh\n",
             "{\n  A=1 } 2>/dev/null || true\n  echo ok\n} | sh\n",
             "{\n  [[ } ]]\n  echo ok\n} | sh\n",
+            "{\n  [[ 1 && } ]]\n  echo ok\n} | sh\n",
+            "{\n  [[ ( } ) ]]\n  echo ok\n} | sh\n",
+            "{\n  a=( } )\n  echo ok\n} | sh\n",
+            "{\n  function f case a in\n  a) :;;\n  esac\n  echo ok\n} | sh\n",
             "{\n  'time' } 2>/dev/null || true\n  echo ok\n} | sh\n",
             "{\n  time -p -p } 2>/dev/null || true\n  echo ok\n} | sh\n",
             "{\n  time case a in a) :;; esac\n  echo ok\n} | sh\n",
@@ -1646,6 +1654,10 @@ mod tests {
                 "time {{ ... }} must still open a block in:\n{src}"
             );
         }
+        let locale = simple_commands("$\"exec\" $\"-v\" $\"set\"");
+        assert_eq!(locale[0].words[0].literal, "exec");
+        assert_eq!(locale[0].words[1].literal, "-v");
+        assert_eq!(locale[0].words[2].literal, "set");
     }
 }
 

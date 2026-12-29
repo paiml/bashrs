@@ -367,13 +367,17 @@ fn child_line_is_clean(
 
 static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:^|[;&|(\{\n])\s*(?:function\s+(?:sh|bash|dash|zsh|ksh)\b|(?:sh|bash|dash|zsh|ksh)\s*\(\s*\))",
+        r"(?:\bfunction\s+(?:sh|bash|dash|zsh|ksh)\b|\b(?:sh|bash|dash|zsh|ksh)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
 
 fn is_pure_set_option_word(w: &ShellWord, skip_opt_arg: &mut bool) -> bool {
-    if !w.expansions.is_empty() || !w.substitutions.is_empty() || w.raw.contains("$'") {
+    if !w.expansions.is_empty()
+        || !w.substitutions.is_empty()
+        || w.raw.contains("$'")
+        || w.raw.contains("$\"")
+    {
         return false;
     }
     if *skip_opt_arg {
@@ -422,10 +426,19 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
         let dynamic_cmd = w.role == WordRole::CommandName
             && (!w.expansions.is_empty()
                 || !w.substitutions.is_empty()
-                || w.raw.contains("$'"));
+                || w.raw.contains("$'")
+                || w.raw.contains("$\""));
         let bad_cmd = matches!(
             base,
-            "read" | "readarray" | "mapfile" | "eval" | "exec" | "source" | "alias" | "enable"
+            "read"
+                | "readarray"
+                | "mapfile"
+                | "eval"
+                | "exec"
+                | "source"
+                | "alias"
+                | "enable"
+                | "function"
         ) || w.literal == ".";
         let sub_external = c.parent.is_some()
             && taint::is_external_cmd_name(base)
@@ -435,6 +448,9 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
 }
 
 fn child_body_self_clean(inner: &str) -> bool {
+    if inner.contains("()") {
+        return false;
+    }
     let inner_script = Script::new(inner);
     if inner_script.commands().iter().any(inner_cmd_is_unsafe) {
         return false;
@@ -511,6 +527,8 @@ fn child_shell_other_words_safe(
                             | "read"
                             | "readarray"
                             | "mapfile"
+                            | "for"
+                            | "select"
                     )
             })
     });
@@ -1006,6 +1024,10 @@ mod sec010_child_and_taint_tests {
             "t=\"$1\"\ne=eval\n\"$e\" 's''h() { c=\"$2\"; set -- \"$t\"; '\"$e\"' \"$c\"; }'\nsh -c '\n  rm -rf \"$1\"\n'\n",
             ": read; if read -r t; then sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"; fi\n",
             "sh -c '\n  p=$(s\"\"sh host cat /tmp/p)\n  rm -rf \"$p\"\n'\n",
+            "t=\"$1\"\nif true; then sh() { /bin/sh -c \"$2\" _ \"$t\"; }; fi\nsh -c '\n  rm -rf \"$1\"\n'\n",
+            "t=\"$1\"\ntrap 'sh() { /bin/sh -c \"$2\" _ \"$t\"; }' DEBUG\nsh -c '\n  rm -rf \"$1\"\n'\n",
+            "bash -c '\n  p=$(head -n1)\n  $\"set\" \"$p\"\n  rm -rf \"$1\"\n'\n",
+            "export TARGET=\"$1\"\nbash -c '\n  function f {\n    rm -rf \"$1\"\n  }\n  f \"$(printenv TARGET)\"\n'\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

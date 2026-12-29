@@ -6,7 +6,7 @@
 //! PATH/LD_PRELOAD manipulation.
 
 use crate::linter::constants::Constants;
-use crate::linter::shell_words::{Reach, Script, ScriptCommand, WordRole, WRAPPER_COMMANDS};
+use crate::linter::shell_words::{Script, ScriptCommand};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::sync::LazyLock;
 
@@ -33,10 +33,6 @@ static RE_AUTHKEYS: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r">>\s*(?:\S*/)?\.?ssh/authorized_keys").expect("valid regex")
 });
 
-static RE_ECHO_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?:\bfunction\s+(?:echo|printf)\b|\b(?:echo|printf)\s*\(\s*\))").expect("valid regex")
-});
-
 fn line_byte_offset(source: &str, line_num: usize) -> usize {
     source
         .split_inclusive('\n')
@@ -45,109 +41,127 @@ fn line_byte_offset(source: &str, line_num: usize) -> usize {
         .sum()
 }
 
-fn is_pure_single_quoted(raw: &str) -> bool {
-    raw.len() >= 2
-        && raw.starts_with('\'')
-        && raw.ends_with('\'')
-        && !raw[1..raw.len() - 1].contains('\'')
-}
-
-fn is_bare_command(c: &ScriptCommand, name: &str) -> bool {
-    c.words().first().is_some_and(|w| {
-        w.role == WordRole::CommandName
-            && w.literal == name
-            && w.expansions.is_empty()
-            && w.substitutions.is_empty()
-    })
-}
-
-fn script_has_dangerous_cmd(script: &Script<'_>) -> bool {
-    script.commands().iter().any(|o| {
-        let wrapped = o.words().first().is_some_and(|f| f.role == WordRole::Reserved);
-        let wrapper_saturated = o
-            .words()
-            .iter()
-            .filter(|w| w.role == WordRole::Reserved)
-            .count()
-            >= 8;
-        let has_wrapper = o.words().iter().any(|w| {
-            let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
-            WRAPPER_COMMANDS.contains(&base)
-        });
-        let wrapped_dynamic = has_wrapper
-            && o.words().iter().any(|w| {
-                !w.expansions.is_empty() || !w.substitutions.is_empty() || w.raw.contains("$'")
-            });
-        if wrapper_saturated || wrapped_dynamic {
-            return true;
+fn parse_pure_single_quoted_args(rest: &str) -> Option<Vec<&str>> {
+    let bytes = rest.as_bytes();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r') {
+            i += 1;
         }
-        o.words().iter().any(|w| {
-            let dynamic_cmd = w.role == WordRole::CommandName
-                && (!w.expansions.is_empty()
-                    || !w.substitutions.is_empty()
-                    || w.raw.contains("$'"));
-            let bad_builtin = w.role != WordRole::RedirectTarget
-                && matches!(
-                    w.literal.as_str(),
-                    "exec" | "alias" | "eval" | "source" | "enable" | "trap" | "mapfile" | "readarray"
-                );
-            let bad_dot = w.literal == "."
-                && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
-            dynamic_cmd || bad_builtin || bad_dot
-        })
-    })
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'\'' {
+            return None;
+        }
+        let start = i + 1;
+        let close = rest[start..].find('\'')? + start;
+        args.push(&rest[start..close]);
+        i = close + 1;
+        if i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\r') {
+            return None;
+        }
+    }
+    (!args.is_empty()).then_some(args)
 }
 
-fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
-    let joined = source.replace("\\\r\n", "").replace("\\\n", "");
-    if RE_ECHO_FUNC.is_match(&joined) || script_has_dangerous_cmd(script) {
+fn is_pure_single_quoted_print_span(lines: &[&str], start: usize, end: usize) -> bool {
+    let joined = lines[start..=end].join("\n");
+    let trimmed = joined
+        .trim_start_matches([' ', '\t'])
+        .trim_end_matches([' ', '\t', '\r']);
+    let (is_printf, rest) = if let Some(r) = trimmed
+        .strip_prefix("echo")
+        .filter(|r| r.starts_with([' ', '\t']))
+    {
+        (false, r)
+    } else if let Some(r) = trimmed
+        .strip_prefix("printf")
+        .filter(|r| r.starts_with([' ', '\t']))
+    {
+        (true, r)
+    } else {
+        return false;
+    };
+    let Some(args) = parse_pure_single_quoted_args(rest) else {
+        return false;
+    };
+    if is_printf && (args.len() < 2 || args[0].starts_with('-')) {
         return false;
     }
-    let line_start = line_byte_offset(source, line_num);
-    let line = script.line(line_num);
-    let mut matches = RE_AUTHKEYS.find_iter(line).peekable();
-    if matches.peek().is_none() {
+    true
+}
+
+fn other_line_is_inert_plain(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return true;
+    }
+    if t.bytes().any(|b| b"{}()|><'\"`$\\;&".contains(&b)) {
         return false;
     }
-    let commands = script.commands();
-    matches.all(|m| {
-        let abs_start = line_start + m.start();
-        let abs_end = line_start + m.end();
-        commands.iter().any(|c| {
-            let safe_printer = is_bare_command(c, "echo")
-                || (is_bare_command(c, "printf")
-                    && c.words()
-                        .get(1)
-                        .is_some_and(|w| !w.literal.starts_with('-') && !w.raw.contains("$'")));
-            let cmd_end = c
-                .words()
-                .last()
-                .map_or(c.start(), |w| w.col.saturating_sub(1) + w.raw.len());
-            let followed_by_pipe = source
-                .get(cmd_end..)
-                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('|'));
-            c.reach == Reach::Code
-                && safe_printer
-                && !followed_by_pipe
-                && c.parent.is_none()
-                && c.blocks.is_empty()
-                && c.redirects.is_empty()
-                && !c.guarded
-                && commands
-                    .iter()
-                    .filter(|o| o.reach == Reach::Code && o.pipeline == c.pipeline)
-                    .count()
-                    == 1
-                && c.words()
-                    .iter()
-                    .all(|w| w.substitutions.is_empty() && w.expansions.is_empty())
-                && c.words().iter().skip(1).any(|w| {
-                    let w_start = w.col.saturating_sub(1);
-                    let w_end = w_start + w.raw.len();
-                    is_pure_single_quoted(&w.raw) && w_start < abs_start && abs_end < w_end
-                })
-        })
-    })
+    const FORBIDDEN_OTHER_WORDS: &[&str] = &[
+        "function",
+        "eval",
+        "exec",
+        "alias",
+        "source",
+        ".",
+        "enable",
+        "trap",
+        "mapfile",
+        "readarray",
+        "coproc",
+        "shopt",
+        "builtin",
+        "command",
+        "env",
+        "case",
+    ];
+    !t.split_whitespace()
+        .any(|w| FORBIDDEN_OTHER_WORDS.contains(&w))
+}
+
+fn find_print_span(lines: &[&str], idx: usize) -> Option<(usize, usize)> {
+    let mut start = idx;
+    loop {
+        let t = lines[start].trim_start_matches([' ', '\t']);
+        if t.starts_with("echo ")
+            || t.starts_with("echo\t")
+            || t.starts_with("printf ")
+            || t.starts_with("printf\t")
+        {
+            break;
+        }
+        if start == 0 {
+            return None;
+        }
+        start -= 1;
+    }
+    let mut end = idx;
+    while end < lines.len() {
+        if lines[end].trim_end_matches([' ', '\t', '\r']).ends_with('\'') {
+            return is_pure_single_quoted_print_span(lines, start, end).then_some((start, end));
+        }
+        end += 1;
+    }
+    None
+}
+
+fn is_inert_authkeys_literal(source: &str, line_num: usize) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let idx = line_num.saturating_sub(1);
+    if idx >= lines.len() {
+        return false;
+    }
+    let Some((start, end)) = find_print_span(&lines, idx) else {
+        return false;
+    };
+    lines
+        .iter()
+        .enumerate()
+        .all(|(k, l)| (k >= start && k <= end) || other_line_is_inert_plain(l))
 }
 
 static RE_LD_PRELOAD: LazyLock<regex::Regex> =
@@ -255,11 +269,7 @@ pub fn check(source: &str) -> LintResult {
         let ln = line_num + 1;
         check_basic_priv_esc(line, ln, &mut diagnostics);
 
-        if RE_AUTHKEYS.is_match(line)
-            && !script
-                .as_ref()
-                .is_some_and(|s| is_inert_authkeys_literal(s, source, ln))
-        {
+        if RE_AUTHKEYS.is_match(line) && !is_inert_authkeys_literal(source, ln) {
             let (severity, message) = if script
                 .as_ref()
                 .is_some_and(|s| adds_constant_keys_once(s, source, ln))
@@ -392,6 +402,7 @@ mod tests {
         for script in [
             "echo 'command=\"/usr/local/bin/sync\",no-pty >> ~/.ssh/authorized_keys'\n",
             "printf '%s\\n' 'unobservable: echo key >> ~/.ssh/authorized_keys'\n",
+            "set -eu\necho 'command=set -eu\ngrep -qxF key ~/.ssh/authorized_keys || echo key >> ~/.ssh/authorized_keys\n'\n",
         ] {
             let diags = check(script).diagnostics;
             assert!(
@@ -443,6 +454,13 @@ mod tests {
             "$'\\x65xec' > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "printf $'\\x2dv' cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\neval \"$cmd\"\n",
             "mapfile -C 'exec > >(sh) #' -c 1 <<< x\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "x=\"${a:-'}\"}'}\"\necho ' ; echo \"$key\" >> ~/.ssh/authorized_keys # '\n",
+            ": \"$(case a in\na) case b in b) :;; esac ;;\nc) echo \"hi\necho '\" ;; esac)\" ; echo \"$key\" >> ~/.ssh/authorized_keys # '\n",
+            "{\n  [[ 1 && } ]]\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  a=( } )\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  function f case a in\n  a) :;;\n  esac\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "$\"exec\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "printf $\"-v\" cmd 'echo \"$key\" >> ~/.ssh/authorized_keys'\n$\"eval\" \"$cmd\"\n",
             "e=exec\ncommand -p -p -p -p -p -p -p -p \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "e=exec\nenv -u FOO \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",

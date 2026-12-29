@@ -466,6 +466,26 @@ struct Text<'t> {
     toks: &'t [Tok],
 }
 
+struct ReadState {
+    start: usize,
+    before: Link,
+    stage: u32,
+    in_double_bracket: bool,
+    array_depth: u32,
+}
+
+impl Default for ReadState {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            before: Link::Other,
+            stage: 0,
+            in_double_bracket: false,
+            array_depth: 0,
+        }
+    }
+}
+
 impl<'f> Reader<'f> {
     fn new(functions: &'f HashSet<String>) -> Self {
         Self {
@@ -532,6 +552,32 @@ impl<'f> Reader<'f> {
         self.cases = cases;
     }
 
+    fn is_array_open(text: &Text<'_>, k: usize, b: u8, pos: usize) -> bool {
+        if b != b'(' || k == 0 {
+            return false;
+        }
+        matches!(
+            text.toks.get(k - 1),
+            Some(Tok::Word(w)) if w.end == pos && text.text.get(w.start..w.end).is_some_and(|s| s.ends_with('='))
+        )
+    }
+
+    fn step_array_sep(text: &Text<'_>, k: usize, b: u8, pos: usize, array_depth: &mut u32) -> bool {
+        if *array_depth == 0 && Self::is_array_open(text, k, b, pos) {
+            *array_depth = 1;
+            return true;
+        }
+        if *array_depth == 0 {
+            return false;
+        }
+        *array_depth = match b {
+            b'(' => *array_depth + 1,
+            b')' => *array_depth - 1,
+            _ => *array_depth,
+        };
+        true
+    }
+
     fn read(&mut self, text: &str, base: usize, place: Place) {
         let toks = without_both_redirects(WordLexer::new(text, base).run());
         let text = Text {
@@ -539,45 +585,84 @@ impl<'f> Reader<'f> {
             base,
             toks: &toks,
         };
-        let mut start = 0;
-        let (mut before, mut stage) = (Link::Other, 0);
+        let mut st = ReadState::default();
         self.pipeline += 1;
         for (k, tok) in toks.iter().enumerate() {
             match tok {
                 Tok::Redir(..) => {}
                 Tok::Word(w) => {
                     let raw = text.text.get(w.start..w.end).unwrap_or("");
-                    let first = start;
-                    start = self.read_word(&text, start..k, raw, place, (before, stage));
-                    if start != first {
-                        (before, stage) = (Link::Other, 0);
-                    }
+                    self.step_word(&text, k, raw, place, &mut st);
                 }
                 // `a |` goes on after a line break, and after blank lines and comments.
-                Tok::Sep(b'\n', _) if start == k && matches!(before, Link::Pipe | Link::AndOr) => {
-                    start = k + 1;
+                Tok::Sep(b'\n', _)
+                    if st.start == k && matches!(st.before, Link::Pipe | Link::AndOr) =>
+                {
+                    st.start = k + 1;
                 }
-                Tok::Sep(b, _) => {
-                    let link = link_at(&toks, k);
-                    self.emit(&text, start..k, place, (before, link, stage));
-                    self.pass_separator(&toks, k, *b);
-                    start = k + 1;
-                    // The second character of `||`, `&&` and `|&`.
-                    if is_second(&toks, k) {
-                        continue;
-                    }
-                    stage = if link == Link::Pipe { stage + 1 } else { 0 };
-                    self.pipeline += u32::from(link != Link::Pipe);
-                    before = link;
-                }
+                Tok::Sep(b, pos) => self.step_sep(&text, k, *b, *pos, place, &mut st),
             }
         }
         self.emit(
             &text,
-            start..toks.len(),
+            st.start..toks.len(),
             place,
-            (before, Link::Other, stage),
+            (st.before, Link::Other, st.stage),
         );
+    }
+
+    fn step_word(
+        &mut self,
+        text: &Text<'_>,
+        k: usize,
+        raw: &str,
+        place: Place,
+        st: &mut ReadState,
+    ) {
+        if st.in_double_bracket {
+            st.in_double_bracket = raw != "]]";
+            return;
+        }
+        if st.array_depth > 0 {
+            return;
+        }
+        if raw == "[[" && starts_command(text, st.start, k) {
+            st.in_double_bracket = true;
+        }
+        let first = st.start;
+        st.start = self.read_word(text, st.start..k, raw, place, (st.before, st.stage));
+        if st.start != first {
+            (st.before, st.stage) = (Link::Other, 0);
+        }
+    }
+
+    fn step_sep(
+        &mut self,
+        text: &Text<'_>,
+        k: usize,
+        b: u8,
+        pos: usize,
+        place: Place,
+        st: &mut ReadState,
+    ) {
+        if st.in_double_bracket && !matches!(b, b'\n' | b';') {
+            return;
+        }
+        st.in_double_bracket = false;
+        if Self::step_array_sep(text, k, b, pos, &mut st.array_depth) {
+            return;
+        }
+        let link = link_at(text.toks, k);
+        self.emit(text, st.start..k, place, (st.before, link, st.stage));
+        self.pass_separator(text.toks, k, b);
+        st.start = k + 1;
+        // The second character of `||`, `&&` and `|&`.
+        if is_second(text.toks, k) {
+            return;
+        }
+        st.stage = if link == Link::Pipe { st.stage + 1 } else { 0 };
+        self.pipeline += u32::from(link != Link::Pipe);
+        st.before = link;
     }
 
     /// A word may belong to the frame of a `case`. Returns where the current command starts.
@@ -791,25 +876,44 @@ fn strings(w: &ShellWord) -> impl Iterator<Item = (usize, &str, bool)> {
     strings.filter(|(_, text, _)| text.contains(char::is_whitespace))
 }
 
-fn step_cmd_start_raw(raw: &str, saw_time: &mut bool, prev_was_time: &mut bool) -> bool {
-    if raw == "time" && !*saw_time {
-        *saw_time = true;
-        *prev_was_time = true;
+struct CmdStartState {
+    saw_time: bool,
+    prev_was_time: bool,
+    expect_name: bool,
+}
+
+fn step_cmd_start_raw(raw: &str, st: &mut CmdStartState) -> bool {
+    if st.expect_name {
+        st.expect_name = false;
+        return !raw.is_empty();
+    }
+    if raw == "time" && !st.saw_time {
+        st.saw_time = true;
+        st.prev_was_time = true;
         return true;
     }
-    let ok = (raw == "-p" && *prev_was_time) || super::CMD_START_KEYWORDS.contains(&raw);
-    *prev_was_time = false;
+    if matches!(raw, "function" | "coproc") {
+        st.prev_was_time = false;
+        st.expect_name = true;
+        return true;
+    }
+    let ok = (raw == "-p" && st.prev_was_time) || super::CMD_START_KEYWORDS.contains(&raw);
+    st.prev_was_time = false;
     ok
 }
 
 /// Are all words from `start` to `k` such that a command still has to follow?
 fn starts_command(text: &Text<'_>, start: usize, k: usize) -> bool {
     let words = text.toks.get(start..k).unwrap_or(&[]);
-    let (mut saw_time, mut prev_was_time) = (false, false);
+    let mut st = CmdStartState {
+        saw_time: false,
+        prev_was_time: false,
+        expect_name: false,
+    };
     words.iter().all(|t| match t {
         Tok::Word(w) => {
             let raw = text.text.get(w.start..w.end).unwrap_or("");
-            step_cmd_start_raw(raw, &mut saw_time, &mut prev_was_time)
+            step_cmd_start_raw(raw, &mut st)
         }
         _ => false,
     })
