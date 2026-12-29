@@ -1111,7 +1111,7 @@ impl Scanner {
 
     fn is_cmd_start_word(bytes: &[u8], start: usize, end: usize) -> bool {
         let tok = &bytes[start..end];
-        if tok == b"-p" {
+        if matches!(tok, b"-p" | b"--") {
             return Self::prev_word_range(bytes, start)
                 .is_some_and(|(s, e)| &bytes[s..e] == b"time");
         }
@@ -1127,13 +1127,11 @@ impl Scanner {
                 | b"!"
                 | b"time"
                 | b"{"
-                | b"coproc"
                 | b"function"
         ) {
             return true;
         }
-        Self::prev_word_range(bytes, start)
-            .is_some_and(|(s, e)| matches!(&bytes[s..e], b"function" | b"coproc"))
+        Self::prev_word_range(bytes, start).is_some_and(|(s, e)| &bytes[s..e] == b"function")
     }
 
     /// True when `bytes[..i]` ends at index 0, a command separator, a case pattern
@@ -1141,8 +1139,12 @@ impl Scanner {
     fn preceded_by_cmd_start(bytes: &[u8], mut j: usize, in_case: bool) -> bool {
         while let Some((start, end)) = Self::prev_word_range(bytes, j) {
             if !Self::is_cmd_start_word(bytes, start, end) {
-                return (in_case && bytes[end - 1] == b')')
-                    || Self::ends_with_func_parens(bytes, end);
+                let case_pat_end = in_case
+                    && bytes[end - 1] == b')'
+                    && !(end >= 2 && bytes[end - 2] == b'\\')
+                    && !bytes[start..end].contains(&b'$')
+                    && !bytes[start..end].contains(&b'(');
+                return case_pat_end || Self::ends_with_func_parens(bytes, end);
             }
             j = start;
         }

@@ -408,7 +408,7 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
 }
 
 fn child_body_self_clean(inner: &str) -> bool {
-    if inner.contains("()") {
+    if inner.contains("()") || inner.contains("$(") || inner.contains('`') {
         return false;
     }
     let inner_script = Script::new(inner);
@@ -982,6 +982,9 @@ mod sec010_child_and_taint_tests {
             "export TARGET=\"$1\"\nsh -c '\n  p=$(printenv TARGET)\n  rm -rf \"$p\"\n'\n",
             "sh -c '\n  p=$(: \")\";\n    cat\n  )\n  rm -rf \"$p\"\n'\n",
             "export TARGET=\"$1\"\nPATH=/var/tmp/d:$PATH\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
+            "export TARGET=\"$1\"\nsh -c '\n  p=$(awk \"BEGIN{print ENVIRON[\\\"TARGET\\\"]}\")\n  rm -rf \"$p\"\n'\n",
+            "export TARGET=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$(awk 'BEGIN{print ENVIRON[\"TARGET\"]}')\"\n",
+            "export TARGET=\"$1\"\nread -r PATH <<'EOF'\n/tmp/hijack:/usr/bin:/bin\nEOF\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/safe\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

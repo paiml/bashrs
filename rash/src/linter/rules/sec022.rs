@@ -94,11 +94,15 @@ fn is_pure_single_quoted_print_span(lines: &[&str], start: usize, end: usize) ->
 }
 
 fn other_line_is_inert_plain(line: &str) -> bool {
-    let t = line.trim();
+    let t = line
+        .trim_start_matches([' ', '\t'])
+        .trim_end_matches([' ', '\t', '\r']);
     if t.is_empty() || t.starts_with('#') {
         return true;
     }
-    if t.bytes().any(|b| b"{}()|><'\"`$\\;&*?[]=".contains(&b)) {
+    if t.bytes()
+        .any(|b| (b < 0x20 && b != b'\t') || b >= 0x7f || b"{}()|><'\"`$\\;&*?[]=".contains(&b))
+    {
         return false;
     }
     const FORBIDDEN_OTHER_WORDS: &[&str] = &[
@@ -475,6 +479,7 @@ mod tests {
             "e=exec\nenv -u FOO \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",
             "mkdir -p /var/tmp/d\ncd /var/tmp/d\ntouch /var/tmp/d/enable\nln -sf /bin/sh /var/tmp/d/echo\nenabl[e] -n echo\nPATH=/var/tmp/d:/usr/bin:/bin\necho '-c' 'echo ssh-ed25519 AAAAkey >> ~/.ssh/authorized_keys'\n",
+            "\x0c# 2>/dev/null; : '\necho ' ; echo \"$key\" >> ~/.ssh/authorized_keys # '\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;
