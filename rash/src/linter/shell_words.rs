@@ -1022,7 +1022,7 @@ fn step_paren_keyword(bytes: &[u8], start: usize, i: usize, stack: &mut Vec<u8>)
         stack.pop();
         return Some(i + 4);
     }
-    if top == Some(b'p') {
+    if matches!(top, Some(b'p' | b'q')) {
         return None;
     }
     if matches_paren_kw(bytes, start, i, b"[[", in_case, false) {
@@ -1062,16 +1062,25 @@ fn step_case_branch_end(bytes: &[u8], i: usize, stack: &mut [u8]) -> Option<usiz
 
 fn step_paren_delim(b: u8, stack: &mut Vec<u8>) -> bool {
     if b == b'(' {
-        stack.push(b'(');
+        stack.push(if stack.last() == Some(&b'p') {
+            b'q'
+        } else {
+            b'('
+        });
         return false;
     }
     if b != b')' {
         return false;
     }
-    if stack.last() == Some(&b'p') {
-        if let Some(top) = stack.last_mut() {
+    if stack.last() == Some(&b'q') {
+        stack.pop();
+        if let Some(top @ b'p') = stack.last_mut() {
             *top = b'c';
         }
+        return false;
+    }
+    if let Some(top @ b'p') = stack.last_mut() {
+        *top = b'c';
         return false;
     }
     if stack.last() == Some(&b'c') {

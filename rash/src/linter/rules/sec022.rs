@@ -525,6 +525,7 @@ mod tests {
             "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(case a in\n[[|a) : '\"' ;;\nesac)}\" ; KEY=\"$1\" ; : '}\"'\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "KEY='ssh-ed25519 AAAA_default'\n: \"${x:-$([[ a =~ \\ ]] && a =~ [)] ]] ; : '\"')}\" ; KEY=\"$1\" ; : '}\"' # '\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
             "a=x\nKEY='ssh-ed25519 AAAA_default'\n: \"${x:-$(case a in $a) case b in b) : ;; esac ;; c) : '\"' ;; esac)}\" ; KEY=\"$1\" ; : '}\"' # '\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
+            "KEY='ssh-ed25519 AAAA_const'\n: <(true) [[\nKEY=\"$1\"\n: ]]\ngrep -qxF \"$KEY\" ~/.ssh/authorized_keys || printf '%s\\n' \"$KEY\" >> ~/.ssh/authorized_keys\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

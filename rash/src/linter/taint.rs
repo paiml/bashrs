@@ -541,6 +541,7 @@ fn line_starts_quoted(source: &str) -> Vec<bool> {
                 || ((line.contains("$(") || open_here)
                     && (word_pos(line, "case").is_some()
                         || line.contains("esac")
+                        || line.contains("[[")
                         || line_continues))
                 || word_pos(line, "coproc").is_some()
                 || unparsed_heredoc
@@ -556,6 +557,7 @@ fn needs_raw_var_fallback(text: &str) -> bool {
     text.trim_start().starts_with('\'')
         || text.contains("$'")
         || text.contains("=~")
+        || text.contains("[[")
         || has_complex_braced_expansion(text)
         || text.contains('`')
         || word_pos(text, "case").is_some()
@@ -777,6 +779,19 @@ fn count_keywords(code: &str, words: &[&str]) -> usize {
 // statement recognisers
 // ---------------------------------------------------------------------------
 
+fn apply_external_only_assignments(ctx: &mut Ctx, line: &str, from: usize, starts_quoted: bool) {
+    let mut cur = line;
+    while !cur.is_empty() {
+        let stmt = first_statement(cur);
+        if let Some((name, rhs)) = split_assignment(stmt) {
+            if compute_rhs_fresh(ctx, rhs, starts_quoted) == TaintKind::External {
+                ctx.set(name, TaintKind::External, from);
+            }
+        }
+        cur = next_statement_tail(cur);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_line_or_array(
     ctx: &mut Ctx,
@@ -790,29 +805,26 @@ fn apply_line_or_array(
 ) {
     if let Some(arr_name) = open_array.clone() {
         let (body, tail) = split_array_close(line);
-        let fresh = if starts_quoted {
-            raw_var_names(body)
-                .into_iter()
-                .map(|n| ctx.get(&n))
-                .max()
-                .unwrap_or_default()
-                .max(cmd_sub_taint(body))
-        } else {
-            rhs_taint(ctx, body)
-        };
+        let fresh = compute_rhs_fresh(ctx, body, starts_quoted);
         let merged = ctx.get(&arr_name).max(fresh);
         ctx.set(arr_name, merged, from);
         if let Some(rest) = tail {
             *open_array = None;
             if !rest.trim().is_empty() {
                 apply_line(ctx, script, rest, from, block, starts_quoted);
-                *open_array = has_later_rparen.then(|| opened_array_var(rest)).flatten();
+                *open_array = (!starts_quoted && has_later_rparen)
+                    .then(|| opened_array_var(rest))
+                    .flatten();
             }
+        } else {
+            apply_external_only_assignments(ctx, line, from, starts_quoted);
         }
         return;
     }
     apply_line(ctx, script, line, from, block, starts_quoted);
-    *open_array = has_later_rparen.then(|| opened_array_var(line)).flatten();
+    *open_array = (!starts_quoted && has_later_rparen)
+        .then(|| opened_array_var(line))
+        .flatten();
 }
 
 fn split_array_close(line: &str) -> (&str, Option<&str>) {
@@ -835,13 +847,18 @@ fn split_array_close(line: &str) -> (&str, Option<&str>) {
     (line, None)
 }
 
-fn opened_array_var(line: &str) -> Option<String> {
-    let mut cur = line;
+fn opened_array_var_stmt(stmt: &str) -> Option<String> {
+    let words = split_statement_words(stmt);
+    let mut in_declarer = false;
+    let mut seen_assign = false;
+    let mut skip_redir_target = false;
     let mut last_open: Option<String> = None;
-    while !cur.is_empty() {
-        let stmt = first_statement(cur);
-        for &w in strip_case_header(&split_statement_words(stmt)) {
-            if let Some((name, rhs, _)) = split_word_assignment(w) {
+    for &w in strip_case_header(&words) {
+        match classify_assign_word(w, &mut in_declarer, seen_assign, &mut skip_redir_target) {
+            AssignWordAction::Skip => {}
+            AssignWordAction::Stop => break,
+            AssignWordAction::Assign((name, rhs, _)) => {
+                seen_assign = true;
                 let bytes = rhs.as_bytes();
                 if bytes.first() == Some(&b'(')
                     && crate::linter::shell_words::find_close_simple(bytes, 0, b'(', b')')
@@ -850,6 +867,18 @@ fn opened_array_var(line: &str) -> Option<String> {
                     last_open = Some(name);
                 }
             }
+        }
+    }
+    last_open
+}
+
+fn opened_array_var(line: &str) -> Option<String> {
+    let mut cur = line;
+    let mut last_open: Option<String> = None;
+    while !cur.is_empty() {
+        let stmt = first_statement(cur);
+        if let Some(name) = opened_array_var_stmt(stmt) {
+            last_open = Some(name);
         }
         cur = next_statement_tail(cur);
     }
@@ -1060,15 +1089,8 @@ fn split_word_assignment(word: &str) -> Option<(String, &str, bool)> {
     is_valid_name(name).then(|| (name.to_string(), rhs, is_append || is_elem))
 }
 
-fn record_word_assignment(
-    ctx: &mut Ctx,
-    (name, rhs, is_merge): (String, &str, bool),
-    full_line: &str,
-    from: usize,
-    block: Option<usize>,
-    starts_quoted: bool,
-) {
-    let fresh = if is_sanitizer_rhs(rhs) {
+fn compute_rhs_fresh(ctx: &Ctx, rhs: &str, starts_quoted: bool) -> TaintKind {
+    if is_sanitizer_rhs(rhs) {
         TaintKind::Clean
     } else if starts_quoted {
         raw_var_names(rhs)
@@ -1079,7 +1101,18 @@ fn record_word_assignment(
             .max(cmd_sub_taint(rhs))
     } else {
         rhs_taint(ctx, rhs)
-    };
+    }
+}
+
+fn record_word_assignment(
+    ctx: &mut Ctx,
+    (name, rhs, is_merge): (String, &str, bool),
+    full_line: &str,
+    from: usize,
+    block: Option<usize>,
+    starts_quoted: bool,
+) {
+    let fresh = compute_rhs_fresh(ctx, rhs, starts_quoted);
     let kind = if is_merge {
         ctx.get(&name).max(fresh)
     } else if block.is_some() || assignment_is_guarded(full_line, &name) {
@@ -1129,6 +1162,10 @@ fn redir_word_needs_target(w: &str) -> Option<bool> {
     ))
 }
 
+fn is_declarer_word(w: &str) -> bool {
+    matches!(w, "export" | "local" | "readonly" | "declare" | "typeset")
+}
+
 fn try_skip_assign_prefix(
     w: &str,
     at_head: bool,
@@ -1138,23 +1175,21 @@ fn try_skip_assign_prefix(
     if w.is_empty() || (at_head && is_assign_head_skip(w)) {
         return Some(AssignWordAction::Skip);
     }
-    if !*in_declarer {
-        if let Some(needs_target) = redir_word_needs_target(w) {
-            *skip_redir_target = needs_target;
-            return Some(AssignWordAction::Skip);
-        }
-    }
     if at_head && matches!(w, "for" | "select") {
         return Some(AssignWordAction::Stop);
     }
-    if !*in_declarer && matches!(w, "export" | "local" | "readonly" | "declare" | "typeset") {
+    if *in_declarer {
+        return w.starts_with('-').then_some(AssignWordAction::Skip);
+    }
+    if let Some(needs_target) = redir_word_needs_target(w) {
+        *skip_redir_target = needs_target;
+        return Some(AssignWordAction::Skip);
+    }
+    if is_declarer_word(w) {
         *in_declarer = true;
         return Some(AssignWordAction::Skip);
     }
-    if *in_declarer && w.starts_with('-') {
-        return Some(AssignWordAction::Skip);
-    }
-    None
+    matches!(w, "command" | "builtin" | "-p" | "--").then_some(AssignWordAction::Skip)
 }
 
 fn classify_assign_word<'a>(
@@ -1203,7 +1238,11 @@ fn strip_case_header<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
         .map_or(words, |rel| &words[after_in + rel + 1..])
 }
 
-fn stmt_head_cmd<'a>(words: &[&'a str]) -> Option<&'a str> {
+fn is_stmt_head_ignorable(w: &str) -> bool {
+    w.is_empty() || is_assign_head_skip(w) || w == "--" || split_word_assignment(w).is_some()
+}
+
+fn stmt_head_cmd(words: &[&str]) -> Option<String> {
     let mut skip_target = false;
     for &raw_w in strip_case_header(words) {
         if skip_target {
@@ -1211,16 +1250,45 @@ fn stmt_head_cmd<'a>(words: &[&'a str]) -> Option<&'a str> {
             continue;
         }
         let w = raw_w.trim_start_matches(['(', '{']);
-        if w.is_empty() || is_assign_head_skip(w) {
+        if is_stmt_head_ignorable(w) {
             continue;
         }
         if let Some(needs_target) = redir_word_needs_target(w) {
             skip_target = needs_target;
             continue;
         }
-        return Some(w);
+        return Some(w.replace(['\'', '"', '\\'], ""));
     }
     None
+}
+
+fn fallback_split_assignment(
+    ctx: &mut Ctx,
+    stmt: &str,
+    full_line: &str,
+    from: usize,
+    block: Option<usize>,
+    starts_quoted: bool,
+    seen_assign: bool,
+) -> bool {
+    let Some((name, rhs)) = split_assignment(stmt) else {
+        return false;
+    };
+    if !seen_assign {
+        record_word_assignment(
+            ctx,
+            (name, rhs, false),
+            full_line,
+            from,
+            block,
+            starts_quoted,
+        );
+        return true;
+    }
+    if compute_rhs_fresh(ctx, rhs, starts_quoted) == TaintKind::External {
+        ctx.set(name, TaintKind::External, from);
+    }
+    false
 }
 
 fn apply_single_assignment(
@@ -1234,34 +1302,37 @@ fn apply_single_assignment(
     let words = split_statement_words(stmt);
     let mut in_declarer = false;
     let mut seen_assign = false;
+    let mut stopped_early = false;
     let mut skip_redir_target = false;
     for &raw_w in strip_case_header(&words) {
         match classify_assign_word(raw_w, &mut in_declarer, seen_assign, &mut skip_redir_target) {
             AssignWordAction::Skip => {}
-            AssignWordAction::Stop => break,
+            AssignWordAction::Stop => {
+                stopped_early = true;
+                break;
+            }
             AssignWordAction::Assign(parsed) => {
                 record_word_assignment(ctx, parsed, full_line, from, block, starts_quoted);
                 seen_assign = true;
             }
         }
     }
-    if !seen_assign
+    if (!seen_assign || stopped_early)
         && !matches!(
-            stmt_head_cmd(&words),
+            stmt_head_cmd(&words).as_deref(),
             Some("for" | "select" | "read" | "readarray" | "mapfile")
         )
+        && fallback_split_assignment(
+            ctx,
+            stmt,
+            full_line,
+            from,
+            block,
+            starts_quoted,
+            seen_assign,
+        )
     {
-        if let Some((name, rhs)) = split_assignment(stmt) {
-            record_word_assignment(
-                ctx,
-                (name, rhs, false),
-                full_line,
-                from,
-                block,
-                starts_quoted,
-            );
-            return true;
-        }
+        return true;
     }
     seen_assign
 }
@@ -1706,7 +1777,10 @@ fn apply_single_read(
 ) -> bool {
     if !starts_quoted {
         let words = split_statement_words(stmt);
-        if !stmt_head_cmd(&words).is_some_and(|c| READ_COMMANDS.contains(&c)) {
+        if !stmt_head_cmd(&words)
+            .as_deref()
+            .is_some_and(|c| READ_COMMANDS.contains(&c))
+        {
             return false;
         }
     }
@@ -1919,6 +1993,9 @@ fn word_touches_shell_env(lit: &str) -> bool {
     ) {
         return false;
     }
+    if lit.contains("BASH_FUNC_") {
+        return true;
+    }
     const SHELL_ENV_VARS: &[&str] = &[
         "PATH",
         "BASH_ENV",
@@ -1927,6 +2004,7 @@ fn word_touches_shell_env(lit: &str) -> bool {
         "CDPATH",
         "BASH_CMDS",
         "BASH_ALIASES",
+        "ZDOTDIR",
     ];
     SHELL_ENV_VARS.iter().any(|&v| {
         lit == v
@@ -2011,7 +2089,7 @@ fn is_clean_env_shell_c(o: &ScriptCommand) -> bool {
     let words = o.words();
     let Some(sh_idx) = words.iter().enumerate().position(|(i, w)| {
         let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
-        matches!(base, "sh" | "bash" | "dash" | "ksh" | "zsh")
+        matches!(base, "sh" | "bash" | "dash" | "ksh")
             && words.get(i + 1).is_some_and(|f| {
                 f.raw.starts_with('-') && !f.raw.starts_with("--") && f.raw.contains('c')
             })
@@ -2164,16 +2242,17 @@ fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
 /// alongside SEC010/SEC022 exemptions (`=~`, same-line `${...` + `$(` / `` ` ``,
 /// `$(` with `case`/`[[`, or `=(` with `$(`/`[[`/`case`).
 pub(crate) fn source_has_exotic_parser_syntax(source: &str) -> bool {
-    if source.contains("=~") {
+    if source.contains("=~") || source.contains("<(") || source.contains(">(") {
         return true;
     }
+    let has_sub = source.contains("$(") || source.contains('`');
     let same_line_brace_sub = source
         .lines()
         .any(|l| l.contains("${") && (l.contains("$(") || l.contains('`')));
     let sub_with_compound =
-        source.contains("$(") && (word_pos(source, "case").is_some() || source.contains("[["));
+        has_sub && (word_pos(source, "case").is_some() || source.contains("[["));
     let array_with_exotic = source.contains("=(")
-        && (source.contains("$(") || source.contains("[[") || word_pos(source, "case").is_some());
+        && (has_sub || source.contains("[[") || word_pos(source, "case").is_some());
     same_line_brace_sub || sub_with_compound || array_with_exotic
 }
 
@@ -4144,6 +4223,21 @@ mod taint_script_tests {
             ("builtin declare t=\"$1\"\n", 1, "t"),
             ("t=( # )\n  \"$1\"\n)\n", 3, "t"),
             ("t=\"read x $1\"\n", 1, "t"),
+            ("IFS= read -r t\n", 1, "t"),
+            (
+                "USER_FILE=/tmp/safe\nIFS= read -r USER_FILE\n",
+                2,
+                "USER_FILE",
+            ),
+            ("'read' -r t\n", 1, "t"),
+            ("command -- read -r t\n", 1, "t"),
+            (
+                "x=\"$([[ a == [)] ]]; : \"'\"; printf %s \"$1\"; : \"'\")\"\n",
+                1,
+                "x",
+            ),
+            ("t=/tmp/safe\nx='\na=(\n'\nt=\"$1\"\n: ')'\n", 5, "t"),
+            ("t=/tmp/safe\na+=1 command export t=\"$1\"\n", 2, "t"),
         ] {
             assert_eq!(
                 analyze(src).var_taint(line_idx, var),
