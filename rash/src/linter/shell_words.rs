@@ -1162,7 +1162,7 @@ fn step_build_word(
     out: &mut Vec<SimpleCommand>,
 ) {
     if flags.in_double_bracket {
-        flags.in_double_bracket = !(!word.raw.contains(['\'', '"']) && word.literal == "]]");
+        flags.in_double_bracket = word.raw.contains(['\'', '"']) || word.literal != "]]";
         st.push_word(word);
         return;
     }
