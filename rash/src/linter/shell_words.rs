@@ -949,9 +949,9 @@ fn can_precede_reserved(words: &[ShellWord]) -> bool {
             time_phase = 1;
         } else if prev.literal == "-p" && time_phase == 1 {
             time_phase = 2;
-        } else if prev.literal == "--" && matches!(time_phase, 1 | 2) {
-            time_phase = 0;
-        } else if CMD_START_KEYWORDS.contains(&prev.literal.as_str()) {
+        } else if (prev.literal == "--" && matches!(time_phase, 1 | 2))
+            || CMD_START_KEYWORDS.contains(&prev.literal.as_str())
+        {
             time_phase = 0;
         } else {
             return false;
