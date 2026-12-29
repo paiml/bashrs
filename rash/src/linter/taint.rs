@@ -1171,16 +1171,25 @@ fn read_stage_clean(
     script: &Script<'_>,
     line_1based: usize,
 ) -> bool {
-    let read_has_fd_opt = r
-        .words()
+    let Some(read_idx) = r.words().iter().position(|w| {
+        w.role == WordRole::CommandName
+            && w.expansions.is_empty()
+            && w.substitutions.is_empty()
+            && w.literal == "read"
+    }) else {
+        return false;
+    };
+    let prefix_ok = r.words()[..read_idx].iter().all(|w| {
+        (w.role == WordRole::Reserved && matches!(w.literal.as_str(), "while" | "until"))
+            || (w.role == WordRole::AssignPrefix
+                && w.raw.starts_with("IFS=")
+                && w.expansions.is_empty()
+                && w.substitutions.is_empty())
+    });
+    let read_has_fd_opt = r.words()[read_idx + 1..]
         .iter()
-        .skip(1)
         .any(|w| w.literal == "-u" || (w.literal.starts_with('-') && w.literal.contains('u')));
-    if bare_cmd_name(r) != Some("read")
-        || !r.redirects.is_empty()
-        || r.stage == 0
-        || read_has_fd_opt
-    {
+    if !prefix_ok || !r.redirects.is_empty() || r.stage == 0 || read_has_fd_opt {
         return false;
     }
     let has_same_line_assign = code_cmds.iter().any(|o| {
@@ -1246,6 +1255,29 @@ fn split_find_producers_and_filters<'a>(
     Some((sub_cmds, pipe_up))
 }
 
+fn has_literal_slash_outside_expansions(raw: &str) -> bool {
+    let mut depth = 0usize;
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'}' && depth > 0 {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if depth == 0 && bytes[i] == b'/' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
     if bare_cmd_name(u) == Some("cd") || is_find_exec_cat(u) {
         return true;
@@ -1266,6 +1298,7 @@ fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
             || w.raw
                 .trim_start_matches(['"', '\''])
                 .starts_with(['/', '.'])
+            || has_literal_slash_outside_expansions(&w.raw)
     });
     !has_forbidden
         && (!has_exec || has_exec_cat)
