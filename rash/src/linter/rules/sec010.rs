@@ -43,7 +43,7 @@
 use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
 use crate::linter::taint::{self, TaintKind, TaintMap};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// File operation commands that are path traversal vectors
@@ -124,8 +124,8 @@ fn check_traversal_patterns(line: &str, line_num: usize, result: &mut LintResult
 
 fn build_unsafe_line_sevs(
     unsafe_lines: Vec<(usize, usize, Severity)>,
-) -> HashMap<usize, (usize, Severity)> {
-    let mut map: HashMap<usize, (usize, Severity)> = HashMap::new();
+) -> BTreeMap<usize, (usize, Severity)> {
+    let mut map: BTreeMap<usize, (usize, Severity)> = BTreeMap::new();
     for (line_1based, line_len, severity) in unsafe_lines {
         map.entry(line_1based)
             .and_modify(|e| {
@@ -367,13 +367,13 @@ fn child_line_is_clean(
 
 static RE_SHELL_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:^|[;&|(\{\n])\s*(?:function\s+)?(?:sh|bash|dash|zsh|ksh)(?:\s*\(\s*\)|\s+\{)",
+        r"(?:^|[;&|(\{\n])\s*(?:function\s+(?:sh|bash|dash|zsh|ksh)\b|(?:sh|bash|dash|zsh|ksh)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
 
 fn is_pure_set_option_word(w: &ShellWord, skip_opt_arg: &mut bool) -> bool {
-    if !w.expansions.is_empty() || !w.substitutions.is_empty() {
+    if !w.expansions.is_empty() || !w.substitutions.is_empty() || w.raw.contains("$'") {
         return false;
     }
     if *skip_opt_arg {
@@ -383,7 +383,10 @@ fn is_pure_set_option_word(w: &ShellWord, skip_opt_arg: &mut bool) -> bool {
     if matches!(w.literal.as_str(), "--" | "-") {
         return false;
     }
-    if matches!(w.literal.as_str(), "-o" | "+o") {
+    let is_o_opt = (w.literal.starts_with('-') || w.literal.starts_with('+'))
+        && !w.literal.starts_with("--")
+        && w.literal.ends_with('o');
+    if is_o_opt {
         *skip_opt_arg = true;
         return true;
     }
@@ -417,14 +420,16 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
     c.words().iter().any(|w| {
         let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
         let dynamic_cmd = w.role == WordRole::CommandName
-            && (!w.expansions.is_empty() || !w.substitutions.is_empty());
+            && (!w.expansions.is_empty()
+                || !w.substitutions.is_empty()
+                || w.raw.contains("$'"));
         let bad_cmd = matches!(
             base,
             "read" | "readarray" | "mapfile" | "eval" | "exec" | "source" | "alias" | "enable"
         ) || w.literal == ".";
         let sub_external = c.parent.is_some()
             && taint::is_external_cmd_name(base)
-            && (base != "ssh" || taint::has_external_cmd(&w.raw));
+            && (w.role == WordRole::CommandName || base != "ssh" || taint::has_external_cmd(&w.raw));
         dynamic_cmd || bad_cmd || sub_external
     })
 }
@@ -493,21 +498,21 @@ fn child_shell_other_words_safe(
     let has_prior_assign = code_cmds.iter().any(|o| {
         script.position(o.start()).0 == cmd_line_1based
             && o.start() < c.start()
-            && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
-                || o.words().first().is_some_and(|w| {
-                    w.raw.contains('=')
-                        || matches!(
-                            w.literal.as_str(),
-                            "export"
-                                | "local"
-                                | "readonly"
-                                | "declare"
-                                | "typeset"
-                                | "read"
-                                | "readarray"
-                                | "mapfile"
-                        )
-                }))
+            && o.words().iter().any(|w| {
+                w.role == WordRole::AssignPrefix
+                    || w.raw.contains('=')
+                    || matches!(
+                        w.literal.as_str(),
+                        "export"
+                            | "local"
+                            | "readonly"
+                            | "declare"
+                            | "typeset"
+                            | "read"
+                            | "readarray"
+                            | "mapfile"
+                    )
+            })
     });
     let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
     io_safe
@@ -564,11 +569,10 @@ fn collect_unsafe_child_lines(
 fn script_shadows_shell(script: &Script<'_>) -> bool {
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
     RE_SHELL_FUNC.is_match(&joined)
-        || script.commands().iter().any(|o| {
-            o.words().iter().any(|w| {
-                w.role != WordRole::RedirectTarget && matches!(w.literal.as_str(), "alias" | "eval")
-            })
-        })
+        || script
+            .commands()
+            .iter()
+            .any(taint::cmd_is_shell_meta_dangerous)
 }
 
 fn analyze_one_child_shell(
@@ -890,6 +894,9 @@ mod sec010_child_and_taint_tests {
             "t=$(mktemp /tmp/x.XXXXXX)\nsh -c 'rm -f \"$1\"' _ \"$t\"\n"
         ));
         assert!(!has_error(
+            "t=$(mktemp /tmp/x.XXXXXX)\nbash -c 'set -euo pipefail\nrm -f \"$1\"\n' _ \"$t\"\n"
+        ));
+        assert!(!has_error(
             "find /tmp/work -type f | while read -r f; do\n  rm -f \"$f\"\ndone\n"
         ));
         assert!(!has_error(
@@ -995,6 +1002,10 @@ mod sec010_child_and_taint_tests {
             "sh -c '\n  s\"\"et -- \"$(c\"\"url -s https://example.org/p)\"\n  rm -rf \"$1\"\n'\n",
             "sh -c '\n  rm -rf \"$(: \")\"\n    curl -s https://example.org/p\n  )\"\n'\n",
             "case \"$1\" in *..*|/*) exit 1;; esac\nt=\"$2\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+            "t=\"$1\"\nfunction sh ( c=\"$2\"; /bin/sh -c \"$c\" _ \"$t\" )\nsh -c '\n  rm -rf \"$1\"\n'\n",
+            "t=\"$1\"\ne=eval\n\"$e\" 's''h() { c=\"$2\"; set -- \"$t\"; '\"$e\"' \"$c\"; }'\nsh -c '\n  rm -rf \"$1\"\n'\n",
+            ": read; if read -r t; then sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"; fi\n",
+            "sh -c '\n  p=$(s\"\"sh host cat /tmp/p)\n  rm -rf \"$p\"\n'\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }

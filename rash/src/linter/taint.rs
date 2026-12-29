@@ -873,32 +873,13 @@ fn rhs_taint(ctx: &Ctx, rhs: &str) -> TaintKind {
     from_vars.max(cmd_sub_taint(rhs))
 }
 
-fn cmd_sub_depth_at(s: &str, pos: usize) -> usize {
-    let bytes = s.as_bytes();
-    let limit = pos.min(bytes.len());
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < limit {
-        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'(') {
-            depth += 1;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b')' {
-            depth = depth.saturating_sub(1);
-        }
-        i += 1;
-    }
-    depth
-}
-
 fn ssh_occurrence_is_exempt(rhs: &str, pos: usize, end: usize) -> bool {
     if rhs.contains("${")
         || rhs.contains("IFS=")
         || rhs.contains('|')
         || rhs.contains('`')
         || rhs.contains("<<<")
-        || cmd_sub_depth_at(rhs, pos) > 1
+        || rhs.matches("$(").count() > 1
     {
         return false;
     }
@@ -1238,12 +1219,12 @@ fn bare_cmd_name(u: &ScriptCommand) -> Option<&str> {
 
 static RE_SHADOW_FIND_FUNC: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?:^|[;&|(\{\n])\s*(?:function\s+)?(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read)(?:\s*\(\s*\)|\s+\{)",
+        r"(?:^|[;&|(\{\n])\s*(?:function\s+(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read)\b|(?:find|cd|cat|cut|sort|uniq|tr|awk|grep|rev|read)\s*\(\s*\))",
     )
     .expect("valid regex")
 });
 
-fn cmd_is_dangerous_for_find(o: &ScriptCommand) -> bool {
+pub(crate) fn cmd_is_shell_meta_dangerous(o: &ScriptCommand) -> bool {
     let wrapped = o
         .words()
         .first()
@@ -1254,24 +1235,29 @@ fn cmd_is_dangerous_for_find(o: &ScriptCommand) -> bool {
         .filter(|w| w.role == WordRole::Reserved)
         .count()
         >= 8;
+    let has_any_wrapper = o.words().iter().any(|w| {
+        let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+        WRAPPER_COMMANDS.contains(&base)
+    });
     let has_non_sudo_wrapper = o.words().iter().any(|w| {
         let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
         WRAPPER_COMMANDS.contains(&base) && !matches!(base, "sudo" | "doas")
     });
-    let wrapped_dynamic = has_non_sudo_wrapper
+    let wrapped_dynamic = (has_non_sudo_wrapper
         && o.words()
             .iter()
-            .any(|w| !w.expansions.is_empty() || !w.substitutions.is_empty());
+            .any(|w| !w.expansions.is_empty() || !w.substitutions.is_empty()))
+        || (has_any_wrapper && o.words().iter().any(|w| w.raw.contains("$'")));
     if wrapper_saturated || wrapped_dynamic {
         return true;
     }
     o.words().iter().any(|w| {
         let dynamic_cmd = w.role == WordRole::CommandName
-            && (!w.expansions.is_empty() || !w.substitutions.is_empty());
+            && (!w.expansions.is_empty() || !w.substitutions.is_empty() || w.raw.contains("$'"));
         let bad_builtin = w.role != WordRole::RedirectTarget
             && matches!(
                 w.literal.as_str(),
-                "exec" | "alias" | "eval" | "source" | "enable"
+                "exec" | "alias" | "eval" | "source" | "enable" | "mapfile" | "readarray"
             );
         let bad_dot = w.literal == "."
             && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
@@ -1280,7 +1266,7 @@ fn cmd_is_dangerous_for_find(o: &ScriptCommand) -> bool {
 }
 
 fn script_allows_safe_find(script: &Script<'_>) -> bool {
-    if script.commands().iter().any(cmd_is_dangerous_for_find) {
+    if script.commands().iter().any(cmd_is_shell_meta_dangerous) {
         return false;
     }
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
@@ -1507,6 +1493,7 @@ fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
         }
         w.raw.starts_with('"')
             && w.raw.ends_with('"')
+            && w.expansions.iter().all(|e| e.quoted)
             && !w.raw.contains("\\}")
             && !w.raw.contains("/dev")
             && has_literal_slash_outside_expansions(&w.raw)
@@ -1521,7 +1508,16 @@ fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
 fn is_forbidden_awk_flag(lit: &str) -> bool {
     matches!(
         lit,
-        "-f" | "--file" | "-e" | "--source" | "-i" | "--include" | "-l" | "--load"
+        "-f" | "--file"
+            | "-e"
+            | "--source"
+            | "-i"
+            | "--include"
+            | "-l"
+            | "--load"
+            | "-E"
+            | "--exec"
+            | "-W"
     ) || lit.starts_with("-f")
         || lit.starts_with("--file=")
         || lit.starts_with("-e")
@@ -1530,6 +1526,9 @@ fn is_forbidden_awk_flag(lit: &str) -> bool {
         || lit.starts_with("--include=")
         || lit.starts_with("-l")
         || lit.starts_with("--load=")
+        || lit.starts_with("-E")
+        || lit.starts_with("--exec=")
+        || lit.starts_with("-W")
 }
 
 fn has_literal_ext_suffix(raw: &str) -> bool {
@@ -1546,12 +1545,31 @@ fn has_literal_ext_suffix(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn awk_word_no_split(w: &ShellWord) -> bool {
+    w.expansions.iter().all(|e| e.quoted) && w.substitutions.is_empty() && !w.raw.contains("$'")
+}
+
 fn awk_operand_is_safe(w: &ShellWord) -> bool {
     w.literal == "-"
         || (w.expansions.is_empty()
             && w.substitutions.is_empty()
+            && !w.raw.contains("$'")
             && !w.raw.contains(['*', '?', '[']))
-        || has_literal_ext_suffix(&w.raw)
+        || (awk_word_no_split(w) && has_literal_ext_suffix(&w.raw))
+}
+
+fn awk_flag_advance(words: &[ShellWord], i: usize) -> Option<usize> {
+    let lit = words[i].literal.as_str();
+    if lit == "-F" || lit == "-v" {
+        return words
+            .get(i + 1)
+            .is_some_and(awk_word_no_split)
+            .then_some(i + 2);
+    }
+    if lit.starts_with('-') && lit != "-" {
+        return awk_word_no_split(&words[i]).then_some(i + 1);
+    }
+    None
 }
 
 fn awk_program_is_literal(u: &ScriptCommand) -> bool {
@@ -1562,13 +1580,15 @@ fn awk_program_is_literal(u: &ScriptCommand) -> bool {
     let mut i = 1;
     while i < words.len() {
         let lit = words[i].literal.as_str();
-        if lit == "-F" || lit == "-v" {
-            i += 2;
-        } else if lit.starts_with('-') && lit != "-" {
-            i += 1;
+        if lit.starts_with('-') && lit != "-" {
+            let Some(next) = awk_flag_advance(words, i) else {
+                return false;
+            };
+            i = next;
         } else {
             return words[i].expansions.is_empty()
                 && words[i].substitutions.is_empty()
+                && !words[i].raw.contains("$'")
                 && words[i + 1..].iter().all(awk_operand_is_safe);
         }
     }
@@ -2125,6 +2145,7 @@ mod taint_script_tests {
             "$(printf '%s' ssh-keygen | cut -c1-3) host cat /tmp/path",
             "$(basename /ssh/) host cat /tmp/p",
             "$(cut -c2-4 <<< /ssh/) host cat /tmp/p",
+            "$(: \")\"; $(basename $(: \")\"; dirname /ssh/x)) host cat /tmp/p",
         ] {
             assert!(has_external_cmd(cmd), "must detect external cmd: {cmd}");
         }
@@ -2141,6 +2162,7 @@ mod taint_script_tests {
             "d=/tmp/work\nl=/tmp/locks\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'NR==FNR{a[$2];next} !($0 in a)' \"$l\"/*.sha256 - | while read -r f; do\n  echo \"$f\"\ndone\n",
             "find \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
             "new=$(mktemp -d /tmp/x.XXXXXX)\ntrap 'rm -rf \"${new:?}\"' EXIT\nd=/tmp/work\nl=/tmp/locks\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'NR==FNR{a[$2];next} !($0 in a)' \"$l\"/*.sha256 - | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "if [[ \"$x\" == foo ]]; then\nfind /tmp -type f | while read -r f; do\n  echo \"$f\"\ndone\nfi\n",
         ];
         for s in safe_cases {
             let last_body = s.lines().count() - 2;
@@ -2215,6 +2237,14 @@ mod taint_script_tests {
             "find /dev/null | cut -c1- /d?v/stdin | while read -r f; do\n  echo \"$f\"\ndone\n",
             "find /tmp -type f | while read -r f; do\n  A=1 { 2>/dev/null || true\n  echo \"$f\"\ndone <<< \"$1\"\n",
             "find /tmp -type f | while read -r f; do\n  time command -v { >/dev/null 2>&1 || true\n  echo \"$f\"\ndone <<< \"$1\"\n",
+            "TARGET=\"$1\"\nfunction find ( printf '%s\\n' \"$TARGET\" )\nfind /dev/null | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /tmp -type f | while read -r f; do\n  [[ { ]]\n  echo \"$f\"\ndone <<< \"$1\"\n",
+            "if true; then\n  find /dev/null | while read -r f; do\n    time case a in a) :;; esac\n    echo \"$f\"\n  done <<< \"$1\"\nfi\n",
+            "find /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  mapfile -C 'exec <<< \"$1\" #' -c 1 <<< x\ndone\n",
+            "find /etc/hosts /etc/passwd | while read -r f; do\n  echo \"$f\"\n  $'\\x65xec' <<< \"$1\"\ndone\n",
+            "export TARGET=\"$1\"\ne=\"/dev/null -exec \"\nfind \"\"$e\"/bin/sh\" -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\na='x=1 BEGIN{print(ENVIRON[\"TARGET\"])}'\nfind /dev/null | awk -v $a - | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "export TARGET=\"$1\"\np=\"/proc/self/environ \"\nfind /dev/null | awk 'BEGIN{RS=\"\\0\"} /^TARGET=/{print substr($0,8)}' \"\"$p\"\".a | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
@@ -2283,6 +2313,12 @@ mod taint_script_tests {
         assert_eq!(
             analyze(ml_pipe).line_taint(1, "  awk '{print $1}'"),
             TaintKind::Clean
+        );
+        let then_case =
+            "x=\"$(if true; then case a in\na) echo \"hi\n'\" ;; esac; fi)\" ; rm -rf \"$1\" # '\n";
+        assert_eq!(
+            analyze(then_case).line_taint(2, "'\" ;; esac; fi)\" ; rm -rf \"$1\" # '"),
+            TaintKind::External
         );
     }
 }

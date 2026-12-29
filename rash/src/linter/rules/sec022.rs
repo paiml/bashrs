@@ -75,19 +75,21 @@ fn script_has_dangerous_cmd(script: &Script<'_>) -> bool {
             WRAPPER_COMMANDS.contains(&base)
         });
         let wrapped_dynamic = has_wrapper
-            && o.words()
-                .iter()
-                .any(|w| !w.expansions.is_empty() || !w.substitutions.is_empty());
+            && o.words().iter().any(|w| {
+                !w.expansions.is_empty() || !w.substitutions.is_empty() || w.raw.contains("$'")
+            });
         if wrapper_saturated || wrapped_dynamic {
             return true;
         }
         o.words().iter().any(|w| {
             let dynamic_cmd = w.role == WordRole::CommandName
-                && (!w.expansions.is_empty() || !w.substitutions.is_empty());
+                && (!w.expansions.is_empty()
+                    || !w.substitutions.is_empty()
+                    || w.raw.contains("$'"));
             let bad_builtin = w.role != WordRole::RedirectTarget
                 && matches!(
                     w.literal.as_str(),
-                    "exec" | "alias" | "eval" | "source" | "enable" | "trap"
+                    "exec" | "alias" | "eval" | "source" | "enable" | "trap" | "mapfile" | "readarray"
                 );
             let bad_dot = w.literal == "."
                 && (matches!(w.role, WordRole::CommandName | WordRole::Reserved) || wrapped);
@@ -114,7 +116,9 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
         commands.iter().any(|c| {
             let safe_printer = is_bare_command(c, "echo")
                 || (is_bare_command(c, "printf")
-                    && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-')));
+                    && c.words()
+                        .get(1)
+                        .is_some_and(|w| !w.literal.starts_with('-') && !w.raw.contains("$'")));
             let cmd_end = c
                 .words()
                 .last()
@@ -432,6 +436,13 @@ mod tests {
             "{\n  command -v } >/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
             "{\n  A=1 } 2>/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
             "{\n  time command -v } >/dev/null 2>&1 || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  [[ } ]]\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  'time' } 2>/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  time -p -p } 2>/dev/null || true\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "{\n  time case a in a) :;; esac\n  echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "$'\\x65xec' > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "printf $'\\x2dv' cmd 'echo \"%s\" >> ~/.ssh/authorized_keys' \"$key\"\neval \"$cmd\"\n",
+            "mapfile -C 'exec > >(sh) #' -c 1 <<< x\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "e=exec\ncommand -p -p -p -p -p -p -p -p \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "e=exec\nenv -u FOO \"$e\" > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' |& sh\n",

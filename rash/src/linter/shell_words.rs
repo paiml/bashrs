@@ -149,6 +149,12 @@ const RESERVED_WORDS: &[&str] = &[
     "select", "in", "function", "coproc", "!", "{", "}", "[[", "]]",
 ];
 
+/// Reserved words that introduce a fresh command position (excluding `[[`/`]]`,
+/// closers like `fi`/`done`/`esac`/`}`, and clause markers like `in`).
+pub(super) const CMD_START_KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "while", "until", "do", "!", "{", "coproc",
+];
+
 /// Reserved words that start a block
 const BLOCK_STARTS: &[&str] = &["{", "[[", "if", "while", "until", "for", "select", "case"];
 
@@ -927,6 +933,27 @@ struct CmdState {
     subscript: bool,
 }
 
+fn can_precede_reserved(words: &[ShellWord]) -> bool {
+    let mut saw_time = false;
+    let mut prev_was_time = false;
+    for prev in words {
+        if prev.role != WordRole::Reserved || prev.raw != prev.literal {
+            return false;
+        }
+        if prev.literal == "time" && !saw_time {
+            saw_time = true;
+            prev_was_time = true;
+        } else if prev.literal == "-p" && prev_was_time {
+            prev_was_time = false;
+        } else if CMD_START_KEYWORDS.contains(&prev.literal.as_str()) {
+            prev_was_time = false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 impl CmdState {
     fn new() -> Self {
         Self {
@@ -950,13 +977,7 @@ impl CmdState {
         if self.is_assignment(&w.raw) {
             return WordRole::AssignPrefix;
         }
-        let allow_reserved = self.words.iter().all(|prev| {
-            prev.role == WordRole::Reserved
-                && (RESERVED_WORDS.contains(&prev.literal.as_str())
-                    || prev.literal == "time"
-                    || (prev.literal == "-p" && self.words.iter().any(|w0| w0.literal == "time")))
-        });
-        if allow_reserved
+        if can_precede_reserved(&self.words)
             && w.expansions.is_empty()
             && w.raw == w.literal
             && RESERVED_WORDS.contains(&w.literal.as_str())
@@ -1020,6 +1041,8 @@ impl CmdState {
         w.role = self.role_for(&w);
         if w.role == WordRole::CommandName {
             self.name = command_name_of(&w);
+            self.stage = Stage::Args;
+        } else if w.role == WordRole::Reserved && w.raw == "[[" {
             self.stage = Stage::Args;
         }
         self.words.push(w);
@@ -1587,6 +1610,10 @@ mod tests {
             "{\n  command -v } >/dev/null || true\n  echo ok\n} | sh\n",
             "{\n  time command -v } >/dev/null 2>&1 || true\n  echo ok\n} | sh\n",
             "{\n  A=1 } 2>/dev/null || true\n  echo ok\n} | sh\n",
+            "{\n  [[ } ]]\n  echo ok\n} | sh\n",
+            "{\n  'time' } 2>/dev/null || true\n  echo ok\n} | sh\n",
+            "{\n  time -p -p } 2>/dev/null || true\n  echo ok\n} | sh\n",
+            "{\n  time case a in a) :;; esac\n  echo ok\n} | sh\n",
         ] {
             let script = Script::new(src);
             let echo = script
@@ -1598,6 +1625,16 @@ mod tests {
                 "must not pop enclosing {{ block in:\n{src}"
             );
         }
+        let cond = Script::new("if [[ \"$x\" == foo ]]; then echo ok; fi\n");
+        let cond_cmd = cond.code().next().expect("cond command present");
+        assert!(
+            cond_cmd
+                .words()
+                .iter()
+                .find(|w| w.raw == "\"$x\"")
+                .is_some_and(|w| w.role == WordRole::Argument),
+            "words inside [[ ... ]] must be Argument, not CommandName"
+        );
         for src in ["time {\n  echo ok\n}\n", "time -p {\n  echo ok\n}\n"] {
             let script = Script::new(src);
             let echo = script

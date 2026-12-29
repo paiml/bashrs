@@ -1074,11 +1074,64 @@ impl Scanner {
         i + 1
     }
 
+    fn is_cmd_sep(b: u8) -> bool {
+        matches!(b, b';' | b'&' | b'|' | b'(')
+    }
+
+    fn prev_word_range(bytes: &[u8], mut j: usize) -> Option<(usize, usize)> {
+        while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+            j -= 1;
+        }
+        if j == 0 || Self::is_cmd_sep(bytes[j - 1]) {
+            return None;
+        }
+        let end = j;
+        while j > 0 && !bytes[j - 1].is_ascii_whitespace() && !Self::is_cmd_sep(bytes[j - 1]) {
+            j -= 1;
+        }
+        Some((j, end))
+    }
+
+    fn is_cmd_start_word(bytes: &[u8], start: usize, end: usize) -> bool {
+        let tok = &bytes[start..end];
+        if tok == b"-p" {
+            return Self::prev_word_range(bytes, start)
+                .is_some_and(|(s, e)| &bytes[s..e] == b"time");
+        }
+        matches!(
+            tok,
+            b"then"
+                | b"else"
+                | b"elif"
+                | b"do"
+                | b"if"
+                | b"while"
+                | b"until"
+                | b"!"
+                | b"time"
+                | b"{"
+        )
+    }
+
+    /// True when `bytes[..i]` ends at index 0, a command separator, or a chain
+    /// of command-introducing keywords (`then`, `else`, `do`, `time`, `{`, …)
+    /// preceded by one.
+    fn preceded_by_cmd_start(bytes: &[u8], mut j: usize) -> bool {
+        while let Some((start, end)) = Self::prev_word_range(bytes, j) {
+            if !Self::is_cmd_start_word(bytes, start, end) {
+                return false;
+            }
+            j = start;
+        }
+        true
+    }
+
     /// Is the word at `i` a shell keyword in *command* position?
     ///
-    /// Deliberately strict: only after a newline, `;`, `|`, `&` or `(`. That
-    /// keeps `echo case` — where `case` is an ordinary argument — from opening
-    /// a construct that never closes.
+    /// Deliberately strict: only after a newline, `;`, `|`, `&`, `(`, or a
+    /// command-introducing keyword (`then`, `do`, `time`, `{`, …). That keeps
+    /// `echo case` — where `case` is an ordinary argument — from opening a
+    /// construct that never closes.
     fn keyword_at(bytes: &[u8], i: usize, word: &[u8]) -> bool {
         if !bytes[i..].starts_with(word) {
             return false;
@@ -1087,14 +1140,10 @@ impl Scanner {
         match bytes.get(i + word.len()) {
             None => {}
             Some(b) if b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|') => {}
+            Some(b')' | b'}') if word == b"esac" => {}
             _ => return false,
         }
-        // Preceded only by whitespace since a command separator.
-        let mut j = i;
-        while j > 0 && bytes[j - 1].is_ascii_whitespace() {
-            j -= 1;
-        }
-        j == 0 || matches!(bytes[j - 1], b';' | b'&' | b'|' | b'(')
+        Self::preceded_by_cmd_start(bytes, i)
     }
 
     fn pop_if(&mut self, ctx: Ctx) {

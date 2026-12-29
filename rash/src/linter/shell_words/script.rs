@@ -207,6 +207,29 @@ impl<'a> Script<'a> {
     }
 }
 
+fn pad_chunk_line(
+    chunk: &mut Chunk,
+    line: &str,
+    layout: LineLayout,
+    start: usize,
+    next: usize,
+    source_len: usize,
+) {
+    let end = next - chunk.base;
+    while chunk.text.len() + 1 < end {
+        chunk.text.push(' ');
+    }
+    if chunk.base + chunk.text.len() < source_len {
+        let is_joined = layout.continued && line.len() + 1 == next - start;
+        if is_joined && chunk.text.pop().is_some() {
+            // The lexer drops a `\` before a line break, which joins two halves of a word.
+            chunk.text.push('\\');
+        }
+        let is_break = is_joined || !layout.continued;
+        chunk.text.push(if is_break { '\n' } else { ' ' });
+    }
+}
+
 /// Split the source where no construct is open. Comments and here-documents become blanks.
 fn chunks(source: &str, regions: &QuotedRegions, line_starts: &[usize]) -> Vec<Chunk> {
     let mut out: Vec<Chunk> = Vec::new();
@@ -229,19 +252,7 @@ fn chunks(source: &str, regions: &QuotedRegions, line_starts: &[usize]) -> Vec<C
         // `lines` drops the `\r` of a `\r\n`.
         let next = line_starts.get(n + 1).copied().unwrap_or(source.len());
         let start = line_starts.get(n).copied().unwrap_or(source.len());
-        let end = next - chunk.base;
-        while chunk.text.len() + 1 < end {
-            chunk.text.push(' ');
-        }
-        if chunk.base + chunk.text.len() < source.len() {
-            let is_joined = layout.continued && line.len() + 1 == next - start;
-            if is_joined && chunk.text.pop().is_some() {
-                // The lexer drops a `\` before a line break, which joins two halves of a word.
-                chunk.text.push('\\');
-            }
-            let is_break = is_joined || !layout.continued;
-            chunk.text.push(if is_break { '\n' } else { ' ' });
-        }
+        pad_chunk_line(chunk, line, layout, start, next, source.len());
     }
     out
 }
@@ -780,13 +791,25 @@ fn strings(w: &ShellWord) -> impl Iterator<Item = (usize, &str, bool)> {
     strings.filter(|(_, text, _)| text.contains(char::is_whitespace))
 }
 
+fn step_cmd_start_raw(raw: &str, saw_time: &mut bool, prev_was_time: &mut bool) -> bool {
+    if raw == "time" && !*saw_time {
+        *saw_time = true;
+        *prev_was_time = true;
+        return true;
+    }
+    let ok = (raw == "-p" && *prev_was_time) || super::CMD_START_KEYWORDS.contains(&raw);
+    *prev_was_time = false;
+    ok
+}
+
 /// Are all words from `start` to `k` such that a command still has to follow?
 fn starts_command(text: &Text<'_>, start: usize, k: usize) -> bool {
     let words = text.toks.get(start..k).unwrap_or(&[]);
+    let (mut saw_time, mut prev_was_time) = (false, false);
     words.iter().all(|t| match t {
         Tok::Word(w) => {
             let raw = text.text.get(w.start..w.end).unwrap_or("");
-            super::RESERVED_WORDS.contains(&raw)
+            step_cmd_start_raw(raw, &mut saw_time, &mut prev_was_time)
         }
         _ => false,
     })
