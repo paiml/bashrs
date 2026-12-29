@@ -130,27 +130,28 @@ pub fn check(source: &str) -> LintResult {
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
 
     let mut cwd = CwdTaint::default();
-    let mut in_child_script = false;
+    let (mut in_child_script, mut child_had_file_op) = (false, false);
     for (line_num, line) in source.lines().enumerate() {
         let trimmed = line.trim();
-
         if in_child_script {
+            child_had_file_op |= contains_child_file_op(line.split_once('\'').map_or(line, |(b, _)| b));
             let masked = mask_child_shell_line(line, &mut in_child_script);
-            if !masked.trim().is_empty() {
-                check_file_ops(&masked, line_num, &taint, &mut result);
-                track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
+            if !in_child_script {
+                if !masked.trim().is_empty() {
+                    check_file_ops(&masked, line_num, &taint, &mut result);
+                    check_traversal_patterns(&masked, line_num, &mut result);
+                    track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
+                    if child_had_file_op && taint.line_taint(line_num, &masked) == TaintKind::External {
+                        result.add(Diagnostic::new("SEC010", Severity::Error, "Path traversal risk in sh -c - tainted argument passed to child file operation", Span::new(line_num + 1, 1, line_num + 1, line.len())));
+                    }
+                }
+                child_had_file_op = false;
             }
             continue;
         }
-
-        if trimmed.starts_with('#')
-            || is_heredoc_pattern(line)
-            || heredoc_body.contains(&(line_num + 1))
-        {
-            continue;
-        }
-
+        if trimmed.starts_with('#') || is_heredoc_pattern(line) || heredoc_body.contains(&(line_num + 1)) { continue; }
         let masked = mask_child_shell_line(line, &mut in_child_script);
+        if in_child_script { child_had_file_op = line.rfind('\'').is_some_and(|i| contains_child_file_op(&line[i + 1..])); }
         check_file_ops(&masked, line_num, &taint, &mut result);
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
@@ -215,43 +216,50 @@ fn track_cwd_taint(
     }
 }
 
-/// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
-/// scope; its `$1` is that child's own positional, not this script's input.
-/// Blank both single-line and multi-line single-quoted `-c` spans (same length,
-/// so spans stay valid) before the rule looks at the line.
+fn contains_child_file_op(l: &str) -> bool {
+    contains_file_operation(l) || find_command(l, "chmod").is_some() || find_command(l, "chown").is_some()
+}
+fn scan_code_prefix(line: &str, limit: usize) -> (usize, bool) {
+    let (b, mut q, mut i, end) = (line.as_bytes(), None::<u8>, 0, limit.min(line.len()));
+    while i < end {
+        match q {
+            Some(b'"') if b[i] == b'\\' => i += 1,
+            Some(c) if b[i] == c => q = None,
+            Some(_) => {}
+            None if b[i] == b'\\' => i += 1,
+            None if b[i] == b'\'' || b[i] == b'"' => q = Some(b[i]),
+            None if b[i] == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) => return (i, false),
+            None => {}
+        }
+        i += 1;
+    }
+    (end, q.is_none())
+}
+/// GH-528: mask single-quoted `sh -c` / `bash -c` scripts (single-line and multi-line).
 fn mask_child_shell_line(line: &str, in_child: &mut bool) -> String {
-    static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)'").unwrap()
-    });
-    static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)$").unwrap()
-    });
-    let mut out = line.to_string();
-    let mut scan_from = 0;
+    static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)'").unwrap());
+    static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)$").unwrap());
+    let (mut out, mut scan_from) = (line.to_string(), 0);
     if *in_child {
-        if let Some(close) = line.find('\'') {
-            out.replace_range(0..close, &" ".repeat(close));
-            *in_child = false;
-            scan_from = close + 1;
-        } else {
-            return " ".repeat(line.len());
+        let Some(close) = line.find('\'') else { return " ".repeat(line.len()); };
+        out.replace_range(0..=close, &" ".repeat(close + 1));
+        *in_child = false;
+        scan_from = close + 1;
+    }
+    let mut last_end = scan_from;
+    for caps in CHILD.captures_iter(&line[scan_from..]) {
+        let (m0, body) = (caps.get(0).expect("g0"), caps.get(1).expect("g1"));
+        if scan_code_prefix(line, scan_from + m0.start()).1 {
+            out.replace_range(scan_from + body.start()..scan_from + body.end(), &" ".repeat(body.len()));
+            last_end = scan_from + m0.end();
         }
     }
-    let tail = &line[scan_from..];
-    let mut last_end = scan_from;
-    for caps in CHILD.captures_iter(tail) {
-        let body = caps.get(1).expect("group 1");
-        let start = scan_from + body.start();
-        let end = scan_from + body.end();
-        out.replace_range(start..end, &" ".repeat(body.len()));
-        last_end = scan_from + caps.get(0).expect("group 0").end();
-    }
     if let Some(caps) = CHILD_OPEN.captures(&line[last_end..]) {
-        let body = caps.get(1).expect("group 1");
-        let start = last_end + body.start();
-        let end = last_end + body.end();
-        out.replace_range(start..end, &" ".repeat(body.len()));
-        *in_child = true;
+        let (m0, body) = (caps.get(0).expect("g0"), caps.get(1).expect("g1"));
+        if scan_code_prefix(line, last_end + m0.start()).1 {
+            out.replace_range(last_end + body.start()..last_end + body.end(), &" ".repeat(body.len()));
+            *in_child = true;
+        }
     }
     out
 }
@@ -391,12 +399,17 @@ fn is_validation_context(line: &str) -> bool {
 }
 
 /// Issue #106: Check if this is a heredoc pattern
-/// Heredocs like `cat <<EOF`, `cat <<'REARM_SEAT'`, or `cat <<-EOF` are not file reads
+/// Heredocs like `cat <<EOF`, `cat <<'EOF'`, or `cat <<-EOF` are not file reads
 fn is_heredoc_pattern(line: &str) -> bool {
     static HEREDOC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:cat|echo|read|tee)\s*<<").unwrap()
     });
-    line.contains("<<") && HEREDOC.is_match(line)
+    let code = &line[..scan_code_prefix(line, line.len()).0];
+    let Some(m) = HEREDOC.find(code) else { return false; };
+    let (before, after) = (&code[..m.start()], &code[m.end()..]);
+    !before.contains(';') && !before.contains("&&") && !before.contains("||") && !after.contains(';')
+        && !code.split_once('>').is_some_and(|(_, r)| r.contains('$'))
+        && (!after.contains('$') || (!m.as_str().starts_with("tee") && !after.starts_with('<')))
 }
 
 #[cfg(test)]
@@ -458,24 +471,41 @@ mod sec010_fp_regression_tests {
             .any(|d| d.code == "SEC010" && d.severity == Severity::Error)
     }
 
+    fn has_diag(script: &str) -> bool {
+        check(script).diagnostics.iter().any(|d| d.code == "SEC010")
+    }
+
     #[test]
     fn test_sec010_no_error_quoted_heredoc_cat() {
-        let script = "seat=\"$(cat <<'REARM_SEAT'\nfoo\nREARM_SEAT\n)\"\n";
-        assert!(!has_error(script), "quoted heredoc cat must not fire SEC010 Error");
+        let script1 = "seat=\"$(cat <<'EOF'\nfoo\nEOF\n)\"\nrm -f \"$seat\"\n";
+        assert!(!has_error(script1), "quoted heredoc cat must not fire SEC010 Error");
+        let script2 = "seat=\"$(cat<<'EOF'\nfoo\nEOF\n)\"\nrm -f \"$seat\"\n";
+        assert!(!has_error(script2), "no-space heredoc cat<< must not fire SEC010 Error");
+        // Same-shape must-stay-red controls
+        assert!(has_error("cat <<'EOF' > \"$1\"\nfoo\nEOF\n"));
+        assert!(!super::is_heredoc_pattern("tee <<'EOF' \"$1\""));
+        assert!(has_error("rm -rf \"$1\"; cat<<'EOF'\nfoo\nEOF\n"));
+        assert!(has_error("rm -rf \"$1\" # cat <<EOF\n"));
     }
 
     #[test]
     fn test_sec010_no_error_awk_single_quoted_positional() {
-        let script = "tmp=/opt/models/m.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\n[ \"$got\" = \"abc\" ] || { rm -f \"$tmp\"; exit 1; }\n";
+        let script = "tmp=/opt/models/m.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$got\"\n";
         assert!(
             !has_error(script),
             "$1 inside single-quoted awk must not taint as external"
         );
+        let sed_script = "got=\"$(printf 'a' | sed 's/$1/b/')\"\nrm -f \"$got\"\n";
+        assert!(!has_error(sed_script), "$1 inside single-quoted sed must not taint");
+        // Same-shape must-stay-red controls
+        assert!(has_error("got=\"$(sha256sum /etc/hosts | awk \"{print $1}\")\"\nrm -f \"$got\"\n"));
+        assert!(has_error("x=$'a\\'b'\"$1\"\nrm -rf \"$x\"\n"));
+        assert!(has_error("x=\"$(case a in a) echo \"it's\" \"$1\";; esac)\"\nrm -rf \"$x\"\n"));
     }
 
     #[test]
     fn test_sec010_no_error_dot_ssh_path_in_mktemp() {
-        let script = "kf=$(mktemp ~/.ssh/.rdkey.XXXXXX)\nrm -f \"${kf:?}\"\n";
+        let script = "kf=$(mktemp ~/.ssh/.tmpkey.XXXXXX)\nrm -f \"${kf:?}\"\n";
         assert!(
             !has_error(script),
             ".ssh path segment must not match ssh in EXTERNAL_DATA_CMDS"
@@ -485,6 +515,20 @@ mod sec010_fp_regression_tests {
             !has_error(keygen),
             "hyphenated ssh-keygen must not match ssh in EXTERNAL_DATA_CMDS"
         );
+        // Same-shape must-stay-red controls
+        for cmd in [
+            "x=$(/usr/bin/ssh host cat path)\nrm -rf \"$x\"\n",
+            "x=$(/usr/bin/curl -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(sudo -u root curl -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(env -i ssh host cat path)\nrm -rf \"$x\"\n",
+            "x=$(command -p curl -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(timeout 5 curl -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(\\curl -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(\"curl\" -s https://example.org/p)\nrm -rf \"$x\"\n",
+            "x=$(if curl -s https://example.org/p; then :; fi)\nrm -rf \"$x\"\n",
+        ] {
+            assert!(has_error(cmd), "external cmd control must fire Error: {cmd:?}");
+        }
     }
 
     #[test]
@@ -494,45 +538,41 @@ mod sec010_fp_regression_tests {
             !has_error(script),
             "multi-line sh -c '...' positional must not fire SEC010 Error"
         );
+        // Same-shape must-stay-red controls
+        assert!(has_error(": # sh -c '\nrm -rf \"$1\"\n"));
+        assert!(has_error("echo \"sh -c '\"\nrm -rf \"$1\"\n"));
+        assert!(has_diag("sh -c '\n  echo ok\n' ; cat \"../../etc/passwd\"\n"));
+        assert!(has_error("sh -c '\n  rm -rf \"$1\"\n' _ \"$1\"\n"));
+        assert!(has_error("sh -c \"\n  cd \\\"$1\\\"\n\"\n"));
     }
 
     #[test]
     fn test_sec010_no_error_local_pipe_while_read() {
         let script1 = "find /sys/fs/cgroup -name cgroup.procs -exec cat {} + | while read -r p; do cat \"/proc/$p/comm\"; done\n";
-        assert!(
-            !has_error(script1),
-            "local find | while read must not fire SEC010 Error"
-        );
+        assert!(!has_error(script1));
         let script1_multi = "find /sys/fs/cgroup -name cgroup.procs -exec cat {} + | while read -r p; do\n  cat \"/proc/$p/comm\"\ndone\n";
-        assert!(
-            !has_error(script1_multi),
-            "multi-line local find | while read must not fire SEC010 Error"
-        );
+        assert!(!has_error(script1_multi));
         let script2 = "d=/opt/tools\n(cd \"$d\" && find . ! -type d) | while read -r f; do rm -f \"${d:?}/$f\"; done\n";
-        assert!(
-            !has_error(script2),
-            "local subshell find | while read must not fire SEC010 Error"
-        );
+        assert!(!has_error(script2));
+        // Same-shape must-stay-red controls
+        for script in [
+            "echo ok | true; read -r f\nrm -rf \"$f\"\n",
+            "x=$(ls | head -1); read -r f\nrm -rf \"$f\"\n",
+            "echo \"a\\\"|\"; curl -s https://example.org/l | while read -r f; do rm -rf \"$f\"; done\n",
+            "curl -s https://example.org/l \\\n  | while read -r f; do rm -rf \"$f\"; done\n",
+            "head -n 10 | while read -r f; do rm -rf \"$f\"; done\n",
+            "cat \"$1\" | while read -r f; do rm -rf \"$f\"; done\n",
+        ] {
+            assert!(has_error(script), "pipe/read control must fire Error: {script:?}");
+        }
     }
 
     #[test]
     fn test_sec010_still_fires_error_on_real_external_inputs() {
         assert!(has_error("cat \"$1\"\n"), "positional $1 must still fire Error");
-        assert!(
-            has_error("read -r f\ncat \"$f\"\n"),
-            "unpiped stdin read must still fire Error"
-        );
-        assert!(
-            has_error("curl -s https://example.org/list | while read -r f; do rm -rf \"$f\"; done\n"),
-            "external pipe to while read must still fire Error"
-        );
-        assert!(
-            has_error("x=$(ssh host cat path)\nrm -rf \"$x\"\n"),
-            "real ssh in command position must still fire Error"
-        );
-        assert!(
-            has_error("x=$(cat)\nrm -rf \"$x\"\n"),
-            "real stdin-reading cat must still fire Error"
-        );
+        assert!(has_error("read -r f\ncat \"$f\"\n"), "unpiped stdin read must still fire Error");
+        assert!(has_error("curl -s https://example.org/list | while read -r f; do rm -rf \"$f\"; done\n"));
+        assert!(has_error("x=$(ssh host cat path)\nrm -rf \"$x\"\n"));
+        assert!(has_error("x=$(cat)\nrm -rf \"$x\"\n"));
     }
 }

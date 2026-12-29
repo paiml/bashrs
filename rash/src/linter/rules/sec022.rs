@@ -30,7 +30,7 @@ static RE_CRONTAB_INJECT: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"crontab\s+-").expect("valid regex"));
 
 static RE_AUTHKEYS: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r">>\s*~?/?\.?ssh/authorized_keys").expect("valid regex"));
+    LazyLock::new(|| regex::Regex::new(r">>\s*(?:\S*/)?\.?ssh/authorized_keys").expect("valid regex"));
 
 static RE_LD_PRELOAD: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"LD_PRELOAD=\S+\s+\S+").expect("valid regex"));
@@ -41,14 +41,23 @@ static RE_PATH_PREPEND: LazyLock<regex::Regex> =
 static RE_WORLD_WRITABLE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"chmod\s+(?:777|o\+w)\s+/etc/").expect("valid regex"));
 
-/// Does any `RE_AUTHKEYS` match on `line_num` sit at a real parsed redirect?
-fn has_authkeys_redirect(source: &str, line_num: usize) -> bool {
-    let script = Script::new(source);
-    let start = source.lines().take(line_num - 1).map(|l| l.len() + 1).sum::<usize>();
-    RE_AUTHKEYS.find_iter(script.line(line_num)).any(|m| {
-        let at = start + m.start();
-        script.commands().iter().any(|c| c.redirects.iter().any(|r| r.1 == at))
-    })
+/// True only for plain `echo`/`printf` with no unquoted metacharacters and `RE_AUTHKEYS` inside `'...'`.
+fn is_single_quoted_echo_literal(line: &str) -> bool {
+    let t = line.trim();
+    if !t.starts_with("echo ") && !t.starts_with("printf ") { return false; }
+    let (b, mut sq, mut sq0, mut dq, mut i) = (t.as_bytes(), Vec::new(), None, false, 0);
+    while i < b.len() {
+        let sub = b[i] == b'`' || (b[i] == b'$' && b.get(i + 1) == Some(&b'('));
+        if let Some(s) = sq0 {
+            if b[i] == b'\'' { sq.push(s + 1..i); sq0 = None; }
+        } else if b[i] == b'\\' && i + 1 < b.len() { i += 1; }
+        else if b[i] == b'"' { dq = !dq; }
+        else if dq { if sub { return false; } }
+        else if b[i] == b'\'' { sq0 = Some(i); }
+        else if sub || b";|&><".contains(&b[i]) { return false; }
+        i += 1;
+    }
+    sq0.is_none() && !dq && RE_AUTHKEYS.find_iter(t).all(|m| sq.iter().any(|r| m.start() >= r.start && m.end() <= r.end))
 }
 
 /// Is every append to `authorized_keys` on the line `grep -q key file || printf … key >> file`,
@@ -151,7 +160,7 @@ pub fn check(source: &str) -> LintResult {
             ));
         }
 
-        if RE_AUTHKEYS.is_match(line) && has_authkeys_redirect(source, ln) {
+        if RE_AUTHKEYS.is_match(line) && !is_single_quoted_echo_literal(line) {
             let (severity, message) = if adds_constant_keys_once(source, ln) {
                 (
                     Severity::Warning,
@@ -311,5 +320,26 @@ mod tests {
             !diags.iter().any(|d| d.severity == Severity::Error),
             "constant-key guarded append must not emit SEC022 Error"
         );
+    }
+
+    #[test]
+    fn test_authorized_keys_hardened_bypass_controls_still_fire_error() {
+        let cases = [
+            "#!/bin/sh\r\necho \"$key\" >> ~/.ssh/authorized_keys\r\n",
+            "sudo sh -c 'cat /tmp/k >> /root/.ssh/authorized_keys'\n",
+            "eval 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "echo '>> ~/.ssh/authorized_keys' >> ~/.ssh/authorized_keys\n",
+            "echo '>> ~/.ssh/authorized_keys' | sh\n",
+            "echo \"$k\" 1>> ~/.ssh/authorized_keys\n",
+        ];
+        for script in cases {
+            let diags = check(script).diagnostics;
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.code == "SEC022" && d.severity == Severity::Error),
+                "bypass control must still fire SEC022 Error: {script:?}"
+            );
+        }
     }
 }
