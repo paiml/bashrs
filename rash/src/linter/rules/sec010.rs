@@ -310,11 +310,17 @@ fn word_has_external_taint(w: &ShellWord, cmd_line: usize, taint: &TaintMap) -> 
 }
 
 fn line_sets_positional(line: &str) -> bool {
-    let Some(pos) = taint::word_pos(line, "set") else {
-        return false;
-    };
-    let rest = line.get(pos + 3..).unwrap_or("");
-    rest.contains("$(") || rest.contains('`') || rest.contains(" --") || rest.contains('$')
+    let mut from = 0;
+    while let Some(rel) = line.get(from..).and_then(|s| taint::word_pos(s, "set")) {
+        let after = from + rel + 3;
+        let rest = line.get(after..).unwrap_or("");
+        let stmt = rest.split([';', '&', '|']).next().unwrap_or("");
+        if rest.contains("$(") || rest.contains('`') || stmt.contains(" --") || stmt.contains('$') {
+            return true;
+        }
+        from = after;
+    }
+    false
 }
 
 struct ChildShellAnalysis {
