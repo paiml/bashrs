@@ -1627,7 +1627,7 @@ fn is_safe_bin_override_cmd(o: &ScriptCommand, ctx: &Ctx, source: &str) -> bool 
     };
     let var_ok = is_valid_name(var)
         && !word_touches_shell_env(var)
-        && ctx.current.get(var).is_none()
+        && !ctx.current.contains_key(var)
         && !source.contains(&format!("{var}="));
     let args_ok = !words[1..].is_empty()
         && words[1..].iter().all(|w| {
