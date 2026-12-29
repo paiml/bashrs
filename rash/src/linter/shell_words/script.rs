@@ -467,12 +467,22 @@ struct Text<'t> {
     toks: &'t [Tok],
 }
 
-#[derive(Default)]
 struct ReadState {
     start: usize,
     before: Link,
     stage: u32,
     in_double_bracket: bool,
+}
+
+impl Default for ReadState {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            before: Link::Other,
+            stage: 0,
+            in_double_bracket: false,
+        }
+    }
 }
 
 impl<'f> Reader<'f> {
