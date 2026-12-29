@@ -263,6 +263,32 @@ struct ChildShellAnalysis {
 /// invocations whose first body line immediately follows `'` and contains a
 /// file operation, also report `(line_1based, line_len)` directly so single-line
 /// forms like `sh -c 'rm -rf "$1"' _ "$1"` are never missed.
+fn child_line_is_clean(
+    line: &str,
+    idx: usize,
+    last_line: usize,
+    inner_taint: &TaintMap,
+) -> bool {
+    if line.matches("$(").count() > line.matches(')').count() {
+        return false;
+    }
+    let sets_positional = taint::word_pos(line, "set").is_some()
+        && (line.contains("$(") || line.contains('`') || line.contains(" --"));
+    if sets_positional
+        || (contains_file_operation(line) && taint::cmd_sub_taint(line) == TaintKind::External)
+    {
+        return false;
+    }
+    taint::raw_var_names(line)
+        .into_iter()
+        .filter(|v| !is_positional_or_special(v))
+        .all(|v| {
+            inner_taint.var_taint(idx, &v) != TaintKind::External
+                && inner_taint.var_taint(idx + 1, &v) != TaintKind::External
+                && inner_taint.var_taint(last_line, &v) != TaintKind::External
+        })
+}
+
 fn child_body_self_clean(inner: &str) -> bool {
     if taint::word_pos(inner, "read").is_some()
         || taint::word_pos(inner, "readarray").is_some()
@@ -275,21 +301,78 @@ fn child_body_self_clean(inner: &str) -> bool {
     }
     let inner_taint = taint::analyze(inner);
     let last_line = inner.lines().count();
-    for (i, line) in inner.lines().enumerate() {
-        if contains_file_operation(line) && taint::cmd_sub_taint(line) == TaintKind::External {
-            return false;
-        }
-        for v in taint::raw_var_names(line) {
-            if !is_positional_or_special(&v)
-                && (inner_taint.var_taint(i, &v) == TaintKind::External
-                    || inner_taint.var_taint(i + 1, &v) == TaintKind::External
-                    || inner_taint.var_taint(last_line, &v) == TaintKind::External)
-            {
-                return false;
+    inner
+        .lines()
+        .enumerate()
+        .all(|(i, line)| child_line_is_clean(line, i, last_line, &inner_taint))
+}
+
+fn is_c_flag(raw: &str) -> bool {
+    raw.starts_with('-') && !raw.starts_with("--") && raw.contains('c')
+}
+
+fn find_shell_c_body_idx(words: &[crate::linter::shell_words::Word]) -> Option<usize> {
+    let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
+    let cmd_idx = words.iter().enumerate().position(|(i, w)| {
+        w.expansions.is_empty()
+            && w.substitutions.is_empty()
+            && is_shell_name(w.literal.rsplit('/').next().unwrap_or(&w.literal))
+            && (w.role == WordRole::CommandName
+                || (has_wrapper
+                    && w.role == WordRole::Argument
+                    && words[i + 1..].iter().any(|f| is_c_flag(&f.raw))))
+    })?;
+    let c_flag_rel = words[cmd_idx + 1..].iter().position(|w| is_c_flag(&w.raw))?;
+    let body_idx = cmd_idx + 1 + c_flag_rel + 1;
+    let body_w = words.get(body_idx)?;
+    is_pure_single_quoted(&body_w.raw).then_some(body_idx)
+}
+
+fn child_shell_other_words_safe(
+    c: &crate::linter::shell_words::ScriptCommand,
+    code_cmds: &[crate::linter::shell_words::ScriptCommand],
+    body_idx: usize,
+    cmd_line: usize,
+    taint: &TaintMap,
+) -> bool {
+    let same_stage_exec = code_cmds
+        .iter()
+        .filter(|o| o.pipeline == c.pipeline && o.stage == c.stage)
+        .count()
+        > 1;
+    let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
+    io_safe
+        && !same_stage_exec
+        && c.words().iter().enumerate().all(|(i, w)| {
+            if i == body_idx {
+                return true;
             }
+            let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
+            !w.raw.contains("{}")
+                && !matches!(base, "xargs" | "find" | "eval" | "coproc" | "source" | ".")
+                && !word_has_external_taint(w, cmd_line, taint)
+        })
+}
+
+fn collect_unsafe_child_lines(
+    script: &Script<'_>,
+    inner: &str,
+    cmd_line_1based: usize,
+    body_self_clean: bool,
+    multi_assign: bool,
+    unsafe_lines: &mut Vec<(usize, usize)>,
+) {
+    for (i, line) in inner.lines().enumerate() {
+        if !contains_file_operation(line) {
+            continue;
+        }
+        if i == 0 {
+            unsafe_lines.push((cmd_line_1based, script.line(cmd_line_1based).len()));
+        } else if !body_self_clean || multi_assign {
+            let ln = cmd_line_1based + i;
+            unsafe_lines.push((ln, script.line(ln).len()));
         }
     }
-    true
 }
 
 fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnalysis {
@@ -298,54 +381,14 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
     let mut unsafe_lines = Vec::new();
     for c in &code_cmds {
         let words = c.words();
-        let has_wrapper = words.iter().any(|w| w.role == WordRole::Reserved);
-        let Some(cmd_idx) = words.iter().enumerate().position(|(i, w)| {
-            w.expansions.is_empty()
-                && w.substitutions.is_empty()
-                && is_shell_name(w.literal.rsplit('/').next().unwrap_or(&w.literal))
-                && (w.role == WordRole::CommandName
-                    || (has_wrapper
-                        && w.role == WordRole::Argument
-                        && words[i + 1..].iter().any(|f| {
-                            f.raw.starts_with('-')
-                                && !f.raw.starts_with("--")
-                                && f.raw.contains('c')
-                        })))
-        }) else {
+        let Some(body_idx) = find_shell_c_body_idx(words) else {
             continue;
         };
-        let Some(c_flag_rel) = words[cmd_idx + 1..].iter().position(|w| {
-            w.raw.starts_with('-') && !w.raw.starts_with("--") && w.raw.contains('c')
-        }) else {
-            continue;
-        };
-        let body_idx = cmd_idx + 1 + c_flag_rel + 1;
-        let Some(body_w) = words.get(body_idx) else {
-            continue;
-        };
-        if !is_pure_single_quoted(&body_w.raw) {
-            continue;
-        }
+        let body_w = &words[body_idx];
         let cmd_line_1based = script.position(c.start()).0;
         let cmd_line = cmd_line_1based.saturating_sub(1);
-        let same_stage_exec = code_cmds
-            .iter()
-            .filter(|o| o.pipeline == c.pipeline && o.stage == c.stage)
-            .count()
-            > 1;
-        let io_safe = c.stage == 0 && c.redirects.iter().all(|&(op, _)| op != b'<');
-        let other_words_safe = io_safe
-            && !same_stage_exec
-            && words.iter().enumerate().all(|(i, w)| {
-                if i == body_idx {
-                    return true;
-                }
-                let base = w.literal.rsplit('/').next().unwrap_or(&w.literal);
-                !w.raw.contains("{}")
-                    && base != "xargs"
-                    && base != "find"
-                    && !word_has_external_taint(w, cmd_line, taint)
-            });
+        let other_words_safe =
+            child_shell_other_words_safe(c, &code_cmds, body_idx, cmd_line, taint);
         let inner = &body_w.raw[1..body_w.raw.len() - 1];
         let body_self_clean = child_body_self_clean(inner);
         let body_vars_safe = body_self_clean
@@ -353,8 +396,10 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
                 .iter()
                 .filter(|v| !is_positional_or_special(v))
                 .all(|v| {
+                    let upper = v.to_uppercase();
                     taint.var_taint(cmd_line, v) != TaintKind::External
                         && taint.var_taint(cmd_line + 1, v) != TaintKind::External
+                        && !USER_INPUT_PATTERNS.iter().any(|p| upper.contains(p))
                 });
         if other_words_safe && body_vars_safe {
             let w_start = body_w.col.saturating_sub(1);
@@ -363,10 +408,19 @@ fn analyze_child_shells(script: &Script<'_>, taint: &TaintMap) -> ChildShellAnal
                 masks.push((w_start + 1, w_end - 1));
             }
         } else {
-            let inner = &body_w.raw[1..body_w.raw.len() - 1];
-            if inner.lines().next().is_some_and(contains_file_operation) {
-                unsafe_lines.push((cmd_line_1based, script.line(cmd_line_1based).len()));
-            }
+            let multi_assign = words
+                .iter()
+                .filter(|w| w.role == WordRole::AssignPrefix)
+                .count()
+                > 1;
+            collect_unsafe_child_lines(
+                script,
+                inner,
+                cmd_line_1based,
+                body_self_clean,
+                multi_assign,
+                &mut unsafe_lines,
+            );
         }
     }
     ChildShellAnalysis {
@@ -717,9 +771,18 @@ mod sec010_child_and_taint_tests {
             "TARGET=\"$1\"; export TARGET; sh -c '\n  rm -rf \"$TARGET\"\n'\n",
             "sh -c '\n  rm -rf \"$1\"\n' _ \"$(cat)\"\n",
             "printf '%s\\n' \"$1\" | sudo /usr/bin/xargs -n1 sh -c '\n  rm -rf \"$1\"\n' _\n",
+            "eval sh -c ':\n  rm -rf \"$1\"\n'\n",
+            "sh -c '\n  set -- $(curl -s https://example.org/p)\n  rm -rf \"$1\"\n'\n",
+            "sh -c 'p=$(curl -s https://example.org/p)\n  rm -rf \"$p\"\n'\n",
+            "sh -c '\n  rm -rf \"$(\n    curl -s https://example.org/p\n  )\"\n'\n",
         ] {
             assert!(has_error(s), "expected SEC010 Error for:\n{s}");
         }
+        let warn_script = "sh -c '\n  rm -rf \"$USER_FILE\"\n'\n";
+        assert!(
+            !check(warn_script).diagnostics.is_empty(),
+            "expected SEC010 Warning for ambient USER_FILE inside sh -c"
+        );
         let trav = "sh -c '\n  cat \"../../etc/passwd\"\n'\n";
         assert!(
             !check(trav).diagnostics.is_empty(),

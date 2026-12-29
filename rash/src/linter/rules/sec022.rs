@@ -52,12 +52,27 @@ fn is_pure_single_quoted(raw: &str) -> bool {
         && !raw[1..raw.len() - 1].contains('\'')
 }
 
+fn is_bare_command(c: &crate::linter::shell_words::ScriptCommand, name: &str) -> bool {
+    c.words().first().is_some_and(|w| {
+        w.role == WordRole::CommandName
+            && w.literal == name
+            && w.expansions.is_empty()
+            && w.substitutions.is_empty()
+    })
+}
+
 fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize) -> bool {
-    if RE_ECHO_FUNC.is_match(source)
-        || !script
-            .code()
-            .all(|o| !o.words().iter().any(|w| matches!(w.role, WordRole::CommandName | WordRole::Reserved) && matches!(w.literal.as_str(), "exec" | "alias")))
-    {
+    let joined = source.replace("\\\r\n", "").replace("\\\n", "");
+    let has_dangerous_builtin = script.code().any(|o| {
+        o.words().iter().any(|w| {
+            matches!(w.role, WordRole::CommandName | WordRole::Reserved)
+                && matches!(
+                    w.literal.as_str(),
+                    "exec" | "alias" | "eval" | "source" | "." | "enable"
+                )
+        })
+    });
+    if RE_ECHO_FUNC.is_match(&joined) || has_dangerous_builtin {
         return false;
     }
     let line_start = line_byte_offset(source, line_num);
@@ -71,8 +86,11 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
         let abs_start = line_start + m.start();
         let abs_end = line_start + m.end();
         commands.iter().any(|c| {
+            let safe_printer = is_bare_command(c, "echo")
+                || (is_bare_command(c, "printf")
+                    && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-')));
             c.reach == Reach::Code
-                && (c.is_named("echo") || (c.is_named("printf") && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-'))))
+                && safe_printer
                 && c.parent.is_none()
                 && c.blocks.is_empty()
                 && c.redirects.is_empty()
@@ -149,6 +167,51 @@ fn asks_for_key(ask: &ScriptCommand, add: &ScriptCommand) -> bool {
 }
 
 /// Check for privilege escalation patterns.
+fn check_basic_priv_esc(line: &str, ln: usize, diagnostics: &mut Vec<Diagnostic>) {
+    let rules: [(&regex::Regex, Severity, &str); 6] = [
+        (
+            &RE_SETUID_INSTALL,
+            Severity::Error,
+            "Setuid binary installation — privilege escalation risk",
+        ),
+        (
+            &RE_CHMOD_SUID,
+            Severity::Error,
+            "chmod +s — setuid/setgid bit enables privilege escalation",
+        ),
+        (
+            &RE_SUDOERS,
+            Severity::Error,
+            "Direct sudoers modification — privilege escalation",
+        ),
+        (
+            &RE_SETCAP,
+            Severity::Warning,
+            "setcap grants Linux capabilities — privilege escalation risk",
+        ),
+        (
+            &RE_DOCKER_SOCK,
+            Severity::Error,
+            "Docker socket mount — container escape / host access",
+        ),
+        (
+            &RE_CRONTAB_INJECT,
+            Severity::Warning,
+            "Crontab modification via pipe — persistence mechanism",
+        ),
+    ];
+    for (re, sev, msg) in rules {
+        if re.is_match(line) {
+            diagnostics.push(Diagnostic::new(
+                "SEC022",
+                sev,
+                msg,
+                Span::new(ln, 1, ln, line.len()),
+            ));
+        }
+    }
+}
+
 pub fn check(source: &str) -> LintResult {
     let mut diagnostics = Vec::new();
     let script = source
@@ -157,60 +220,7 @@ pub fn check(source: &str) -> LintResult {
 
     for (line_num, line) in source.lines().enumerate() {
         let ln = line_num + 1;
-
-        if RE_SETUID_INSTALL.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Error,
-                "Setuid binary installation — privilege escalation risk",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
-
-        if RE_CHMOD_SUID.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Error,
-                "chmod +s — setuid/setgid bit enables privilege escalation",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
-
-        if RE_SUDOERS.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Error,
-                "Direct sudoers modification — privilege escalation",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
-
-        if RE_SETCAP.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Warning,
-                "setcap grants Linux capabilities — privilege escalation risk",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
-
-        if RE_DOCKER_SOCK.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Error,
-                "Docker socket mount — container escape / host access",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
-
-        if RE_CRONTAB_INJECT.is_match(line) {
-            diagnostics.push(Diagnostic::new(
-                "SEC022",
-                Severity::Warning,
-                "Crontab modification via pipe — persistence mechanism",
-                Span::new(ln, 1, ln, line.len()),
-            ));
-        }
+        check_basic_priv_esc(line, ln, &mut diagnostics);
 
         if RE_AUTHKEYS.is_match(line)
             && !script
@@ -372,6 +382,14 @@ mod tests {
             "echo 'echo \"$key\" >> ~/.ssh/authorized_keys' | (sh)\n",
             "echo() { eval \"$*\"; }\necho 'printf \"%s\\n\" \"$key\" >> ~/.ssh/authorized_keys'\n",
             "exec > >(sh)\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "eval echo 'ssh-ed25519 AAAA >> ~/.ssh/authorized_keys'\n",
+            "eval printf '%s\\n' 'ssh-ed25519 AAAA >> ~/.ssh/authorized_keys'\n",
+            "FOO=1 printf -v cmd 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "builtin printf -v cmd 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "coproc echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "eval 'exec > >(sh)'\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "ec\\\nho() { eval \"$*\"; }\necho 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
+            "PATH=/var/tmp/d:/usr/bin env echo 'echo \"$key\" >> ~/.ssh/authorized_keys'\n",
         ];
         for s in must_flag {
             let diags = check(s).diagnostics;

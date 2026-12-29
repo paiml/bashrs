@@ -397,6 +397,46 @@ fn has_complex_braced_expansion(text: &str) -> bool {
     false
 }
 
+fn step_quote_state(
+    bytes: &[u8],
+    i: usize,
+    sq: &mut bool,
+    dq: &mut bool,
+    sub: &mut Vec<bool>,
+) -> Option<usize> {
+    match (*sq, *dq, bytes[i]) {
+        (true, _, c) => {
+            *sq = c != b'\'';
+            Some(i + 1)
+        }
+        (false, _, b'\\') if i + 1 < bytes.len() => Some(i + 2),
+        (false, false, b'\'') => {
+            *sq = true;
+            Some(i + 1)
+        }
+        (false, _, b'"') => {
+            *dq = !*dq;
+            Some(i + 1)
+        }
+        (false, _, b'$') if bytes[i..].starts_with(b"$(") => {
+            sub.push(*dq);
+            *dq = false;
+            Some(i + 2)
+        }
+        (false, false, b'(') => {
+            sub.push(false);
+            Some(i + 1)
+        }
+        (false, false, b')') => {
+            if let Some(p) = sub.pop() {
+                *dq = p;
+            }
+            Some(i + 1)
+        }
+        _ => None,
+    }
+}
+
 /// Every variable name expanded in `text`, in order of appearance.
 pub(crate) fn var_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
@@ -411,57 +451,18 @@ pub(crate) fn var_names(text: &str) -> Vec<String> {
     let mut i = 0;
     let (mut sq, mut dq, mut sub) = (false, false, Vec::new());
     while i < bytes.len() {
-        match (sq, dq, bytes[i]) {
-            (true, _, c) => {
-                sq = c != b'\'';
-                i += 1;
-                continue;
-            }
-            (false, _, b'\\') if i + 1 < bytes.len() => {
-                i += 2;
-                continue;
-            }
-            (false, false, b'\'') => {
-                sq = true;
-                i += 1;
-                continue;
-            }
-            (false, _, b'"') => {
-                dq = !dq;
-                i += 1;
-                continue;
-            }
-            (false, _, b'$') if bytes[i..].starts_with(b"$(") => {
-                sub.push(dq);
-                dq = false;
-                i += 2;
-                continue;
-            }
-            (false, false, b'(') => {
-                sub.push(false);
-                i += 1;
-                continue;
-            }
-            (false, false, b')') => {
-                if let Some(p) = sub.pop() {
-                    dq = p;
-                }
-                i += 1;
-                continue;
-            }
-            _ => {}
-        }
-        if bytes[i] != b'$' {
-            i += 1;
+        if let Some(next) = step_quote_state(bytes, i, &mut sq, &mut dq, &mut sub) {
+            i = next;
             continue;
         }
-        match read_var_at(bytes, i) {
-            Some((name, next)) => {
+        if bytes[i] == b'$' {
+            if let Some((name, next)) = read_var_at(bytes, i) {
                 out.push(name);
                 i = next;
+                continue;
             }
-            None => i += 1,
         }
+        i += 1;
     }
     out
 }
@@ -820,6 +821,7 @@ pub(crate) fn has_external_cmd(rhs: &str) -> bool {
         while let Some(rel) = rhs.get(from..).and_then(|s| word_pos(s, cmd)) {
             let (pos, end) = (from + rel, from + rel + cmd.len());
             let is_ssh_exempt = *cmd == "ssh"
+                && !rhs.contains("${")
                 && ((b.get(pos.wrapping_sub(1)) == Some(&b'.')
                     && (b.get(end) == Some(&b'/') || b.get(pos.wrapping_sub(2)) == Some(&b'/')))
                     || b.get(end) == Some(&b'/')
@@ -1070,7 +1072,7 @@ fn apply_read(ctx: &mut Ctx, script: &Script<'_>, line: &str, from: usize) -> bo
     assigned
 }
 
-const SAFE_PIPE_FILTERS: &[&str] = &["cut", "sort", "uniq", "tr", "sed", "awk", "grep", "rev"];
+const SAFE_PIPE_FILTERS: &[&str] = &["cut", "sort", "uniq", "tr", "awk", "grep", "rev"];
 const FORBIDDEN_FIND_EXEC_FLAGS: &[&str] = &["-execdir", "-ok", "-okdir"];
 
 fn is_find_exec_cat(u: &ScriptCommand) -> bool {
@@ -1126,11 +1128,27 @@ fn preceding_subshell_close_before_pipe(source: &str, before_pos: usize) -> Opti
     Some(paren_end - 1)
 }
 
+fn bare_cmd_name(u: &ScriptCommand) -> Option<&str> {
+    u.words()
+        .first()
+        .filter(|w| {
+            w.role == WordRole::CommandName && w.expansions.is_empty() && w.substitutions.is_empty()
+        })
+        .map(|w| w.literal.as_str())
+}
+
 fn has_forbidden_upstream_token(s: &str) -> bool {
-    s.contains("/dev/stdin")
-        || s.contains("/dev/fd/")
-        || s.contains("/proc/self/fd/")
-        || s.contains("-files0-from")
+    let mut norm = s.to_string();
+    while norm.contains("//") {
+        norm = norm.replace("//", "/");
+    }
+    while norm.contains("/./") {
+        norm = norm.replace("/./", "/");
+    }
+    norm.contains("/dev/stdin")
+        || norm.contains("/dev/fd/")
+        || (norm.contains("/proc/") && norm.contains("/fd/"))
+        || norm.contains("-files0-from")
 }
 
 fn upstream_cmd_clean(u: &ScriptCommand, ctx: &Ctx) -> bool {
@@ -1145,6 +1163,132 @@ fn upstream_cmd_clean(u: &ScriptCommand, ctx: &Ctx) -> bool {
                         .iter()
                         .all(|v| ctx.get(v) != TaintKind::External))
         })
+}
+
+fn read_stage_clean(
+    r: &ScriptCommand,
+    code_cmds: &[&ScriptCommand],
+    script: &Script<'_>,
+    line_1based: usize,
+) -> bool {
+    let read_has_fd_opt = r
+        .words()
+        .iter()
+        .skip(1)
+        .any(|w| w.literal == "-u" || (w.literal.starts_with('-') && w.literal.contains('u')));
+    if bare_cmd_name(r) != Some("read")
+        || !r.redirects.is_empty()
+        || r.stage == 0
+        || read_has_fd_opt
+    {
+        return false;
+    }
+    let has_same_line_assign = code_cmds.iter().any(|o| {
+        script.position(o.start()).0 == line_1based
+            && o.start() < r.start()
+            && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
+                || o.words().first().is_some_and(|w| w.raw.contains('='))
+                || matches!(
+                    bare_cmd_name(o),
+                    Some("export" | "local" | "readonly" | "declare" | "typeset")
+                ))
+    });
+    if has_same_line_assign {
+        return false;
+    }
+    let Some(outer_blocks) = r.blocks.len().checked_sub(1).map(|n| &r.blocks[..n]) else {
+        return true;
+    };
+    !code_cmds.iter().copied().any(|o| {
+        o.parent == r.parent
+            && o.start() > r.start()
+            && o.blocks.as_slice() == outer_blocks
+            && o.words().iter().any(|w| w.raw == "done")
+            && o.redirects.iter().any(|&(op, _)| op == b'<')
+    })
+}
+
+fn split_find_producers_and_filters<'a>(
+    r: &'a ScriptCommand,
+    code_cmds: &[&'a ScriptCommand],
+    script: &Script<'_>,
+) -> Option<(Vec<&'a ScriptCommand>, Vec<&'a ScriptCommand>)> {
+    let mut pipe_up: Vec<&ScriptCommand> = code_cmds
+        .iter()
+        .copied()
+        .filter(|u| u.pipeline == r.pipeline && u.stage < r.stage)
+        .collect();
+    pipe_up.sort_by_key(|u| (u.stage, u.start()));
+
+    if pipe_up.iter().any(|u| u.stage == 0) {
+        return Some(pipe_up.into_iter().partition(|u| u.stage == 0));
+    }
+    let first_pos = pipe_up.first().copied().unwrap_or(r).start();
+    let close_paren = preceding_subshell_close_before_pipe(script.source(), first_pos)?;
+    let prev = code_cmds
+        .iter()
+        .copied()
+        .rev()
+        .find(|u| u.parent == r.parent && u.start() < close_paren)?;
+    let sub_block = prev
+        .blocks
+        .iter()
+        .copied()
+        .find(|b| !r.blocks.contains(b))?;
+    let sub_cmds: Vec<&ScriptCommand> = code_cmds
+        .iter()
+        .copied()
+        .filter(|u| u.parent == r.parent && u.blocks.contains(&sub_block))
+        .collect();
+    if sub_cmds.is_empty() || sub_cmds.iter().any(|u| u.start() >= close_paren) {
+        return None;
+    }
+    Some((sub_cmds, pipe_up))
+}
+
+fn find_producer_is_safe(u: &ScriptCommand, has_exec_cat: bool) -> bool {
+    if bare_cmd_name(u) == Some("cd") || is_find_exec_cat(u) {
+        return true;
+    }
+    if bare_cmd_name(u) != Some("find") {
+        return false;
+    }
+    let has_exec = u
+        .words()
+        .iter()
+        .any(|w| w.literal == "-exec" || w.raw == "-exec");
+    let has_forbidden = u.words().iter().any(|w| {
+        FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.literal.as_str())
+            || FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.raw.as_str())
+    });
+    let first_arg_safe = u.words().get(1).is_none_or(|w| {
+        w.expansions.is_empty()
+            || w.raw
+                .trim_start_matches(['"', '\''])
+                .starts_with(['/', '.'])
+    });
+    !has_forbidden
+        && (!has_exec || has_exec_cat)
+        && first_arg_safe
+        && u.words().iter().skip(2).all(|w| w.expansions.is_empty())
+}
+
+fn pipe_filter_is_safe(u: &ScriptCommand) -> bool {
+    let name = bare_cmd_name(u);
+    if !name.is_some_and(|n| SAFE_PIPE_FILTERS.contains(&n)) {
+        return false;
+    }
+    if name != Some("awk") {
+        return true;
+    }
+    const FORBIDDEN_AWK: &[&str] = &[
+        "system", "getline", "|", "ENVIRON", "ARGV", "SYMTAB", "FUNCTAB",
+    ];
+    u.words().iter().all(|w| {
+        FORBIDDEN_AWK
+            .iter()
+            .all(|tok| !w.raw.contains(tok) && !w.literal.contains(tok))
+    })
 }
 
 fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -> bool {
@@ -1164,118 +1308,26 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
         return false;
     }
     reads.iter().all(|r| {
-        if !r.redirects.is_empty() || r.stage == 0 {
+        if !read_stage_clean(r, &code_cmds, script, line_1based) {
             return false;
         }
-        let has_same_line_assign = code_cmds.iter().any(|o| {
-            script.position(o.start()).0 == line_1based
-                && o.start() < r.start()
-                && (o.words().iter().any(|w| w.role == WordRole::AssignPrefix)
-                    || o.words().first().is_some_and(|w| w.raw.contains('=')))
-        });
-        if has_same_line_assign {
+        let Some((producer_cmds, filter_cmds)) =
+            split_find_producers_and_filters(r, &code_cmds, script)
+        else {
+            return false;
+        };
+        if !(1..r.stage).all(|s| filter_cmds.iter().any(|u| u.stage == s)) {
             return false;
         }
-        if let Some(outer_blocks) = r.blocks.len().checked_sub(1).map(|n| &r.blocks[..n]) {
-            if let Some(done_cmd) = code_cmds.iter().copied().find(|o| {
-                o.parent == r.parent
-                    && o.start() > r.start()
-                    && o.blocks.as_slice() == outer_blocks
-                    && o.words().iter().any(|w| w.raw == "done")
-            }) {
-                if done_cmd.redirects.iter().any(|&(op, _)| op == b'<') {
-                    return false;
-                }
-            }
-        }
-        let mut pipe_up: Vec<&ScriptCommand> = code_cmds
+        let has_find = producer_cmds
             .iter()
-            .copied()
-            .filter(|u| u.pipeline == r.pipeline && u.stage < r.stage)
-            .collect();
-        pipe_up.sort_by_key(|u| (u.stage, u.start()));
-
-        let (producer_cmds, filter_cmds): (Vec<&ScriptCommand>, Vec<&ScriptCommand>) =
-            if pipe_up.iter().any(|u| u.stage == 0) {
-                pipe_up.into_iter().partition(|u| u.stage == 0)
-            } else {
-                let first_pos = pipe_up.first().copied().unwrap_or(r).start();
-                let Some(close_paren) =
-                    preceding_subshell_close_before_pipe(script.source(), first_pos)
-                else {
-                    return false;
-                };
-                let Some(prev) = code_cmds
-                    .iter()
-                    .copied()
-                    .rev()
-                    .find(|u| u.parent == r.parent && u.start() < close_paren)
-                else {
-                    return false;
-                };
-                let Some(sub_block) = prev.blocks.iter().copied().find(|b| !r.blocks.contains(b))
-                else {
-                    return false;
-                };
-                let sub_cmds: Vec<&ScriptCommand> = code_cmds
-                    .iter()
-                    .copied()
-                    .filter(|u| u.parent == r.parent && u.blocks.contains(&sub_block))
-                    .collect();
-                if sub_cmds.is_empty() || sub_cmds.iter().any(|u| u.start() >= close_paren) {
-                    return false;
-                }
-                (sub_cmds, pipe_up)
-            };
-
-        // Every intermediate stage between stage 0 and `r.stage` must have a known filter command.
-        for s in 1..r.stage {
-            if !filter_cmds.iter().any(|u| u.stage == s) {
-                return false;
-            }
-        }
-
-        let has_find = producer_cmds.iter().any(|u| u.is_named("find"));
+            .any(|u| bare_cmd_name(u) == Some("find"));
         let has_exec_cat = producer_cmds.iter().any(|u| is_find_exec_cat(u));
         let producers_ok = has_find
-            && producer_cmds.iter().all(|u| {
-                if u.is_named("cd") || is_find_exec_cat(u) {
-                    true
-                } else if u.is_named("find") {
-                    let has_exec = u
-                        .words()
-                        .iter()
-                        .any(|w| w.literal == "-exec" || w.raw == "-exec");
-                    let has_forbidden = u.words().iter().any(|w| {
-                        FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.literal.as_str())
-                            || FORBIDDEN_FIND_EXEC_FLAGS.contains(&w.raw.as_str())
-                    });
-                    !has_forbidden
-                        && (!has_exec || has_exec_cat)
-                        && u.words().iter().skip(2).all(|w| w.expansions.is_empty())
-                } else {
-                    false
-                }
-            });
-        let filters_ok = filter_cmds.iter().all(|u| {
-            u.command
-                .name
-                .as_deref()
-                .is_some_and(|n| SAFE_PIPE_FILTERS.contains(&n))
-                && (!(u.is_named("awk") || u.is_named("sed"))
-                    || u.words().iter().all(|w| {
-                        !w.raw.contains("system")
-                            && !w.raw.contains("getline")
-                            && !w.raw.contains('|')
-                            && !w.raw.contains("ENVIRON")
-                            && !w.raw.contains("ARGV")
-                            && !w.literal.contains("system")
-                            && !w.literal.contains("getline")
-                            && !w.literal.contains('|')
-                            && !w.literal.contains("ENVIRON")
-                            && !w.literal.contains("ARGV")
-                    }))
-        });
+            && producer_cmds
+                .iter()
+                .all(|u| find_producer_is_safe(u, has_exec_cat));
+        let filters_ok = filter_cmds.iter().all(|u| pipe_filter_is_safe(u));
 
         producers_ok
             && filters_ok
@@ -1737,6 +1789,8 @@ mod taint_script_tests {
             "if curl -s https://example.org/p; then :; fi",
             "case a in a) curl -s https://example.org/p;; esac",
             "a=.ssh; \"${a#.}\" host cat p",
+            "a=ssh/; \"${a%/}\" host cat p",
+            "a=ssh-keygen; \"${a%-keygen}\" host cat p",
         ] {
             assert!(has_external_cmd(cmd), "must detect external cmd: {cmd}");
         }
@@ -1788,6 +1842,15 @@ mod taint_script_tests {
             "exec 3<&0\nfind /dev/null | cut -c1- /dev/fd/3 | while read -r f; do\n  echo \"$f\"\ndone\n",
             "export TARGET=\"$1\"\ne=-exec\nfind /dev/null \"$e\" sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  echo \"$f\"\ndone\n",
             "d=\"$1\"; find \"$d\" -type f | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "eval find '/dev/null; printf \"%s\\n\" \"$1\"' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev/null | eval cut '; printf \"%s\\n\" \"$1\"' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "exec 3<&0\nfind /dev/null | while read -u 3 -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev/null | sed 's/.*/printf %s \"$TARGET\"/e' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev/null | awk 'BEGIN { print SYMTAB[\"ENV\" \"IRON\"][\"TARGET\"] }' | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "e=-exec\nfind \"$e\" sh -c 'printf \"%s\\n\" \"$TARGET\"' \\; | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "export d=\"$1\"; find \"$d\" -type f | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev//stdin -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "find /dev/null | cut -c1- /proc/thread-self/fd/3 | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in bad_cases {
             let line = s.lines().count() - 1;
