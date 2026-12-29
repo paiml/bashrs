@@ -354,22 +354,44 @@ fn is_safe_env_var(name: &str) -> bool {
 // lexing variable expansions
 // ---------------------------------------------------------------------------
 
-/// Every variable name expanded in `text`, in order of appearance.
+/// Every variable name expanded in `text`, in order of appearance, skipping `'...'`.
 fn var_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
+    let (mut out, mut i, mut in_sq, mut in_dq) = (Vec::new(), 0, false, false);
+    let mut sub_stack: Vec<bool> = Vec::new();
     while i < bytes.len() {
-        if bytes[i] != b'$' {
+        let b = bytes[i];
+        if in_sq {
+            in_sq = b != b'\'';
             i += 1;
-            continue;
-        }
-        match read_var_at(bytes, i) {
-            Some((name, next)) => {
-                out.push(name);
-                i = next;
+        } else if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+        } else if b == b'\'' && !in_dq {
+            in_sq = true;
+            i += 1;
+        } else if b == b'"' {
+            in_dq = !in_dq;
+            i += 1;
+        } else if b == b'$' && bytes.get(i + 1) == Some(&b'(') {
+            sub_stack.push(in_dq);
+            in_dq = false;
+            i += 2;
+        } else if b == b'(' && !in_dq && !sub_stack.is_empty() {
+            sub_stack.push(false);
+            i += 1;
+        } else if b == b')' && !in_dq && !sub_stack.is_empty() {
+            in_dq = sub_stack.pop().unwrap_or(false);
+            i += 1;
+        } else if b == b'$' {
+            match read_var_at(bytes, i) {
+                Some((name, next)) => {
+                    out.push(name);
+                    i = next;
+                }
+                None => i += 1,
             }
-            None => i += 1,
+        } else {
+            i += 1;
         }
     }
     out
@@ -728,16 +750,36 @@ fn cmd_sub_taint(rhs: &str) -> TaintKind {
     if !rhs.contains("$(") && !rhs.contains('`') {
         return TaintKind::Clean;
     }
-    if EXTERNAL_DATA_CMDS
-        .iter()
-        .any(|cmd| word_pos(rhs, cmd).is_some())
-    {
-        return TaintKind::External;
-    }
-    if cat_reads_stdin(rhs) {
+    if has_external_cmd(rhs) || cat_reads_stdin(rhs) {
         return TaintKind::External;
     }
     TaintKind::Clean
+}
+
+/// Whether `text` invokes any `EXTERNAL_DATA_CMDS` in command position
+/// (never inside paths like `~/.ssh/.rdkey` or hyphenated commands like `ssh-keygen`).
+fn has_external_cmd(text: &str) -> bool {
+    EXTERNAL_DATA_CMDS
+        .iter()
+        .any(|cmd| has_command_in_pos(text, cmd))
+}
+
+fn has_command_in_pos(text: &str, cmd: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = text.get(from..).and_then(|s| word_pos(s, cmd)) {
+        let pos = from + rel;
+        let end = pos + cmd.len();
+        let after_ok = match bytes.get(end) {
+            None => true,
+            Some(&b) => b.is_ascii_whitespace() || b";|&)`}<>".contains(&b),
+        };
+        if after_ok && in_command_position(text, pos) {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 /// `cat` with no file operand, `-`, `/dev/stdin` or `<&0` reads the script's
@@ -746,7 +788,7 @@ fn cat_reads_stdin(rhs: &str) -> bool {
     let mut from = 0;
     while let Some(rel) = rhs.get(from..).and_then(|s| word_pos(s, "cat")) {
         let start = from + rel + 3;
-        if cat_in_command_position(rhs, from + rel)
+        if in_command_position(rhs, from + rel)
             && cat_args_read_stdin(rhs.get(start..).unwrap_or(""))
         {
             return true;
@@ -756,9 +798,9 @@ fn cat_reads_stdin(rhs: &str) -> bool {
     false
 }
 
-/// `cat` only counts as a command when it opens the substitution or follows a
-/// control operator, never as an argument or path segment (`dirname /opt/cat`).
-fn cat_in_command_position(rhs: &str, pos: usize) -> bool {
+/// A word only counts as a command when it opens the statement/substitution or
+/// follows a control operator or prefix wrapper, never as an argument or path segment.
+fn in_command_position(rhs: &str, pos: usize) -> bool {
     let mut before = &rhs[..pos];
     loop {
         if before.trim_end_matches([' ', '\t']).ends_with('\n') {
@@ -779,9 +821,13 @@ fn cat_in_command_position(rhs: &str, pos: usize) -> bool {
 }
 
 /// Words that leave the next word in command position: `!`, compound-command
-/// keywords and `NAME=value` prefix assignments (`IFS= cat`).
+/// keywords, command wrappers (`sudo`/`env`), and `NAME=value` prefix assignments.
 fn is_prefix_word(w: &str) -> bool {
-    if matches!(w, "!" | "then" | "do" | "else" | "elif" | "while" | "until") {
+    if matches!(
+        w,
+        "!" | "then" | "do" | "else" | "elif" | "while" | "until"
+            | "sudo" | "env" | "command" | "time" | "exec"
+    ) {
         return true;
     }
     w.split_once('=').is_some_and(|(name, _)| {
@@ -925,8 +971,15 @@ fn is_sanitizer_rhs(rhs: &str) -> bool {
 }
 
 fn apply_read(ctx: &mut Ctx, line: &str, from: usize) -> bool {
-    let Some(args) = read_command_args(line) else {
+    let Some((pos, args)) = read_command_args(line) else {
         return false;
+    };
+    let kind = read_taint_kind(ctx, &line[..pos]);
+    let rest_after_head = args.split_once([';', '|', '&']).map_or("", |(_, r)| r);
+    let effective_from = if rest_after_head.contains('$') {
+        from.saturating_sub(1)
+    } else {
+        from
     };
     let masked = mask_quoted(args);
     let head = masked.split([';', '<', '|', '&']).next().unwrap_or("");
@@ -944,10 +997,42 @@ fn apply_read(ctx: &mut Ctx, line: &str, from: usize) -> bool {
         if !is_valid_name(token) {
             break;
         }
-        ctx.set(token.to_string(), TaintKind::External, from);
+        ctx.set(token.to_string(), kind, effective_from);
         assigned = true;
     }
     assigned
+}
+
+fn read_taint_kind(ctx: &Ctx, before: &str) -> TaintKind {
+    let Some(upstream) = pipe_upstream(before) else {
+        return TaintKind::External;
+    };
+    let ext_var = var_names(upstream).iter().any(|v| ctx.get(v) == TaintKind::External);
+    if has_external_cmd(upstream) || cat_reads_stdin(upstream) || ext_var {
+        TaintKind::External
+    } else {
+        TaintKind::Ambient
+    }
+}
+
+/// Slice of `before` upstream of the last unquoted single pipe `|` (ignoring `||`).
+fn pipe_upstream(before: &str) -> Option<&str> {
+    let bytes = before.as_bytes();
+    let (mut quote, mut last_pipe, mut i) = (None::<u8>, None, 0);
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'\\' => i += 1,
+            None if b == b'\'' || b == b'"' => quote = Some(b),
+            None if b == b'|' && bytes.get(i + 1) == Some(&b'|') => i += 1,
+            None if b == b'|' => last_pipe = Some(i),
+            None => {}
+        }
+        i += 1;
+    }
+    last_pipe.map(|idx| &before[..idx])
 }
 
 /// Replace every quoted region with a single opaque token, so that
@@ -969,10 +1054,10 @@ fn mask_quoted(text: &str) -> String {
     out
 }
 
-fn read_command_args(line: &str) -> Option<&str> {
+fn read_command_args(line: &str) -> Option<(usize, &str)> {
     for cmd in READ_COMMANDS {
         if let Some(pos) = word_pos(line, cmd) {
-            return line.get(pos + cmd.len()..);
+            return Some((pos, line.get(pos + cmd.len()..)?));
         }
     }
     None

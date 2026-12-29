@@ -130,8 +130,18 @@ pub fn check(source: &str) -> LintResult {
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
 
     let mut cwd = CwdTaint::default();
+    let mut in_child_script = false;
     for (line_num, line) in source.lines().enumerate() {
         let trimmed = line.trim();
+
+        if in_child_script {
+            let masked = mask_child_shell_line(line, &mut in_child_script);
+            if !masked.trim().is_empty() {
+                check_file_ops(&masked, line_num, &taint, &mut result);
+                track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
+            }
+            continue;
+        }
 
         if trimmed.starts_with('#')
             || is_heredoc_pattern(line)
@@ -140,7 +150,7 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        let masked = mask_child_shell_scripts(line);
+        let masked = mask_child_shell_line(line, &mut in_child_script);
         check_file_ops(&masked, line_num, &taint, &mut result);
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
@@ -207,15 +217,41 @@ fn track_cwd_taint(
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
 /// scope; its `$1` is that child's own positional, not this script's input.
-/// Blank it (same length, so spans stay valid) before the rule looks at the line.
-fn mask_child_shell_scripts(line: &str) -> String {
+/// Blank both single-line and multi-line single-quoted `-c` spans (same length,
+/// so spans stay valid) before the rule looks at the line.
+fn mask_child_shell_line(line: &str, in_child: &mut bool) -> String {
     static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)'").unwrap()
     });
+    static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)$").unwrap()
+    });
     let mut out = line.to_string();
-    for caps in CHILD.captures_iter(line) {
+    let mut scan_from = 0;
+    if *in_child {
+        if let Some(close) = line.find('\'') {
+            out.replace_range(0..close, &" ".repeat(close));
+            *in_child = false;
+            scan_from = close + 1;
+        } else {
+            return " ".repeat(line.len());
+        }
+    }
+    let tail = &line[scan_from..];
+    let mut last_end = scan_from;
+    for caps in CHILD.captures_iter(tail) {
         let body = caps.get(1).expect("group 1");
-        out.replace_range(body.range(), &" ".repeat(body.len()));
+        let start = scan_from + body.start();
+        let end = scan_from + body.end();
+        out.replace_range(start..end, &" ".repeat(body.len()));
+        last_end = scan_from + caps.get(0).expect("group 0").end();
+    }
+    if let Some(caps) = CHILD_OPEN.captures(&line[last_end..]) {
+        let body = caps.get(1).expect("group 1");
+        let start = last_end + body.start();
+        let end = last_end + body.end();
+        out.replace_range(start..end, &" ".repeat(body.len()));
+        *in_child = true;
     }
     out
 }
@@ -355,31 +391,12 @@ fn is_validation_context(line: &str) -> bool {
 }
 
 /// Issue #106: Check if this is a heredoc pattern
-/// Heredocs like `cat <<EOF` or `cat <<'EOF'` are not file reads
+/// Heredocs like `cat <<EOF`, `cat <<'REARM_SEAT'`, or `cat <<-EOF` are not file reads
 fn is_heredoc_pattern(line: &str) -> bool {
-    // Check for heredoc operators: << or <<<
-    if line.contains("<<") {
-        // Common heredoc patterns with file commands
-        // cat <<EOF, cat <<'EOF', cat <<"EOF", cat <<-EOF
-        // Also handles here-string: cat <<<
-        let heredoc_patterns = [
-            "cat <<", "cat<<<", "cat <<-", "echo <<", "read <<", "tee <<",
-        ];
-
-        for pattern in &heredoc_patterns {
-            if line.contains(pattern) {
-                return true;
-            }
-        }
-
-        // Also check for $(...) containing heredoc
-        // e.g., content=$(cat <<EOF ... EOF)
-        if line.contains("$(cat <<") || line.contains("$(cat<<") {
-            return true;
-        }
-    }
-
-    false
+    static HEREDOC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:cat|echo|read|tee)\s*<<").unwrap()
+    });
+    line.contains("<<") && HEREDOC.is_match(line)
 }
 
 #[cfg(test)]
@@ -426,5 +443,96 @@ mod only_path_env_var_tests {
         // One character short of the variable name.
         assert!(!only_path_env_var("echo $PAT"));
         assert!(!only_path_env_var(""));
+    }
+}
+
+#[cfg(test)]
+mod sec010_fp_regression_tests {
+    use super::check;
+    use crate::linter::Severity;
+
+    fn has_error(script: &str) -> bool {
+        check(script)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error)
+    }
+
+    #[test]
+    fn test_sec010_no_error_quoted_heredoc_cat() {
+        let script = "seat=\"$(cat <<'REARM_SEAT'\nfoo\nREARM_SEAT\n)\"\n";
+        assert!(!has_error(script), "quoted heredoc cat must not fire SEC010 Error");
+    }
+
+    #[test]
+    fn test_sec010_no_error_awk_single_quoted_positional() {
+        let script = "tmp=/opt/models/m.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\n[ \"$got\" = \"abc\" ] || { rm -f \"$tmp\"; exit 1; }\n";
+        assert!(
+            !has_error(script),
+            "$1 inside single-quoted awk must not taint as external"
+        );
+    }
+
+    #[test]
+    fn test_sec010_no_error_dot_ssh_path_in_mktemp() {
+        let script = "kf=$(mktemp ~/.ssh/.rdkey.XXXXXX)\nrm -f \"${kf:?}\"\n";
+        assert!(
+            !has_error(script),
+            ".ssh path segment must not match ssh in EXTERNAL_DATA_CMDS"
+        );
+        let keygen = "pub=$(ssh-keygen -y -f /etc/ssh/key)\nrm -f \"$pub\"\n";
+        assert!(
+            !has_error(keygen),
+            "hyphenated ssh-keygen must not match ssh in EXTERNAL_DATA_CMDS"
+        );
+    }
+
+    #[test]
+    fn test_sec010_no_error_multiline_sh_c_positional() {
+        let script = "t=$(mktemp -d)\nsh -c '\n  cd \"$1\" && git init -q\n' _ \"$t\"\n";
+        assert!(
+            !has_error(script),
+            "multi-line sh -c '...' positional must not fire SEC010 Error"
+        );
+    }
+
+    #[test]
+    fn test_sec010_no_error_local_pipe_while_read() {
+        let script1 = "find /sys/fs/cgroup -name cgroup.procs -exec cat {} + | while read -r p; do cat \"/proc/$p/comm\"; done\n";
+        assert!(
+            !has_error(script1),
+            "local find | while read must not fire SEC010 Error"
+        );
+        let script1_multi = "find /sys/fs/cgroup -name cgroup.procs -exec cat {} + | while read -r p; do\n  cat \"/proc/$p/comm\"\ndone\n";
+        assert!(
+            !has_error(script1_multi),
+            "multi-line local find | while read must not fire SEC010 Error"
+        );
+        let script2 = "d=/opt/tools\n(cd \"$d\" && find . ! -type d) | while read -r f; do rm -f \"${d:?}/$f\"; done\n";
+        assert!(
+            !has_error(script2),
+            "local subshell find | while read must not fire SEC010 Error"
+        );
+    }
+
+    #[test]
+    fn test_sec010_still_fires_error_on_real_external_inputs() {
+        assert!(has_error("cat \"$1\"\n"), "positional $1 must still fire Error");
+        assert!(
+            has_error("read -r f\ncat \"$f\"\n"),
+            "unpiped stdin read must still fire Error"
+        );
+        assert!(
+            has_error("curl -s https://example.org/list | while read -r f; do rm -rf \"$f\"; done\n"),
+            "external pipe to while read must still fire Error"
+        );
+        assert!(
+            has_error("x=$(ssh host cat path)\nrm -rf \"$x\"\n"),
+            "real ssh in command position must still fire Error"
+        );
+        assert!(
+            has_error("x=$(cat)\nrm -rf \"$x\"\n"),
+            "real stdin-reading cat must still fire Error"
+        );
     }
 }

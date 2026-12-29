@@ -41,6 +41,16 @@ static RE_PATH_PREPEND: LazyLock<regex::Regex> =
 static RE_WORLD_WRITABLE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"chmod\s+(?:777|o\+w)\s+/etc/").expect("valid regex"));
 
+/// Does any `RE_AUTHKEYS` match on `line_num` sit at a real parsed redirect?
+fn has_authkeys_redirect(source: &str, line_num: usize) -> bool {
+    let script = Script::new(source);
+    let start = source.lines().take(line_num - 1).map(|l| l.len() + 1).sum::<usize>();
+    RE_AUTHKEYS.find_iter(script.line(line_num)).any(|m| {
+        let at = start + m.start();
+        script.commands().iter().any(|c| c.redirects.iter().any(|r| r.1 == at))
+    })
+}
+
 /// Is every append to `authorized_keys` on the line `grep -q key file || printf … key >> file`,
 /// with a key that the file proves constant (#1492)?
 fn adds_constant_keys_once(source: &str, line_num: usize) -> bool {
@@ -141,7 +151,7 @@ pub fn check(source: &str) -> LintResult {
             ));
         }
 
-        if RE_AUTHKEYS.is_match(line) {
+        if RE_AUTHKEYS.is_match(line) && has_authkeys_redirect(source, ln) {
             let (severity, message) = if adds_constant_keys_once(source, ln) {
                 (
                     Severity::Warning,
@@ -264,5 +274,42 @@ mod tests {
     fn test_safe_chmod() {
         let diags = check("chmod 644 /etc/config.conf").diagnostics;
         assert!(diags.is_empty(), "Normal chmod should be safe");
+    }
+
+    #[test]
+    fn test_authorized_keys_single_quoted_literal_no_error() {
+        let script = "echo 'command=grep -qxF \"$key\" ~/.ssh/authorized_keys || printf \"%s\\n\" \"$key\" >> ~/.ssh/authorized_keys'\n";
+        let diags = check(script).diagnostics;
+        assert!(
+            diags.is_empty(),
+            "single-quoted literal with no shell redirect must not fire SEC022: {diags:?}"
+        );
+    }
+
+    #[test]
+    fn test_authorized_keys_curl_still_fires_error() {
+        let diags = check("curl -s https://example.org/key >> ~/.ssh/authorized_keys\n").diagnostics;
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == "SEC022" && d.severity == Severity::Error),
+            "curl >> authorized_keys must still fire SEC022 Error"
+        );
+    }
+
+    #[test]
+    fn test_authorized_keys_constant_key_guard_warns_only() {
+        let script = "key=\"ssh-ed25519 AAAA me\"\ngrep -qxF \"$key\" ~/.ssh/authorized_keys || printf \"%s\\n\" \"$key\" >> ~/.ssh/authorized_keys\n";
+        let diags = check(script).diagnostics;
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == "SEC022" && d.severity == Severity::Warning),
+            "constant-key guarded append must emit SEC022 Warning"
+        );
+        assert!(
+            !diags.iter().any(|d| d.severity == Severity::Error),
+            "constant-key guarded append must not emit SEC022 Error"
+        );
     }
 }
