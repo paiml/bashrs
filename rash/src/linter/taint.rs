@@ -1034,6 +1034,22 @@ fn classify_assign_word<'a>(
     }
 }
 
+fn strip_case_header<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
+    let Some(first) = words
+        .iter()
+        .position(|w| !is_assign_head_skip(w.trim_start_matches(['(', '{'])))
+    else {
+        return words;
+    };
+    if words[first].trim_start_matches(['(', '{']) != "case" {
+        return words;
+    }
+    words[first + 1..]
+        .iter()
+        .position(|w| !w.contains('=') && w.ends_with(')'))
+        .map_or(words, |rel| &words[first + 1 + rel + 1..])
+}
+
 fn apply_single_assignment(
     ctx: &mut Ctx,
     stmt: &str,
@@ -1045,9 +1061,10 @@ fn apply_single_assignment(
     if read_command_args(stmt).is_some() {
         return false;
     }
+    let words = split_statement_words(stmt);
     let mut in_declarer = false;
     let mut seen_assign = false;
-    for raw_w in split_statement_words(stmt) {
+    for &raw_w in strip_case_header(&words) {
         match classify_assign_word(raw_w, &mut in_declarer, seen_assign) {
             AssignWordAction::Skip => {}
             AssignWordAction::Stop => break,
