@@ -1502,7 +1502,7 @@ fn word_is_shell_meta_dangerous(w: &ShellWord, wrapped: bool) -> bool {
         && (!w.expansions.is_empty()
             || !w.substitutions.is_empty()
             || has_dollar_quote(w)
-            || w.raw.contains(['*', '?', '[']));
+            || (w.raw != "[" && w.raw.contains(['*', '?', '['])));
     let bad_builtin = w.role != WordRole::RedirectTarget
         && matches!(
             w.literal.as_str(),
@@ -2923,7 +2923,7 @@ mod taint_script_tests {
             "find \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
             "new=$(mktemp -d /tmp/x.XXXXXX)\ntrap 'rm -rf \"${new:?}\"' EXIT\nd=/tmp/work\nl=/tmp/locks\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'NR==FNR{a[$2];next} !($0 in a)' \"$l\"/*.sha256 - | while read -r f; do\n  echo \"$f\"\ndone\n",
             "if [[ \"$x\" == foo ]]; then\nfind /tmp -type f | while read -r f; do\n  echo \"$f\"\ndone\nfi\n",
-            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
+            "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nif [ \"$x\" = 1 ]; then echo ok; fi\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r f; do\n  echo \"$f\"\ndone\n",
         ];
         for s in safe_cases {
             let last_body = s.lines().count() - 2;

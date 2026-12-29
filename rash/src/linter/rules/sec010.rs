@@ -382,7 +382,7 @@ fn inner_cmd_is_unsafe(c: &ScriptCommand) -> bool {
                 || !w.substitutions.is_empty()
                 || w.raw.contains("$'")
                 || w.raw.contains("$\"")
-                || w.raw.contains(['*', '?', '[']));
+                || (w.raw != "[" && w.raw.contains(['*', '?', '['])));
         let bad_cmd = matches!(
             base,
             "read"
