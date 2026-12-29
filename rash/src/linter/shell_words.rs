@@ -1536,7 +1536,7 @@ fn command_name_of(w: &ShellWord) -> Option<String> {
 /// place that fixes every caller at once, without touching `find_close` or
 /// the three lexer call sites that each independently choose to fall back to
 /// `bytes.len()` on purpose (documented as total/panic-free above).
-pub(super) fn to_shell_word(text: &str, base: usize, w: &RawWord) -> ShellWord {
+fn to_shell_word(text: &str, base: usize, w: &RawWord) -> ShellWord {
     let end = w.end.min(text.len());
     ShellWord {
         col: base + w.start + 1,
