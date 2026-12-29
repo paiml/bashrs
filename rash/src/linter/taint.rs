@@ -997,6 +997,12 @@ enum AssignWordAction<'a> {
     Assign((String, &'a str, bool)),
 }
 
+fn is_assign_head_skip(w: &str) -> bool {
+    STATEMENT_KEYWORDS.contains(&w)
+        || matches!(w, "else" | "elif" | "{" | "(" | "!")
+        || (!w.contains('=') && w.ends_with(')'))
+}
+
 fn classify_assign_word<'a>(
     raw_w: &'a str,
     in_declarer: &mut bool,
@@ -1008,18 +1014,11 @@ fn classify_assign_word<'a>(
     } else {
         raw_w
     };
-    if w.is_empty() {
+    if w.is_empty() || (at_head && is_assign_head_skip(w)) {
         return AssignWordAction::Skip;
     }
     if at_head && matches!(w, "for" | "select") {
         return AssignWordAction::Stop;
-    }
-    if at_head
-        && (STATEMENT_KEYWORDS.contains(&w)
-            || matches!(w, "else" | "elif" | "{" | "(" | "!")
-            || w.ends_with(')'))
-    {
-        return AssignWordAction::Skip;
     }
     if !*in_declarer && matches!(w, "export" | "local" | "readonly" | "declare" | "typeset") {
         *in_declarer = true;
