@@ -1679,8 +1679,7 @@ fn script_has_unsafe_proc_ref(script: &Script<'_>, joined: &str) -> bool {
 fn script_allows_safe_find(script: &Script<'_>, ctx: &Ctx) -> bool {
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
     if script
-        .commands()
-        .iter()
+        .commands_that_run()
         .any(|o| !is_safe_bin_override_cmd(o, ctx, &joined) && cmd_is_shell_meta_dangerous(o))
         || script
             .case_patterns()
@@ -2581,7 +2580,7 @@ fn is_safe_local_find_read(script: &Script<'_>, ctx: &Ctx, line_1based: usize) -
             .then(|| find_exec_cat_target_name(&producer_cmds))
             .flatten();
         let symlink_risk = has_file_reader
-            && (script.commands().iter().any(|o| {
+            && (script.commands_that_run().any(|o| {
                 cmd_creates_symlink(o) || cmd_writes_via_redirect(o, script.source(), exec_cat_name)
             }) || script_exports_external(script, ctx));
         let producers_ok = has_find

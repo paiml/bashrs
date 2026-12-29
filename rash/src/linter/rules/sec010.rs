@@ -604,8 +604,7 @@ fn script_shadows_shell(script: &Script<'_>) -> bool {
     let joined = script.source().replace("\\\r\n", "").replace("\\\n", "");
     RE_SHELL_FUNC.is_match(&joined)
         || script
-            .commands()
-            .iter()
+            .commands_that_run()
             .any(taint::cmd_is_shell_meta_dangerous)
         || script
             .case_patterns()
@@ -952,9 +951,16 @@ mod sec010_child_and_taint_tests {
         assert!(!has_error(
             "proc=${PROC_ROOT:-/proc}\n\"${SSHD_BIN:-/usr/sbin/sshd}\" -t || exit 1\nif [ -n \"$pid\" ]; then echo -1000 > \"$proc/$pid/oom_score_adj\"; fi\nfind \"${CGROUP_ROOT:-/sys/fs/cgroup}/user.slice/user-1000.slice\" -name cgroup.procs -exec cat {} + | while read -r p; do\n  v=$(cat \"$proc/$p/oom_score_adj\" 2>/dev/null) || continue\n  if [ \"$v\" = -1000 ]; then echo 0 > \"$proc/$p/oom_score_adj\" || true; fi\ndone\n"
         ));
-        assert!(!has_error(
-            "set -eu\nl=/usr/local/lib/android-libs\nd=/opt/ci-tools/android-libs\nnew=\"$(mktemp -d /opt/ci-tools/.android-libs.XXXXXX)\"\ntrap 'rm -rf \"${new:?}\"' EXIT\nfrom() { cat \"$l/$1\"-*.sha256 | cut -c67- | while read -r p; do printf 'url = \"%s/%s\"\\n' \"$2\" \"$p\"; done; }\nfrom google https://dl.google.com/dl/android/maven2 > \"$new/get\"\ncurl -sSfL -K \"$new/get\"\n(cd \"$new/tree\" && find . -type f) | while read -r f; do mkdir -p \"$d/${f%/*}\"; mv -f \"$new/tree/$f\" \"$d/$f\"; done\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'FILENAME != \"-\" { on[substr($0, 67)] = 1; next } !($0 in on) && $0 != \"offline.init.gradle.kts\"' \"$l\"/*.sha256 - | while read -r f; do rm -f \"${d:?}/$f\"; done\n"
-        ));
+        let android_libs = "set -eu\nl=/usr/local/lib/android-libs\nd=/opt/ci-tools/android-libs\nnew=\"$(mktemp -d /opt/ci-tools/.android-libs.XXXXXX)\"\ntrap 'rm -rf \"${new:?}\"' EXIT\nfrom() { cat \"$l/$1\"-*.sha256 | cut -c67- | while read -r p; do printf 'url = \"%s/%s\"\\n' \"$2\" \"$p\"; done; }\nfrom google https://dl.google.com/dl/android/maven2 > \"$new/get\"\ncurl -sSfL -K \"$new/get\"\n(cd \"$new/tree\" && find . -type f) | while read -r f; do mkdir -p \"$d/${f%/*}\"; mv -f \"$new/tree/$f\" \"$d/$f\"; done\n(cd \"$d\" && find . ! -type d) | cut -c3- | awk 'FILENAME != \"-\" { on[substr($0, 67)] = 1; next } !($0 in on) && $0 != \"offline.init.gradle.kts\"' \"$l\"/*.sha256 - | while read -r f; do rm -f \"${d:?}/$f\"; done\n";
+        let android_res = check(android_libs);
+        assert!(
+            !android_res
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "unexpected SEC010 errors: {:?}",
+            android_res.diagnostics
+        );
     }
 
     #[test]
