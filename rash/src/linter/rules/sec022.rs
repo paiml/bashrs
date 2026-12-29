@@ -98,8 +98,12 @@ fn is_inert_authkeys_literal(script: &Script<'_>, source: &str, line_num: usize)
             let safe_printer = is_bare_command(c, "echo")
                 || (is_bare_command(c, "printf")
                     && c.words().get(1).is_some_and(|w| !w.literal.starts_with('-')));
+            let cmd_end = c
+                .words()
+                .last()
+                .map_or(c.start(), |w| w.col.saturating_sub(1) + w.raw.len());
             let followed_by_pipe = source
-                .get(c.end()..)
+                .get(cmd_end..)
                 .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('|'));
             c.reach == Reach::Code
                 && safe_printer
