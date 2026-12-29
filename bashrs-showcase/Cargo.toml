@@ -17,9 +17,9 @@ path = "src/main.rs"
 
 [dependencies]
 bashrs = { path = "../rash", version = "8.3.1", default-features = false, features = ["minimal"] }
-presentar-core = { package = "aprender-present-core", version = "=0.82.0", default-features = false }
-presentar-widgets = { package = "aprender-present-widgets", version = "=0.82.0", default-features = false, features = ["input-widgets"] }
-aprender-contracts-macros = "=0.82.0"
+presentar-core = { package = "aprender-present-core", version = "=0.83.0", default-features = false }
+presentar-widgets = { package = "aprender-present-widgets", version = "=0.83.0", default-features = false, features = ["input-widgets"] }
+aprender-contracts-macros = "=0.83.0"
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
