@@ -704,6 +704,9 @@ fn test_CE_009_planted_contract_fails_the_static_arms() {
         check, 0,
         "pv discharge check passed a contract naming a missing theorem"
     );
+    let mut stale_axioms = std::fs::read_to_string(lean.join("Axioms.lean")).unwrap();
+    stale_axioms = stale_axioms.replace("  ProvableContracts.Purify.purify_idempotent\n", "");
+    std::fs::write(lean.join("Axioms.lean"), stale_axioms).unwrap();
     let axioms = pv_strs(&[
         "discharge".into(),
         "gen-axioms".into(),
@@ -714,7 +717,7 @@ fn test_CE_009_planted_contract_fails_the_static_arms() {
     ]);
     assert_ne!(
         axioms, 0,
-        "Axioms.lean stayed current for a different set of bound theorems"
+        "Axioms.lean stayed current after removing a bound theorem"
     );
 }
 
@@ -752,8 +755,11 @@ fn test_CE_009_pinned_theorem_set_matches_the_lean_declarations() {
     let axioms = std::fs::read_to_string(lean_dir().join("Axioms.lean")).unwrap();
     let pinned: BTreeSet<&str> = axioms
         .lines()
-        .filter_map(|l| l.strip_prefix("run_cmd pvlAxiomsSubset `"))
-        .filter_map(|l| l.split_whitespace().next())
+        .skip_while(|l| *l != "pvl_axioms_subset")
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
         .collect();
     assert_eq!(pinned, NAMED.into_iter().collect::<BTreeSet<_>>());
 }
