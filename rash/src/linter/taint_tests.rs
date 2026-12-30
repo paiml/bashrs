@@ -615,14 +615,14 @@ fn test_var_names_skips_single_quoted_awk_fields() {
 
 #[test]
 fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
-    // Apostrophe inside double quotes must not suppress $1.
+    // Paired single quotes inside double quotes must not suppress $1.
     assert_eq!(
-        taint_of("x=\"don't $1\"\ncat \"$x\"\n", 1, "x"),
+        taint_of("x=\"don't $1 can't\"\ncat \"$x\"\n", 1, "x"),
         TaintKind::External
     );
-    // Nested command substitution inside double quotes still expands $1.
+    // Nested command substitution with ')' inside single quotes followed by "'$1'".
     assert_eq!(
-        taint_of("x=\"$(echo 'a)' \"$1\")\"\ncat \"$x\"\n", 1, "x"),
+        taint_of("x=\"$(echo 'a)' \"'$1'\")\"\ncat \"$x\"\n", 1, "x"),
         TaintKind::External
     );
     // Escaped single quote does not start a single-quoted literal.
@@ -636,7 +636,42 @@ fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
         analyze(unclosed).line_taint(0, unclosed),
         TaintKind::External
     );
-    // ANSI-C quoting fails closed.
-    let ansic = "x=$'$1'\ncat \"$x\"\n";
-    assert_eq!(taint_of(ansic, 1, "x"), TaintKind::External);
+    // ANSI-C quoting fails closed even with subsequent single quotes.
+    assert_eq!(
+        taint_of("x=$'a'$1'b'\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Case arm inside "$(...)" fails closed.
+    assert_eq!(
+        taint_of(
+            "x=\"$(case a in a) echo \"'$1'\";; esac)\"\ncat \"$x\"\n",
+            1,
+            "x"
+        ),
+        TaintKind::External
+    );
+    // Backticks inside double quotes fail closed.
+    assert_eq!(
+        taint_of("x=\"`echo '\"'`$1'\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Braced expansion containing quotes fails closed.
+    assert_eq!(
+        taint_of("x=${a%'}'}$1'z'\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // path_taint keeps double-quoted single quotes tainted.
+    let path_line = "rm -rf \"/tmp/'$1'\"";
+    assert_eq!(
+        analyze(path_line).path_taint(0, path_line),
+        TaintKind::External
+    );
+    // Nesting beyond depth 16 fails closed.
+    let deep = format!("{}\"'$1'\"{}", "$(".repeat(17), ")".repeat(17));
+    assert_eq!(analyze(&deep).line_taint(0, &deep), TaintKind::External);
+    // Trailing backslash and multi-byte UTF-8 stay panic-free and accurate.
+    assert_eq!(
+        analyze("echo \"café '$1'\"\\").line_taint(0, "echo \"café '$1'\"\\"),
+        TaintKind::External
+    );
 }

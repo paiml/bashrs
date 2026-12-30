@@ -157,7 +157,7 @@ impl TaintMap {
     pub fn path_taint(&self, line_idx: usize, args: &str) -> TaintKind {
         args.split('/')
             .filter(|part| part.contains('$'))
-            .flat_map(var_names)
+            .flat_map(var_names_raw)
             .map(|name| self.var_taint(line_idx, &name))
             .max()
             .unwrap_or_default()
@@ -360,76 +360,88 @@ struct QuoteCtx {
     paren_depth: usize,
 }
 
-/// Advance one step inside a double-quoted context.
+/// Raw quote-blind fallback scanner: extracts every `$VAR`/`${VAR}` in `text`.
+fn var_names_raw(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        match read_var_at(bytes, i) {
+            Some((name, next)) => {
+                out.push(name);
+                i = next;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
+/// Advance one step inside a double-quoted context; `None` bails out fail-closed.
 fn step_double_quote(
     bytes: &[u8],
     i: usize,
     stack: &mut Vec<QuoteCtx>,
     out: &mut Vec<String>,
-) -> usize {
+) -> Option<usize> {
     let top = stack.len() - 1;
     match bytes[i] {
-        b'\\' => i + 2,
+        b'\\' => Some(i + 2),
         b'"' => {
             stack[top].in_double = false;
-            i + 1
+            Some(i + 1)
         }
-        b'$' if bytes.get(i + 1) == Some(&b'(') && stack.len() < 16 => {
-            stack.push(QuoteCtx {
-                in_double: false,
-                paren_depth: 0,
-            });
-            i + 2
-        }
-        b'$' => read_var_push(bytes, i, out),
-        _ => i + 1,
+        b'$' if bytes.get(i + 1) == Some(&b'(') => push_cmdsub(stack, i),
+        b'$' => read_var_push_checked(bytes, i, out),
+        _ => Some(i + 1),
     }
 }
 
-/// Advance one step outside double quotes, skipping single-quoted literals fail-closed.
+/// Advance one step outside double quotes; `None` bails out fail-closed.
 fn step_unquoted(
     bytes: &[u8],
     i: usize,
     stack: &mut Vec<QuoteCtx>,
     out: &mut Vec<String>,
-) -> usize {
+) -> Option<usize> {
     let top = stack.len() - 1;
     match bytes[i] {
-        b'\\' => i + 2,
-        b'\'' => skip_single_quote(bytes, i),
+        b'\\' => Some(i + 2),
+        b'\'' => bytes
+            .get(i + 1..)
+            .and_then(|s| s.iter().position(|&c| c == b'\''))
+            .map(|rel| i + rel + 2),
         b'"' => {
             stack[top].in_double = true;
-            i + 1
+            Some(i + 1)
         }
-        b'$' if bytes.get(i + 1) == Some(&b'\'') => i + 2,
-        b'$' if bytes.get(i + 1) == Some(&b'(') && stack.len() < 16 => {
-            stack.push(QuoteCtx {
-                in_double: false,
-                paren_depth: 0,
-            });
-            i + 2
-        }
+        b'$' if bytes.get(i + 1) == Some(&b'(') => push_cmdsub(stack, i),
         b'(' if top > 0 => {
             stack[top].paren_depth += 1;
-            i + 1
+            Some(i + 1)
         }
         b')' if top > 0 => {
             pop_or_dec_paren(stack);
-            i + 1
+            Some(i + 1)
         }
-        b'$' => read_var_push(bytes, i, out),
-        _ => i + 1,
+        b'$' => read_var_push_checked(bytes, i, out),
+        _ => Some(i + 1),
     }
 }
 
-fn skip_single_quote(bytes: &[u8], i: usize) -> usize {
-    match bytes
-        .get(i + 1..)
-        .and_then(|s| s.iter().position(|&c| c == b'\''))
-    {
-        Some(rel) => i + rel + 2,
-        None => i + 1,
+fn push_cmdsub(stack: &mut Vec<QuoteCtx>, i: usize) -> Option<usize> {
+    if stack.len() >= 16 {
+        return None;
     }
+    stack.push(QuoteCtx {
+        in_double: false,
+        paren_depth: 0,
+    });
+    Some(i + 2)
 }
 
 fn pop_or_dec_paren(stack: &mut Vec<QuoteCtx>) {
@@ -441,23 +453,43 @@ fn pop_or_dec_paren(stack: &mut Vec<QuoteCtx>) {
     }
 }
 
-fn read_var_push(bytes: &[u8], i: usize, out: &mut Vec<String>) -> usize {
+/// Read a variable expansion; bail out fail-closed if a braced expansion
+/// contains quote characters (e.g. `${a:-'}'}`).
+fn read_var_push_checked(bytes: &[u8], i: usize, out: &mut Vec<String>) -> Option<usize> {
     match read_var_at(bytes, i) {
         Some((name, next)) => {
+            if bytes.get(i + 1) == Some(&b'{')
+                && bytes
+                    .get(i + 2..next)
+                    .is_some_and(|s| s.contains(&b'\'') || s.contains(&b'"'))
+            {
+                return None;
+            }
             out.push(name);
-            next
+            Some(next)
         }
-        None => i + 1,
+        None => Some(i + 1),
     }
+}
+
+fn has_exotic_quote_syntax(text: &str) -> bool {
+    text.contains("$'")
+        || text.contains('`')
+        || text.contains(";;")
+        || word_pos(text, "case").is_some()
 }
 
 /// Every variable name expanded in `text`, in order of appearance.
 ///
 /// Single-quoted literals (`'...'`) outside double quotes are skipped so
 /// embedded `$1`/`$0` fields (e.g. `awk '{print $1}'`) are not misread as
-/// shell positional parameters. Fails closed on unclosed single quotes and
-/// ANSI-C `$'...'` quotes by continuing to scan normally.
+/// shell positional parameters. Fails closed to [`var_names_raw`] on ANSI-C
+/// quotes, backticks, `case` constructs, quoted `${...}`, unclosed quotes or
+/// substitutions, or nesting beyond depth 16.
 fn var_names(text: &str) -> Vec<String> {
+    if has_exotic_quote_syntax(text) {
+        return var_names_raw(text);
+    }
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut stack = vec![QuoteCtx {
@@ -465,12 +497,22 @@ fn var_names(text: &str) -> Vec<String> {
         paren_depth: 0,
     }];
     let mut i = 0;
-    while i < bytes.len() && !stack.is_empty() {
-        i = if stack[stack.len() - 1].in_double {
+    while i < bytes.len() {
+        let Some(top) = stack.last() else {
+            return var_names_raw(text);
+        };
+        let next = if top.in_double {
             step_double_quote(bytes, i, &mut stack, &mut out)
         } else {
             step_unquoted(bytes, i, &mut stack, &mut out)
         };
+        match next {
+            Some(n) => i = n,
+            None => return var_names_raw(text),
+        }
+    }
+    if stack.len() != 1 || stack[0].in_double {
+        return var_names_raw(text);
     }
     out
 }
