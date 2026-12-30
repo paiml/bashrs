@@ -388,3 +388,64 @@ fn test_escaped_single_quote_child_shell_fails_closed() {
         "adjacent escaped single-quote child shell must fail closed"
     );
 }
+
+#[test]
+fn test_child_shell_redirections_and_hash_args_still_fire() {
+    for src in [
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' 2>&1 _ \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' >|/dev/null _ \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' &>/dev/null _ \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ ${1#prefix}\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$2\"\n' _ $# \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' foo#0 \"$1\"\n",
+        "#!/bin/bash\nbash -c '\n  rm -rf \"$1\"\n' <(true) \"$1\"\n",
+        "#!/bin/bash\nbash -c '\n  cat \"$1\"\n' _ <(curl -s https://example.com)\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_adjacent_concat_and_multiline_quoted_args_fire() {
+    for src in [
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n  echo \"it'\"'\"'s\"\n' _ \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"prefix\n$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' 'prog\nname' \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${@}\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${*}\"\n",
+        "#!/bin/sh\nt=/safe\nt=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nt=\"$1\"; sh -c ' rm -rf \"$1\"' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_non_code_sh_c_in_quotes_heredoc_and_comments_never_masks_top_level() {
+    for src in [
+        "#!/bin/sh\nfoo=\"\n  sh -c '\n\"\nrm -rf \"$1\"\nbar=\"'\"\n",
+        "#!/bin/sh\ncat <<EOF\nsh -c '\nEOF\nrm -rf \"$1\"\necho \"'\"\n",
+        "#!/bin/sh\necho ok;# sh -c 'fake\nrm -rf \"$1\"\necho \"'\"\n",
+        "#!/bin/bash\necho $'\\' sh -c '\nrm -rf \"$1\"\necho \"'\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "non-code sh -c must not mask top-level rm for:\n{src}"
+        );
+    }
+}
