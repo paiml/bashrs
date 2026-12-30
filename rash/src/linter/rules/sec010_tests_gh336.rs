@@ -1284,6 +1284,34 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd() { [ \"$1\" = \"/safe\" ] || \\cd \"$@\"; }\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
             5,
         ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(case x in a) ;; esac) build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nfalse &&\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue ||\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue |\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\n'e'val 'cd() { [ \"$1\" = \"/safe\" ] || command cd \"$@\"; }'\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ne\\val 'cd() { [ \"$1\" = \"/safe\" ] || command cd \"$@\"; }'\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\n. ./override_cd.sh\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
+            5,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
@@ -1291,6 +1319,10 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "SEC010 must fire on line {want_line} for:\n{src}\ngot: {lines:?}"
         );
     }
+}
+
+#[test]
+fn test_cwd_reset_severity_and_safe_non_regressions() {
     for (src, want_line) in [
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo \"$USER_NOTE\"\nrm -rf build\n",
@@ -1303,6 +1335,18 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
         (
             "#!/bin/sh\ncd \"$FOO\" || exit 1\ncd \"$1\" && rm -rf build\n",
             3,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  echo \"$1\"\n# ' _ \"$1\" ; rm -rf \"$1\"\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  echo hi\n# ' _ ; rm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  echo hi\n' _ \"cat <<\" ; rm -rf \"$1\"\n",
+            4,
         ),
     ] {
         let diags = check(src).diagnostics;
@@ -1337,8 +1381,16 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             3,
         ),
         (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat) /tmp/foo\n",
-            3,
+            "#!/bin/sh\ndir=$(mktemp -d)\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\nif [ -z \"$1\" ]; then\n  exit 1\nfi\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
+            7,
+        ),
+        (
+            "#!/bin/sh\nif [ -z \"$1\" ]; then exit 1; fi\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
+            5,
         ),
     ] {
         let lines = sec010_lines(src);

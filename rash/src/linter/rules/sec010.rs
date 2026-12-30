@@ -119,6 +119,26 @@ fn check_traversal_patterns(line: &str, line_num: usize, result: &mut LintResult
     ));
 }
 
+fn should_skip_sec010_line(
+    line: &str,
+    line_num: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+    heredoc_body: &std::collections::HashSet<usize>,
+) -> bool {
+    if heredoc_body.contains(&(line_num + 1)) {
+        return true;
+    }
+    if regions.has_unterminated() {
+        return false;
+    }
+    let is_whole_comment = regions
+        .layout()
+        .get(line_num)
+        .and_then(|l| l.comment)
+        .is_some_and(|c| line.get(..c).is_some_and(|p| p.trim().is_empty()));
+    is_whole_comment || is_heredoc_pattern(&strip_literals_and_comment(line, line_num, regions))
+}
+
 /// Check for path traversal vulnerabilities
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
@@ -136,9 +156,7 @@ pub fn check(source: &str) -> LintResult {
     for (line_num, line) in lines.iter().enumerate() {
         let masked_line = &masked.for_parent_cwd[line_num];
         if !masked.child_line_mask[line_num]
-            && (masked_line.trim().starts_with('#')
-                || is_heredoc_pattern(line)
-                || heredoc_body.contains(&(line_num + 1)))
+            && should_skip_sec010_line(line, line_num, &regions, heredoc_body)
         {
             continue;
         }
@@ -151,6 +169,7 @@ pub fn check(source: &str) -> LintResult {
         );
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(
+            &lines,
             masked_line,
             line_num,
             &taint,
@@ -172,7 +191,6 @@ pub fn check(source: &str) -> LintResult {
 struct CwdTaint {
     kind: Option<TaintKind>,
     oldpwd: Option<TaintKind>,
-    reset_blocked: bool,
 }
 
 fn max_taint(a: Option<TaintKind>, b: Option<TaintKind>) -> Option<TaintKind> {
@@ -205,24 +223,60 @@ fn strip_literals_and_comment(
     out
 }
 
-const CWD_RESET_BLOCK_WORDS: &[&str] = &[
-    "if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "select", "do",
-    "done", "function", "break", "continue", "return", "alias", "eval", "trap", "enable", "shopt",
-    "source",
-];
+fn step_cwd_reset_if_line(t: &str, if_depth: &mut usize) -> Option<bool> {
+    if t == "fi" {
+        return (*if_depth > 0)
+            .then(|| *if_depth -= 1)
+            .map(|()| true)
+            .or(Some(false));
+    }
+    if t == "then" || t == "else" {
+        return Some(*if_depth > 0);
+    }
+    let after_if = t.strip_prefix("if ").or_else(|| t.strip_prefix("if\t"))?;
+    if let Some(inner) = after_if
+        .strip_suffix("; fi")
+        .or_else(|| after_if.strip_suffix(";fi"))
+    {
+        let ok = inner
+            .split_once("; then ")
+            .or_else(|| inner.split_once("; then\t"))
+            .is_some_and(|(cond, body)| {
+                line_is_strictly_self_contained(cond) && line_is_strictly_self_contained(body)
+            });
+        return Some(ok);
+    }
+    let cond = after_if
+        .strip_suffix("; then")
+        .or_else(|| after_if.strip_suffix(";then"))
+        .unwrap_or(after_if);
+    if line_is_strictly_self_contained(cond) {
+        *if_depth += 1;
+        return Some(true);
+    }
+    Some(false)
+}
 
-fn line_blocks_cwd_reset(
-    line: &str,
-    line_num: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let code = strip_literals_and_comment(line, line_num, regions);
-    code.bytes().any(|b| matches!(b, b'(' | b')' | b'{' | b'}'))
-        || code.contains("|&")
-        || code.contains(";;")
-        || CWD_RESET_BLOCK_WORDS
-            .iter()
-            .any(|w| line_has_shell_word(&code, w))
+fn preceding_line_allows_cwd_reset(line: &str, if_depth: &mut usize) -> bool {
+    if has_non_blank_whitespace(line) {
+        return false;
+    }
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return true;
+    }
+    if let Some(ok) = step_cwd_reset_if_line(t, if_depth) {
+        return ok;
+    }
+    is_standalone_safe_cd(line) || line_is_strictly_self_contained(line)
+}
+
+fn preceding_lines_allow_cwd_reset(lines: &[&str], cd_line: usize) -> bool {
+    let mut if_depth = 0usize;
+    lines[..cd_line]
+        .iter()
+        .all(|line| preceding_line_allows_cwd_reset(line, &mut if_depth))
+        && if_depth == 0
 }
 
 fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
@@ -335,57 +389,27 @@ fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> bool {
     push_next_rm_char(rest, i, out)
 }
 
-fn consume_rm_parens(rest: &str, i: &mut usize, out: &mut String) {
-    let bytes = rest.as_bytes();
-    if bytes.get(*i) != Some(&b'(') {
-        return;
-    }
-    out.push('(');
-    *i += 1;
-    let mut depth = 1usize;
-    while *i < bytes.len() && depth > 0 {
-        match bytes[*i] {
-            b'(' => {
-                depth += 1;
-                out.push('(');
-                *i += 1;
-            }
-            b')' => {
-                depth -= 1;
-                out.push(')');
-                *i += 1;
-            }
-            _ => {
-                if !step_rm_atom(rest, i, out) {
-                    return;
-                }
-            }
-        }
-    }
+enum RmArgs {
+    Parsed(Vec<String>),
+    Complex,
 }
 
-fn read_rm_word(rest: &str, i: &mut usize) -> String {
+fn read_rm_word(rest: &str, i: &mut usize) -> Option<String> {
     let bytes = rest.as_bytes();
     let mut out = String::new();
     while *i < bytes.len() {
         let b = bytes[*i];
-        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')') {
+        if b == b'(' || (matches!(b, b'<' | b'>') && bytes.get(*i + 1) == Some(&b'(')) {
+            return None;
+        }
+        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'<' | b'>') {
             break;
         }
-        if matches!(b, b'<' | b'>') {
-            if bytes.get(*i + 1) != Some(&b'(') {
-                break;
-            }
-            out.push(b as char);
-            *i += 1;
-            consume_rm_parens(rest, i, &mut out);
-        } else if b == b'(' {
-            consume_rm_parens(rest, i, &mut out);
-        } else if !step_rm_atom(rest, i, &mut out) {
+        if !step_rm_atom(rest, i, &mut out) {
             break;
         }
     }
-    out
+    Some(out)
 }
 
 fn is_rm_cmd_end(bytes: &[u8], i: usize) -> bool {
@@ -393,13 +417,13 @@ fn is_rm_cmd_end(bytes: &[u8], i: usize) -> bool {
         || (bytes[i] == b'&' && bytes.get(i + 1) != Some(&b'>'))
 }
 
-fn skip_rm_redir(rest: &str, i: &mut usize) -> bool {
+fn skip_rm_redir(rest: &str, i: &mut usize) -> Option<bool> {
     let bytes = rest.as_bytes();
     if *i < bytes.len() && !matches!(bytes[*i], b' ' | b'\t' | b';' | b'&' | b'|' | b')') {
-        let _ = read_rm_word(rest, i);
-        false
+        read_rm_word(rest, i)?;
+        Some(false)
     } else {
-        true
+        Some(true)
     }
 }
 
@@ -414,7 +438,7 @@ fn push_rm_operand(word: String, after_double_dash: &mut bool, operands: &mut Ve
     operands.push(word);
 }
 
-fn extract_rm_operands(rest: &str) -> Vec<String> {
+fn extract_rm_operands(rest: &str) -> RmArgs {
     let bytes = rest.as_bytes();
     let mut operands = Vec::new();
     let mut i = 0;
@@ -429,17 +453,22 @@ fn extract_rm_operands(rest: &str) -> Vec<String> {
         }
         if let Some(next) = consume_redir_prefix(bytes, i) {
             i = next;
-            skip_next = skip_rm_redir(rest, &mut i);
+            let Some(need_next) = skip_rm_redir(rest, &mut i) else {
+                return RmArgs::Complex;
+            };
+            skip_next = need_next;
             continue;
         }
-        let word = read_rm_word(rest, &mut i);
+        let Some(word) = read_rm_word(rest, &mut i) else {
+            return RmArgs::Complex;
+        };
         if skip_next {
             skip_next = false;
         } else {
             push_rm_operand(word, &mut after_double_dash, &mut operands);
         }
     }
-    operands
+    RmArgs::Parsed(operands)
 }
 
 fn check_rm_under_tainted_cwd(
@@ -451,10 +480,12 @@ fn check_rm_under_tainted_cwd(
     let mut offset = 0;
     while let Some(rm_col) = find_command_from(line, "rm", offset) {
         let rest = line.get(rm_col + 2..).unwrap_or("");
-        let operands = extract_rm_operands(rest);
-        let has_relative_literal = operands.iter().any(|t| {
-            !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
-        });
+        let has_relative_literal = match extract_rm_operands(rest) {
+            RmArgs::Complex => true,
+            RmArgs::Parsed(operands) => operands.iter().any(|t| {
+                !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
+            }),
+        };
         if has_relative_literal {
             let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
             result.add(Diagnostic::new(
@@ -470,6 +501,7 @@ fn check_rm_under_tainted_cwd(
 }
 
 fn update_cwd_on_cd(
+    lines: &[&str],
     line: &str,
     line_num: usize,
     cd_col: usize,
@@ -487,7 +519,10 @@ fn update_cwd_on_cd(
             .layout()
             .get(line_num)
             .is_some_and(|l| l.joins || l.continued);
-    if !cwd.reset_blocked && not_in_literal && is_standalone_safe_cd(line) {
+    if not_in_literal
+        && is_standalone_safe_cd(line)
+        && preceding_lines_allow_cwd_reset(lines, line_num)
+    {
         cwd.oldpwd = cwd.kind;
         cwd.kind = None;
         return;
@@ -507,6 +542,7 @@ fn update_cwd_on_cd(
 }
 
 fn track_cwd_taint(
+    lines: &[&str],
     line: &str,
     line_num: usize,
     taint: &TaintMap,
@@ -515,11 +551,8 @@ fn track_cwd_taint(
     result: &mut LintResult,
 ) {
     let prev_kind = cwd.kind;
-    if line_blocks_cwd_reset(line, line_num, regions) {
-        cwd.reset_blocked = true;
-    }
     if let Some(cd_col) = find_command(line, "cd") {
-        update_cwd_on_cd(line, line_num, cd_col, taint, regions, cwd);
+        update_cwd_on_cd(lines, line, line_num, cd_col, taint, regions, cwd);
     }
     if let Some(kind) = max_taint(prev_kind, cwd.kind) {
         check_rm_under_tainted_cwd(line, line_num, kind, result);
