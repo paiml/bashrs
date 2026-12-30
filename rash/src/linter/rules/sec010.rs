@@ -277,11 +277,51 @@ fn is_heredoc_line(regions: &crate::linter::quoting::QuotedRegions, idx: usize) 
         .is_some_and(|l| l.heredoc != crate::linter::quoting::HeredocLine::None)
 }
 
-fn is_heredoc_end(regions: &crate::linter::quoting::QuotedRegions, idx: usize) -> bool {
-    regions
-        .layout()
-        .get(idx)
-        .is_some_and(|l| l.heredoc == crate::linter::quoting::HeredocLine::End)
+fn is_posix_blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+fn has_non_blank_whitespace(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t'))
+}
+
+fn line_has_shell_word(line: &str, word: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = line[start..].find(word) {
+        let pos = start + rel;
+        let end = pos + word.len();
+        let before_ok =
+            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+        let after_ok =
+            end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn line_has_unquoted_heredoc_op(
+    line: &str,
+    idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'<' && bytes[i + 1] == b'<' && !regions.is_literal(idx + 1, i + 1) {
+            if bytes.get(i + 2) == Some(&b'<') {
+                i += 3;
+                continue;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn line_is_ambiguous_preceding(
@@ -291,20 +331,27 @@ fn line_is_ambiguous_preceding(
     regions: &crate::linter::quoting::QuotedRegions,
 ) -> bool {
     let line = lines[idx];
-    if is_heredoc_end(regions, idx) {
-        return line.ends_with([' ', '\t']);
+    if has_non_blank_whitespace(line) || is_heredoc_line(regions, idx) {
+        return true;
     }
-    if line.trim_start().starts_with('#') || is_heredoc_line(regions, idx) {
+    if line.trim_start().starts_with('#') {
         return false;
     }
     let cont_hash = idx < open_idx
         && ends_with_unescaped_backslash(line)
         && lines.get(idx + 1).is_some_and(|n| n.starts_with('#'));
+    let multiline_cmdsub = idx < open_idx
+        && line.contains("$(")
+        && regions.layout().get(idx + 1).is_some_and(|l| l.joins);
     cont_hash
+        || multiline_cmdsub
+        || line.contains("$'")
+        || line_has_shell_word(line, "case")
+        || line_has_shell_word(line, "esac")
+        || line_has_unquoted_heredoc_op(line, idx, regions)
         || line_has_unquoted_backtick(line, idx, regions)
         || line_has_ambiguous_hash(line, idx, regions)
         || line_has_complex_brace_expansion(line, idx, regions)
-        || line_has_ambiguous_heredoc(line, idx, regions)
 }
 
 fn has_ambiguous_preceding_context(
@@ -388,83 +435,6 @@ fn line_has_complex_brace_expansion(
     false
 }
 
-fn line_has_ambiguous_heredoc(
-    line: &str,
-    idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        let is_opener =
-            bytes[i] == b'<' && bytes[i + 1] == b'<' && !regions.is_literal(idx + 1, i + 1);
-        if !is_opener {
-            i += 1;
-            continue;
-        }
-        if bytes.get(i + 2) == Some(&b'<') {
-            i += 3;
-            continue;
-        }
-        if line.contains("((")
-            || ends_with_unescaped_backslash(line)
-            || !is_strict_heredoc_delim(&bytes[i + 2..])
-        {
-            return true;
-        }
-        i += 2;
-    }
-    false
-}
-
-fn is_delim_boundary(b: Option<&u8>) -> bool {
-    match b {
-        None => true,
-        Some(&c) => c.is_ascii_whitespace() || matches!(c, b';' | b'&' | b'|' | b')' | b'<' | b'>'),
-    }
-}
-
-fn is_strict_bare_delim(bytes: &[u8], start: usize) -> bool {
-    let Some(&first) = bytes.get(start) else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return false;
-    }
-    let mut j = start + 1;
-    while bytes
-        .get(j)
-        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        j += 1;
-    }
-    is_delim_boundary(bytes.get(j))
-}
-
-fn is_strict_quoted_delim(bytes: &[u8], start: usize, quote: u8) -> bool {
-    let mut j = start + 1;
-    while j < bytes.len() && bytes[j] != quote {
-        if !(bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-')) {
-            return false;
-        }
-        j += 1;
-    }
-    j > start + 1 && j < bytes.len() && is_delim_boundary(bytes.get(j + 1))
-}
-
-fn is_strict_heredoc_delim(after: &[u8]) -> bool {
-    let mut i = usize::from(after.first() == Some(&b'-'));
-    while after.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
-        i += 1;
-    }
-    match after.get(i) {
-        Some(&q @ (b'\'' | b'"')) => is_strict_quoted_delim(after, i, q),
-        Some(b'\\') => is_strict_bare_delim(after, i + 1),
-        Some(_) => is_strict_bare_delim(after, i),
-        None => false,
-    }
-}
-
 fn step_prefix_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
     if *quote == Some(b'\'') {
@@ -507,7 +477,7 @@ fn step_prefix_unquoted(
     }
     if b == b'\'' || b == b'"' {
         *quote = Some(b);
-    } else if matches!(b, b';' | b'&' | b'|' | b'(' | b'{') {
+    } else if matches!(b, b';' | b'&' | b'|' | b'(') {
         *cmd_start = *i + 1;
     }
     *i += 1;
@@ -674,6 +644,9 @@ fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
     let Some(cmd_start) = find_command_segment_start(prefix) else {
         return false;
     };
+    if cmd_start > 0 && prefix[..cmd_start].contains('=') {
+        return false;
+    }
     let seg = &prefix[cmd_start..];
     if seg.contains(['\'', '"', '\\', '`', '$', '<', '>', '(', ')', '{', '}', '#']) {
         return false;
@@ -685,7 +658,7 @@ fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
 fn is_clean_close_boundary(line: &str, close_col: usize) -> bool {
     match line.as_bytes().get(close_col + 1) {
         None => true,
-        Some(&b) => b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b')' | b'<' | b'>'),
+        Some(&b) => is_posix_blank(b) || matches!(b, b';' | b'&' | b'|' | b')' | b'<' | b'>'),
     }
 }
 
@@ -719,11 +692,42 @@ fn set_args_rebind(args: &[&str]) -> bool {
     expect_opt
 }
 
+fn is_clause_prefix_keyword(w: &str) -> bool {
+    matches!(
+        w,
+        "if" | "then"
+            | "else"
+            | "elif"
+            | "do"
+            | "!"
+            | "while"
+            | "until"
+            | "for"
+            | "command"
+            | "builtin"
+            | "exec"
+            | "time"
+    )
+}
+
+fn clause_cmd_has_dollar(words: &[&str]) -> bool {
+    let cmd = words
+        .iter()
+        .find(|&&w| !is_clause_prefix_keyword(w) && !is_valid_env_assign(w));
+    cmd.is_some_and(|w| w.contains('$'))
+}
+
 fn clause_rebinds_positionals(part: &str) -> bool {
-    let words: Vec<&str> = part.split_whitespace().collect();
+    let words: Vec<&str> = part
+        .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if clause_cmd_has_dollar(&words) {
+        return true;
+    }
     for (w_idx, &w) in words.iter().enumerate() {
         let canon: String = w.chars().filter(|&c| c != '\\' && c != '"').collect();
-        if canon == "eval" {
+        if matches!(canon.as_str(), "eval" | "function" | "source" | ".") {
             return true;
         }
         if canon == "set" && set_args_rebind(&words[w_idx + 1..]) {
@@ -744,6 +748,13 @@ fn child_body_rebinds_positionals(
         let Some(slice) = line.get(from..to) else {
             continue;
         };
+        if ends_with_unescaped_backslash(slice)
+            || slice.contains("$(")
+            || slice.contains('`')
+            || slice.contains("()")
+        {
+            return true;
+        }
         if slice
             .split([';', '&', '|', '(', ')', '{', '}'])
             .any(clause_rebinds_positionals)
@@ -817,26 +828,49 @@ fn ends_with_unescaped_backslash(line: &str) -> bool {
     count % 2 == 1
 }
 
-fn var_is_clean(taint: &TaintMap, open_idx: usize, end_idx: usize, name: &str) -> bool {
-    (open_idx..=end_idx + 1).all(|at| taint.var_taint(at, name) == TaintKind::Clean)
+struct ForwardedCtx<'a> {
+    lines: &'a [&'a str],
+    taint: &'a TaintMap,
+    open_idx: usize,
+    end_idx: usize,
 }
 
-fn consume_clean_dollar(
-    rest: &str,
-    i: usize,
-    open_idx: usize,
-    idx: usize,
-    taint: &TaintMap,
-) -> Option<usize> {
+fn line_has_secondary_assign(line: &str, assign: &str) -> bool {
+    if line.trim_start().starts_with('#') {
+        return false;
+    }
+    if line_has_shell_word(line, "printf") && line.contains("-v") {
+        return true;
+    }
+    let Some(pos) = line.find(assign) else {
+        return false;
+    };
+    line[..pos].contains([';', '&', '|', '('])
+}
+
+fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
+    let taint_clean = (ctx.open_idx..=ctx.end_idx + 1)
+        .all(|at| ctx.taint.var_taint(at, name) == TaintKind::Clean);
+    if !taint_clean {
+        return false;
+    }
+    let assign = format!("{name}=");
+    !ctx.lines
+        .iter()
+        .take(ctx.open_idx + 1)
+        .any(|line| line_has_secondary_assign(line, &assign))
+}
+
+fn consume_clean_dollar(rest: &str, i: usize, ctx: &ForwardedCtx<'_>) -> Option<usize> {
     let bytes = rest.as_bytes();
     let Some(&next) = bytes.get(i + 1) else {
         return Some(i + 1);
     };
-    if next.is_ascii_whitespace() || matches!(next, b'"' | b';' | b'&' | b'|' | b')') {
+    if is_posix_blank(next) || matches!(next, b'"' | b';' | b'&' | b'|' | b')') {
         return Some(i + 1);
     }
     if next == b'{' {
-        return consume_clean_braced(rest, i + 2, open_idx, idx, taint);
+        return consume_clean_braced(rest, i + 2, ctx);
     }
     if !(next.is_ascii_alphabetic() || next == b'_') {
         return None;
@@ -849,16 +883,10 @@ fn consume_clean_dollar(
         end += 1;
     }
     let name = rest.get(i + 1..end)?;
-    var_is_clean(taint, open_idx, idx, name).then_some(end)
+    var_is_clean(ctx, name).then_some(end)
 }
 
-fn consume_clean_braced(
-    rest: &str,
-    start: usize,
-    open_idx: usize,
-    idx: usize,
-    taint: &TaintMap,
-) -> Option<usize> {
+fn consume_clean_braced(rest: &str, start: usize, ctx: &ForwardedCtx<'_>) -> Option<usize> {
     let bytes = rest.as_bytes();
     let first = *bytes.get(start)?;
     if !(first.is_ascii_alphabetic() || first == b'_') {
@@ -875,7 +903,7 @@ fn consume_clean_braced(
         return None;
     }
     let name = rest.get(start..end)?;
-    var_is_clean(taint, open_idx, idx, name).then_some(end + 1)
+    var_is_clean(ctx, name).then_some(end + 1)
 }
 
 fn join_forwarded_lines(
@@ -911,12 +939,18 @@ fn forwarded_args_are_clean(
     let Some((logical, end_idx)) = join_forwarded_lines(lines, close_idx, start_col) else {
         return false;
     };
-    scan_clean_forwarded_line(&logical, open_idx, end_idx, taint)
+    let ctx = ForwardedCtx {
+        lines,
+        taint,
+        open_idx,
+        end_idx,
+    };
+    scan_clean_forwarded_line(&logical, &ctx)
 }
 
 fn is_word_start_comment(bytes: &[u8], i: usize) -> bool {
     i == 0
-        || bytes[i - 1].is_ascii_whitespace()
+        || is_posix_blank(bytes[i - 1])
         || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
 }
 
@@ -944,9 +978,7 @@ fn step_quoted_clean(
     rest: &str,
     i: &mut usize,
     quote: &mut Option<u8>,
-    open_idx: usize,
-    idx: usize,
-    taint: &TaintMap,
+    ctx: &ForwardedCtx<'_>,
 ) -> bool {
     let Some(q) = *quote else {
         return true;
@@ -973,7 +1005,7 @@ fn step_quoted_clean(
         return false;
     }
     if b == b'$' {
-        let Some(next) = consume_clean_dollar(rest, *i, open_idx, idx, taint) else {
+        let Some(next) = consume_clean_dollar(rest, *i, ctx) else {
             return false;
         };
         *i = next;
@@ -988,9 +1020,7 @@ fn step_unquoted_clean(
     i: &mut usize,
     quote: &mut Option<u8>,
     prev_escaped: &mut bool,
-    open_idx: usize,
-    idx: usize,
-    taint: &TaintMap,
+    ctx: &ForwardedCtx<'_>,
 ) -> ScanStep {
     let bytes = rest.as_bytes();
     let b = bytes[*i];
@@ -1013,7 +1043,7 @@ fn step_unquoted_clean(
         return ScanStep::Reject;
     }
     if b == b'$' {
-        let Some(next) = consume_clean_dollar(rest, *i, open_idx, idx, taint) else {
+        let Some(next) = consume_clean_dollar(rest, *i, ctx) else {
             return ScanStep::Reject;
         };
         *i = next;
@@ -1026,7 +1056,10 @@ fn step_unquoted_clean(
     ScanStep::Continue
 }
 
-fn scan_clean_forwarded_line(rest: &str, open_idx: usize, idx: usize, taint: &TaintMap) -> bool {
+fn scan_clean_forwarded_line(rest: &str, ctx: &ForwardedCtx<'_>) -> bool {
+    if has_non_blank_whitespace(rest) {
+        return false;
+    }
     let len = rest.len();
     let mut quote: Option<u8> = None;
     let mut prev_escaped = false;
@@ -1034,20 +1067,12 @@ fn scan_clean_forwarded_line(rest: &str, open_idx: usize, idx: usize, taint: &Ta
     while i < len {
         if quote.is_some() {
             prev_escaped = false;
-            if !step_quoted_clean(rest, &mut i, &mut quote, open_idx, idx, taint) {
+            if !step_quoted_clean(rest, &mut i, &mut quote, ctx) {
                 return false;
             }
             continue;
         }
-        match step_unquoted_clean(
-            rest,
-            &mut i,
-            &mut quote,
-            &mut prev_escaped,
-            open_idx,
-            idx,
-            taint,
-        ) {
+        match step_unquoted_clean(rest, &mut i, &mut quote, &mut prev_escaped, ctx) {
             ScanStep::Continue => {}
             ScanStep::Done => return true,
             ScanStep::Reject => return false,

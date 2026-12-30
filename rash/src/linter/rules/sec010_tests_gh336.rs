@@ -585,3 +585,35 @@ fn test_child_shell_set_euo_pipefail_and_timeout_stay_clear() {
         .collect();
     assert!(errs.is_empty(), "expected 0 SEC010 errors, got: {errs:?}");
 }
+
+#[test]
+fn test_child_shell_brace_formfeed_case_func_and_multi_assign_fire() {
+    for src in [
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" | xargs -I { sh -c '\n  rm -rf \"$1\"\n' _ {\n",
+        "#!/bin/sh\necho \"$1\" | xargs -d { sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' \x0c# \"$1\"\n",
+        "#!/bin/sh\ncat <<EOF >/dev/null\nEOF\x0c\nsh -c '\nEOF\nrm -rf \"$1\"\necho \\'\n",
+        "#!/bin/sh\necho \x0c# \"\nsh -c '\n\"\nrm -rf \"$1\"\n# '\n",
+        "#!/bin/sh\nx=\"$(\n  case foo in\n    esac ) echo \"\nsh -c '\n\" ;;\n  esac\n)\"\nrm -rf \"$1\"\necho \\'\n",
+        "#!/bin/sh\nx=\"$(if true; then case b in\na) echo '\"\nsh -c ' ;; esac; fi)\"\nrm -rf \"$1\"\n# '\n",
+        "#!/bin/sh\nx=$(cat <<EOF; (\n\"\nEOF\necho ok))\necho \"))\nEOF\nsh -c '\n\"\nrm -rf \"$1\"\necho \\'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  set>/dev/null -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  s\\\net -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  ${u}set -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  c=set; \"$c\" -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  $(echo set) -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  : && f() {\n    rm -rf \"$1\"\n  }\n  f \"$T\"\n'\n",
+        "#!/bin/sh\necho $'\\' '\nsh -c '\nrm -rf \"$1\"\n# '\n",
+        "#!/bin/sh\nt=/safe\nx=1; t=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nx=1; t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nprintf -v t '%s' \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
