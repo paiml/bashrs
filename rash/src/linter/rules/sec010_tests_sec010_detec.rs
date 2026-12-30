@@ -371,50 +371,50 @@ fn test_is_heredoc_pattern_variants() {
 
 #[cfg(test)]
 mod property_tests {
-    use super::*;
-    use proptest::prelude::*;
+use super::*;
+use proptest::prelude::*;
 
-    proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(10))]
-        #[test]
-        fn prop_sec010_never_panics(s in ".*") {
-            let _ = check(&s);
-        }
-
-        #[test]
-        fn prop_sec010_safe_hardcoded_paths(
-            src in "/[a-z/]{1,20}",
-            dst in "/[a-z/]{1,20}",
-        ) {
-            let cmd = format!("cp {} {}", src, dst);
-            let result = check(&cmd);
-            // Hardcoded paths (no variables) should be safe
-            prop_assert_eq!(result.diagnostics.len(), 0);
-        }
-
-        #[test]
-        fn prop_sec010_detects_user_variables(
-            file_op_idx in 0..9usize,
-            var_name in "(USER|INPUT|FILE|PATH|DIR|ARCHIVE|NAME|ARG)_[A-Z]{1,5}",
-        ) {
-            let file_op = match file_op_idx {
-                0 => "cp",
-                1 => "mv",
-                2 => "cat",
-                3 => "tar",
-                4 => "unzip",
-                5 => "rm",
-                6 => "mkdir",
-                7 => "cd",
-                _ => "ln",
-            };
-            let cmd = format!(r#"{} "${{{}}}""#, file_op, var_name);
-            let result = check(&cmd);
-            // Should detect path traversal risk with user variables
-            prop_assert!(!result.diagnostics.is_empty());
-            prop_assert_eq!(result.diagnostics[0].code.as_str(), "SEC010");
-        }
+proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(10))]
+    #[test]
+    fn prop_sec010_never_panics(s in ".*") {
+        let _ = check(&s);
     }
+
+    #[test]
+    fn prop_sec010_safe_hardcoded_paths(
+        src in "/[a-z/]{1,20}",
+        dst in "/[a-z/]{1,20}",
+    ) {
+        let cmd = format!("cp {} {}", src, dst);
+        let result = check(&cmd);
+        // Hardcoded paths (no variables) should be safe
+        prop_assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn prop_sec010_detects_user_variables(
+        file_op_idx in 0..9usize,
+        var_name in "(USER|INPUT|FILE|PATH|DIR|ARCHIVE|NAME|ARG)_[A-Z]{1,5}",
+    ) {
+        let file_op = match file_op_idx {
+            0 => "cp",
+            1 => "mv",
+            2 => "cat",
+            3 => "tar",
+            4 => "unzip",
+            5 => "rm",
+            6 => "mkdir",
+            7 => "cd",
+            _ => "ln",
+        };
+        let cmd = format!(r#"{} "${{{}}}""#, file_op, var_name);
+        let result = check(&cmd);
+        // Should detect path traversal risk with user variables
+        prop_assert!(!result.diagnostics.is_empty());
+        prop_assert_eq!(result.diagnostics[0].code.as_str(), "SEC010");
+    }
+}
 }
 
 // ============================================================================
@@ -725,10 +725,7 @@ fn test_GH359_same_line_local_reassignment_shadows_earlier_external_taint() {
     let script = "#!/usr/bin/env bash\nBASE=${BASE:-/tmp/x}\nout=$(jq -r '\"a\"')\nmake_dir() { local out=\"$BASE/projection\"; mkdir -p \"$out\"; }\nmake_dir\n";
     let result = check(script);
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .all(|d| d.severity != Severity::Error),
+        result.diagnostics.iter().all(|d| d.severity != Severity::Error),
         "got: {:?}",
         result.diagnostics
     );
@@ -738,13 +735,7 @@ fn test_GH359_same_line_local_reassignment_shadows_earlier_external_taint() {
 fn test_GH359_severity_independent_of_unrelated_jq_line() {
     let without = "#!/usr/bin/env bash\nBASE=${BASE:-/tmp/x}\nmake_dir() { local out=\"$BASE/projection\"; mkdir -p \"$out\"; }\nmake_dir\n";
     let with = "#!/usr/bin/env bash\nBASE=${BASE:-/tmp/x}\nout=$(jq -r '\"a\"')\nmake_dir() { local out=\"$BASE/projection\"; mkdir -p \"$out\"; }\nmake_dir\n";
-    let sev = |s: &str| {
-        check(s)
-            .diagnostics
-            .iter()
-            .map(|d| d.severity)
-            .collect::<Vec<_>>()
-    };
+    let sev = |s: &str| check(s).diagnostics.iter().map(|d| d.severity).collect::<Vec<_>>();
     assert_eq!(sev(without), sev(with));
 }
 
