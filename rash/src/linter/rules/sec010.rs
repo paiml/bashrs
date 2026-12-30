@@ -276,11 +276,16 @@ fn is_cwd_comment_start(bytes: &[u8], i: usize) -> bool {
 enum CwdSepKind {
     Semi,
     Cond,
-    Subshell,
+    Pipe,
+    Background,
 }
 
 fn is_redir_amp(bytes: &[u8], i: usize) -> bool {
     (i > 0 && matches!(bytes[i - 1], b'>' | b'<')) || bytes.get(i + 1) == Some(&b'>')
+}
+
+fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
+    (i > 0 && bytes[i - 1] == b'>') || (i >= 2 && bytes[i - 2] == b'>' && bytes[i - 1] == b'&')
 }
 
 fn cwd_clause_sep(bytes: &[u8], i: usize) -> Option<(usize, CwdSepKind)> {
@@ -288,8 +293,8 @@ fn cwd_clause_sep(bytes: &[u8], i: usize) -> Option<(usize, CwdSepKind)> {
         b';' => Some((1, CwdSepKind::Semi)),
         b'&' if bytes.get(i + 1) == Some(&b'&') => Some((2, CwdSepKind::Cond)),
         b'|' if bytes.get(i + 1) == Some(&b'|') => Some((2, CwdSepKind::Cond)),
-        b'&' if !is_redir_amp(bytes, i) => Some((1, CwdSepKind::Subshell)),
-        b'|' => Some((1, CwdSepKind::Subshell)),
+        b'&' if !is_redir_amp(bytes, i) => Some((1, CwdSepKind::Background)),
+        b'|' if !is_redir_pipe(bytes, i) => Some((1, CwdSepKind::Pipe)),
         _ => None,
     }
 }
@@ -311,7 +316,20 @@ fn step_quoted_byte(bytes: &[u8], i: usize, quote: &mut u8) -> usize {
     1
 }
 
-fn step_cwd_clause_scan(bytes: &[u8], i: usize, quote: &mut u8) -> CwdScanStep {
+fn update_group_depth(b: u8, depth: &mut usize) {
+    match b {
+        b'(' | b'{' => *depth = depth.saturating_add(1),
+        b')' | b'}' => *depth = depth.saturating_sub(1),
+        _ => {}
+    }
+}
+
+fn step_cwd_clause_scan(
+    bytes: &[u8],
+    i: usize,
+    quote: &mut u8,
+    group_depth: &mut usize,
+) -> CwdScanStep {
     if *quote != 0 {
         return CwdScanStep::Advance(step_quoted_byte(bytes, i, quote));
     }
@@ -326,10 +344,11 @@ fn step_cwd_clause_scan(bytes: &[u8], i: usize, quote: &mut u8) -> CwdScanStep {
     if b == b'#' && is_cwd_comment_start(bytes, i) {
         return CwdScanStep::Comment;
     }
-    match cwd_clause_sep(bytes, i) {
-        Some((len, kind)) => CwdScanStep::Separator(len, kind),
-        None => CwdScanStep::Advance(1),
+    if let Some((len, kind)) = cwd_clause_sep(bytes, i) {
+        return CwdScanStep::Separator(len, kind);
     }
+    update_group_depth(b, group_depth);
+    CwdScanStep::Advance(1)
 }
 
 struct CwdClause<'a> {
@@ -343,14 +362,13 @@ fn make_cwd_clause<'a>(
     offset: usize,
     text: &'a str,
     conditional: bool,
-    ends_subshell: bool,
+    subshell: bool,
 ) -> CwdClause<'a> {
-    let starts_subshell = text.trim_start().starts_with('(');
     CwdClause {
         offset,
         text,
         conditional,
-        subshell: starts_subshell || ends_subshell,
+        subshell,
     }
 }
 
@@ -360,24 +378,36 @@ fn split_cwd_clauses(line: &str) -> Vec<CwdClause<'_>> {
     let mut start = 0usize;
     let mut i = 0usize;
     let mut quote = 0u8;
+    let mut group_depth = 0usize;
+    let mut clause_grouped = false;
     let mut next_cond = false;
+    let mut in_pipe = false;
     while i < bytes.len() {
-        match step_cwd_clause_scan(bytes, i, &mut quote) {
-            CwdScanStep::Advance(n) => i += n,
+        match step_cwd_clause_scan(bytes, i, &mut quote, &mut group_depth) {
+            CwdScanStep::Advance(n) => {
+                clause_grouped |= group_depth > 0;
+                i += n;
+            }
             CwdScanStep::Comment => {
-                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, false));
+                let sub = clause_grouped || in_pipe;
+                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, sub));
                 return clauses;
             }
             CwdScanStep::Separator(sep, kind) => {
-                let ends_sub = matches!(kind, CwdSepKind::Subshell);
-                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, ends_sub));
+                let sub = clause_grouped
+                    || in_pipe
+                    || matches!(kind, CwdSepKind::Pipe | CwdSepKind::Background);
+                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, sub));
                 next_cond = matches!(kind, CwdSepKind::Cond);
+                in_pipe = matches!(kind, CwdSepKind::Pipe);
+                clause_grouped = group_depth > 0;
                 i += sep;
                 start = i;
             }
         }
     }
-    clauses.push(make_cwd_clause(start, &line[start..], next_cond, false));
+    let sub = clause_grouped || in_pipe;
+    clauses.push(make_cwd_clause(start, &line[start..], next_cond, sub));
     clauses
 }
 
@@ -386,7 +416,7 @@ fn is_cd_flag(tok: &str) -> bool {
         && tok.len() > 1
         && tok[1..]
             .bytes()
-            .all(|b| matches!(b, b'L' | b'P' | b'e' | b'@'))
+            .all(|b| b.is_ascii_alphabetic() || b == b'@')
 }
 
 fn cd_target_arg(args: &str) -> &str {
@@ -399,9 +429,10 @@ fn cd_target_arg(args: &str) -> &str {
             after_double_dash = true;
             continue;
         }
-        if !is_cd_flag(tok) {
-            return tok;
+        if tok.contains('>') || tok.contains('<') || is_cd_flag(tok) {
+            continue;
         }
+        return tok;
     }
     ""
 }
@@ -1213,17 +1244,26 @@ fn try_mask_child_match(
     );
 }
 
+fn squote_concat_skip_len(bytes: &[u8], i: usize) -> usize {
+    if bytes.get(i..i + 4) == Some(b"'\\''") {
+        4
+    } else if bytes.get(i..i + 5) == Some(b"'\"'\"'") {
+        5
+    } else if bytes.get(i + 1) == Some(&b'\'') {
+        2
+    } else {
+        0
+    }
+}
+
 fn find_unconcatenated_squote(line: &str, from: usize) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = from;
     while i < bytes.len() {
         if bytes[i] == b'\'' {
-            if bytes.get(i..i + 4) == Some(b"'\\''") {
-                i += 4;
-                continue;
-            }
-            if bytes.get(i..i + 5) == Some(b"'\"'\"'") {
-                i += 5;
+            let skip = squote_concat_skip_len(bytes, i);
+            if skip > 0 {
+                i += skip;
                 continue;
             }
             return Some(i);
@@ -1523,7 +1563,7 @@ fn is_command_terminator(bytes: &[u8], i: usize, prev_escaped: bool, prev_redir:
             let before_redir = bytes.get(i + 1) == Some(&b'>');
             !after_redir && !before_redir
         }
-        b'|' => !(!prev_escaped && i > 0 && bytes[i - 1] == b'>'),
+        b'|' => prev_escaped || !is_redir_pipe(bytes, i),
         _ => false,
     }
 }

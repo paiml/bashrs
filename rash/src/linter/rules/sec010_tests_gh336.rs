@@ -1080,6 +1080,34 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe | cat\nrm -rf build\n",
             4,
         ),
+        (
+            "#!/bin/zsh\nsh -c '\n  rm -rf \"$1\"\n' >&|/dev/null _ \"$1\"\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue | cd /safe\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\n(true; cd /safe)\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nfalse && { true; cd /safe; }\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'echo hi''\ncd /safe\n'\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/zsh\ncd -q \"$1\" || exit 1\nrm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd >/dev/null \"$1\" || exit 1\nrm -rf build\n",
+            3,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
@@ -1090,6 +1118,10 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
     for (src, safe_line) in [
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app >/dev/null 2>&1\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app >|/dev/null\nrm -rf build\n",
             4,
         ),
         (
