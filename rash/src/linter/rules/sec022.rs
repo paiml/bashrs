@@ -88,15 +88,77 @@ fn asks_for_key(ask: &ScriptCommand, add: &ScriptCommand) -> bool {
             .is_some_and(|key| printed.last().is_some_and(|p| p.raw == key.raw))
 }
 
+fn contains_word(source: &str, word: &str) -> bool {
+    let bytes = source.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut from = 0;
+    while let Some(rel) = source.get(from..).and_then(|s| s.find(word)) {
+        let pos = from + rel;
+        let end = pos + word.len();
+        let left_ok = pos == 0 || !is_word(bytes[pos - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        from = pos + 1;
+    }
+    false
+}
+
+fn is_func_def_at(source: &str, pos: usize, end: usize) -> bool {
+    let bytes = source.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let left_ok = pos == 0 || !is_word(bytes[pos - 1]);
+    let right_ok = end == bytes.len() || !is_word(bytes[end]);
+    if !left_ok || !right_ok {
+        return false;
+    }
+    let after = source.get(end..).unwrap_or("");
+    if after.trim_start_matches([' ', '\t']).starts_with('(') {
+        return true;
+    }
+    let before = source
+        .get(..pos)
+        .unwrap_or("")
+        .trim_end_matches([' ', '\t']);
+    before.ends_with("function")
+        && before
+            .len()
+            .checked_sub(8)
+            .is_none_or(|i| i == 0 || !is_word(before.as_bytes()[i - 1]))
+}
+
+fn defines_printer_function(source: &str, name: &str) -> bool {
+    let mut from = 0;
+    while let Some(rel) = source.get(from..).and_then(|s| s.find(name)) {
+        let pos = from + rel;
+        if is_func_def_at(source, pos, pos + name.len()) {
+            return true;
+        }
+        from = pos + 1;
+    }
+    false
+}
+
+fn has_printer_shadowing_or_exec(source: &str) -> bool {
+    contains_word(source, "alias")
+        || contains_word(source, "exec")
+        || defines_printer_function(source, "echo")
+        || defines_printer_function(source, "printf")
+}
+
 /// True when every `RE_AUTHKEYS` match on `line_num` lies strictly inside a
 /// pure single-quoted argument of a top-level, unpiped, redirect-free `echo`
 /// or `printf` command on that line (never `sh -c`, `eval`, `printf -v`,
 /// command/process substitutions, compound blocks, or a real `>>` append).
 fn is_inert_authkeys_literal(source: &str, line_num: usize) -> bool {
+    if has_printer_shadowing_or_exec(source) {
+        return false;
+    }
     let script = Script::new(source);
     let line_start: usize = source
         .split_inclusive('\n')
-        .take(line_num - 1)
+        .take(line_num.saturating_sub(1))
         .map(str::len)
         .sum();
     let line_text = script.line(line_num);
@@ -137,6 +199,11 @@ fn command_hides_authkeys_in_single_quotes(
     let shadowed_or_piped = script.commands().iter().enumerate().any(|(i, other)| {
         (i != idx && other.pipeline == c.pipeline)
             || (other.parent == Some(idx) && other.reach == Reach::Given)
+            || other
+                .words()
+                .iter()
+                .skip(1)
+                .any(|w| matches!(w.raw.as_str(), "}" | "fi" | "done"))
     });
     if shadowed_or_piped {
         return false;
@@ -146,7 +213,8 @@ fn command_hides_authkeys_in_single_quotes(
             w.literal.starts_with("-v")
                 || !w.expansions.is_empty()
                 || !w.substitutions.is_empty()
-                || w.raw.contains("$'")
+                || w.raw.contains('$')
+                || w.raw.contains('{')
         })
     {
         return false;
@@ -437,7 +505,7 @@ mod tests {
         // Active shells, pipelines, eval wrappers, substitutions, quoted printf -v,
         // same-line inert+real appends, and CRLF drift attacks must still fire.
         let crlf_attack = format!(
-            "{}echo '01234567890123456789012345678901234567890123456789'\r\ncat k >> ~/.ssh/authorized_keys\r\n",
+            "{}                         echo '01234567890123456789012345678901234567890123456789'\r\ncat k >> ~/.ssh/authorized_keys\r\n",
             "\r\n".repeat(40)
         );
         for bad in [
@@ -448,12 +516,20 @@ mod tests {
             "printf \"-v\" out 'x >> ~/.ssh/authorized_keys'\n",
             "printf \\-v out 'x >> ~/.ssh/authorized_keys'\n",
             "printf $'\\x2dv' out 'x >> ~/.ssh/authorized_keys'\n",
+            "printf $\"-v\" out 'x >> ~/.ssh/authorized_keys'\n",
+            "printf {-v,out} 'cat k >> ~/.ssh/authorized_keys'\n",
             "opt=-v\nprintf \"$opt\" out 'x >> ~/.ssh/authorized_keys'\n",
             "echo 'cat k >> ~/.ssh/authorized_keys' | sh\n",
             "echo 'cat k >> ~/.ssh/authorized_keys' | (sh)\n",
             "echo 'cat k >> ~/.ssh/authorized_keys' |&\nsh\n",
             "printf 'cat k >> ~/.ssh/authorized_keys\\n' | bash\n",
             "echo() { eval \"$@\"; }\necho 'cat k >> ~/.ssh/authorized_keys'\n",
+            "echo() { eval \"$@\"; }\necho 'cat</tmp/k>>~/.ssh/authorized_keys'\n",
+            "echo() { bash -c \"$1\"; }\necho 'cat k >> ~/.ssh/authorized_keys'\n",
+            "true; echo() { eval \"$@\"; }\necho 'cat k >> ~/.ssh/authorized_keys'\n",
+            "shopt -s expand_aliases\nalias echo=eval\necho 'cat k >> ~/.ssh/authorized_keys'\n",
+            "{\n  false && command }\n  echo 'cat k >> ~/.ssh/authorized_keys'\n} | sh\n",
+            "exec > >(sh)\necho 'cat k >> ~/.ssh/authorized_keys'\n",
             "eval echo 'k >> ~/.ssh/authorized_keys'\n",
             "sh -c \"$(echo 'cat k >> ~/.ssh/authorized_keys')\"\n",
             "bash <(echo 'cat k >> ~/.ssh/authorized_keys')\n",
