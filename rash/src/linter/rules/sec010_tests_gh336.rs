@@ -1158,6 +1158,34 @@ fn test_cwd_taint_non_regressions_and_safe_cd_resets() {
             "#!/bin/sh\n# sh -c 'note\nt=$(mktemp -d)\nsh -c '\n  cd \"$1\" && ls\n' _ \"$t\"\n",
             5,
         ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app # rm temp files\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my dir\"\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/safe 2> err.log\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app && rm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app || return 1\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd \"/opt/my app\"\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\nsh -c 'echo \"$1\"' _ /tmp/a\nsh -c '\n  rm -rf \"$1\"\n' _ /tmp/b\n",
+            4,
+        ),
     ] {
         let diags = check(src).diagnostics;
         assert!(
@@ -1173,6 +1201,12 @@ fn test_cwd_taint_non_regressions_and_safe_cd_resets() {
         ("#!/bin/sh\ncd \"$1\" || exit 1\necho \"$(eval 'case x in x) rm -rf build ;; esac')\"\n", 3),
         ("#!/bin/sh\ncd \"$FOO\" || exit 1\ncd \"$1\" && rm -rf build\n", 3),
         ("#!/bin/sh\nsh -c '\n  echo \"$1\"\n# ' _ \"$1\" ; rm -rf \"$1\"\n", 4),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"#foo\" build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"a>b\"\n", 3),
+        (
+            "#!/bin/sh\nsh -c 'echo ok' _ /safe ; sh() { command sh \"$@\" \"$1\"; }\nsh -c '\n  rm -rf \"$1\"\n' _ /safe\n",
+            4,
+        ),
     ] {
         let diags = check(src).diagnostics;
         assert!(
@@ -1184,4 +1218,11 @@ fn test_cwd_taint_non_regressions_and_safe_cd_resets() {
             "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
         );
     }
+    let rm_before_cd = check("#!/bin/sh\nrm -rf build && cd \"$1\"\n").diagnostics;
+    assert!(
+        rm_before_cd
+            .iter()
+            .all(|d| !d.message.contains("working directory was changed")),
+        "rm before cd must not be flagged as tainted cwd: {rm_before_cd:?}"
+    );
 }

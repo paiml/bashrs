@@ -228,11 +228,21 @@ fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
 fn is_standalone_safe_cd(line: &str) -> bool {
     static SAFE_CD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r#"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:/[A-Za-z0-9._/@:+-]*|"/(?:[A-Za-z0-9._/@:+-])*"|'/(?:[A-Za-z0-9._/@:+-])*')(?:[ \t]+(?:[0-9]*>\|?[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*(?:[ \t]*\|\|[ \t]*exit(?:[ \t]+[0-9]+)?)?[ \t]*$"#,
+            r#"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:/[A-Za-z0-9._/@:+-]*|"/[A-Za-z0-9._/@:+ -]*"|'/[A-Za-z0-9._/@:+ -]*')(?:[ \t]+(?:[0-9]*>\|?[ \t]*[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*(?:[ \t]*\|\|[ \t]*(?:exit|return)(?:[ \t]+[0-9]+)?)?[ \t]*$"#,
         )
         .unwrap()
     });
     SAFE_CD.is_match(line)
+}
+
+fn is_safe_and_cd(line: &str) -> bool {
+    static SAFE_AND_CD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:/[A-Za-z0-9._/@:+-]*|"/[A-Za-z0-9._/@:+ -]*"|'/[A-Za-z0-9._/@:+ -]*')(?:[ \t]+(?:[0-9]*>\|?[ \t]*[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*[ \t]*&&"#,
+        )
+        .unwrap()
+    });
+    !line.contains(';') && SAFE_AND_CD.is_match(line)
 }
 
 fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
@@ -258,40 +268,35 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-fn check_rm_under_tainted_cwd(
-    line: &str,
+fn check_rm_at(
+    slice: &str,
+    rm_col: usize,
     line_num: usize,
+    line_len: usize,
     kind: TaintKind,
     result: &mut LintResult,
-) {
-    let mut offset = 0;
-    while let Some(rm_col) = find_command_from(line, "rm", offset) {
-        let args = line
-            .get(rm_col + 2..)
-            .unwrap_or("")
-            .split([';', '&', '|', '#'])
-            .next()
-            .unwrap_or("");
-        let operands: Vec<&str> = args
-            .split_whitespace()
-            .filter(|t| !t.starts_with('-') && !t.contains('>') && !t.contains('<'))
-            .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
-            .collect();
-        let relative_literal = operands.iter().any(|t| {
-            !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
-        });
-        if relative_literal {
-            let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
-            result.add(Diagnostic::new(
-                "SEC010",
-                severity_for(kind),
-                "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
-                span,
-            ));
-            return;
-        }
-        offset = rm_col + 2;
+) -> bool {
+    let args = slice.get(rm_col + 2..).unwrap_or("");
+    let operands: Vec<&str> = args
+        .split_whitespace()
+        .filter(|t| !t.starts_with('-'))
+        .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+        .collect();
+    let relative_literal = !operands.is_empty()
+        && operands
+            .iter()
+            .all(|t| !t.contains('$') && !t.starts_with('/') && !t.starts_with('~'));
+    if relative_literal {
+        let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line_len);
+        result.add(Diagnostic::new(
+            "SEC010",
+            severity_for(kind),
+            "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
+            span,
+        ));
+        return true;
     }
+    false
 }
 
 fn strip_inline_comment_for_cd<'a>(
@@ -306,6 +311,9 @@ fn strip_inline_comment_for_cd<'a>(
         return line;
     };
     let bytes = line.as_bytes();
+    if c > bytes.len() {
+        return line;
+    }
     let is_real_comment = c == 0
         || matches!(bytes[c - 1], b' ' | b'\t' | b';' | b'(')
         || (bytes[c - 1] == b'&' && !(c >= 2 && matches!(bytes[c - 2], b'>' | b'<')))
@@ -324,6 +332,7 @@ fn update_cwd_on_cd(
     taint: &TaintMap,
     regions: &crate::linter::quoting::QuotedRegions,
     cwd: &mut CwdTaint,
+    local_kind: &mut Option<TaintKind>,
 ) {
     let not_in_literal = !regions.has_unterminated()
         && !regions.is_literal(line_num + 1, cd_col + 1)
@@ -334,6 +343,14 @@ fn update_cwd_on_cd(
             .is_some_and(|l| l.joins || l.continued);
     if not_in_literal && is_standalone_safe_cd(code_part) {
         cwd.kind = None;
+        *local_kind = None;
+        return;
+    }
+    if not_in_literal
+        && code_part.get(..cd_col).is_some_and(|p| p.trim().is_empty())
+        && is_safe_and_cd(code_part)
+    {
+        *local_kind = None;
         return;
     }
     let args = code_part.get(cd_col + 2..).unwrap_or("");
@@ -345,6 +362,7 @@ fn update_cwd_on_cd(
         let kind = taint.line_taint(line_num, code_part);
         if kind != TaintKind::Clean {
             cwd.kind = max_taint(cwd.kind, Some(kind));
+            *local_kind = max_taint(*local_kind, Some(kind));
         }
     }
 }
@@ -357,15 +375,51 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    let prev_kind = cwd.kind;
     let code_part = strip_inline_comment_for_cd(line, line_num, regions);
+    let mut local_kind = cwd.kind;
     let mut offset = 0;
-    while let Some(cd_col) = find_command_from(code_part, "cd", offset) {
-        update_cwd_on_cd(code_part, line_num, cd_col, taint, regions, cwd);
-        offset = cd_col + 2;
-    }
-    if let Some(kind) = max_taint(prev_kind, cwd.kind) {
-        check_rm_under_tainted_cwd(line, line_num, kind, result);
+    let mut rm_flagged = false;
+    loop {
+        let next_cd = find_command_from(code_part, "cd", offset);
+        let next_rm = if rm_flagged {
+            None
+        } else {
+            find_command_from(code_part, "rm", offset)
+        };
+        match (next_cd, next_rm) {
+            (None, None) => break,
+            (Some(cd_col), None) => {
+                update_cwd_on_cd(
+                    code_part,
+                    line_num,
+                    cd_col,
+                    taint,
+                    regions,
+                    cwd,
+                    &mut local_kind,
+                );
+                offset = cd_col + 2;
+            }
+            (Some(cd_col), Some(rm_col)) if cd_col < rm_col => {
+                update_cwd_on_cd(
+                    code_part,
+                    line_num,
+                    cd_col,
+                    taint,
+                    regions,
+                    cwd,
+                    &mut local_kind,
+                );
+                offset = cd_col + 2;
+            }
+            (_, Some(rm_col)) => {
+                if let Some(kind) = local_kind {
+                    let rm_slice = next_cd.map_or(code_part, |c| &code_part[..c]);
+                    rm_flagged = check_rm_at(rm_slice, rm_col, line_num, line.len(), kind, result);
+                }
+                offset = rm_col + 2;
+            }
+        }
     }
 }
 
@@ -529,7 +583,6 @@ const PRECEDING_ALLOWED_COMMANDS: &[&str] = &[
     "install",
     "test",
     "[",
-    "cd",
     "pwd",
     "ls",
     "git",
@@ -731,8 +784,13 @@ fn line_is_strictly_self_contained(line: &str) -> bool {
     quote.is_none()
 }
 
-fn preceding_lines_are_simple(lines: &[&str], open_idx: usize) -> bool {
-    for &line in &lines[..open_idx] {
+fn preceding_lines_are_simple(lines: &[&str], open_idx: usize, out: &MaskedChildSource) -> bool {
+    for (i, &line) in lines[..open_idx].iter().enumerate() {
+        if out.child_line_mask.get(i).copied().unwrap_or(false)
+            && !out.for_parent_cwd[i].contains([';', '&', '|', '(', ')', '{', '}', '`', '\\'])
+        {
+            continue;
+        }
         if has_non_blank_whitespace(line) {
             return false;
         }
@@ -1093,7 +1151,7 @@ fn try_mask_child_match(
         return;
     };
     *skip_until = Some((close_idx, close_col));
-    if !preceding_lines_are_simple(lines, idx)
+    if !preceding_lines_are_simple(lines, idx, out)
         || !is_allowed_child_command(lines[idx], match_start)
         || !is_clean_close_boundary(lines[close_idx], close_col)
         || !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint)
