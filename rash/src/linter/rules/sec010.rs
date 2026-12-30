@@ -300,7 +300,7 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
         let before_ok = abs == 0
             || matches!(
                 line[..abs].chars().next_back(),
-                Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n')
+                Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n' | '\'' | '"' | '`')
             );
         let after_idx = abs + cmd.len();
         let after_ok = after_idx >= line.len()
@@ -357,6 +357,14 @@ fn push_next_rm_char(rest: &str, i: &mut usize, out: &mut String) -> bool {
     true
 }
 
+fn is_dquote_cmdsub(bytes: &[u8], i: usize) -> bool {
+    bytes[i] == b'`' || (bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'('))
+}
+
+fn is_dquote_escape(bytes: &[u8], i: usize) -> bool {
+    bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
+}
+
 fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, out: &mut String) -> bool {
     let bytes = rest.as_bytes();
     while *i < bytes.len() {
@@ -365,10 +373,10 @@ fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, out: &mut String) -> 
             *i += 1;
             return true;
         }
-        if quote == b'"'
-            && b == b'\\'
-            && matches!(bytes.get(*i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
-        {
+        if quote == b'"' && is_dquote_cmdsub(bytes, *i) {
+            return false;
+        }
+        if quote == b'"' && is_dquote_escape(bytes, *i) {
             *i += 1;
         }
         if !push_next_rm_char(rest, i, out) {
@@ -381,7 +389,7 @@ fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, out: &mut String) -> 
 fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> Option<bool> {
     let bytes = rest.as_bytes();
     let b = bytes[*i];
-    if b == b'$' && bytes.get(*i + 1) == Some(&b'\'') {
+    if b == b'`' || (b == b'$' && bytes.get(*i + 1) == Some(&b'\'')) {
         return None;
     }
     if b == b'\'' || b == b'"' {
@@ -551,6 +559,13 @@ fn is_oldpwd_escape(bytes: &[u8], i: usize) -> bool {
         .is_none_or(|&n| matches!(n, b'-' | b'$' | b'`'))
 }
 
+fn is_complex_cd_syntax(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
+    let b = bytes[i];
+    (quote.is_none() && (b == b'(' || (b == b'$' && bytes.get(i + 1) == Some(&b'\''))))
+        || (quote != Some(b'\'') && b == b'`')
+        || (quote == Some(b'"') && b == b'$' && bytes.get(i + 1) == Some(&b'('))
+}
+
 fn cd_args_slice(after_cd: &str) -> (&str, bool) {
     let bytes = after_cd.as_bytes();
     let mut quote: Option<u8> = None;
@@ -559,6 +574,9 @@ fn cd_args_slice(after_cd: &str) -> (&str, bool) {
         let b = bytes[i];
         if quote.is_none() && is_cd_sep(bytes, i) {
             return (&after_cd[..i], false);
+        }
+        if is_complex_cd_syntax(bytes, i, quote) {
+            return (after_cd, true);
         }
         if quote != Some(b'\'') && b == b'\\' {
             i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
@@ -688,6 +706,9 @@ fn cd_args_taint(
 }
 
 fn is_benign_inline_cd_prefix(prefix: &str) -> bool {
+    if prefix.contains("$'") || prefix.contains("$(") || prefix.contains('`') {
+        return false;
+    }
     let bytes = prefix.as_bytes();
     let mut quote: Option<u8> = None;
     let mut clause_start = 0;
@@ -709,9 +730,6 @@ fn is_benign_inline_cd_prefix(prefix: &str) -> bool {
         i += 1;
     }
     let clause = prefix[clause_start..].trim_start();
-    if clause.contains("$(") || clause.contains('`') {
-        return false;
-    }
     let first_word = clause
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
         .next()

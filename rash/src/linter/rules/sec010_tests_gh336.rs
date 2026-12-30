@@ -1558,3 +1558,69 @@ fn test_cd_args_scoping_oldpwd_redir_tilde_and_posix_rm() {
         );
     }
 }
+
+#[test]
+fn test_cd_complex_syntax_ansi_c_backticks_and_quoted_cmds() {
+    for (src, rm_line) in [
+        (
+            "#!/bin/sh\ncd /opt/app && echo \"$(date)\" \"$1\"\nrm -rf build\n",
+            3,
+        ),
+        ("#!/bin/sh\necho \"cd $1\"\nrm -rf build\n", 3),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d.code == "SEC010" && d.span.start_line == rm_line)),
+            "SEC010 must not fire on line {rm_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+    for (src, want_line) in [
+        ("#!/bin/sh\ncd $(echo -L) \"$1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/bash\nshopt -s extglob\ncd /tmp/@(a)/$1\nrm -rf build\n",
+            4,
+        ),
+        ("#!/bin/bash\ncd > >(cat) \"$1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/bash\necho $'\\''; eval ' cd \"$1\"'\nrm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\necho $'\\''; eval ' cd -'\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/bash\ncd >$'\\';' \"$1\"\nrm -rf build\n", 3),
+        ("#!/bin/bash\ncd $'\\''\"';\"$1\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf >/tmp/`true;true` build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/`true;true`\" build\n",
+            3,
+        ),
+        ("#!/bin/sh\neval 'cd \"$1\"'\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\neval 'cd -'\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\nsh -c 'cd \"$1\"\n  rm -rf build\n' _ \"$1\"\n",
+            3,
+        ),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nout=`rm -rf build`\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\neval 'rm -rf build'\n", 3),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010"
+                    && d.severity == Severity::Error
+                    && d.span.start_line == want_line
+            }),
+            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+}
