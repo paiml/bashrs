@@ -306,7 +306,7 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
         let after_ok = after_idx >= line.len()
             || matches!(
                 line[after_idx..].chars().next(),
-                Some(' ' | '\t' | ';' | '&' | '|' | ')')
+                Some(' ' | '\t' | ';' | '&' | '|' | ')' | '<' | '>')
             );
         if before_ok && after_ok {
             return Some(abs);
@@ -425,9 +425,7 @@ fn read_rm_word(rest: &str, i: &mut usize) -> Option<RmWord> {
     }
     let raw = &rest[start..*i];
     let tilde_prefix = raw.split('/').next().unwrap_or(raw);
-    let unquoted_tilde = raw.starts_with('~')
-        && !matches!(tilde_prefix, "~+" | "~-")
-        && !tilde_prefix.contains(['\'', '"', '\\']);
+    let unquoted_tilde = tilde_prefix == "~";
     Some(RmWord {
         text: out,
         unquoted_tilde,
@@ -450,11 +448,15 @@ fn skip_rm_redir(rest: &str, i: &mut usize) -> Option<bool> {
 }
 
 fn push_rm_operand(word: RmWord, after_double_dash: &mut bool, operands: &mut Vec<RmWord>) {
-    if !*after_double_dash && word.text == "--" {
+    if !*after_double_dash && operands.is_empty() && word.text == "--" {
         *after_double_dash = true;
         return;
     }
-    if !*after_double_dash && word.text.starts_with('-') && word.text.len() > 1 {
+    if !*after_double_dash
+        && operands.is_empty()
+        && word.text.starts_with('-')
+        && word.text.len() > 1
+    {
         return;
     }
     operands.push(word);
@@ -497,6 +499,7 @@ fn check_rm_under_tainted_cwd(
     line: &str,
     line_num: usize,
     kind: TaintKind,
+    home_clean: bool,
     result: &mut LintResult,
 ) {
     let mut offset = 0;
@@ -505,10 +508,10 @@ fn check_rm_under_tainted_cwd(
         let has_relative_literal = match extract_rm_operands(rest) {
             RmArgs::Complex => true,
             RmArgs::Parsed(operands) => operands.iter().any(|w| {
-                !w.text.is_empty()
-                    && !w.text.contains('$')
-                    && !w.text.starts_with('/')
-                    && !w.unquoted_tilde
+                !(w.text.is_empty()
+                    || w.text.contains('$')
+                    || w.text.starts_with('/')
+                    || (w.unquoted_tilde && home_clean))
             }),
         };
         if has_relative_literal {
@@ -548,33 +551,172 @@ fn is_oldpwd_escape(bytes: &[u8], i: usize) -> bool {
         .is_none_or(|&n| matches!(n, b'-' | b'$' | b'`'))
 }
 
-fn is_oldpwd_trigger(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
-    let b = bytes[i];
-    matches!(b, b'-' | b'$' | b'`')
-        || (quote.is_none() && b == b'(')
-        || (quote != Some(b'\'') && b == b'\\' && is_oldpwd_escape(bytes, i))
-}
-
-fn cd_args_may_use_oldpwd(after_cd: &str) -> bool {
+fn cd_args_slice(after_cd: &str) -> (&str, bool) {
     let bytes = after_cd.as_bytes();
     let mut quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
         if quote.is_none() && is_cd_sep(bytes, i) {
-            break;
-        }
-        if is_oldpwd_trigger(bytes, i, quote) {
-            return true;
+            return (&after_cd[..i], false);
         }
         if quote != Some(b'\'') && b == b'\\' {
-            i += 2;
+            i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
+                2
+            } else {
+                1
+            };
             continue;
         }
         step_cd_oldpwd_quote(b, &mut quote);
         i += 1;
     }
-    quote.is_some()
+    (after_cd, quote.is_some())
+}
+
+fn is_standalone_dash(bytes: &[u8], i: usize) -> bool {
+    if i > 0 && bytes[i - 1] == b'~' {
+        return true;
+    }
+    let before_ok = i == 0
+        || matches!(
+            bytes[i - 1],
+            b' ' | b'\t' | b'\'' | b'"' | b'\\' | b'>' | b'<'
+        );
+    let after_ok = i + 1 >= bytes.len()
+        || matches!(
+            bytes[i + 1],
+            b' ' | b'\t' | b'\'' | b'"' | b';' | b'&' | b'|' | b')' | b'<' | b'>'
+        );
+    before_ok && after_ok
+}
+
+fn is_oldpwd_trigger(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
+    let b = bytes[i];
+    matches!(b, b'$' | b'`')
+        || (b == b'-' && is_standalone_dash(bytes, i))
+        || (quote.is_none() && b == b'(')
+        || (quote != Some(b'\'') && b == b'\\' && is_oldpwd_escape(bytes, i))
+}
+
+fn cd_args_may_use_oldpwd(cd_args: &str, unclosed: bool) -> bool {
+    if unclosed {
+        return true;
+    }
+    let bytes = cd_args.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if is_oldpwd_trigger(bytes, i, quote) {
+            return true;
+        }
+        if quote != Some(b'\'') && b == b'\\' {
+            i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        step_cd_oldpwd_quote(b, &mut quote);
+        i += 1;
+    }
+    false
+}
+
+fn read_cd_var_name(bytes: &[u8], start: usize) -> Option<(&[u8], usize)> {
+    let pos = if bytes.get(start) == Some(&b'{') {
+        start + 1
+    } else {
+        start
+    };
+    let first = *bytes.get(pos)?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut end = pos + 1;
+    while bytes
+        .get(end)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        end += 1;
+    }
+    Some((&bytes[pos..end], end))
+}
+
+fn same_line_assigned_taint(
+    prefix: &str,
+    cd_args: &str,
+    line_num: usize,
+    taint: &TaintMap,
+) -> TaintKind {
+    let bytes = cd_args.as_bytes();
+    let mut kind = TaintKind::Clean;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if let Some((raw, next)) = read_cd_var_name(bytes, i + 1) {
+                if let Ok(name) = std::str::from_utf8(raw) {
+                    if line_writes_var(prefix, name) {
+                        kind = kind.max(taint.var_taint(line_num + 1, name));
+                    }
+                }
+                i = next;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    kind
+}
+
+fn cd_args_taint(
+    prefix: &str,
+    cd_args: &str,
+    line_num: usize,
+    taint: &TaintMap,
+) -> Option<TaintKind> {
+    if !cd_args.contains('$') {
+        return None;
+    }
+    let mut kind = taint.line_taint(line_num, cd_args);
+    if prefix.contains('=') {
+        kind = kind.max(same_line_assigned_taint(prefix, cd_args, line_num, taint));
+    }
+    (kind != TaintKind::Clean).then_some(kind)
+}
+
+fn is_benign_inline_cd_prefix(prefix: &str) -> bool {
+    let bytes = prefix.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut clause_start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote.is_none() && matches!(b, b';' | b'&' | b'|' | b'(') {
+            clause_start = i + 1;
+        } else if quote != Some(b'\'') && b == b'\\' {
+            i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
+                2
+            } else {
+                1
+            };
+            continue;
+        } else {
+            step_cd_oldpwd_quote(b, &mut quote);
+        }
+        i += 1;
+    }
+    let clause = prefix[clause_start..].trim_start();
+    if clause.contains("$(") || clause.contains('`') {
+        return false;
+    }
+    let first_word = clause
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
+        .next()
+        .unwrap_or("");
+    matches!(first_word, "echo" | "printf" | "logger")
 }
 
 fn update_cwd_on_cd(
@@ -606,13 +748,9 @@ fn update_cwd_on_cd(
         return;
     }
     let after_cd = code_part.get(cd_col + 2..).unwrap_or("");
-    let line_taint = if after_cd.contains('$') {
-        let kind = taint.line_taint(line_num, code_part);
-        (kind != TaintKind::Clean).then_some(kind)
-    } else {
-        None
-    };
-    let restored = cd_args_may_use_oldpwd(after_cd)
+    let (cd_args, unclosed) = cd_args_slice(after_cd);
+    let line_taint = cd_args_taint(&code_part[..cd_col], cd_args, line_num, taint);
+    let restored = cd_args_may_use_oldpwd(cd_args, unclosed)
         .then_some(cwd.oldpwd)
         .flatten();
     let next = max_taint(cwd.kind, max_taint(restored, line_taint));
@@ -656,12 +794,16 @@ fn track_cwd_taint(
 ) {
     let prev_kind = cwd.kind;
     let code_part = strip_inline_comment_for_cd(line, line_num, regions);
-    let is_joined = regions.layout().get(line_num).is_some_and(|l| l.joins);
+    let is_multiline = regions
+        .layout()
+        .get(line_num)
+        .is_some_and(|l| l.joins || l.continued);
     let mut offset = 0;
     while let Some(cd_col) = find_command_from(code_part, "cd", offset) {
         let skip_inline_lit = !regions.has_unterminated()
-            && !is_joined
-            && regions.is_literal(line_num + 1, cd_col + 1);
+            && !is_multiline
+            && regions.is_literal(line_num + 1, cd_col + 1)
+            && is_benign_inline_cd_prefix(&code_part[..cd_col]);
         if !skip_inline_lit {
             update_cwd_on_cd(
                 lines,
@@ -676,7 +818,9 @@ fn track_cwd_taint(
         offset = cd_col + 2;
     }
     if let Some(kind) = max_taint(prev_kind, cwd.kind) {
-        check_rm_under_tainted_cwd(line, line_num, kind, result);
+        let home_clean =
+            taint.var_taint(line_num, "HOME") == TaintKind::Clean && !line_writes_var(line, "HOME");
+        check_rm_under_tainted_cwd(line, line_num, kind, home_clean, result);
     }
 }
 

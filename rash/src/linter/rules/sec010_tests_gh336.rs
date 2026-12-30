@@ -1498,3 +1498,63 @@ fn test_child_allowlist_fd_redir_and_tilde_pwd() {
         );
     }
 }
+
+#[test]
+fn test_cd_args_scoping_oldpwd_redir_tilde_and_posix_rm() {
+    for (src, rm_line) in [
+        ("#!/bin/sh\ncd /opt/app && echo \"$1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /opt/my-app && echo ok\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -L /opt/my-app && echo ok\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/sh\necho \"failed to cd into $1\"\nrm -rf build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf ~/build\n", 3),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d.code == "SEC010" && d.span.start_line == rm_line)),
+            "SEC010 must not fire on line {rm_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+    for (src, want_line) in [
+        ("#!/bin/sh\nd=\"$1\"; cd \"$d\"\nrm -rf build\n", 3),
+        ("#!/bin/sh\nsh -c ' cd \"$1\"\n  rm -rf build\n' _ \"$1\"\n", 3),
+        ("#!/bin/sh\neval ' cd \"$1\"'\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\neval ' cd -'\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm>/dev/null -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd>/dev/null -\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/sh\ncd>/dev/null \"$1\" || exit 1\nrm -rf build\n", 3),
+        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~+0/build\n", 3),
+        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~-0/build\n", 3),
+        ("#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf ~0/build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf ~nobody/build\n", 3),
+        (
+            "#!/bin/sh\nHOME=\"$1\"\ncd \"$1\" || exit 1\nrm -rf ~/build\n",
+            4,
+        ),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/ok -build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm /tmp/ok --\n", 3),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010"
+                    && d.severity == Severity::Error
+                    && d.span.start_line == want_line
+            }),
+            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+}
