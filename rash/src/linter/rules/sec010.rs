@@ -133,7 +133,6 @@ pub fn check(source: &str) -> LintResult {
     let lines: Vec<&str> = source.lines().collect();
     let masked = mask_child_shell_source(&lines, &taint, &regions);
     let mut cwd = CwdTaint::default();
-    let mut child_cwd = CwdTaint::default();
     for (line_num, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
@@ -151,12 +150,6 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
         );
         check_traversal_patterns(line, line_num, &mut result);
-        if masked.starts_child[line_num] {
-            child_cwd = cwd;
-        }
-        if let Some(ref child_line) = masked.child_body_only[line_num] {
-            track_cwd_taint(child_line, line_num, &taint, &mut child_cwd, &mut result);
-        }
         track_cwd_taint(
             &masked.for_parent_cwd[line_num],
             line_num,
@@ -173,247 +166,9 @@ pub fn check(source: &str) -> LintResult {
 /// attacker-influenced for every later line, until a `cd` to a literal path.
 /// The per-line check cannot see that, so a later `rm` whose operands are
 /// relative literals is flagged here, at the severity of the `cd`'s taint.
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 struct CwdTaint {
     kind: Option<TaintKind>,
-    prev_kind: Option<TaintKind>,
-}
-
-fn is_comment_start(bytes: &[u8], i: usize) -> bool {
-    bytes[i] == b'#'
-        && (i == 0 || is_posix_blank(bytes[i - 1]) || matches!(bytes[i - 1], b';' | b'&' | b'|'))
-}
-
-enum CwdScanToken {
-    Continue,
-    Sep(u8),
-    Comment,
-}
-
-fn step_cwd_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> CwdScanToken {
-    let b = bytes[*i];
-    if *quote == Some(b'"') && b == b'\\' {
-        *i = (*i + 2).min(bytes.len());
-        return CwdScanToken::Continue;
-    }
-    if Some(b) == *quote {
-        *quote = None;
-    }
-    *i += 1;
-    CwdScanToken::Continue
-}
-
-fn step_cwd_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> CwdScanToken {
-    let b = bytes[*i];
-    if b == b'\\' {
-        *i = (*i + 2).min(bytes.len());
-        return CwdScanToken::Continue;
-    }
-    if b == b'\'' || b == b'"' {
-        *quote = Some(b);
-        *i += 1;
-        return CwdScanToken::Continue;
-    }
-    if is_comment_start(bytes, *i) {
-        return CwdScanToken::Comment;
-    }
-    *i += 1;
-    if matches!(b, b';' | b'&' | b'|') {
-        CwdScanToken::Sep(b)
-    } else {
-        CwdScanToken::Continue
-    }
-}
-
-fn split_cwd_clauses(line: &str) -> Vec<(usize, &str, bool)> {
-    let bytes = line.as_bytes();
-    let mut out = Vec::new();
-    let mut quote: Option<u8> = None;
-    let mut start = 0;
-    let mut prev_cond = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let pos = i;
-        let tok = if quote.is_some() {
-            step_cwd_quoted(bytes, &mut i, &mut quote)
-        } else {
-            step_cwd_unquoted(bytes, &mut i, &mut quote)
-        };
-        match tok {
-            CwdScanToken::Continue => {}
-            CwdScanToken::Comment => {
-                out.push((start, &line[start..pos], !prev_cond));
-                return out;
-            }
-            CwdScanToken::Sep(sep) => {
-                let is_double = matches!(sep, b'&' | b'|') && bytes.get(i) == Some(&sep);
-                if is_double {
-                    i += 1;
-                }
-                let this_subshell = matches!(sep, b'&' | b'|') && !is_double;
-                let next_cond = matches!(sep, b'&' | b'|');
-                out.push((start, &line[start..pos], !prev_cond && !this_subshell));
-                prev_cond = next_cond;
-                start = i;
-            }
-        }
-    }
-    if start < line.len() {
-        out.push((start, &line[start..], !prev_cond));
-    }
-    out
-}
-
-fn is_relative_rm_operand(tok: &str) -> bool {
-    let clean = tok.trim_matches(|c| c == '"' || c == '\'');
-    !clean.is_empty() && !clean.contains('$') && !clean.starts_with('/') && !clean.starts_with('~')
-}
-
-fn check_relative_rm(
-    clause: &str,
-    base_col: usize,
-    rm_col: usize,
-    line_len: usize,
-    line_num: usize,
-    kind: TaintKind,
-    result: &mut LintResult,
-) {
-    let args = clause.get(rm_col + 2..).unwrap_or("");
-    let mut after_dd = false;
-    let mut has_relative_literal = false;
-    for tok in args.split_whitespace() {
-        if !after_dd && tok == "--" {
-            after_dd = true;
-            continue;
-        }
-        if !after_dd && tok.starts_with('-') {
-            continue;
-        }
-        if is_relative_rm_operand(tok) {
-            has_relative_literal = true;
-            break;
-        }
-    }
-    if has_relative_literal {
-        let span = Span::new(line_num + 1, base_col + rm_col + 1, line_num + 1, line_len);
-        result.add(Diagnostic::new(
-            "SEC010",
-            severity_for(kind),
-            "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
-            span,
-        ));
-    }
-}
-
-fn cd_target_arg(args: &str) -> &str {
-    let mut after_dd = false;
-    for tok in args.split_whitespace() {
-        if after_dd {
-            return tok;
-        }
-        if tok == "--" {
-            after_dd = true;
-            continue;
-        }
-        if tok.starts_with('-') && tok.len() > 1 {
-            continue;
-        }
-        return tok;
-    }
-    ""
-}
-
-fn strip_one_cwd_prefix(s: &str) -> Option<(&str, bool)> {
-    if let Some(r) = s.strip_prefix('(').or_else(|| s.strip_prefix('{')) {
-        return Some((r, true));
-    }
-    for kw in [
-        "if", "then", "elif", "else", "do", "!", "command", "builtin",
-    ] {
-        if let Some(r) = s.strip_prefix(kw).filter(|r| r.starts_with([' ', '\t'])) {
-            return Some((r, !matches!(kw, "command" | "builtin")));
-        }
-    }
-    None
-}
-
-fn strip_cwd_clause_prefixes(mut s: &str) -> (&str, bool) {
-    let mut conditional = false;
-    loop {
-        let t = s.trim_start();
-        let Some((rest, is_cond)) = strip_one_cwd_prefix(t) else {
-            return (t, conditional);
-        };
-        conditional |= is_cond;
-        s = rest;
-    }
-}
-
-fn apply_cd_cwd_update(
-    target: &str,
-    unconditional: bool,
-    full_line: &str,
-    line_num: usize,
-    taint: &TaintMap,
-    cwd: &mut CwdTaint,
-) {
-    if target.contains('$') {
-        let kind = taint.line_taint(line_num, full_line);
-        if kind != TaintKind::Clean {
-            cwd.kind = Some(kind);
-        }
-    } else if target == "-" {
-        if cwd.kind.is_none() {
-            cwd.kind = cwd.prev_kind;
-        }
-    } else if unconditional
-        && target
-            .trim_matches(|c| c == '"' || c == '\'')
-            .starts_with('/')
-    {
-        cwd.prev_kind = cwd.kind.or(cwd.prev_kind);
-        cwd.kind = None;
-    }
-}
-
-struct CwdClause<'a> {
-    text: &'a str,
-    base_col: usize,
-    unconditional: bool,
-}
-
-fn track_cwd_clause(
-    clause: CwdClause<'_>,
-    full_line: &str,
-    line_num: usize,
-    taint: &TaintMap,
-    cwd: &mut CwdTaint,
-    result: &mut LintResult,
-) {
-    let (rest, has_cond_prefix) = strip_cwd_clause_prefixes(clause.text);
-    if rest == "cd" || rest.starts_with("cd ") || rest.starts_with("cd\t") {
-        let target = cd_target_arg(rest.get(2..).unwrap_or(""));
-        apply_cd_cwd_update(
-            target,
-            clause.unconditional && !has_cond_prefix,
-            full_line,
-            line_num,
-            taint,
-            cwd,
-        );
-        return;
-    }
-    if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(clause.text, "rm")) {
-        check_relative_rm(
-            clause.text,
-            clause.base_col,
-            rm_col,
-            full_line.len(),
-            line_num,
-            kind,
-            result,
-        );
-    }
 }
 
 fn track_cwd_taint(
@@ -423,13 +178,43 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    for (base_col, text, unconditional) in split_cwd_clauses(line) {
-        let clause = CwdClause {
-            text,
-            base_col,
-            unconditional,
-        };
-        track_cwd_clause(clause, line, line_num, taint, cwd, result);
+    let Some(cd_col) = find_command(line, "cd") else {
+        if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(line, "rm")) {
+            let args = line.get(rm_col + 2..).unwrap_or("");
+            // Strip quotes so `rm -rf "/tmp/x"` is read as absolute, not relative.
+            let operands: Vec<&str> = args
+                .split_whitespace()
+                .filter(|t| !t.starts_with('-'))
+                .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+                .collect();
+            let relative_literal = !operands.is_empty()
+                && operands
+                    .iter()
+                    .all(|t| !t.contains('$') && !t.starts_with('/') && !t.starts_with('~'));
+            if relative_literal {
+                let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
+                result.add(Diagnostic::new(
+                    "SEC010",
+                    severity_for(kind),
+                    "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
+                    span,
+                ));
+            }
+        }
+        return;
+    };
+    let args = line.get(cd_col + 2..).unwrap_or("");
+    let target = args
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .find(|t| !t.is_empty())
+        .unwrap_or("");
+    if target.contains('$') {
+        let kind = taint.line_taint(line_num, line);
+        if kind != TaintKind::Clean {
+            cwd.kind = Some(kind);
+        }
+    } else {
+        cwd.kind = None;
     }
 }
 
@@ -439,18 +224,16 @@ const CHILD_SHELL_MAX_LINES: usize = 64;
 struct MaskedChildSource {
     for_file_ops: Vec<String>,
     for_parent_cwd: Vec<String>,
-    child_body_only: Vec<Option<String>>,
-    starts_child: Vec<bool>,
 }
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
 /// multi-line) is a different shell scope; its `$1`..`$9` / `$@` / `$*` are
 /// that child's own positionals, not this script's input. Replace ONLY child
 /// positional parameters for file-op checks (preserving spans and keeping all
-/// non-positional variables, env vars, and child-internal sources visible), and
-/// track child `CwdTaint` in an inherited isolated scope, only when positive
-/// allowlists across preceding context, opener prefix, forwarded-arg
-/// provenance, and child body all confirm a clean child shell scope.
+/// non-positional variables, env vars, and child-internal sources visible) when
+/// positive allowlists across preceding context, opener prefix, forwarded-arg
+/// provenance, and child body confirm a clean child shell scope with no
+/// preceding directory changes.
 fn mask_child_shell_source(
     lines: &[&str],
     taint: &TaintMap,
@@ -460,12 +243,9 @@ fn mask_child_shell_source(
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh[ \t]+-[a-zA-Z]*c[a-zA-Z]*[ \t]+'").unwrap()
     });
     let owned: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
-    let len = owned.len();
     let mut out = MaskedChildSource {
         for_file_ops: owned.clone(),
         for_parent_cwd: owned,
-        child_body_only: vec![None; len],
-        starts_child: vec![false; len],
     };
     if regions.has_unterminated() {
         return out;
@@ -1093,6 +873,14 @@ fn try_mask_child_match(
     {
         return;
     }
+    if file_changes_dir(&lines[..idx]) {
+        blank_child_cd_lines(
+            &mut out.for_parent_cwd,
+            (idx, body_start),
+            (close_idx, close_col),
+        );
+        return;
+    }
     blank_child_positionals(
         &mut out.for_file_ops,
         (idx, body_start),
@@ -1100,28 +888,22 @@ fn try_mask_child_match(
     );
     blank_child_span(
         &mut out.for_parent_cwd,
-        (idx, body_start),
-        (close_idx, close_col),
+        (idx, body_start.saturating_sub(1)),
+        (close_idx, (close_col + 1).min(lines[close_idx].len())),
     );
-    record_child_body_slices(lines, out, (idx, body_start), (close_idx, close_col));
 }
 
-fn record_child_body_slices(
-    lines: &[&str],
-    out: &mut MaskedChildSource,
-    start: (usize, usize),
-    end: (usize, usize),
-) {
-    out.starts_child[start.0] = true;
-    for (idx, line) in lines.iter().enumerate().take(end.0 + 1).skip(start.0) {
+fn blank_child_cd_lines(out: &mut [String], start: (usize, usize), end: (usize, usize)) {
+    for (idx, line) in out.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
         let from = if idx == start.0 { start.1 } else { 0 };
         let to = if idx == end.0 { end.1 } else { line.len() };
-        if from < to && to <= line.len() && line.is_char_boundary(from) && line.is_char_boundary(to)
+        if from < to
+            && to <= line.len()
+            && line.is_char_boundary(from)
+            && line.is_char_boundary(to)
+            && find_command(&line[from..to], "cd").is_some()
         {
-            let mut padded = " ".repeat(from);
-            padded.push_str(&line[from..to]);
-            replace_positionals_in_range(&mut padded, from, to, b'x');
-            out.child_body_only[idx] = Some(padded);
+            line.replace_range(from..to, &" ".repeat(to - from));
         }
     }
 }

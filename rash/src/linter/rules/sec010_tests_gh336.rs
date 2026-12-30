@@ -945,14 +945,42 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             6,
         ),
         (
-            "#!/bin/sh\ncd \"$1\" || exit 1\necho \\\" # ; cd /safe\nrm -rf build\n",
-            4,
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n  cd \"-\"\n  rm -rf \"$1\"\n' _ build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  if [ -d /opt/fallback ]; then\n    cd /opt/fallback\n  fi\n  rm -rf \"$1\"\n' _ build\n",
+            7,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  echo hi\n' _ ; cd \"$1\"\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\nFOO=1 cd \"$1\" || exit 1\nrm -rf build\n",
+            3,
         ),
     ] {
         let lines = sec010_lines(src);
         assert!(
             lines.contains(&want_line),
             "SEC010 must fire on line {want_line} for:\n{src}\ngot: {lines:?}"
+        );
+    }
+    for (src, safe_line) in [
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app >/dev/null 2>&1\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\"\n",
+            3,
+        ),
+    ] {
+        let lines = sec010_lines(src);
+        assert!(
+            !lines.contains(&safe_line),
+            "SEC010 must not falsely fire on line {safe_line} for:\n{src}\ngot: {lines:?}"
         );
     }
 }
