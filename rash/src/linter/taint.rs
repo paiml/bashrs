@@ -354,23 +354,123 @@ fn is_safe_env_var(name: &str) -> bool {
 // lexing variable expansions
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+struct QuoteCtx {
+    in_double: bool,
+    paren_depth: usize,
+}
+
+/// Advance one step inside a double-quoted context.
+fn step_double_quote(
+    bytes: &[u8],
+    i: usize,
+    stack: &mut Vec<QuoteCtx>,
+    out: &mut Vec<String>,
+) -> usize {
+    let top = stack.len() - 1;
+    match bytes[i] {
+        b'\\' => i + 2,
+        b'"' => {
+            stack[top].in_double = false;
+            i + 1
+        }
+        b'$' if bytes.get(i + 1) == Some(&b'(') && stack.len() < 16 => {
+            stack.push(QuoteCtx {
+                in_double: false,
+                paren_depth: 0,
+            });
+            i + 2
+        }
+        b'$' => read_var_push(bytes, i, out),
+        _ => i + 1,
+    }
+}
+
+/// Advance one step outside double quotes, skipping single-quoted literals fail-closed.
+fn step_unquoted(
+    bytes: &[u8],
+    i: usize,
+    stack: &mut Vec<QuoteCtx>,
+    out: &mut Vec<String>,
+) -> usize {
+    let top = stack.len() - 1;
+    match bytes[i] {
+        b'\\' => i + 2,
+        b'\'' => skip_single_quote(bytes, i),
+        b'"' => {
+            stack[top].in_double = true;
+            i + 1
+        }
+        b'$' if bytes.get(i + 1) == Some(&b'\'') => i + 2,
+        b'$' if bytes.get(i + 1) == Some(&b'(') && stack.len() < 16 => {
+            stack.push(QuoteCtx {
+                in_double: false,
+                paren_depth: 0,
+            });
+            i + 2
+        }
+        b'(' if top > 0 => {
+            stack[top].paren_depth += 1;
+            i + 1
+        }
+        b')' if top > 0 => {
+            pop_or_dec_paren(stack);
+            i + 1
+        }
+        b'$' => read_var_push(bytes, i, out),
+        _ => i + 1,
+    }
+}
+
+fn skip_single_quote(bytes: &[u8], i: usize) -> usize {
+    match bytes
+        .get(i + 1..)
+        .and_then(|s| s.iter().position(|&c| c == b'\''))
+    {
+        Some(rel) => i + rel + 2,
+        None => i + 1,
+    }
+}
+
+fn pop_or_dec_paren(stack: &mut Vec<QuoteCtx>) {
+    let top = stack.len() - 1;
+    if stack[top].paren_depth == 0 {
+        stack.pop();
+    } else {
+        stack[top].paren_depth -= 1;
+    }
+}
+
+fn read_var_push(bytes: &[u8], i: usize, out: &mut Vec<String>) -> usize {
+    match read_var_at(bytes, i) {
+        Some((name, next)) => {
+            out.push(name);
+            next
+        }
+        None => i + 1,
+    }
+}
+
 /// Every variable name expanded in `text`, in order of appearance.
+///
+/// Single-quoted literals (`'...'`) outside double quotes are skipped so
+/// embedded `$1`/`$0` fields (e.g. `awk '{print $1}'`) are not misread as
+/// shell positional parameters. Fails closed on unclosed single quotes and
+/// ANSI-C `$'...'` quotes by continuing to scan normally.
 fn var_names(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
+    let mut stack = vec![QuoteCtx {
+        in_double: false,
+        paren_depth: 0,
+    }];
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'$' {
-            i += 1;
-            continue;
-        }
-        match read_var_at(bytes, i) {
-            Some((name, next)) => {
-                out.push(name);
-                i = next;
-            }
-            None => i += 1,
-        }
+    while i < bytes.len() && !stack.is_empty() {
+        i = if stack[stack.len() - 1].in_double {
+            step_double_quote(bytes, i, &mut stack, &mut out)
+        } else {
+            step_unquoted(bytes, i, &mut stack, &mut out)
+        };
     }
     out
 }
@@ -1350,7 +1450,8 @@ fn word_boundaries_ok(bytes: &[u8], pos: usize, len: usize) -> bool {
 // * Command substitutions are read one physical line at a time, so a `$(…)`
 //   that spans lines — a here-document body inside one, in particular — is
 //   invisible to `cmd_sub_taint`: `P=$(cat <<EOF … $1 … EOF)` reads `Clean`.
-// * Quoting is not tracked: `'$FOO'` counts as an expansion (over-tainting).
+// * Single-quoted literals (`'...'`) outside double quotes are skipped in
+//   `var_names`; unclosed single quotes and ANSI-C `$'...'` quotes fail closed.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

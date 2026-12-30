@@ -601,3 +601,42 @@ fn test_GH336_cat_after_newline_in_substitution_text_is_stdin() {
     assert_eq!(cmd_sub_taint("$(echo ok\n  cat)"), TaintKind::External);
     assert_eq!(cmd_sub_taint("$(echo ok cat)"), TaintKind::Clean);
 }
+
+#[test]
+fn test_var_names_skips_single_quoted_awk_fields() {
+    let src =
+        "tmp=/opt/model.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$tmp\"\n";
+    assert_eq!(taint_of(src, 2, "got"), TaintKind::Clean);
+
+    let loop_src =
+        "for u in $(systemctl list-units | awk '{print $1}'); do\n  cat \"/sys/$u\"\ndone\n";
+    assert_eq!(taint_of(loop_src, 1, "u"), TaintKind::Clean);
+}
+
+#[test]
+fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
+    // Apostrophe inside double quotes must not suppress $1.
+    assert_eq!(
+        taint_of("x=\"don't $1\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Nested command substitution inside double quotes still expands $1.
+    assert_eq!(
+        taint_of("x=\"$(echo 'a)' \"$1\")\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Escaped single quote does not start a single-quoted literal.
+    assert_eq!(
+        taint_of("x=\\'$1\\'\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Unclosed single quote fails closed.
+    let unclosed = "echo 'oops; rm -rf \"$1\"\n";
+    assert_eq!(
+        analyze(unclosed).line_taint(0, unclosed),
+        TaintKind::External
+    );
+    // ANSI-C quoting fails closed.
+    let ansic = "x=$'$1'\ncat \"$x\"\n";
+    assert_eq!(taint_of(ansic, 1, "x"), TaintKind::External);
+}
