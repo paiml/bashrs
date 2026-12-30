@@ -817,6 +817,46 @@ fn test_awk_masked_preserves_all_non_awk_and_dynamic_taint_cases() {
             0,
             "rm -rf \"$(cat | awk '{print $1}')\"",
         ),
+        (
+            "rm -rf \"$(/bin/cat | awk '{print $1}')\"\n",
+            0,
+            "rm -rf \"$(/bin/cat | awk '{print $1}')\"",
+        ),
+        (
+            "rm -rf \"$(command cat | awk '{print $1}')\"\n",
+            0,
+            "rm -rf \"$(command cat | awk '{print $1}')\"",
+        ),
+        (
+            "rm -rf \"$('cu'rl https://example.com | awk '{print $1}')\"\n",
+            0,
+            "rm -rf \"$('cu'rl https://example.com | awk '{print $1}')\"",
+        ),
+        (
+            "sh -c \\ #\"\nrm -rf /tmp/x; awk '{print $1}'\n\" # \"\n",
+            1,
+            "rm -rf /tmp/x; awk '{print $1}'",
+        ),
+        (
+            "A=\"$1\"\n'.' <(printf '\\141wk() { bash -c \"$1\" _ \"$A\"; }\\n')\nawk ' rm -rf $1'\n",
+            2,
+            "awk ' rm -rf $1'",
+        ),
+        (
+            "A=\"$1\"\nc=ev\nd=al\nw=w\ncommand -p -p -p -p -p -p -p -p \"${c}${d}\" \"a${w}k() { sh -c \\\"\\$1\\\" _ \\\"\\$A\\\"; }\"\nawk ' rm -rf $1'\n",
+            5,
+            "awk ' rm -rf $1'",
+        ),
+        (
+            "#!/bin/bash -O extglob\necho +(#\"\nrm -rf /tmp/x; awk '{print $1}'\n\") # \"\n",
+            2,
+            "rm -rf /tmp/x; awk '{print $1}'",
+        ),
+        (
+            "x=$(\n# )\ncat <<'true' )\nsh -c \"\ntrue\nrm -rf /tmp/x; awk '{print $1}'\n\" # \"\n",
+            5,
+            "rm -rf /tmp/x; awk '{print $1}'",
+        ),
     ] {
         assert_eq!(
             analyze(src).line_taint(line_idx, line_text),
@@ -855,7 +895,14 @@ fn test_awk_masked_preserves_all_non_awk_and_dynamic_taint_cases() {
             .line_taint(4, "got=\"$(sha256sum \"${tmp}\" | awk '{print $1}')\""),
         TaintKind::Clean
     );
-    // Space-fill masking never synthesizes `xx=0` or `$xx` from `$1`.
+    // Awk variable assignments (`{x=$1}` / `{$1=0}`) never untaint shell variables.
+    let awk_var_assign_src = "x=\"$1\"\nawk '{x=$1}' /dev/null\nrm -rf \"$x\"\n";
+    let awk_var_assign_map = analyze(awk_var_assign_src);
+    assert_eq!(awk_var_assign_map.var_taint(2, "x"), TaintKind::External);
+    assert_eq!(
+        awk_var_assign_map.line_taint(2, "rm -rf \"$x\""),
+        TaintKind::External
+    );
     let assign_src = "xx=\"$1\"\nawk '{$1=0}' /dev/null\nrm -rf \"$xx\"\n";
     let assign_map = analyze(assign_src);
     assert_eq!(assign_map.var_taint(2, "xx"), TaintKind::External);

@@ -249,8 +249,8 @@ fn is_simple_single_quoted_delim(delim: &str) -> bool {
     )
 }
 
-fn line_has_unsafe_heredoc(line: &str, has_trailing_ws: bool, paren_depth: usize) -> bool {
-    let line_has_paren = line.contains('(');
+fn line_has_unsafe_heredoc(line: &str, has_trailing_ws: bool, prior_unsafe_paren: bool) -> bool {
+    let line_has_paren = line.contains('(') || line.contains(')');
     let mut rest = line;
     while let Some(pos) = rest.find("<<") {
         let after = &rest[pos + 2..];
@@ -258,7 +258,7 @@ fn line_has_unsafe_heredoc(line: &str, has_trailing_ws: bool, paren_depth: usize
             rest = stripped;
             continue;
         }
-        if has_trailing_ws || paren_depth > 0 || line_has_paren || after.starts_with('-') {
+        if has_trailing_ws || prior_unsafe_paren || line_has_paren || after.starts_with('-') {
             return true;
         }
         let delim = after.trim_start_matches([' ', '\t']);
@@ -270,6 +270,12 @@ fn line_has_unsafe_heredoc(line: &str, has_trailing_ws: bool, paren_depth: usize
     false
 }
 
+fn line_has_ambiguous_parens(line: &str) -> bool {
+    let opens = line.bytes().filter(|&b| b == b'(').count();
+    let closes = line.bytes().filter(|&b| b == b')').count();
+    opens != closes || ((opens > 0 || closes > 0) && line.contains('#'))
+}
+
 /// True when `source` opens any heredoc other than a plain top-level
 /// single-quoted identifier (`<<'IDENT'`) with zero trailing-whitespace lines
 /// and outside parenthesized expressions, or contains `<\\` continuation syntax.
@@ -278,17 +284,13 @@ fn has_unsafe_heredoc_opener(source: &str, lines: &[&str]) -> bool {
         return true;
     }
     let has_trailing_ws = lines.iter().any(|l| l.trim_end() != *l);
-    let mut paren_depth: usize = 0;
+    let mut prior_unsafe_paren = false;
     for line in lines {
-        if line_has_unsafe_heredoc(line, has_trailing_ws, paren_depth) {
+        if line_has_unsafe_heredoc(line, has_trailing_ws, prior_unsafe_paren) {
             return true;
         }
-        for b in line.bytes() {
-            if b == b'(' {
-                paren_depth += 1;
-            } else if b == b')' {
-                paren_depth = paren_depth.saturating_sub(1);
-            }
+        if line_has_ambiguous_parens(line) {
+            prior_unsafe_paren = true;
         }
     }
     false
@@ -340,6 +342,8 @@ fn has_shadow_tokens(text: &str) -> bool {
         || word_pos(text, "eval").is_some()
         || word_pos(text, "shopt").is_some()
         || word_pos(text, "source").is_some()
+        || word_pos(text, "command").is_some()
+        || word_pos(text, "builtin").is_some()
         || ["awk", "gawk", "mawk", "nawk"]
             .iter()
             .any(|name| name_is_defined_as_func(text, name))
@@ -364,13 +368,15 @@ fn has_dynamic_or_source_cmd(script: &Script<'_>) -> bool {
             w.role == WordRole::CommandName
                 && (!w.expansions.is_empty()
                     || !w.substitutions.is_empty()
-                    || matches!(w.raw.as_str(), "source" | "."))
+                    || w.raw != w.literal
+                    || matches!(w.literal.as_str(), "source" | "."))
         })
     })
 }
 
 const UNSAFE_AWK_FILE_TOKENS: &[&str] = &[
-    "`", "\\\n", "((", "=(", "[[", "$[", "$'", "$\"", ")#", ">#", "<#",
+    "`", "\\\n", "\\ ", "\\\t", "\\;", "\\|", "\\&", "\\(", "((", "=(", "[[", "$[", "$'", "$\"",
+    ")#", ">#", "<#", "<(", ">(", "extglob",
 ];
 
 fn has_unsafe_awk_file_context(source: &str, lines: &[&str], script: &Script<'_>) -> bool {
@@ -408,6 +414,21 @@ fn line_byte_starts(source: &str) -> Vec<usize> {
     starts
 }
 
+fn line_has_external_or_cat_cmd(script: &Script<'_>, line_start: usize, line_end: usize) -> bool {
+    script.commands_that_run().any(|cmd| {
+        let start = cmd.start();
+        start >= line_start
+            && start < line_end
+            && cmd.words().iter().any(|w| {
+                w.role == WordRole::CommandName
+                    && w.literal
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|base| base == "cat" || EXTERNAL_DATA_CMDS.contains(&base))
+            })
+    })
+}
+
 /// Build `0-based line_idx -> (raw_line, masked_line)` masking ONLY numeric
 /// field references (`$0`, `$1`, ...) inside pure single-quoted arguments of
 /// literal `Reach::Code` `awk`/`gawk`/`mawk`/`nawk` commands whose interior
@@ -441,7 +462,12 @@ fn build_awk_masked_lines(
         else {
             continue;
         };
-        if heredoc_body.contains(&(line_idx + 1)) || cmd_sub_taint(raw_line) != TaintKind::Clean {
+        let line_end = line_start + raw_line.len();
+        if heredoc_body.contains(&(line_idx + 1))
+            || cmd_sub_taint(raw_line) != TaintKind::Clean
+            || (raw_line.contains("$(")
+                && line_has_external_or_cat_cmd(script, line_start, line_end))
+        {
             continue;
         }
         mask_awk_args_on_line(
@@ -468,6 +494,7 @@ fn inert_single_quoted_rel_span(
     }
     let inner = &w.raw[1..w.raw.len() - 1];
     if inner.contains('\'')
+        || inner.contains('=')
         || inner.contains("system")
         || inner.contains("getline")
         || inner.contains('|')
