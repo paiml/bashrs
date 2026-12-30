@@ -719,3 +719,47 @@ fn test_child_shell_inherits_tainted_parent_cwd_for_relative_rm() {
         "rm -rf build on line 4 must fire SEC010 Error under inherited tainted parent cwd, got: {errs:?}"
     );
 }
+
+#[test]
+fn test_child_shell_loop_continuations_quoted_cmds_conditionals_and_startup_env_fire() {
+    for src in [
+        "#!/bin/sh\nt=/safe\nwhile true; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\n  t\\\n=\"$1\"\ndone\n",
+        "#!/bin/sh\nA=\"$1\"\ni=\"\"\nwhile [ \"$i\" != \"xx\" ]; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _\n  sh() { command sh \"$@\" \"$A\"; }\n  i=\"${i}x\"\ndone\n",
+        "#!/bin/sh\np=\"$1\"\nt=/safe\ni=\"\"\nwhile [ \"$i\" != \"xxx\" ]; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\n  mktemp() { echo \"$p\"; }\n  t=$(mktemp -d)\n  i=\"${i}x\"\ndone\n",
+        "#!/bin/sh\nt=/safe\n\"r\"ead -r t\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\np=\"$1\"\n\"e\"val 'sh() { command sh \"$@\" \"$p\"; }'\nsh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\n\"c\"d \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/sh\nt=/safe\n\"e\"xport 't'=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\n:;. \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/bash\nexport 'BASH_ENV'=\"$1\"\nbash -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nread -r PATH\nsh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nexport HOME=\"$1\"\nbash -lc '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nexport ZDOTDIR=\"$1\"\nzsh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nif false; then\n  echo done\n  t=/safe\nfi\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nif false; then if true; then\n  echo a\nfi\n  USER_FILE=/safe\nfi\nsh -c '\n  rm -rf \"$1\"\n' _ \"$USER_FILE\"\n",
+        "#!/bin/sh\nfalse &&\nt=/safe\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_relative_cd_positional_preserves_tainted_cwd() {
+    let src = "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd \"$1\"\n  rm -rf build\n' _ .\n";
+    let errs: Vec<usize> = check(src)
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .map(|d| d.span.start_line)
+        .collect();
+    assert!(
+        errs.contains(&5),
+        "rm -rf build on line 5 must fire SEC010 Error after relative cd \"$1\", got: {errs:?}"
+    );
+}

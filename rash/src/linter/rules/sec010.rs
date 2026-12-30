@@ -221,7 +221,10 @@ fn track_cwd_taint(
             cwd.kind = Some(kind);
         }
     } else {
-        cwd.kind = None;
+        let unquoted = target.trim_matches(|c| c == '"' || c == '\'');
+        if unquoted.starts_with('/') {
+            cwd.kind = None;
+        }
     }
 }
 
@@ -370,7 +373,40 @@ fn step_self_contained_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8
 }
 
 const PRECEDING_BANNED_WORDS: &[&str] = &[
-    "case", "esac", "function", "alias", "eval", "source", "shopt", "trap", "enable", "builtin",
+    "case",
+    "esac",
+    "function",
+    "alias",
+    "eval",
+    "source",
+    "shopt",
+    "trap",
+    "enable",
+    "builtin",
+    "command",
+    "exec",
+    "env",
+    "time",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "while",
+    "until",
+    "for",
+    "select",
+    "do",
+    "done",
+    "declare",
+    "typeset",
+    "local",
+    "nameref",
+    "read",
+    "readarray",
+    "mapfile",
+    "printf",
+    "getopts",
 ];
 
 const PRECEDING_SENSITIVE_ENV_VARS: &[&str] = &[
@@ -382,6 +418,8 @@ const PRECEDING_SENSITIVE_ENV_VARS: &[&str] = &[
     "SHELLOPTS",
     "BASHOPTS",
     "TMPDIR",
+    "HOME",
+    "ZDOTDIR",
 ];
 
 fn step_self_contained_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
@@ -413,6 +451,37 @@ fn step_self_contained_byte(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>)
     }
 }
 
+fn is_pure_command_word(cmd: &str) -> bool {
+    !cmd.is_empty()
+        && cmd != "."
+        && cmd
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
+}
+
+fn clause_has_pure_command(clause: &str) -> bool {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed
+        .split_once('=')
+        .is_some_and(|(lhs, rhs)| is_bare_shell_ident(lhs) && is_mktemp_cmdsub(rhs))
+    {
+        return true;
+    }
+    if trimmed.starts_with(['<', '>']) {
+        return false;
+    }
+    let cmd = trimmed.split_whitespace().find(|&tok| {
+        tok != "!"
+            && tok
+                .split_once('=')
+                .is_none_or(|(lhs, _)| !is_bare_shell_ident(lhs))
+    });
+    cmd.is_none_or(is_pure_command_word)
+}
+
 fn line_has_shadow_or_env_hijack(line: &str) -> bool {
     PRECEDING_BANNED_WORDS
         .iter()
@@ -421,14 +490,21 @@ fn line_has_shadow_or_env_hijack(line: &str) -> bool {
         || PRECEDING_SENSITIVE_ENV_VARS
             .iter()
             .any(|v| line_writes_var(line, v))
+        || ((line_has_shell_word(line, "export") || line_has_shell_word(line, "readonly"))
+            && !is_pure_export_or_readonly(line))
+        || (line.contains("${") && line.contains('='))
 }
 
 fn line_is_strictly_self_contained(line: &str) -> bool {
-    if line.contains(['\\', '`'])
+    let trimmed_end = line.trim_end();
+    if trimmed_end.ends_with('&')
+        || trimmed_end.ends_with('|')
+        || line.contains(['\\', '`'])
         || line.contains("<<")
         || line.contains("[[")
         || line.contains("$'")
         || line_has_shadow_or_env_hijack(line)
+        || !line.split([';', '&', '|']).all(clause_has_pure_command)
     {
         return false;
     }
@@ -462,12 +538,7 @@ fn is_valid_env_assign(tok: &str) -> bool {
     let Some((name, _)) = tok.split_once('=') else {
         return false;
     };
-    let mut bytes = name.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    is_bare_shell_ident(name) && !PRECEDING_SENSITIVE_ENV_VARS.contains(&name)
 }
 
 fn consume_flag_options(
@@ -796,24 +867,6 @@ struct ForwardedCtx<'a> {
     end_idx: usize,
 }
 
-const DYNAMIC_VAR_WRITERS: &[&str] = &[
-    "eval",
-    "source",
-    "alias",
-    "trap",
-    "declare",
-    "typeset",
-    "local",
-    "nameref",
-    "read",
-    "readarray",
-    "mapfile",
-    "printf",
-    "for",
-    "select",
-    "getopts",
-];
-
 fn is_bare_shell_ident(s: &str) -> bool {
     let mut bytes = s.bytes();
     let Some(first) = bytes.next() else {
@@ -837,25 +890,6 @@ fn is_pure_export_or_readonly(line: &str) -> bool {
     } else {
         is_bare_shell_ident(rest)
     }
-}
-
-fn line_has_dynamic_var_writer(line: &str) -> bool {
-    if line.trim_start().starts_with('#') {
-        return false;
-    }
-    if DYNAMIC_VAR_WRITERS
-        .iter()
-        .any(|w| line_has_shell_word(line, w))
-        || line.split_whitespace().any(|w| w == ".")
-    {
-        return true;
-    }
-    if (line_has_shell_word(line, "export") || line_has_shell_word(line, "readonly"))
-        && !is_pure_export_or_readonly(line)
-    {
-        return true;
-    }
-    line.contains("${") && line.contains('=')
 }
 
 fn is_mktemp_cmdsub(rhs: &str) -> bool {
@@ -928,29 +962,6 @@ fn line_writes_var(line: &str, name: &str) -> bool {
     false
 }
 
-fn count_unconditional_clean_writes(lines: &[&str], open_idx: usize, name: &str) -> usize {
-    let mut depth = 0usize;
-    let mut writes = 0usize;
-    for &line in &lines[..open_idx] {
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        if line_has_shell_word(line, "fi") || line_has_shell_word(line, "done") {
-            depth = depth.saturating_sub(1);
-        }
-        if depth == 0 && line_writes_var(line, name) {
-            writes += 1;
-        }
-        if line_has_shell_word(line, "if")
-            || line_has_shell_word(line, "while")
-            || line_has_shell_word(line, "until")
-        {
-            depth += 1;
-        }
-    }
-    writes
-}
-
 fn file_changes_dir(lines: &[&str]) -> bool {
     lines.iter().any(|l| {
         !l.trim_start().starts_with('#')
@@ -966,18 +977,20 @@ fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
     if !taint_clean || line_writes_var(ctx.lines[ctx.open_idx], name) {
         return false;
     }
-    let all_writes_clean = ctx.lines.iter().all(|l| {
-        !line_has_dynamic_var_writer(l)
-            && (!line_writes_var(l, name) || is_pure_clean_assignment_line(l, name))
-    });
-    if !all_writes_clean {
-        return false;
+    let preceding = &ctx.lines[..ctx.open_idx];
+    let mut writes = 0usize;
+    for &line in preceding {
+        if line_writes_var(line, name) {
+            if !is_pure_clean_assignment_line(line, name) {
+                return false;
+            }
+            writes += 1;
+        }
     }
-    let writes = count_unconditional_clean_writes(ctx.lines, ctx.open_idx, name);
     if writes > 0 {
         return true;
     }
-    matches!(name, "HOME" | "TMPDIR") || (name == "PWD" && !file_changes_dir(ctx.lines))
+    matches!(name, "HOME" | "TMPDIR") || (name == "PWD" && !file_changes_dir(preceding))
 }
 
 fn consume_clean_dollar(rest: &str, i: usize, ctx: &ForwardedCtx<'_>) -> Option<usize> {
