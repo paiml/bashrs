@@ -21,7 +21,7 @@
 //! are two bounded pre-passes. See `KNOWN LIMITATIONS` at the bottom.
 
 use crate::linter::case_guard::checked_names;
-use crate::linter::shell_words::{Reach, Script};
+use crate::linter::shell_words::{Reach, Script, WordRole};
 use std::collections::{HashMap, HashSet};
 
 /// Maximum number of lines scanned looking for a guard block's closer.
@@ -152,7 +152,7 @@ impl TaintMap {
                 // GH-359: an assignment earlier on this same line (`local d=…;
                 // mkdir "$d"`) already governs the later use, so read the
                 // taint as it stands after the line, not before it.
-                let at = if assigns_on_line(line, &name) {
+                let at = if assigns_on_line(eff, &name) {
                     line_idx + 1
                 } else {
                     line_idx
@@ -229,12 +229,34 @@ impl Ctx {
     }
 }
 
-/// True when `source` opens any unquoted heredoc (`<<EOF`, `<<-EOF`, or
-/// backslash-newline continuations like `<<\\\nEOF` / `<\\\n<EOF`).
-fn has_unquoted_heredoc_opener(source: &str) -> bool {
+/// True when `delim` starts with `'IDENT'` where `IDENT` is a non-empty ASCII
+/// `[A-Za-z0-9_]+` token immediately followed by end-of-input or a shell
+/// separator/whitespace byte.
+fn is_simple_single_quoted_delim(delim: &str) -> bool {
+    let Some(after_open) = delim.strip_prefix('\'') else {
+        return false;
+    };
+    let Some(close) = after_open.find('\'') else {
+        return false;
+    };
+    let ident = &after_open[..close];
+    if ident.is_empty() || !ident.bytes().all(is_name_byte) {
+        return false;
+    }
+    matches!(
+        after_open.as_bytes().get(close + 1),
+        None | Some(b' ' | b'\t' | b'\n' | b';' | b'|' | b'&' | b'>' | b'<')
+    )
+}
+
+/// True when `source` opens any heredoc other than a plain single-quoted
+/// identifier (`<<'IDENT'`) with zero trailing-whitespace lines, or contains
+/// `<\\` continuation syntax.
+fn has_unsafe_heredoc_opener(source: &str, lines: &[&str]) -> bool {
     if source.contains("<\\") {
         return true;
     }
+    let has_trailing_ws = lines.iter().any(|l| l.ends_with(' ') || l.ends_with('\t'));
     let mut rest = source;
     while let Some(pos) = rest.find("<<") {
         let after = &rest[pos + 2..];
@@ -242,20 +264,30 @@ fn has_unquoted_heredoc_opener(source: &str) -> bool {
             rest = stripped;
             continue;
         }
-        let delim = after
-            .strip_prefix('-')
-            .unwrap_or(after)
-            .trim_start_matches([' ', '\t']);
-        let bytes = delim.as_bytes();
-        let quoted_delim = match bytes.first() {
-            Some(b'\'' | b'"') => true,
-            Some(b'\\') => bytes.get(1).is_some_and(|&b| b != b'\n' && b != b'\r'),
-            _ => false,
-        };
-        if !quoted_delim {
+        if has_trailing_ws || after.starts_with('-') {
+            return true;
+        }
+        let delim = after.trim_start_matches([' ', '\t']);
+        if !is_simple_single_quoted_delim(delim) {
             return true;
         }
         rest = after;
+    }
+    false
+}
+
+/// True when any `${...}` expansion in `source` is not a simple `${IDENT}`
+/// (e.g. `${x:+...}`, `${x:-...}`, `${?+'$1'}`, `${arr[...]}`), which could
+/// introduce quote-stack desyncs across lines.
+fn has_complex_brace_expansion(source: &str) -> bool {
+    let mut rest = source;
+    while let Some(pos) = rest.find("${") {
+        let after = &rest[pos + 2..];
+        let name_len = after.bytes().take_while(|&b| is_name_byte(b)).count();
+        if name_len == 0 || after.as_bytes().get(name_len) != Some(&b'}') {
+            return true;
+        }
+        rest = &after[name_len + 1..];
     }
     false
 }
@@ -285,30 +317,55 @@ fn name_is_defined_as_func(source: &str, name: &str) -> bool {
     false
 }
 
-/// True when `source` may shadow `awk`/`gawk`/`mawk`/`nawk` via an alias or
-/// shell function definition.
-fn has_awk_shadowing(source: &str) -> bool {
-    word_pos(source, "alias").is_some()
+fn has_shadow_tokens(text: &str) -> bool {
+    word_pos(text, "alias").is_some()
+        || word_pos(text, "eval").is_some()
+        || word_pos(text, "shopt").is_some()
         || ["awk", "gawk", "mawk", "nawk"]
             .iter()
-            .any(|name| name_is_defined_as_func(source, name))
+            .any(|name| name_is_defined_as_func(text, name))
+}
+
+/// True when `source` may shadow `awk`/`gawk`/`mawk`/`nawk` via an alias,
+/// `eval`, or shell function definition (including quote/backslash-split forms).
+fn has_awk_shadowing(source: &str) -> bool {
+    if has_shadow_tokens(source) {
+        return true;
+    }
+    let norm: String = source
+        .chars()
+        .filter(|&c| !matches!(c, '\'' | '"' | '\\'))
+        .collect();
+    has_shadow_tokens(&norm)
+}
+
+fn has_unsafe_awk_file_context(source: &str, lines: &[&str]) -> bool {
+    crate::linter::quoting::unterminated_quote(source).is_some()
+        || source.contains('`')
+        || source.contains('\r')
+        || source.contains("\\\n")
+        || source.contains("((")
+        || source.contains("=(")
+        || source.contains("[[")
+        || source.contains("$[")
+        || source.contains("$'")
+        || source.contains("$\"")
+        || word_pos(source, "case").is_some()
+        || has_complex_brace_expansion(source)
+        || has_awk_shadowing(source)
+        || has_unsafe_heredoc_opener(source, lines)
 }
 
 fn is_unshadowed_awk_cmd(
-    script: &Script<'_>,
+    given_parents: &HashSet<usize>,
     idx: usize,
     cmd: &crate::linter::shell_words::ScriptCommand,
 ) -> bool {
-    let is_awk = cmd
-        .words()
-        .first()
-        .is_some_and(|w| matches!(w.raw.as_str(), "awk" | "gawk" | "mawk" | "nawk"));
-    cmd.reach == Reach::Code
-        && is_awk
-        && !script
-            .commands()
-            .iter()
-            .any(|ch| ch.parent == Some(idx) && ch.reach == Reach::Given)
+    let is_awk = cmd.words().first().is_some_and(|w| {
+        w.role == WordRole::CommandName
+            && matches!(w.raw.as_str(), "awk" | "gawk" | "mawk" | "nawk")
+    });
+    cmd.reach == Reach::Code && cmd.redirects.is_empty() && is_awk && !given_parents.contains(&idx)
 }
 
 fn line_byte_starts(source: &str) -> Vec<usize> {
@@ -321,27 +378,30 @@ fn line_byte_starts(source: &str) -> Vec<usize> {
     starts
 }
 
-/// Build `0-based line_idx -> (raw_line, masked_line)` masking ONLY pure
-/// single-quoted arguments of literal `Reach::Code` `awk`/`gawk`/`mawk`/`nawk`
-/// commands whose interior bytes are also confirmed inert by `mask_inert`.
+/// Build `0-based line_idx -> (raw_line, masked_line)` masking ONLY numeric
+/// field references (`$0`, `$1`, ...) inside pure single-quoted arguments of
+/// literal `Reach::Code` `awk`/`gawk`/`mawk`/`nawk` commands whose interior
+/// bytes are confirmed inert by `mask_inert`.
 fn build_awk_masked_lines(
     source: &str,
     lines: &[&str],
     script: &Script<'_>,
     heredoc_body: &HashSet<usize>,
 ) -> HashMap<usize, (String, String)> {
-    if crate::linter::quoting::unterminated_quote(source).is_some()
-        || source.contains('`')
-        || has_awk_shadowing(source)
-        || has_unquoted_heredoc_opener(source)
-    {
+    if has_unsafe_awk_file_context(source, lines) {
         return HashMap::new();
     }
+    let given_parents: HashSet<usize> = script
+        .commands()
+        .iter()
+        .filter(|ch| ch.reach == Reach::Given)
+        .filter_map(|ch| ch.parent)
+        .collect();
     let inert = crate::linter::quoting::mask_inert(source);
     let line_starts = line_byte_starts(source);
     let mut out = HashMap::new();
     for (idx, cmd) in script.commands().iter().enumerate() {
-        if !is_unshadowed_awk_cmd(script, idx, cmd) {
+        if !is_unshadowed_awk_cmd(&given_parents, idx, cmd) {
             continue;
         }
         let line_idx = line_starts
@@ -351,10 +411,7 @@ fn build_awk_masked_lines(
         else {
             continue;
         };
-        if heredoc_body.contains(&(line_idx + 1))
-            || raw_line.contains("${")
-            || raw_line.contains('`')
-        {
+        if heredoc_body.contains(&(line_idx + 1)) {
             continue;
         }
         mask_awk_args_on_line(
@@ -379,7 +436,12 @@ fn inert_single_quoted_rel_span(
     if raw.len() < 3 || raw[0] != b'\'' || raw[raw.len() - 1] != b'\'' {
         return None;
     }
-    if raw[1..raw.len() - 1].contains(&b'\'') {
+    let inner = &w.raw[1..w.raw.len() - 1];
+    if inner.contains('\'')
+        || inner.contains("system")
+        || inner.contains("getline")
+        || inner.contains('|')
+    {
         return None;
     }
     let w_start = w.col.saturating_sub(1);
@@ -391,6 +453,26 @@ fn inert_single_quoted_rel_span(
         .get(w_start + 1..w_end - 1)
         .is_some_and(|s| s.iter().all(|&b| b == b'x'));
     all_inert.then_some((w_start - line_start + 1, w_end - line_start - 1))
+}
+
+/// Mask only positional field references (`$0`, `$1`, ...) inside a verified
+/// single-quoted `awk` argument slice, leaving named `$VAR` references intact.
+fn mask_awk_field_refs(slice: &mut [u8]) {
+    let mut i = 0;
+    while i < slice.len() {
+        if slice[i] == b'$' && slice.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            let mut end = i + 2;
+            while slice.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            if !slice.get(end).is_some_and(|&b| is_name_byte(b)) {
+                slice[i..end].fill(b'x');
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
 }
 
 fn mask_awk_args_on_line(
@@ -413,7 +495,7 @@ fn mask_awk_args_on_line(
             .or_insert_with(|| (raw_line.to_string(), raw_line.to_string()));
         let mut bytes = entry.1.as_bytes().to_vec();
         if let Some(slice) = bytes.get_mut(rel_start..rel_end) {
-            slice.fill(b'x');
+            mask_awk_field_refs(slice);
             if let Ok(masked) = String::from_utf8(bytes) {
                 entry.1 = masked;
             }

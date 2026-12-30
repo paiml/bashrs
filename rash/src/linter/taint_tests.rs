@@ -700,6 +700,83 @@ fn test_awk_masked_preserves_all_non_awk_and_dynamic_taint_cases() {
             2,
             "awk '{print $1}'",
         ),
+        (
+            "echo \"$(if true; then case x in x) echo \"\nawk '{print $1}'\n\";; esac; fi)\"\n",
+            1,
+            "awk '{print $1}'",
+        ),
+        (
+            "cat <<'EOF'\nEOF \n\"\nEOF\nsh -c \"\nrm -rf /tmp/x; awk '{print $1}'\n\" # \"\n",
+            5,
+            "rm -rf /tmp/x; awk '{print $1}'",
+        ),
+        ("(( a[; awk '$1' ] = 5 ))\n", 0, "(( a[; awk '$1' ] = 5 ))"),
+        (
+            "(( awk , TARGET_PATH=b[ '$1' ] ))\n",
+            0,
+            "(( awk , TARGET_PATH=b[ '$1' ] ))",
+        ),
+        (
+            "declare -i TARGET_PATH=( awk 'b[$1]' )\n",
+            0,
+            "declare -i TARGET_PATH=( awk 'b[$1]' )",
+        ),
+        (
+            "<<<awk let ' TARGET_PATH=a[$1]'\n",
+            0,
+            "<<<awk let ' TARGET_PATH=a[$1]'",
+        ),
+        (
+            "<<<awk eval 'rm$IFS-rf$IFS$1'\n",
+            0,
+            "<<<awk eval 'rm$IFS-rf$IFS$1'",
+        ),
+        (
+            "x=\"$1\"\naw\\\nk() { eval \"$@\"; }\nawk ' rm -rf $x'\n",
+            3,
+            "awk ' rm -rf $x'",
+        ),
+        (
+            "x=\"$1\"\nawk \\\n() { eval \"$@\"; }\nawk ' rm -rf $x'\n",
+            3,
+            "awk ' rm -rf $x'",
+        ),
+        (
+            "x=\"$1\"\nfunction \\\nawk { eval \"$@\"; }\nawk ' rm -rf $x'\n",
+            3,
+            "awk ' rm -rf $x'",
+        ),
+        (
+            "shopt -s expand_aliases\n'al'ias awk=eval\nawk ' rm -rf $1'\n",
+            2,
+            "awk ' rm -rf $1'",
+        ),
+        (
+            "eval 'a''wk() { eval \"$@\"; }'\nUSER_FILE=\"$1\"\nawk ' rm -rf \"$USER_FILE\"'\n",
+            2,
+            "awk ' rm -rf \"$USER_FILE\"'",
+        ),
+        (
+            "export X=\"$1\"\nawk 'BEGIN { system(\" rm -rf $X\") }'\n",
+            1,
+            "awk 'BEGIN { system(\" rm -rf $X\") }'",
+        ),
+        (
+            "[[ a[; awk '$1' ] -eq 5 ]]\n",
+            0,
+            "[[ a[; awk '$1' ] -eq 5 ]]",
+        ),
+        ("x=$[ a[; awk '$1' ] ]\n", 0, "x=$[ a[; awk '$1' ] ]"),
+        (
+            "x=$'\\''\necho \"\nawk '{print $1}'\n\"\n",
+            2,
+            "awk '{print $1}'",
+        ),
+        (
+            "x=\"${foo:+'}\"\necho \"\nawk '{print $1}'\n\"\n",
+            2,
+            "awk '{print $1}'",
+        ),
     ] {
         assert_eq!(
             analyze(src).line_taint(line_idx, line_text),
@@ -730,6 +807,14 @@ fn test_awk_masked_preserves_all_non_awk_and_dynamic_taint_cases() {
     assert_eq!(
         same_len_map.line_taint(1, "awk \"{print $1}\""),
         TaintKind::External
+    );
+    // Simple ${VAR} on an awk line still masks awk positional fields cleanly.
+    let simple_brace_src =
+        "tmp=\"/etc/hosts\"\ngot=\"$(sha256sum \"${tmp}\" | awk '{print $1}')\"\n";
+    assert_eq!(
+        analyze(simple_brace_src)
+            .line_taint(1, "got=\"$(sha256sum \"${tmp}\" | awk '{print $1}')\""),
+        TaintKind::Clean
     );
     // path_taint stays conservative on raw single-quoted segments.
     let path_line = "rm -rf '/tmp/$1/sub'";
