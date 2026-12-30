@@ -763,3 +763,56 @@ fn test_child_shell_relative_cd_positional_preserves_tainted_cwd() {
         "rm -rf build on line 5 must fire SEC010 Error after relative cd \"$1\", got: {errs:?}"
     );
 }
+
+#[test]
+fn test_child_shell_quoted_assign_prefix_hash_set_chdir_and_child_cwd_fire() {
+    for src in [
+        "#!/bin/sh\nt=/safe\nX=\" b \" \"e\"xport 't'=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\np=\"$1\"\nX=\" b \" \"e\"val 'sh() ( /bin/sh \"$@\" \"$p\" )'\nsh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nX=\" b \" \"c\"d \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/bash\nhash -p \"$1\" mktemp\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/ksh\nt=/safe\nset -A t \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/zsh\nchdir \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+    for (src, want_line) in [
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd $1/sub\n  rm -rf build\n' _ .\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf $1\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd \"$1\" && rm -rf build\n' _ .\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$FOO\" || exit 1\nsh -c '\n  rm -rf $1\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$FOO\" || exit 1\nsh -c '\n  cd \"$1\" && rm -rf build\n' _ .\n",
+            4,
+        ),
+    ] {
+        let lines: Vec<usize> = check(src)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SEC010")
+            .map(|d| d.span.start_line)
+            .collect();
+        assert!(
+            lines.contains(&want_line),
+            "SEC010 must fire on line {want_line} for:\n{src}\ngot: {lines:?}"
+        );
+    }
+}
