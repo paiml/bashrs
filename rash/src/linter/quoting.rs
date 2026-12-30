@@ -244,6 +244,10 @@ impl QuotedRegions {
         &self.layout
     }
 
+    pub(crate) fn has_unterminated_quote(&self) -> bool {
+        self.unterminated.is_some()
+    }
+
     /// The literal ranges on a 1-indexed line, in ascending order.
     pub(crate) fn ranges_for(&self, line: usize) -> &[(usize, usize)] {
         line.checked_sub(1)
@@ -1092,7 +1096,7 @@ impl Scanner {
     fn is_in_word(&self, bytes: &[u8], i: usize) -> bool {
         match i.checked_sub(1).and_then(|p| bytes.get(p)) {
             None => self.word_open,
-            Some(b) => !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'('),
+            Some(b) => !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'(' | b')'),
         }
     }
 

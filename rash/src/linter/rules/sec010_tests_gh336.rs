@@ -439,6 +439,10 @@ fn test_non_code_sh_c_in_quotes_heredoc_and_comments_never_masks_top_level() {
         "#!/bin/sh\ncat <<EOF\nsh -c '\nEOF\nrm -rf \"$1\"\necho \"'\"\n",
         "#!/bin/sh\necho ok;# sh -c 'fake\nrm -rf \"$1\"\necho \"'\"\n",
         "#!/bin/bash\necho $'\\' sh -c '\nrm -rf \"$1\"\necho \"'\"\n",
+        "#!/bin/sh\n(true)# sh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\nx=1\necho \"${x:-sh -c '}\"\nrm -rf \"$1\"\n# ' ; }\"\n",
+        "#!/bin/sh\ncat <<123 >/dev/null\nsh -c '\n123\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<E\\OF >/dev/null\nE\nsh -c '\nEOF\nrm -rf \"$1\"\necho ' # '\n",
     ] {
         assert!(
             check(src)
@@ -446,6 +450,34 @@ fn test_non_code_sh_c_in_quotes_heredoc_and_comments_never_masks_top_level() {
                 .iter()
                 .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
             "non-code sh -c must not mask top-level rm for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_braced_expansions_taint_poisoning_and_env_sources_fire() {
+    for src in [
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' ${x:-;} \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' ${PWD:+)} \"$1\"\n",
+        "#!/bin/bash\nshopt -s extglob\nsh -c '\n  rm -rf \"$2\"\n' _ @(a) \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${PWD:+$1}\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${0:+$1}\"\n",
+        "#!/bin/sh\nx=\"\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"${x:-$1}\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${!@}\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"${!*}\"\n",
+        "#!/bin/sh\nt=\"$1\"\nsh -c '\n  t=/safe\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\" t=safe\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  rm -rf \"$T\"\n'\n",
+        "#!/bin/sh\nT=\"$1\" sh -c '\n  rm -rf \"$T\"\n'\n",
+        "#!/bin/sh\necho \"$1\" | sh -c '\n  read -r p\n  rm -rf \"$p\"\n'\n",
+        "#!/bin/sh\nsh -c '\n  p=$(curl -s https://example.com/p)\n  rm -rf \"$p\"\n'\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
         );
     }
 }

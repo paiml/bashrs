@@ -129,10 +129,9 @@ pub fn check(source: &str) -> LintResult {
     // rule fires on a line the script never executes.
     let regions = crate::linter::quoting::QuotedRegions::analyze(source);
     let heredoc_body = regions.quoted_heredoc_lines();
-    let has_unterminated = crate::linter::quoting::unterminated_quote(source).is_some();
 
     let lines: Vec<&str> = source.lines().collect();
-    let masked_lines = mask_child_shell_source(&lines, &taint, &regions, has_unterminated);
+    let masked_lines = mask_child_shell_source(&lines, &taint, &regions);
     let mut cwd = CwdTaint::default();
     for (line_num, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -213,21 +212,22 @@ fn track_cwd_taint(
 const CHILD_SHELL_MAX_LINES: usize = 64;
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
-/// multi-line) is a different shell scope; its `$1` is that child's own
-/// positional, not this script's input. Blank it (same byte lengths, so spans
-/// stay valid) only when `QuotedRegions` confirms unquoted code, the closing
-/// quote is clean and present, and forwarded arguments are not externally tainted.
+/// multi-line) is a different shell scope; its `$1`..`$9` / `$@` / `$*` are
+/// that child's own positionals, not this script's input. Replace ONLY child
+/// positional parameters (same byte lengths, preserving spans and keeping all
+/// non-positional variables, env vars, and child-internal sources visible) when
+/// `QuotedRegions` confirms unquoted code, the closing quote is clean, and
+/// forwarded arguments pass the strict clean-argument allowlist.
 fn mask_child_shell_source(
     lines: &[&str],
     taint: &TaintMap,
     regions: &crate::linter::quoting::QuotedRegions,
-    has_unterminated: bool,
 ) -> Vec<String> {
     static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'").unwrap()
     });
     let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
-    if has_unterminated {
+    if regions.has_unterminated_quote() || has_ambiguous_heredoc(lines, regions) {
         return out;
     }
     let mut skip_until: Option<(usize, usize)> = None;
@@ -257,6 +257,78 @@ fn is_heredoc_line(regions: &crate::linter::quoting::QuotedRegions, idx: usize) 
         .is_some_and(|l| l.heredoc != crate::linter::quoting::HeredocLine::None)
 }
 
+fn has_ambiguous_heredoc(lines: &[&str], regions: &crate::linter::quoting::QuotedRegions) -> bool {
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with('#') || is_heredoc_line(regions, idx) {
+            continue;
+        }
+        if line_has_ambiguous_heredoc(line, idx, regions) {
+            return true;
+        }
+    }
+    false
+}
+
+fn line_has_ambiguous_heredoc(
+    line: &str,
+    idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let is_opener =
+            bytes[i] == b'<' && bytes[i + 1] == b'<' && !regions.is_literal(idx + 1, i + 1);
+        if !is_opener {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i + 2) == Some(&b'<') {
+            i += 3;
+            continue;
+        }
+        if !line[..i].contains("((") && is_ambiguous_delim(&bytes[i + 2..]) {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+fn is_ambiguous_delim(after: &[u8]) -> bool {
+    let mut i = usize::from(after.first() == Some(&b'-'));
+    while after.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
+        i += 1;
+    }
+    let Some(&first) = after.get(i) else {
+        return false;
+    };
+    if first.is_ascii_digit() {
+        return true;
+    }
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut j = i + 1;
+    while let Some(&b) = after.get(j) {
+        if b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b')' | b'<' | b'>') {
+            break;
+        }
+        if matches!(b, b'\\' | b'\'' | b'"') {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+fn is_command_prefix(line: &str, match_start: usize) -> bool {
+    let prefix = line.get(..match_start).unwrap_or("");
+    let cmd_start = prefix.rfind([';', '&', '|', '(', ')']).map_or(0, |p| p + 1);
+    let seg = &prefix[cmd_start..];
+    !seg.contains("${") && !seg.contains('"') && !seg.contains('\'') && !seg.contains("<<")
+}
+
 fn is_clean_close_boundary(line: &str, close_col: usize) -> bool {
     match line.as_bytes().get(close_col + 1) {
         None => true,
@@ -277,7 +349,7 @@ fn try_mask_child_match(
     if skip_until.is_some_and(|end| (idx, match_start) <= end) {
         return;
     }
-    if regions.is_literal(idx + 1, match_start + 1) {
+    if regions.is_literal(idx + 1, match_start + 1) || !is_command_prefix(lines[idx], match_start) {
         return;
     }
     let Some((close_idx, close_col)) = find_child_close(lines, idx, body_start, regions) else {
@@ -287,10 +359,10 @@ fn try_mask_child_match(
     if !is_clean_close_boundary(lines[close_idx], close_col) {
         return;
     }
-    if forwarded_args_external(lines, close_idx, close_col + 1, taint) {
+    if !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint) {
         return;
     }
-    blank_span(out, (idx, body_start), (close_idx, close_col));
+    blank_child_positionals(out, (idx, body_start), (close_idx, close_col));
 }
 
 fn find_child_close(
@@ -318,8 +390,72 @@ fn ends_with_unescaped_backslash(line: &str) -> bool {
     count % 2 == 1
 }
 
-fn forwarded_args_external(
+fn var_is_external(taint: &TaintMap, open_idx: usize, idx: usize, name: &str) -> bool {
+    [open_idx, open_idx + 1, idx, idx + 1]
+        .into_iter()
+        .any(|at| taint.var_taint(at, name) == TaintKind::External)
+}
+
+fn consume_clean_dollar(
+    rest: &str,
+    i: usize,
+    open_idx: usize,
+    idx: usize,
+    taint: &TaintMap,
+) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let Some(&next) = bytes.get(i + 1) else {
+        return Some(i + 1);
+    };
+    if next.is_ascii_whitespace() || matches!(next, b'"' | b';' | b'&' | b'|' | b')') {
+        return Some(i + 1);
+    }
+    if next == b'{' {
+        return consume_clean_braced(rest, i + 2, open_idx, idx, taint);
+    }
+    if !(next.is_ascii_alphabetic() || next == b'_') {
+        return None;
+    }
+    let mut end = i + 2;
+    while bytes
+        .get(end)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        end += 1;
+    }
+    let name = rest.get(i + 1..end)?;
+    (!var_is_external(taint, open_idx, idx, name)).then_some(end)
+}
+
+fn consume_clean_braced(
+    rest: &str,
+    start: usize,
+    open_idx: usize,
+    idx: usize,
+    taint: &TaintMap,
+) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let first = *bytes.get(start)?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut end = start + 1;
+    while bytes
+        .get(end)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        end += 1;
+    }
+    if bytes.get(end) != Some(&b'}') {
+        return None;
+    }
+    let name = rest.get(start..end)?;
+    (!var_is_external(taint, open_idx, idx, name)).then_some(end + 1)
+}
+
+fn forwarded_args_are_clean(
     lines: &[&str],
+    open_idx: usize,
     close_idx: usize,
     start_col: usize,
     taint: &TaintMap,
@@ -331,21 +467,14 @@ fn forwarded_args_external(
         } else {
             line
         };
-        let Some(seg) = forwarded_segment(rest) else {
-            return true;
-        };
-        if seg.contains("${@")
-            || seg.contains("${*")
-            || taint.line_taint(idx, seg) == TaintKind::External
-            || taint.line_taint(idx + 1, seg) == TaintKind::External
-        {
-            return true;
-        }
-        if !ends_with_unescaped_backslash(rest) {
+        if !scan_clean_forwarded_line(rest, open_idx, idx, taint) {
             return false;
         }
+        if !ends_with_unescaped_backslash(rest) {
+            return true;
+        }
     }
-    true
+    false
 }
 
 fn is_word_start_comment(bytes: &[u8], i: usize) -> bool {
@@ -368,87 +497,151 @@ fn is_command_terminator(bytes: &[u8], i: usize) -> bool {
     }
 }
 
-fn is_unsafe_unquoted(bytes: &[u8], i: usize) -> bool {
-    match bytes[i] {
-        b'`' => true,
-        b'$' => matches!(bytes.get(i + 1), Some(b'\'' | b'(')),
-        b'<' | b'>' => bytes.get(i + 1) == Some(&b'('),
-        _ => false,
-    }
+enum ScanStep {
+    Continue,
+    Done,
+    Reject,
 }
 
-fn step_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
+fn step_quoted_clean(
+    rest: &str,
+    i: &mut usize,
+    quote: &mut Option<u8>,
+    open_idx: usize,
+    idx: usize,
+    taint: &TaintMap,
+) -> bool {
     let Some(q) = *quote else {
         return true;
     };
-    let b = bytes[*i];
+    let b = rest.as_bytes()[*i];
     if b == q {
         *quote = None;
-    } else if q == b'"' && b == b'\\' {
         *i += 1;
-    } else if q == b'"' && (b == b'`' || (b == b'$' && bytes.get(*i + 1) == Some(&b'('))) {
+        return true;
+    }
+    if q == b'\'' {
+        *i += 1;
+        return true;
+    }
+    if b == b'\\' {
+        *i += 2;
+        return true;
+    }
+    if b == b'`' {
         return false;
+    }
+    if b == b'$' {
+        let Some(next) = consume_clean_dollar(rest, *i, open_idx, idx, taint) else {
+            return false;
+        };
+        *i = next;
+        return true;
     }
     *i += 1;
     true
 }
 
-enum StepOutcome {
-    Continue,
-    Stop(usize),
-    Unsafe,
-}
-
-fn step_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> StepOutcome {
+fn step_unquoted_clean(
+    rest: &str,
+    i: &mut usize,
+    quote: &mut Option<u8>,
+    open_idx: usize,
+    idx: usize,
+    taint: &TaintMap,
+) -> ScanStep {
+    let bytes = rest.as_bytes();
     let b = bytes[*i];
     if b == b'\\' {
         *i += 2;
-        return StepOutcome::Continue;
+        return ScanStep::Continue;
     }
     if b == b'\'' || b == b'"' {
         *quote = Some(b);
         *i += 1;
-        return StepOutcome::Continue;
+        return ScanStep::Continue;
     }
-    if is_unsafe_unquoted(bytes, *i) {
-        return StepOutcome::Unsafe;
+    if b == b'(' || b == b'`' {
+        return ScanStep::Reject;
+    }
+    if b == b'$' {
+        let Some(next) = consume_clean_dollar(rest, *i, open_idx, idx, taint) else {
+            return ScanStep::Reject;
+        };
+        *i = next;
+        return ScanStep::Continue;
     }
     if is_command_terminator(bytes, *i) {
-        return StepOutcome::Stop(*i);
+        return ScanStep::Done;
     }
     *i += 1;
-    StepOutcome::Continue
+    ScanStep::Continue
 }
 
-fn forwarded_segment(rest: &str) -> Option<&str> {
-    let bytes = rest.as_bytes();
+fn scan_clean_forwarded_line(rest: &str, open_idx: usize, idx: usize, taint: &TaintMap) -> bool {
+    let len = rest.len();
     let mut quote: Option<u8> = None;
     let mut i = 0;
-    while i < bytes.len() {
+    while i < len {
         if quote.is_some() {
-            if !step_quoted(bytes, &mut i, &mut quote) {
-                return None;
+            if !step_quoted_clean(rest, &mut i, &mut quote, open_idx, idx, taint) {
+                return false;
             }
             continue;
         }
-        match step_unquoted(bytes, &mut i, &mut quote) {
-            StepOutcome::Continue => {}
-            StepOutcome::Stop(end) => return Some(rest.get(..end).unwrap_or(rest)),
-            StepOutcome::Unsafe => return None,
+        match step_unquoted_clean(rest, &mut i, &mut quote, open_idx, idx, taint) {
+            ScanStep::Continue => {}
+            ScanStep::Done => return true,
+            ScanStep::Reject => return false,
         }
     }
-    quote.is_none().then_some(rest)
+    quote.is_none()
 }
 
-fn blank_span(out: &mut [String], start: (usize, usize), end: (usize, usize)) {
+fn blank_child_positionals(out: &mut [String], start: (usize, usize), end: (usize, usize)) {
     for (idx, line) in out.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
         let from = if idx == start.0 { start.1 } else { 0 };
         let to = if idx == end.0 { end.1 } else { line.len() };
         if from < to && to <= line.len() && line.is_char_boundary(from) && line.is_char_boundary(to)
         {
-            line.replace_range(from..to, &" ".repeat(to - from));
+            blank_positionals_in_range(line, from, to);
         }
     }
+}
+
+fn blank_positionals_in_range(line: &mut String, from: usize, to: usize) {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = from;
+    while i + 1 < to {
+        if bytes[i] != b'$' {
+            i += 1;
+            continue;
+        }
+        if let Some(len) = child_positional_len(bytes, i, to) {
+            spans.push((i, i + len));
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    for (s, e) in spans {
+        line.replace_range(s..e, &" ".repeat(e - s));
+    }
+}
+
+fn child_positional_len(bytes: &[u8], i: usize, to: usize) -> Option<usize> {
+    let next = *bytes.get(i + 1)?;
+    if matches!(next, b'1'..=b'9' | b'@' | b'*') {
+        return Some(2);
+    }
+    if next == b'{' && i + 3 < to {
+        let inner = bytes[i + 2];
+        if matches!(inner, b'1'..=b'9' | b'@' | b'*') && bytes[i + 3] == b'}' {
+            return Some(4);
+        }
+    }
+    None
 }
 
 /// Find a command in a line (word boundary detection)
