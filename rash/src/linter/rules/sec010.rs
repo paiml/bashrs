@@ -338,7 +338,11 @@ fn consume_redir_prefix(bytes: &[u8], i: usize) -> Option<usize> {
     while matches!(bytes.get(k), Some(b'>' | b'<' | b'|' | b'&' | b'!')) {
         k += 1;
     }
-    if bytes.get(j) == Some(&b'<') && k == j + 2 && bytes.get(k) == Some(&b'-') {
+    if bytes.get(j) == Some(&b'<')
+        && bytes.get(j + 1) == Some(&b'<')
+        && k == j + 2
+        && bytes.get(k) == Some(&b'-')
+    {
         k += 1;
     }
     Some(k)
@@ -421,7 +425,9 @@ fn read_rm_word(rest: &str, i: &mut usize) -> Option<RmWord> {
     }
     let raw = &rest[start..*i];
     let tilde_prefix = raw.split('/').next().unwrap_or(raw);
-    let unquoted_tilde = raw.starts_with('~') && !tilde_prefix.contains(['\'', '"', '\\']);
+    let unquoted_tilde = raw.starts_with('~')
+        && !matches!(tilde_prefix, "~+" | "~-")
+        && !tilde_prefix.contains(['\'', '"', '\\']);
     Some(RmWord {
         text: out,
         unquoted_tilde,
@@ -523,7 +529,7 @@ fn is_cd_sep(bytes: &[u8], i: usize) -> bool {
     match bytes[i] {
         b';' | b')' => true,
         b'|' => !is_redir_pipe(bytes, i),
-        b'&' => bytes.get(i + 1) != Some(&b'>') && (i == 0 || bytes[i - 1] != b'>'),
+        b'&' => bytes.get(i + 1) != Some(&b'>') && (i == 0 || !matches!(bytes[i - 1], b'>' | b'<')),
         _ => false,
     }
 }
@@ -545,6 +551,7 @@ fn is_oldpwd_escape(bytes: &[u8], i: usize) -> bool {
 fn is_oldpwd_trigger(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
     let b = bytes[i];
     matches!(b, b'-' | b'$' | b'`')
+        || (quote.is_none() && b == b'(')
         || (quote != Some(b'\'') && b == b'\\' && is_oldpwd_escape(bytes, i))
 }
 
@@ -628,7 +635,8 @@ fn strip_inline_comment_for_cd<'a>(
     };
     let bytes = line.as_bytes();
     let is_real_comment = c == 0
-        || matches!(bytes[c - 1], b' ' | b'\t' | b';' | b'&' | b'(')
+        || matches!(bytes[c - 1], b' ' | b'\t' | b';' | b'(')
+        || (bytes[c - 1] == b'&' && !(c >= 2 && matches!(bytes[c - 2], b'>' | b'<')))
         || (bytes[c - 1] == b'|' && !is_redir_pipe(bytes, c - 1));
     if is_real_comment {
         line.get(..c).unwrap_or(line)
@@ -1254,55 +1262,94 @@ fn slice_has_only_child_positionals(slice: &str) -> bool {
     true
 }
 
-fn is_child_cmd_prefix_word(canon: &str) -> bool {
-    matches!(
-        canon,
-        "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "time" | "coproc"
-    ) || canon
-        .split_once('=')
-        .is_some_and(|(lhs, _)| is_bare_shell_ident(lhs))
-}
+const CHILD_ALLOWED_COMMANDS: &[&str] = &[
+    "true",
+    "false",
+    ":",
+    "exit",
+    "echo",
+    "printf",
+    "mkdir",
+    "touch",
+    "rm",
+    "cp",
+    "mv",
+    "ln",
+    "cat",
+    "chmod",
+    "chown",
+    "chgrp",
+    "install",
+    "test",
+    "[",
+    "cd",
+    "pwd",
+    "ls",
+    "git",
+    "mktemp",
+    "dirname",
+    "basename",
+    "sleep",
+    "date",
+    "id",
+    "uname",
+    "whoami",
+    "grep",
+    "head",
+    "tail",
+    "cut",
+    "tr",
+    "sort",
+    "uniq",
+    "wc",
+    "tee",
+    "tar",
+    "gzip",
+    "curl",
+    "wget",
+    "systemctl",
+    "forjar",
+    "make",
+    "cargo",
+    "stat",
+    "readlink",
+    "realpath",
+    "diff",
+    "cmp",
+    "sha256sum",
+    "b3sum",
+    "df",
+    "du",
+    "nproc",
+    "free",
+    "uptime",
+    "hostname",
+    "jq",
+    "rg",
+    "pmat",
+    "bashrs",
+    "ruchy",
+];
 
 fn child_clause_is_safe(part: &str) -> bool {
-    let words: Vec<&str> = part.split_whitespace().collect();
-    let mut saw_cmd = false;
-    for (w_idx, &w) in words.iter().enumerate() {
-        let canon: String = w.chars().filter(|&c| c != '"').collect();
-        if !saw_cmd && !is_child_cmd_prefix_word(&canon) {
-            saw_cmd = true;
-            if canon.contains('$') {
-                return false;
-            }
-        }
-        if matches!(
-            canon.as_str(),
-            "eval"
-                | "alias"
-                | "trap"
-                | "function"
-                | "source"
-                | "."
-                | "read"
-                | "shopt"
-                | "enable"
-                | "zmodload"
-                | "autoload"
-                | "command"
-                | "builtin"
-                | "exec"
-                | "nohup"
-                | "env"
-                | "xargs"
-                | "nice"
-                | "timeout"
-        ) {
-            return false;
-        }
-        if canon == "set" && set_args_rebind(&words[w_idx + 1..]) {
-            return false;
-        }
+    let mut words = part.split_whitespace();
+    let Some(mut first) = words.next() else {
+        return true;
+    };
+    while matches!(first, "!" | "if" | "then" | "else" | "elif") {
+        let Some(next) = words.next() else {
+            return true;
+        };
+        first = next;
     }
-    true
+    if first == "fi" {
+        return words.next().is_none();
+    }
+    if first == "set" {
+        let rest: Vec<&str> = words.collect();
+        return !set_args_rebind(&rest);
+    }
+    CHILD_ALLOWED_COMMANDS.contains(&first)
 }
 
 fn child_body_is_safe_to_scope(lines: &[&str], start: (usize, usize), end: (usize, usize)) -> bool {
@@ -1690,7 +1737,7 @@ fn step_quoted_clean(
     }
     if q == b'\'' {
         *i += 1;
-        return true;
+        return !matches!(b, b'$' | b'`');
     }
     if b == b'\\' {
         if *i + 1 >= bytes.len() {

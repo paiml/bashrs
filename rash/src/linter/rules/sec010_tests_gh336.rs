@@ -1453,3 +1453,48 @@ fn test_child_cmd_pos_rm_quoting_and_cd_comments() {
         );
     }
 }
+
+#[test]
+fn test_child_allowlist_fd_redir_and_tilde_pwd() {
+    for src in [
+        "#!/bin/sh\nsh -c '\n  X=\"a b\" $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
+        "#!/bin/sh\nUSER=\"$1\"\nsh -c '\n  X=\"a b\" $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER\"'\n",
+        "#!/bin/bash\nbash -c '\n  time -p $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
+        "#!/bin/zsh\nzsh -c '\n  noglob $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
+        "#!/bin/sh\nsh -c '\n  sh -c \" rm -rf $1\"\n' _ '\"$USER_FILE\"'\n",
+    ] {
+        assert!(
+            sec010_fires(src),
+            "SEC010 must fire for child-shell allowlist bypass attempt:\n{src}"
+        );
+    }
+    for (src, want_line) in [
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf <&- build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf 0<&- build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf <>- build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd <&0 -\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd > >(cat) -\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/bash\ncd >&# \"$1\" || exit 1\nrm -rf build\n", 3),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd >&# -\nrm -rf build\n",
+            5,
+        ),
+        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~+/build\n", 3),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010"
+                    && d.severity == Severity::Error
+                    && d.span.start_line == want_line
+            }),
+            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+}
