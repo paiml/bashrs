@@ -157,7 +157,7 @@ impl TaintMap {
     pub fn path_taint(&self, line_idx: usize, args: &str) -> TaintKind {
         args.split('/')
             .filter(|part| part.contains('$'))
-            .flat_map(var_names)
+            .flat_map(var_names_raw)
             .map(|name| self.var_taint(line_idx, &name))
             .max()
             .unwrap_or_default()
@@ -354,8 +354,14 @@ fn is_safe_env_var(name: &str) -> bool {
 // lexing variable expansions
 // ---------------------------------------------------------------------------
 
-/// Every variable name expanded in `text`, in order of appearance.
-fn var_names(text: &str) -> Vec<String> {
+#[derive(Clone, Copy)]
+struct QuoteCtx {
+    in_double: bool,
+    paren_depth: usize,
+}
+
+/// Raw quote-blind fallback scanner: extracts every `$VAR`/`${VAR}` in `text`.
+fn var_names_raw(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -371,6 +377,137 @@ fn var_names(text: &str) -> Vec<String> {
             }
             None => i += 1,
         }
+    }
+    out
+}
+
+/// Advance one step inside a double-quoted context; `None` bails out fail-closed.
+fn step_double_quote(
+    bytes: &[u8],
+    i: usize,
+    stack: &mut Vec<QuoteCtx>,
+    out: &mut Vec<String>,
+) -> Option<usize> {
+    let top = stack.len() - 1;
+    match bytes[i] {
+        b'\\' => Some(i + 2),
+        b'"' => {
+            stack[top].in_double = false;
+            Some(i + 1)
+        }
+        b'$' if bytes.get(i + 1) == Some(&b'(') => push_cmdsub(stack, i),
+        b'$' => Some(read_var_push(bytes, i, out)),
+        _ => Some(i + 1),
+    }
+}
+
+/// Advance one step outside double quotes; `None` bails out fail-closed.
+fn step_unquoted(
+    bytes: &[u8],
+    i: usize,
+    stack: &mut Vec<QuoteCtx>,
+    out: &mut Vec<String>,
+) -> Option<usize> {
+    let top = stack.len() - 1;
+    match bytes[i] {
+        b'\\' => Some(i + 2),
+        b'\'' => bytes
+            .get(i + 1..)
+            .and_then(|s| s.iter().position(|&c| c == b'\''))
+            .map(|rel| i + rel + 2),
+        b'"' => {
+            stack[top].in_double = true;
+            Some(i + 1)
+        }
+        b'$' if bytes.get(i + 1) == Some(&b'(') => push_cmdsub(stack, i),
+        b'[' if top > 0 => None,
+        b'(' if top > 0 => {
+            stack[top].paren_depth += 1;
+            Some(i + 1)
+        }
+        b')' if top > 0 => {
+            pop_or_dec_paren(stack);
+            Some(i + 1)
+        }
+        b'$' => Some(read_var_push(bytes, i, out)),
+        _ => Some(i + 1),
+    }
+}
+
+fn push_cmdsub(stack: &mut Vec<QuoteCtx>, i: usize) -> Option<usize> {
+    if stack.len() >= 16 {
+        return None;
+    }
+    stack.push(QuoteCtx {
+        in_double: false,
+        paren_depth: 0,
+    });
+    Some(i + 2)
+}
+
+fn pop_or_dec_paren(stack: &mut Vec<QuoteCtx>) {
+    let top = stack.len() - 1;
+    if stack[top].paren_depth == 0 {
+        stack.pop();
+    } else {
+        stack[top].paren_depth -= 1;
+    }
+}
+
+fn read_var_push(bytes: &[u8], i: usize, out: &mut Vec<String>) -> usize {
+    match read_var_at(bytes, i) {
+        Some((name, next)) => {
+            out.push(name);
+            next
+        }
+        None => i + 1,
+    }
+}
+
+fn has_exotic_quote_syntax(text: &str) -> bool {
+    text.contains("${")
+        || text.contains("$'")
+        || text.contains('`')
+        || text.contains("[[")
+        || text.contains(";;")
+        || word_pos(text, "case").is_some()
+}
+
+/// Every variable name expanded in `text`, in order of appearance.
+///
+/// Single-quoted literals (`'...'`) outside double quotes are skipped so
+/// embedded `$1`/`$0` fields (e.g. `awk '{print $1}'`) are not misread as
+/// shell positional parameters. Fails closed to [`var_names_raw`] on braced
+/// parameter expansions (`${...}`), ANSI-C quotes, backticks, `[[` tests,
+/// `case` constructs, bracket globs inside `$(...)`, unclosed quotes or
+/// substitutions, or nesting at depth >= 16.
+fn var_names(text: &str) -> Vec<String> {
+    if has_exotic_quote_syntax(text) {
+        return var_names_raw(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut stack = vec![QuoteCtx {
+        in_double: false,
+        paren_depth: 0,
+    }];
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(top) = stack.last() else {
+            return var_names_raw(text);
+        };
+        let next = if top.in_double {
+            step_double_quote(bytes, i, &mut stack, &mut out)
+        } else {
+            step_unquoted(bytes, i, &mut stack, &mut out)
+        };
+        match next {
+            Some(n) => i = n,
+            None => return var_names_raw(text),
+        }
+    }
+    if stack.len() != 1 || stack[0].in_double {
+        return var_names_raw(text);
     }
     out
 }
@@ -1350,7 +1487,8 @@ fn word_boundaries_ok(bytes: &[u8], pos: usize, len: usize) -> bool {
 // * Command substitutions are read one physical line at a time, so a `$(…)`
 //   that spans lines — a here-document body inside one, in particular — is
 //   invisible to `cmd_sub_taint`: `P=$(cat <<EOF … $1 … EOF)` reads `Clean`.
-// * Quoting is not tracked: `'$FOO'` counts as an expansion (over-tainting).
+// * Single-quoted literals (`'...'`) outside double quotes are skipped in
+//   `var_names`; unclosed single quotes and ANSI-C `$'...'` quotes fail closed.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

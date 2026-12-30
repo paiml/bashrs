@@ -601,3 +601,99 @@ fn test_GH336_cat_after_newline_in_substitution_text_is_stdin() {
     assert_eq!(cmd_sub_taint("$(echo ok\n  cat)"), TaintKind::External);
     assert_eq!(cmd_sub_taint("$(echo ok cat)"), TaintKind::Clean);
 }
+
+#[test]
+fn test_var_names_skips_single_quoted_awk_fields() {
+    let src =
+        "tmp=/opt/model.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$tmp\"\n";
+    assert_eq!(taint_of(src, 2, "got"), TaintKind::Clean);
+
+    let loop_src =
+        "for u in $(systemctl list-units | awk '{print $1}'); do\n  cat \"/sys/$u\"\ndone\n";
+    assert_eq!(taint_of(loop_src, 1, "u"), TaintKind::Clean);
+}
+
+#[test]
+fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
+    // Paired single quotes inside double quotes must not suppress $1.
+    assert_eq!(
+        taint_of("x=\"don't $1 can't\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Nested command substitution with ')' inside single quotes followed by "'$1'".
+    assert_eq!(
+        taint_of("x=\"$(echo 'a)' \"'$1'\")\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Escaped single quote does not start a single-quoted literal.
+    assert_eq!(
+        taint_of("x=\\'$1\\'\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Unclosed single quote fails closed.
+    let unclosed = "echo 'oops; rm -rf \"$1\"\n";
+    assert_eq!(
+        analyze(unclosed).line_taint(0, unclosed),
+        TaintKind::External
+    );
+    // Non-vacuous ANSI-C escaped-quote parity (4 single quotes): fails closed.
+    assert_eq!(
+        taint_of("x=$'\\'' $1 '\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Case arm and [[ regex with ')' inside "$(...)" fail closed.
+    assert_eq!(
+        taint_of(
+            "x=\"$(case a in a) echo \"'$1'\";; esac)\"\ncat \"$x\"\n",
+            1,
+            "x"
+        ),
+        TaintKind::External
+    );
+    assert_eq!(
+        taint_of(
+            "x=\"$([[ a =~ [)] ]] || echo \"'$1'\")\"\ncat \"$x\"\n",
+            1,
+            "x"
+        ),
+        TaintKind::External
+    );
+    // Non-vacuous even-quote backtick inside double quotes fails closed.
+    assert_eq!(
+        taint_of("x=\"`echo \"'\"`'$1'\"\ncat \"$x\"\n", 1, "x"),
+        TaintKind::External
+    );
+    // Non-vacuous braced parameter expansions fail closed.
+    for payload in [
+        "x=\"${?+\"'$1'\"}\"\ncat \"$x\"\n",
+        "x=\"${PWD:+${PWD}\"'$1'\"}\"\ncat \"$x\"\n",
+        "x=\"${PWD:+\\}\"'$1'\"}\"\ncat \"$x\"\n",
+        "a=ok\nx=\"${a%\"}\"}'$1'${a%\"}\"}\"\ncat \"$x\"\n",
+    ] {
+        let line = payload.lines().count() - 1;
+        assert_eq!(
+            taint_of(payload, line, "x"),
+            TaintKind::External,
+            "payload must fail closed: {payload}"
+        );
+    }
+    // Non-vacuous path_taint: middle segment is "'$1'" with no double quote.
+    let path_line = "rm -rf \"/tmp/'$1'/sub\"";
+    assert_eq!(
+        analyze(path_line).path_taint(0, path_line),
+        TaintKind::External
+    );
+    // Non-vacuous depth cap: depth 15 skips '$1', depth 16 fails closed.
+    let depth15 = format!("{}'$1'{}", "$(".repeat(15), ")".repeat(15));
+    assert_eq!(analyze(&depth15).line_taint(0, &depth15), TaintKind::Clean);
+    let depth16 = format!("{}'$1'{}", "$(".repeat(16), ")".repeat(16));
+    assert_eq!(
+        analyze(&depth16).line_taint(0, &depth16),
+        TaintKind::External
+    );
+    // Trailing backslash and multi-byte UTF-8 stay panic-free and accurate.
+    assert_eq!(
+        analyze("echo \"café '$1'\"\\").line_taint(0, "echo \"café '$1'\"\\"),
+        TaintKind::External
+    );
+}
