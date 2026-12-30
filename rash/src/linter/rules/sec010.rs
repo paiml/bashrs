@@ -172,6 +172,56 @@ pub fn check(source: &str) -> LintResult {
 struct CwdTaint {
     kind: Option<TaintKind>,
     oldpwd: Option<TaintKind>,
+    reset_blocked: bool,
+}
+
+fn max_taint(a: Option<TaintKind>, b: Option<TaintKind>) -> Option<TaintKind> {
+    match (a, b) {
+        (Some(TaintKind::External), _) | (_, Some(TaintKind::External)) => {
+            Some(TaintKind::External)
+        }
+        (Some(k), _) | (_, Some(k)) => Some(k),
+        (None, None) => None,
+    }
+}
+
+fn strip_literals_and_comment(
+    line: &str,
+    line_num: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> String {
+    let comment = regions.layout().get(line_num).and_then(|l| l.comment);
+    let mut out = String::with_capacity(line.len());
+    for (idx, ch) in line.char_indices() {
+        if comment.is_some_and(|c| idx >= c) {
+            break;
+        }
+        if regions.is_literal(line_num + 1, idx + 1) {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+const CWD_RESET_BLOCK_WORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "select", "do",
+    "done", "function", "break", "continue", "alias", "eval", "trap",
+];
+
+fn line_blocks_cwd_reset(
+    line: &str,
+    line_num: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let code = strip_literals_and_comment(line, line_num, regions);
+    code.bytes().any(|b| matches!(b, b'(' | b')' | b'{' | b'}'))
+        || code.contains("|&")
+        || code.contains(";;")
+        || CWD_RESET_BLOCK_WORDS
+            .iter()
+            .any(|w| line_has_shell_word(&code, w))
 }
 
 fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
@@ -188,34 +238,216 @@ fn is_standalone_safe_cd(line: &str) -> bool {
     SAFE_CD.is_match(line)
 }
 
+fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
+    while from < line.len() {
+        let rel = line.get(from..)?.find(cmd)?;
+        let abs = from + rel;
+        let before_ok = abs == 0
+            || matches!(
+                line[..abs].chars().next_back(),
+                Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n')
+            );
+        let after_idx = abs + cmd.len();
+        let after_ok = after_idx >= line.len()
+            || matches!(
+                line[after_idx..].chars().next(),
+                Some(' ' | '\t' | ';' | '&' | '|' | ')')
+            );
+        if before_ok && after_ok {
+            return Some(abs);
+        }
+        from = abs + cmd.len();
+    }
+    None
+}
+
+fn consume_redir_prefix(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i) == Some(&b'&') && bytes.get(i + 1) == Some(&b'>') {
+        let extra = usize::from(bytes.get(i + 2) == Some(&b'>'));
+        return Some(i + 2 + extra);
+    }
+    let mut j = i;
+    while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+        j += 1;
+    }
+    if !matches!(bytes.get(j), Some(b'>' | b'<')) {
+        return None;
+    }
+    let mut k = j + 1;
+    if matches!(bytes.get(k), Some(b'>' | b'<' | b'|' | b'&')) {
+        k += 1;
+    }
+    if bytes.get(j) == Some(&b'<') && k == j + 2 && bytes.get(k) == Some(&b'<') {
+        k += 1;
+    }
+    Some(k)
+}
+
+fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, allow_escape: bool, out: &mut String) {
+    let bytes = rest.as_bytes();
+    while *i < bytes.len() {
+        let b = bytes[*i];
+        if b == quote {
+            *i += 1;
+            return;
+        }
+        if allow_escape && b == b'\\' && *i + 1 < bytes.len() {
+            *i += 1;
+        }
+        let Some(ch) = rest[*i..].chars().next() else {
+            return;
+        };
+        out.push(ch);
+        *i += ch.len_utf8();
+    }
+}
+
+fn read_rm_word(rest: &str, i: &mut usize) -> String {
+    let bytes = rest.as_bytes();
+    let mut out = String::new();
+    while *i < bytes.len() {
+        let b = bytes[*i];
+        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'<' | b'>') {
+            break;
+        }
+        if b == b'$' && bytes.get(*i + 1) == Some(&b'\'') {
+            *i += 2;
+            consume_rm_quoted(rest, i, b'\'', true, &mut out);
+        } else if b == b'\'' {
+            *i += 1;
+            consume_rm_quoted(rest, i, b'\'', false, &mut out);
+        } else if b == b'"' {
+            *i += 1;
+            consume_rm_quoted(rest, i, b'"', true, &mut out);
+        } else {
+            if b == b'\\' && *i + 1 < bytes.len() {
+                *i += 1;
+            }
+            let Some(ch) = rest[*i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            *i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_rm_cmd_end(bytes: &[u8], i: usize) -> bool {
+    matches!(bytes[i], b'#' | b';' | b'|' | b')')
+        || (bytes[i] == b'&' && bytes.get(i + 1) != Some(&b'>'))
+}
+
+fn skip_rm_redir(rest: &str, i: &mut usize) -> bool {
+    let bytes = rest.as_bytes();
+    if *i < bytes.len() && !matches!(bytes[*i], b' ' | b'\t' | b';' | b'&' | b'|' | b')') {
+        let _ = read_rm_word(rest, i);
+        false
+    } else {
+        true
+    }
+}
+
+fn push_rm_operand(word: String, after_double_dash: &mut bool, operands: &mut Vec<String>) {
+    if !*after_double_dash && word == "--" {
+        *after_double_dash = true;
+        return;
+    }
+    if !*after_double_dash && word.starts_with('-') && word.len() > 1 {
+        return;
+    }
+    operands.push(word);
+}
+
+fn extract_rm_operands(rest: &str) -> Vec<String> {
+    let bytes = rest.as_bytes();
+    let mut operands = Vec::new();
+    let mut i = 0;
+    let mut after_double_dash = false;
+    let mut skip_next = false;
+    while i < bytes.len() {
+        while i < bytes.len() && is_posix_blank(bytes[i]) {
+            i += 1;
+        }
+        if i >= bytes.len() || is_rm_cmd_end(bytes, i) {
+            break;
+        }
+        if let Some(next) = consume_redir_prefix(bytes, i) {
+            i = next;
+            skip_next = skip_rm_redir(rest, &mut i);
+            continue;
+        }
+        let word = read_rm_word(rest, &mut i);
+        if skip_next {
+            skip_next = false;
+        } else {
+            push_rm_operand(word, &mut after_double_dash, &mut operands);
+        }
+    }
+    operands
+}
+
 fn check_rm_under_tainted_cwd(
     line: &str,
     line_num: usize,
     kind: TaintKind,
     result: &mut LintResult,
 ) {
-    let Some(rm_col) = find_command(line, "rm") else {
+    let mut offset = 0;
+    while let Some(rm_col) = find_command_from(line, "rm", offset) {
+        let rest = line.get(rm_col + 2..).unwrap_or("");
+        let operands = extract_rm_operands(rest);
+        let has_relative_literal = operands.iter().any(|t| {
+            !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
+        });
+        if has_relative_literal {
+            let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
+            result.add(Diagnostic::new(
+                "SEC010",
+                severity_for(kind),
+                "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
+                span,
+            ));
+            return;
+        }
+        offset = rm_col + 2;
+    }
+}
+
+fn update_cwd_on_cd(
+    line: &str,
+    line_num: usize,
+    cd_col: usize,
+    taint: &TaintMap,
+    regions: &crate::linter::quoting::QuotedRegions,
+    cwd: &mut CwdTaint,
+) {
+    if !regions.has_unterminated() && is_heredoc_line(regions, line_num) {
         return;
+    }
+    let not_in_literal = !regions.has_unterminated()
+        && !regions.is_literal(line_num + 1, cd_col + 1)
+        && !is_heredoc_line(regions, line_num)
+        && !regions
+            .layout()
+            .get(line_num)
+            .is_some_and(|l| l.joins || l.continued);
+    if !cwd.reset_blocked && not_in_literal && is_standalone_safe_cd(line) {
+        cwd.oldpwd = cwd.kind;
+        cwd.kind = None;
+        return;
+    }
+    let after_cd = line.get(cd_col + 2..).unwrap_or("");
+    let line_taint = if after_cd.contains('$') {
+        let kind = taint.line_taint(line_num, line);
+        (kind != TaintKind::Clean).then_some(kind)
+    } else {
+        None
     };
-    let rest = line.get(rm_col + 2..).unwrap_or("");
-    let cmd_end = rest.find([';', '&', '|', '#']).unwrap_or(rest.len());
-    let operands: Vec<&str> = rest[..cmd_end]
-        .split_whitespace()
-        .filter(|t| !t.starts_with('-'))
-        .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
-        .collect();
-    let relative_literal = !operands.is_empty()
-        && operands
-            .iter()
-            .all(|t| !t.contains('$') && !t.starts_with('/') && !t.starts_with('~'));
-    if relative_literal {
-        let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
-        result.add(Diagnostic::new(
-            "SEC010",
-            severity_for(kind),
-            "Path traversal risk in rm - working directory was changed by an unvalidated cd on an earlier line",
-            span,
-        ));
+    let next = max_taint(cwd.kind, max_taint(cwd.oldpwd, line_taint));
+    if next.is_some() {
+        cwd.oldpwd = max_taint(cwd.oldpwd, cwd.kind);
+        cwd.kind = next;
     }
 }
 
@@ -227,48 +459,19 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    let was_tainted = cwd.kind.is_some();
-    if let Some(kind) = cwd.kind {
+    let prev_kind = cwd.kind;
+    let blocks_reset = line_blocks_cwd_reset(line, line_num, regions);
+    if (cwd.kind.is_some() || cwd.oldpwd.is_some()) && blocks_reset {
+        cwd.reset_blocked = true;
+    }
+    if let Some(cd_col) = find_command(line, "cd") {
+        update_cwd_on_cd(line, line_num, cd_col, taint, regions, cwd);
+        if (cwd.kind.is_some() || cwd.oldpwd.is_some()) && blocks_reset {
+            cwd.reset_blocked = true;
+        }
+    }
+    if let Some(kind) = max_taint(prev_kind, cwd.kind) {
         check_rm_under_tainted_cwd(line, line_num, kind, result);
-    }
-    let Some(cd_col) = find_command(line, "cd") else {
-        return;
-    };
-    let not_in_literal = !regions.is_literal(line_num + 1, cd_col + 1)
-        && !is_heredoc_line(regions, line_num)
-        && !regions
-            .layout()
-            .get(line_num)
-            .is_some_and(|l| l.joins || l.continued);
-    if not_in_literal && is_standalone_safe_cd(line) {
-        cwd.oldpwd = cwd.kind;
-        cwd.kind = None;
-        return;
-    }
-    let after_cd = line.get(cd_col + 2..).unwrap_or("");
-    let mut tainted_here = false;
-    if after_cd.contains('$') {
-        let kind = taint.line_taint(line_num, line);
-        if kind != TaintKind::Clean {
-            cwd.oldpwd = cwd.kind;
-            cwd.kind = Some(kind);
-            tainted_here = true;
-        }
-    }
-    if !tainted_here
-        && after_cd
-            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '#'))
-            .filter(|t| !t.is_empty())
-            .any(|t| t.trim_matches(|c| c == '"' || c == '\'') == "-")
-    {
-        let next = cwd.oldpwd.or(cwd.kind);
-        cwd.oldpwd = cwd.kind;
-        cwd.kind = next;
-    }
-    if !was_tainted {
-        if let Some(kind) = cwd.kind {
-            check_rm_under_tainted_cwd(line, line_num, kind, result);
-        }
     }
 }
 

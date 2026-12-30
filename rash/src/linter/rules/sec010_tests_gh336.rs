@@ -1160,11 +1160,103 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd \"$1\" || exit 1\ncat <<EOF\ncd /safe\nEOF\nrm -rf build\n",
             6,
         ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\n(\n  cd /safe\n)\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nx=$(\n  cd /safe\n)\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c \"\n  cd /safe\n\"\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nif false; then\n  cd /safe\nfi\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\n(\n  case x in\n    a) ;;\n  esac\n  cd /safe\n)\nrm -rf build\n",
+            9,
+        ),
+        (
+            "#!/bin/sh\nif cond; then\n  cd \"$1\" || exit 1\nelse\n  cd /safe\nfi\nrm -rf build\n",
+            7,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ntrue |&\ncd /safe\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/other build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf -- -build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf &>/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm &>/dev/null -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf &>>/tmp/log build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf -- -\";b\" build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/foo && rm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd ->/dev/null\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd \\-\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd $'-'\nrm -rf build\n",
+            5,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
             lines.contains(&want_line),
             "SEC010 must fire on line {want_line} for:\n{src}\ngot: {lines:?}"
+        );
+    }
+    for (src, want_line) in [
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo \"$USER_NOTE\"\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd - # return to $DIR\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$FOO\" || exit 1\ncd \"$1\" && rm -rf build\n",
+            3,
+        ),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010"
+                    && d.severity == Severity::Error
+                    && d.span.start_line == want_line
+            }),
+            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
         );
     }
     for (src, safe_line) in [
@@ -1178,6 +1270,14 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
         ),
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\"\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /safe2\ncd -\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\" >/dev/null 2>&1\n",
             3,
         ),
     ] {
