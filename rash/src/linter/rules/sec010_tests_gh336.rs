@@ -860,10 +860,12 @@ fn test_child_shell_positive_preceding_allowlist_blocks_zsh_ld_sudo_and_globs() 
 }
 
 #[test]
-fn test_child_shell_r12_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
+fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
     for src in [
         "#!/bin/zsh\npath=\"$1\"\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
         "#!/bin/sh\np='*'\nsh -c '\n  rm -rf \"$1\"\n' _ $p\n",
+        "#!/bin/bash\n_=safe\n: \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$_\"\n",
+        "#!/bin/bash\nBASH_LOADABLES_PATH=\"$1\"\nexport BASH_LOADABLES_PATH\nbash -c '\n  enable -f evil evil\n  rm -rf \"$1\"\n' _ /safe\n",
     ] {
         assert!(
             check(src)
@@ -876,6 +878,10 @@ fn test_child_shell_r12_tied_arrays_unquoted_vars_prefix_globs_and_clause_order(
     for (src, want_line) in [
         (
             "#!/bin/sh\nPWD=/safe\ncd \"$1\"\nsh -c '\n  cd /safe\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+            6,
+        ),
+        (
+            "#!/bin/bash\nDIRSTACK=/safe\ncd \"$1\"\nsh -c '\n  cd /safe\n  rm -rf \"$1\"\n' _ \"$DIRSTACK\"\n",
             6,
         ),
         (
@@ -892,6 +898,26 @@ fn test_child_shell_r12_tied_arrays_unquoted_vars_prefix_globs_and_clause_order(
         ),
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\" && echo /done\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\" # /done\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\" /tmp/other\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  true # cd /safe\n  rm -rf \"$1\"\n' _ build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  echo cd /safe\n  rm -rf \"$1\"\n' _ build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd -P \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\"\n' _ build\n",
             4,
         ),
     ] {

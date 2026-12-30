@@ -178,6 +178,42 @@ struct CwdTaint {
     kind: Option<TaintKind>,
 }
 
+fn is_comment_start(bytes: &[u8], i: usize) -> bool {
+    bytes[i] == b'#'
+        && (i == 0 || is_posix_blank(bytes[i - 1]) || matches!(bytes[i - 1], b';' | b'&' | b'|'))
+}
+
+fn step_comment_scan(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
+    let b = bytes[*i];
+    if let Some(q) = *quote {
+        if q == b'"' && b == b'\\' {
+            *i += 2;
+            return true;
+        }
+        if b == q {
+            *quote = None;
+        }
+    } else if b == b'\'' || b == b'"' {
+        *quote = Some(b);
+    } else if is_comment_start(bytes, *i) {
+        return false;
+    }
+    *i += 1;
+    true
+}
+
+fn strip_unquoted_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !step_comment_scan(bytes, &mut i, &mut quote) {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 fn check_relative_rm(
     line: &str,
     rm_col: usize,
@@ -185,7 +221,8 @@ fn check_relative_rm(
     kind: TaintKind,
     result: &mut LintResult,
 ) {
-    let raw_args = line.get(rm_col + 2..).unwrap_or("");
+    let code = strip_unquoted_comment(line);
+    let raw_args = code.get(rm_col + 2..).unwrap_or("");
     let args = raw_args.split([';', '&', '|']).next().unwrap_or(raw_args);
     // Strip quotes so `rm -rf "/tmp/x"` is read as absolute, not relative.
     let operands: Vec<&str> = args
@@ -193,11 +230,10 @@ fn check_relative_rm(
         .filter(|t| !t.starts_with('-'))
         .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
         .collect();
-    let relative_literal = !operands.is_empty()
-        && operands
-            .iter()
-            .all(|t| !t.contains('$') && !t.starts_with('/') && !t.starts_with('~'));
-    if relative_literal {
+    let has_relative_literal = operands
+        .iter()
+        .any(|t| !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~'));
+    if has_relative_literal {
         let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
         result.add(Diagnostic::new(
             "SEC010",
@@ -206,6 +242,24 @@ fn check_relative_rm(
             span,
         ));
     }
+}
+
+fn cd_target_arg(args: &str) -> &str {
+    let mut after_dd = false;
+    for tok in args.split_whitespace() {
+        if after_dd {
+            return tok;
+        }
+        if tok == "--" {
+            after_dd = true;
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 {
+            continue;
+        }
+        return tok;
+    }
+    ""
 }
 
 fn track_cwd_clause(
@@ -217,12 +271,13 @@ fn track_cwd_clause(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    if let Some(cd_col) = find_command(clause, "cd") {
-        let args = clause.get(cd_col + 2..).unwrap_or("");
-        let target = args
-            .split(char::is_whitespace)
-            .find(|t| !t.is_empty())
-            .unwrap_or("");
+    let trimmed = clause.trim_start();
+    let rest = trimmed
+        .strip_prefix("! ")
+        .or_else(|| trimmed.strip_prefix("!\t"))
+        .map_or(trimmed, str::trim_start);
+    if rest == "cd" || rest.starts_with("cd ") || rest.starts_with("cd\t") {
+        let target = cd_target_arg(rest.get(2..).unwrap_or(""));
         if target.contains('$') {
             let kind = taint.line_taint(line_num, full_line);
             if kind != TaintKind::Clean {
@@ -248,16 +303,17 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    let bytes = line.as_bytes();
+    let code = strip_unquoted_comment(line);
+    let bytes = code.as_bytes();
     let mut start = 0;
     for (idx, &b) in bytes.iter().enumerate() {
         if matches!(b, b';' | b'&' | b'|') {
-            track_cwd_clause(&line[start..idx], start, line, line_num, taint, cwd, result);
+            track_cwd_clause(&code[start..idx], start, line, line_num, taint, cwd, result);
             start = idx + 1;
         }
     }
-    if start < line.len() {
-        track_cwd_clause(&line[start..], start, line, line_num, taint, cwd, result);
+    if start < code.len() {
+        track_cwd_clause(&code[start..], start, line, line_num, taint, cwd, result);
     }
 }
 
@@ -479,8 +535,12 @@ fn is_sensitive_env_var(name: &str) -> bool {
                 | "SHELL"
                 | "SUDO_ASKPASS"
                 | "GCONV_PATH"
+                | "BASH_LOADABLES_PATH"
                 | "PWD"
                 | "OLDPWD"
+                | "DIRSTACK"
+                | "dirstack"
+                | "_"
         )
 }
 
@@ -848,7 +908,17 @@ fn child_clause_is_safe(part: &str) -> bool {
         let canon: String = w.chars().filter(|&c| c != '"').collect();
         if matches!(
             canon.as_str(),
-            "eval" | "alias" | "trap" | "function" | "source" | "." | "read" | "shopt"
+            "eval"
+                | "alias"
+                | "trap"
+                | "function"
+                | "source"
+                | "."
+                | "read"
+                | "shopt"
+                | "enable"
+                | "zmodload"
+                | "autoload"
         ) {
             return false;
         }
@@ -1083,7 +1153,10 @@ fn file_changes_dir(lines: &[&str]) -> bool {
 
 fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
     let preceding = &ctx.lines[..ctx.open_idx];
-    if matches!(name, "PWD" | "OLDPWD") && file_changes_dir(preceding) {
+    if name == "_"
+        || (matches!(name, "PWD" | "OLDPWD" | "DIRSTACK" | "dirstack")
+            && file_changes_dir(preceding))
+    {
         return false;
     }
     let taint_clean = (ctx.open_idx..=ctx.end_idx + 1)
