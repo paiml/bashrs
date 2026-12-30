@@ -149,6 +149,8 @@ pub struct QuotedRegions {
     heredoc_body: std::collections::HashSet<usize>,
     /// A quote opened and never closed. See [`unterminated_quote`].
     unterminated: Option<UnterminatedQuote>,
+    /// True if any quote, construct (`((`, `$(`, `${`, `` ` ``), or heredoc remained open at EOF.
+    unterminated_construct: bool,
     /// Indexed by `line - 1`.
     layout: Vec<LineLayout>,
 }
@@ -203,6 +205,9 @@ impl QuotedRegions {
                 .for_each(|l| *l = LineLayout::default());
         }
 
+        let unterminated_construct =
+            !scanner.stack.is_empty() || scanner.body.is_some() || scanner.quote_open_at.is_some();
+
         Self {
             layout,
             per_line,
@@ -217,6 +222,7 @@ impl QuotedRegions {
                 .quote_open_at
                 .zip(scanner.quote_open_kind)
                 .map(|((line, col), kind)| UnterminatedQuote { kind, line, col }),
+            unterminated_construct,
         }
     }
 
@@ -244,8 +250,8 @@ impl QuotedRegions {
         &self.layout
     }
 
-    pub(crate) fn has_unterminated_quote(&self) -> bool {
-        self.unterminated.is_some()
+    pub(crate) fn has_unterminated(&self) -> bool {
+        self.unterminated_construct
     }
 
     /// The literal ranges on a 1-indexed line, in ascending order.
@@ -1096,7 +1102,9 @@ impl Scanner {
     fn is_in_word(&self, bytes: &[u8], i: usize) -> bool {
         match i.checked_sub(1).and_then(|p| bytes.get(p)) {
             None => self.word_open,
-            Some(b) => !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'(' | b')'),
+            Some(b) => {
+                !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'(' | b')' | b'`')
+            }
         }
     }
 

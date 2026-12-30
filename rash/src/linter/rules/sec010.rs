@@ -227,7 +227,7 @@ fn mask_child_shell_source(
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'").unwrap()
     });
     let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
-    if regions.has_unterminated_quote() || has_ambiguous_heredoc(lines, regions) {
+    if regions.has_unterminated() || has_ambiguous_heredoc(lines, regions) {
         return out;
     }
     let mut skip_until: Option<(usize, usize)> = None;
@@ -269,6 +269,32 @@ fn has_ambiguous_heredoc(lines: &[&str], regions: &crate::linter::quoting::Quote
     false
 }
 
+fn in_unclosed_arith(
+    line: &str,
+    idx: usize,
+    end: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let bytes = line.as_bytes();
+    let (mut opens, mut closes, mut j) = (0usize, 0usize, 0usize);
+    while j + 1 < end {
+        if regions.is_literal(idx + 1, j + 1) {
+            j += 1;
+            continue;
+        }
+        if bytes[j] == b'(' && bytes[j + 1] == b'(' {
+            opens += 1;
+            j += 2;
+        } else if bytes[j] == b')' && bytes[j + 1] == b')' {
+            closes += 1;
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    opens > closes
+}
+
 fn line_has_ambiguous_heredoc(
     line: &str,
     idx: usize,
@@ -287,7 +313,7 @@ fn line_has_ambiguous_heredoc(
             i += 3;
             continue;
         }
-        if !line[..i].contains("((") && is_ambiguous_delim(&bytes[i + 2..]) {
+        if !in_unclosed_arith(line, idx, i, regions) && !is_strict_heredoc_delim(&bytes[i + 2..]) {
             return true;
         }
         i += 2;
@@ -295,38 +321,121 @@ fn line_has_ambiguous_heredoc(
     false
 }
 
-fn is_ambiguous_delim(after: &[u8]) -> bool {
+fn is_delim_boundary(b: Option<&u8>) -> bool {
+    match b {
+        None => true,
+        Some(&c) => c.is_ascii_whitespace() || matches!(c, b';' | b'&' | b'|' | b')' | b'<' | b'>'),
+    }
+}
+
+fn is_strict_bare_delim(bytes: &[u8], start: usize) -> bool {
+    let Some(&first) = bytes.get(start) else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut j = start + 1;
+    while bytes
+        .get(j)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        j += 1;
+    }
+    is_delim_boundary(bytes.get(j))
+}
+
+fn is_strict_quoted_delim(bytes: &[u8], start: usize, quote: u8) -> bool {
+    let mut j = start + 1;
+    while j < bytes.len() && bytes[j] != quote {
+        j += 1;
+    }
+    j > start + 1 && j < bytes.len() && is_delim_boundary(bytes.get(j + 1))
+}
+
+fn is_strict_heredoc_delim(after: &[u8]) -> bool {
     let mut i = usize::from(after.first() == Some(&b'-'));
     while after.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
         i += 1;
     }
-    let Some(&first) = after.get(i) else {
-        return false;
-    };
-    if first.is_ascii_digit() {
-        return true;
+    match after.get(i) {
+        Some(&q @ (b'\'' | b'"')) => is_strict_quoted_delim(after, i, q),
+        Some(b'\\') => is_strict_bare_delim(after, i + 1),
+        Some(_) => is_strict_bare_delim(after, i),
+        None => false,
     }
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return false;
-    }
-    let mut j = i + 1;
-    while let Some(&b) = after.get(j) {
-        if b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b')' | b'<' | b'>') {
-            break;
-        }
-        if matches!(b, b'\\' | b'\'' | b'"') {
-            return true;
-        }
-        j += 1;
-    }
-    false
 }
 
-fn is_command_prefix(line: &str, match_start: usize) -> bool {
+const ALLOWED_CHILD_WRAPPERS: &[&str] = &[
+    "sudo", "su", "env", "timeout", "nice", "nohup", "exec", "command", "time", "chroot", "setsid",
+    "stdbuf", "ionice", "if", "then", "else", "elif", "do", "!",
+];
+
+fn step_prefix_byte(
+    bytes: &[u8],
+    i: &mut usize,
+    quote: &mut Option<u8>,
+    brace_depth: &mut usize,
+) -> bool {
+    let b = bytes[*i];
+    if *quote == Some(b'\'') {
+        if b == b'\'' {
+            *quote = None;
+        }
+        *i += 1;
+        return true;
+    }
+    if b == b'\\' {
+        *i += 2;
+        return true;
+    }
+    if b == b'`' && quote.is_none() {
+        return false;
+    }
+    if b == b'$' && bytes.get(*i + 1) == Some(&b'{') {
+        *brace_depth += 1;
+        *i += 2;
+        return true;
+    }
+    if b == b'}' && *brace_depth > 0 {
+        *brace_depth -= 1;
+    } else if Some(b) == *quote {
+        *quote = None;
+    } else if quote.is_none() && (b == b'\'' || b == b'"') {
+        *quote = Some(b);
+    }
+    *i += 1;
+    true
+}
+
+fn prefix_has_open_brace_or_quote(prefix: &str) -> bool {
+    let bytes = prefix.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut brace_depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !step_prefix_byte(bytes, &mut i, &mut quote, &mut brace_depth) {
+            return true;
+        }
+    }
+    quote.is_some() || brace_depth > 0
+}
+
+fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
     let prefix = line.get(..match_start).unwrap_or("");
+    if prefix_has_open_brace_or_quote(prefix) {
+        return false;
+    }
     let cmd_start = prefix.rfind([';', '&', '|', '(', ')']).map_or(0, |p| p + 1);
     let seg = &prefix[cmd_start..];
-    !seg.contains("${") && !seg.contains('"') && !seg.contains('\'') && !seg.contains("<<")
+    if seg.contains(['`', '$', '<', '>', '"', '\'']) {
+        return false;
+    }
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    let first = tokens
+        .iter()
+        .find(|t| !t.contains('=') || t.starts_with('-'));
+    first.is_none_or(|cmd| ALLOWED_CHILD_WRAPPERS.contains(cmd))
 }
 
 fn is_clean_close_boundary(line: &str, close_col: usize) -> bool {
@@ -334,6 +443,52 @@ fn is_clean_close_boundary(line: &str, close_col: usize) -> bool {
         None => true,
         Some(&b) => b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b')' | b'<' | b'>'),
     }
+}
+
+fn is_pure_set_flag(w: &str) -> bool {
+    (w.starts_with('-') || w.starts_with('+'))
+        && w.len() > 1
+        && w[1..].bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn set_clause_rebinds(part: &str) -> bool {
+    let mut words = part.split_whitespace();
+    if words.next() != Some("set") {
+        return false;
+    }
+    let mut expect_opt = false;
+    for w in words {
+        if expect_opt {
+            expect_opt = false;
+            continue;
+        }
+        if w == "-o" || w == "+o" {
+            expect_opt = true;
+            continue;
+        }
+        if !is_pure_set_flag(w) {
+            return true;
+        }
+    }
+    false
+}
+
+fn child_body_rebinds_positionals(
+    lines: &[&str],
+    start: (usize, usize),
+    end: (usize, usize),
+) -> bool {
+    for (idx, line) in lines.iter().enumerate().take(end.0 + 1).skip(start.0) {
+        let from = if idx == start.0 { start.1 } else { 0 };
+        let to = if idx == end.0 { end.1 } else { line.len() };
+        let Some(slice) = line.get(from..to) else {
+            continue;
+        };
+        if slice.split([';', '&', '|']).any(set_clause_rebinds) {
+            return true;
+        }
+    }
+    false
 }
 
 fn try_mask_child_match(
@@ -349,17 +504,20 @@ fn try_mask_child_match(
     if skip_until.is_some_and(|end| (idx, match_start) <= end) {
         return;
     }
-    if regions.is_literal(idx + 1, match_start + 1) || !is_command_prefix(lines[idx], match_start) {
+    if regions.layout().get(idx).is_some_and(|l| l.joins)
+        || regions.is_literal(idx + 1, match_start + 1)
+        || !is_allowed_child_command(lines[idx], match_start)
+    {
         return;
     }
     let Some((close_idx, close_col)) = find_child_close(lines, idx, body_start, regions) else {
         return;
     };
     *skip_until = Some((close_idx, close_col));
-    if !is_clean_close_boundary(lines[close_idx], close_col) {
-        return;
-    }
-    if !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint) {
+    if !is_clean_close_boundary(lines[close_idx], close_col)
+        || !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint)
+        || child_body_rebinds_positionals(lines, (idx, body_start), (close_idx, close_col))
+    {
         return;
     }
     blank_child_positionals(out, (idx, body_start), (close_idx, close_col));
@@ -390,10 +548,8 @@ fn ends_with_unescaped_backslash(line: &str) -> bool {
     count % 2 == 1
 }
 
-fn var_is_external(taint: &TaintMap, open_idx: usize, idx: usize, name: &str) -> bool {
-    [open_idx, open_idx + 1, idx, idx + 1]
-        .into_iter()
-        .any(|at| taint.var_taint(at, name) == TaintKind::External)
+fn var_is_external(taint: &TaintMap, open_idx: usize, end_idx: usize, name: &str) -> bool {
+    (open_idx..=end_idx + 1).any(|at| taint.var_taint(at, name) == TaintKind::External)
 }
 
 fn consume_clean_dollar(
@@ -453,6 +609,29 @@ fn consume_clean_braced(
     (!var_is_external(taint, open_idx, idx, name)).then_some(end + 1)
 }
 
+fn join_forwarded_lines(
+    lines: &[&str],
+    close_idx: usize,
+    start_col: usize,
+) -> Option<(String, usize)> {
+    let limit = (close_idx + 4).min(lines.len());
+    let mut logical = String::new();
+    for (idx, line) in lines.iter().enumerate().take(limit).skip(close_idx) {
+        let rest = if idx == close_idx {
+            line.get(start_col..).unwrap_or("")
+        } else {
+            line
+        };
+        if !ends_with_unescaped_backslash(rest) {
+            logical.push_str(rest);
+            return Some((logical, idx));
+        }
+        let trimmed = rest.trim_end();
+        logical.push_str(trimmed.strip_suffix('\\').unwrap_or(trimmed));
+    }
+    None
+}
+
 fn forwarded_args_are_clean(
     lines: &[&str],
     open_idx: usize,
@@ -460,21 +639,10 @@ fn forwarded_args_are_clean(
     start_col: usize,
     taint: &TaintMap,
 ) -> bool {
-    let limit = (close_idx + 4).min(lines.len());
-    for (idx, line) in lines.iter().enumerate().take(limit).skip(close_idx) {
-        let rest = if idx == close_idx {
-            line.get(start_col..).unwrap_or("")
-        } else {
-            line
-        };
-        if !scan_clean_forwarded_line(rest, open_idx, idx, taint) {
-            return false;
-        }
-        if !ends_with_unescaped_backslash(rest) {
-            return true;
-        }
-    }
-    false
+    let Some((logical, end_idx)) = join_forwarded_lines(lines, close_idx, start_col) else {
+        return false;
+    };
+    scan_clean_forwarded_line(&logical, open_idx, end_idx, taint)
 }
 
 fn is_word_start_comment(bytes: &[u8], i: usize) -> bool {

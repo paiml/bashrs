@@ -481,3 +481,36 @@ fn test_child_shell_braced_expansions_taint_poisoning_and_env_sources_fire() {
         );
     }
 }
+
+#[test]
+fn test_child_shell_r3_set_xargs_splicing_heredoc_and_backtick_fire() {
+    for src in [
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  set -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\necho \"$1\" | sh -c '\n  read -r p\n  set -- \"$p\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nsh -c '\n  p=$(curl -s https://example.com/p)\n  set -- \"$p\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\necho \"$1\" | xargs sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" | xargs -I{} sh -c '\n  rm -rf \"$1\"\n' _ {}\n",
+        "#!/bin/sh\nd=$1\nfind $d -exec sh -c '\n  rm -rf \"$1\"\n' _ {} \\;\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' foo\\\n#bar \"$1\"\n",
+        "#!/bin/sh\nt=/safe\nt1=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ $t\\\n1\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' 2>\\\n&1 _ \"$1\"\n",
+        "#!/bin/sh\nx=1\necho \"${x:-a; sh -c '}\"\nrm -rf \"$1\"\n# ' ; }\"\n",
+        "#!/bin/sh\nx=1\necho \"${x:-\nsh -c '}\"\nrm -rf \"$1\"\n# ' ; }\"\n",
+        "#!/bin/sh\ncat <<'E'OF >/dev/null\nE\nsh -c '\nEOF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<.EOF >/dev/null\nsh -c '\n.EOF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<\\123 >/dev/null\nsh -c '\n123\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<@ >/dev/null\nsh -c '\n@\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<E:OF >/dev/null\nE\nsh -c '\nE:OF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\necho \"((\"; cat <<123 >/dev/null\nsh -c '\n123\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\n(( true ) )\ncat <<EOF >/dev/null\nsh -c '\nEOF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\necho `# sh -c '\n`\nrm -rf \"$1\"\necho ' # '\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
