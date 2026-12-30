@@ -181,7 +181,7 @@ fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
 fn is_standalone_safe_cd(line: &str) -> bool {
     static SAFE_CD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"^[ \t]*cd(?:[ \t]+(?:-[LP]+|--))*[ \t]+/[A-Za-z0-9._/@:+-]+(?:[ \t]+(?:[0-9]*>\|?|[0-9]*>&[0-9]+|&>)[A-Za-z0-9._/@:+-]*)*(?:[ \t]*\|\|[ \t]*(?:exit|return)(?:[ \t]+[0-9]+)?)?[ \t]*$",
+            r"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+/[A-Za-z0-9._/@:+-]+(?:[ \t]+(?:[0-9]*>\|?[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*(?:[ \t]*\|\|[ \t]*(?:exit|return)(?:[ \t]+[0-9]+)?)?[ \t]*$",
         )
         .unwrap()
     });
@@ -227,6 +227,7 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
+    let was_tainted = cwd.kind.is_some();
     if let Some(kind) = cwd.kind {
         check_rm_under_tainted_cwd(line, line_num, kind, result);
     }
@@ -250,15 +251,19 @@ fn track_cwd_taint(
             cwd.oldpwd = cwd.kind;
             cwd.kind = Some(kind);
         }
-        return;
-    }
-    if after_cd
-        .split_whitespace()
+    } else if after_cd
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '#'))
+        .filter(|t| !t.is_empty())
         .any(|t| t.trim_matches(|c| c == '"' || c == '\'') == "-")
     {
         let next = cwd.oldpwd.or(cwd.kind);
         cwd.oldpwd = cwd.kind;
         cwd.kind = next;
+    }
+    if !was_tainted {
+        if let Some(kind) = cwd.kind {
+            check_rm_under_tainted_cwd(line, line_num, kind, result);
+        }
     }
 }
 
