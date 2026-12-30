@@ -988,6 +988,50 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd /opt\nsh -c ' cd \"$1\" && rm -rf build' _ \"$1\"\n",
             3,
         ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf build; cd /safe\n' _\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf build # cd /safe\n' _\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf build && echo cd /safe\n' _\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  cd /safe && cd \"$1\"\n  rm -rf build\n' _ \"$1\"\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd -P /safe\n'\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'cd -P /safe'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'cd -- /safe'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd . && sh -c 'cd /safe'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd -; cd /safe\n'\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c -- '\n  cd /safe\n'\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n'\nrm -rf build\necho \"\n",
+            6,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
