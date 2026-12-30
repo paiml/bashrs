@@ -604,9 +604,17 @@ fn test_GH336_cat_after_newline_in_substitution_text_is_stdin() {
 
 #[test]
 fn test_var_names_skips_single_quoted_awk_fields() {
+    assert_eq!(
+        var_names("\"$(sha256sum \"$tmp\" | awk '{print $1}')\""),
+        vec!["tmp"]
+    );
     let src =
         "tmp=/opt/model.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$tmp\"\n";
     assert_eq!(taint_of(src, 2, "got"), TaintKind::Clean);
+    // Tainted $tmp alongside awk '{print $1}' must still propagate External.
+    let tainted_src =
+        "tmp=\"$1\"\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\ncat \"$got\"\n";
+    assert_eq!(taint_of(tainted_src, 2, "got"), TaintKind::External);
 
     let loop_src =
         "for u in $(systemctl list-units | awk '{print $1}'); do\n  cat \"/sys/$u\"\ndone\n";
@@ -614,55 +622,65 @@ fn test_var_names_skips_single_quoted_awk_fields() {
 }
 
 #[test]
+fn test_var_names_exact_edge_cases() {
+    assert_eq!(var_names("foo='bar'$1"), vec!["1"]);
+    assert_eq!(var_names("echo ''$1"), vec!["1"]);
+    assert_eq!(var_names("$(( $1 + 1 ))"), vec!["1"]);
+    assert_eq!(var_names("$\"don't $1 can't\""), vec!["1"]);
+    assert_eq!(var_names("<(cat '$1')"), Vec::<String>::new());
+    assert_eq!(var_names("<(cat \"$1\")"), vec!["1"]);
+    assert_eq!(var_names("(echo $1)"), vec!["1"]);
+    assert_eq!(var_names(""), Vec::<String>::new());
+    assert_eq!(var_names("$("), Vec::<String>::new());
+    assert_eq!(var_names(")"), Vec::<String>::new());
+}
+
+#[test]
 fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
     // Paired single quotes inside double quotes must not suppress $1.
+    assert_eq!(var_names("\"don't $1 can't\""), vec!["1"]);
     assert_eq!(
         taint_of("x=\"don't $1 can't\"\ncat \"$x\"\n", 1, "x"),
         TaintKind::External
     );
     // Nested command substitution with ')' inside single quotes followed by "'$1'".
-    assert_eq!(
-        taint_of("x=\"$(echo 'a)' \"'$1'\")\"\ncat \"$x\"\n", 1, "x"),
-        TaintKind::External
-    );
+    assert_eq!(var_names("\"$(echo 'a)' \"'$1'\")\""), vec!["1"]);
     // Escaped single quote does not start a single-quoted literal.
-    assert_eq!(
-        taint_of("x=\\'$1\\'\ncat \"$x\"\n", 1, "x"),
-        TaintKind::External
-    );
+    assert_eq!(var_names("\\'$1\\'"), vec!["1"]);
     // Unclosed single quote fails closed.
     let unclosed = "echo 'oops; rm -rf \"$1\"\n";
-    assert_eq!(
-        analyze(unclosed).line_taint(0, unclosed),
-        TaintKind::External
-    );
+    assert_eq!(var_names(unclosed), vec!["1"]);
     // Non-vacuous ANSI-C escaped-quote parity (4 single quotes): fails closed.
+    assert_eq!(var_names("$'\\'' $1 '"), vec!["1"]);
+    // Independent case (without ;;), ;; (without case), [[, and [ inside $(...) fail closed.
+    assert_eq!(var_names("\"$(case a in *) echo \"'$1'\")\""), vec!["1"]);
+    assert_eq!(var_names("\"$(echo a) echo \"'$1'\";;)\""), vec!["1"]);
+    assert_eq!(var_names("\"$([[ a =~ x ]] || echo \"'$1'\")\""), vec!["1"]);
+    assert_eq!(var_names("\"$(echo [)] \"'$1'\")\""), vec!["1"]);
+    // Non-vacuous balanced-quote backtick inside double quotes fails closed.
+    let backtick_rhs = "\"`echo \"'$1'\" \"a\"`\"";
+    assert_eq!(var_names(backtick_rhs), vec!["1"]);
     assert_eq!(
-        taint_of("x=$'\\'' $1 '\ncat \"$x\"\n", 1, "x"),
+        taint_of(&format!("x={backtick_rhs}\ncat \"$x\"\n"), 1, "x"),
         TaintKind::External
     );
-    // Case arm and [[ regex with ')' inside "$(...)" fail closed.
+    // eval, trap, arithmetic (( )), and multi-line input fail closed.
+    assert_eq!(var_names("eval '$1'"), vec!["1"]);
     assert_eq!(
-        taint_of(
-            "x=\"$(case a in a) echo \"'$1'\";; esac)\"\ncat \"$x\"\n",
-            1,
-            "x"
-        ),
+        taint_of("x=$(eval 'echo \"$1\"')\nrm -rf \"$x\"\n", 1, "x"),
         TaintKind::External
     );
+    assert_eq!(var_names("trap 'rm -rf \"$1\"' EXIT"), vec!["1"]);
+    assert_eq!(var_names("(( a['$1'] = 5 ))"), vec!["1"]);
+    assert_eq!(var_names("# '\necho $1\n# '"), vec!["1"]);
+    // Unquoted heredoc bodies expand $1 even inside single quotes.
+    let unquoted_hd = "sh <<EOF\nrm -rf '$1'\nEOF\n";
     assert_eq!(
-        taint_of(
-            "x=\"$([[ a =~ [)] ]] || echo \"'$1'\")\"\ncat \"$x\"\n",
-            1,
-            "x"
-        ),
+        analyze(unquoted_hd).line_taint(1, "rm -rf '$1'"),
         TaintKind::External
     );
-    // Non-vacuous even-quote backtick inside double quotes fails closed.
-    assert_eq!(
-        taint_of("x=\"`echo \"'\"`'$1'\"\ncat \"$x\"\n", 1, "x"),
-        TaintKind::External
-    );
+    let unquoted_hd_assign = "sh <<EOF\nx='$1'\nrm -rf \"$x\"\nEOF\n";
+    assert_eq!(taint_of(unquoted_hd_assign, 2, "x"), TaintKind::External);
     // Non-vacuous braced parameter expansions fail closed.
     for payload in [
         "x=\"${?+\"'$1'\"}\"\ncat \"$x\"\n",
@@ -685,15 +703,9 @@ fn test_var_names_keeps_double_quoted_and_fail_closed_cases() {
     );
     // Non-vacuous depth cap: depth 15 skips '$1', depth 16 fails closed.
     let depth15 = format!("{}'$1'{}", "$(".repeat(15), ")".repeat(15));
-    assert_eq!(analyze(&depth15).line_taint(0, &depth15), TaintKind::Clean);
+    assert_eq!(var_names(&depth15), Vec::<String>::new());
     let depth16 = format!("{}'$1'{}", "$(".repeat(16), ")".repeat(16));
-    assert_eq!(
-        analyze(&depth16).line_taint(0, &depth16),
-        TaintKind::External
-    );
+    assert_eq!(var_names(&depth16), vec!["1"]);
     // Trailing backslash and multi-byte UTF-8 stay panic-free and accurate.
-    assert_eq!(
-        analyze("echo \"café '$1'\"\\").line_taint(0, "echo \"café '$1'\"\\"),
-        TaintKind::External
-    );
+    assert_eq!(var_names("echo \"café '$1'\"\\"), vec!["1"]);
 }

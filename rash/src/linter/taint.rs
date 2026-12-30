@@ -120,6 +120,8 @@ pub struct TaintMap {
     changes: HashMap<String, Vec<(usize, TaintKind)>>,
     /// 0-based indices of lines that belong to a function definition.
     in_function: HashSet<usize>,
+    /// 1-based line numbers inside any heredoc body (quoted or unquoted).
+    heredoc_body: HashSet<usize>,
 }
 
 impl TaintMap {
@@ -135,7 +137,12 @@ impl TaintMap {
     ///
     /// `Clean` means nothing on this line can be externally influenced.
     pub fn line_taint(&self, line_idx: usize, line: &str) -> TaintKind {
-        var_names(line)
+        let names = if self.heredoc_body.contains(&(line_idx + 1)) {
+            var_names_raw(line)
+        } else {
+            var_names(line)
+        };
+        names
             .into_iter()
             .map(|name| {
                 // GH-359: an assignment earlier on this same line (`local d=…;
@@ -198,6 +205,8 @@ struct Ctx {
     blocks: HashMap<String, Option<usize>>,
     /// Whether the line currently being applied sits in a function body.
     in_function: bool,
+    /// Whether the line currently being applied sits in an unquoted heredoc body.
+    in_heredoc: bool,
 }
 
 impl Ctx {
@@ -225,6 +234,7 @@ impl Ctx {
 pub fn analyze(source: &str) -> TaintMap {
     let lines: Vec<&str> = source.lines().collect();
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
+    let all_heredoc = crate::linter::quoting::heredoc_body_lines(source);
     let in_function = function_body_lines(&lines);
     let validators = collect_validator_functions(&lines);
     let mut untaints = guard_untaints(&lines, &in_function);
@@ -244,6 +254,7 @@ pub fn analyze(source: &str) -> TaintMap {
             continue;
         }
         ctx.in_function = in_function.contains(&idx);
+        ctx.in_heredoc = all_heredoc.contains(&(idx + 1));
         apply_line(&mut ctx, line, idx + 1, blocks.get(idx).copied().flatten());
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
@@ -253,6 +264,7 @@ pub fn analyze(source: &str) -> TaintMap {
     TaintMap {
         changes: ctx.changes,
         in_function,
+        heredoc_body: all_heredoc,
     }
 }
 
@@ -469,8 +481,12 @@ fn has_exotic_quote_syntax(text: &str) -> bool {
         || text.contains("$'")
         || text.contains('`')
         || text.contains("[[")
+        || text.contains("((")
         || text.contains(";;")
+        || text.contains('\n')
         || word_pos(text, "case").is_some()
+        || word_pos(text, "eval").is_some()
+        || word_pos(text, "trap").is_some()
 }
 
 /// Every variable name expanded in `text`, in order of appearance.
@@ -851,7 +867,12 @@ fn name_before(bytes: &[u8], eq: usize) -> Option<String> {
 }
 
 fn rhs_taint(ctx: &Ctx, rhs: &str) -> TaintKind {
-    let from_vars = var_names(rhs)
+    let names = if ctx.in_heredoc {
+        var_names_raw(rhs)
+    } else {
+        var_names(rhs)
+    };
+    let from_vars = names
         .into_iter()
         .map(|name| ctx.get(&name))
         .max()
