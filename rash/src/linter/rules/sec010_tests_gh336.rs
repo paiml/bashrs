@@ -1624,3 +1624,103 @@ fn test_cd_complex_syntax_ansi_c_backticks_and_quoted_cmds() {
         );
     }
 }
+
+#[test]
+fn test_param_exp_procsub_safe_cd_and_inline_comment_child_skip() {
+    for (src, target_line) in [
+        ("#!/bin/sh\necho >&2 \"failed to cd into $1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\necho \"$(date): failed to cd into $1\"\nrm -rf build\n",
+            3,
+        ),
+        ("#!/bin/sh\nmsg=\"failed to cd into $1\"\nrm -rf build\n", 3),
+        ("#!/bin/sh\ndie \"failed to cd into $1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app # back to root\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd \"/opt/app\"\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd '/opt/app'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\necho \"running rm -rf /tmp/safe\"\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nout=`rm -rf /tmp/safe`\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\neval 'rm -rf /tmp/safe'\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\n# sh -c 'note\nt=$(mktemp -d)\nsh -c '\n  cd \"$1\" && ls\n' _ \"$t\"\n",
+            5,
+        ),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d.code == "SEC010" && d.span.start_line == target_line)),
+            "SEC010 must not fire on line {target_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+    for (src, want_line) in [
+        ("#!/bin/sh\nx=-L\ncd ${x:-;} \"$1\"\nrm -rf build\n", 4),
+        ("#!/bin/sh\nx=\"\"\ncd \"${x:+\";\"}$1\"\nrm -rf build\n", 4),
+        (
+            "#!/bin/sh\nx=a\ncd \"$1\" || exit 1\nrm -rf /tmp/${x:-;} build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\nx=\"\"\ncd \"$1\" || exit 1\nrm -rf > \"/tmp/log${x:+\";\"}\" build\n",
+            4,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\nsource <(printf 'cd -\\n')\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/bash\nsource <(echo \"cd \\\"$1\\\"\")\nrm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\necho \"${x:-\"'\"}\" ; eval 'cd \"$1\"'\nrm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\necho \"${x:-\"'\"}\" ; eval 'cd -'\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\nd=/safe\nprintf -v d '%s' \"$1\"; cd \"$d\"\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/bash\nd=/safe\nread -r d <<< \"$1\"; cd \"$d\"\nrm -rf build\n",
+            4,
+        ),
+        ("#!/bin/sh\nd=/safe\nread -r d; cd \"$d\"\nrm -rf build\n", 4),
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010"
+                    && d.severity == Severity::Error
+                    && d.span.start_line == want_line
+            }),
+            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
+        );
+    }
+}
