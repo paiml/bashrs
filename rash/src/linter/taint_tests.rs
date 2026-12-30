@@ -601,3 +601,140 @@ fn test_GH336_cat_after_newline_in_substitution_text_is_stdin() {
     assert_eq!(cmd_sub_taint("$(echo ok\n  cat)"), TaintKind::External);
     assert_eq!(cmd_sub_taint("$(echo ok cat)"), TaintKind::Clean);
 }
+
+#[test]
+fn test_awk_masked_skips_single_quoted_awk_fields() {
+    let src =
+        "tmp=/opt/model.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$tmp\"\n";
+    assert_eq!(taint_of(src, 2, "got"), TaintKind::Clean);
+    // Tainted $tmp alongside awk '{print $1}' must still propagate External.
+    let tainted = "tmp=\"$1\"\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\ncat \"$got\"\n";
+    assert_eq!(taint_of(tainted, 2, "got"), TaintKind::External);
+
+    let awk_f = "tmp=/etc/passwd\ngot=\"$(awk -F: '{print $1}' \"$tmp\")\"\ncat \"$got\"\n";
+    assert_eq!(taint_of(awk_f, 2, "got"), TaintKind::Clean);
+
+    let loop_src =
+        "for u in $(systemctl list-units | awk '{print $1}'); do\n  cat \"/sys/$u\"\ndone\n";
+    assert_eq!(taint_of(loop_src, 1, "u"), TaintKind::Clean);
+}
+
+#[test]
+fn test_awk_masked_preserves_all_non_awk_and_dynamic_taint_cases() {
+    // Non-awk commands, expansions, backticks, heredocs, and dynamic evals remain External.
+    for (src, line_idx, line_text) in [
+        ("sh -c \"\nrm -rf '$1'\n\"\n", 1, "rm -rf '$1'"),
+        ("sh <<EOF\nrm -rf '$1'\nEOF\n", 1, "rm -rf '$1'"),
+        ("sh <<EOF\nrm -rf '$1'\n", 1, "rm -rf '$1'"),
+        (
+            "cat <<EOF\nEOF \nawk '{print $1}'\nEOF\n",
+            2,
+            "awk '{print $1}'",
+        ),
+        ("eval '\n  rm -rf \"$1\"\n'\n", 1, "  rm -rf \"$1\""),
+        ("eval '$1'\n", 0, "eval '$1'"),
+        (
+            "trap 'rm -rf \"$1\"' EXIT\n",
+            0,
+            "trap 'rm -rf \"$1\"' EXIT",
+        ),
+        ("(( a['$1'] = 5 ))\n", 0, "(( a['$1'] = 5 ))"),
+        ("[[ a['$1'] -eq 5 ]]\n", 0, "[[ a['$1'] -eq 5 ]]"),
+        ("x=$[ m['$1'] ]\n", 0, "x=$[ m['$1'] ]"),
+        ("declare -i x='a[$1]'\n", 0, "declare -i x='a[$1]'"),
+        ("declare -i y\ny='a[$1]'\n", 1, "y='a[$1]'"),
+        ("read 'b[$1]'\n", 0, "read 'b[$1]'"),
+        ("let 'y=a[$1]'\n", 0, "let 'y=a[$1]'"),
+        ("unset 'b[$1]'\n", 0, "unset 'b[$1]'"),
+        ("printf -v 'c[$1]' pwn\n", 0, "printf -v 'c[$1]' pwn"),
+        ("x=\"${?+'$1'}\"\n", 0, "x=\"${?+'$1'}\""),
+        ("x=${?:+ # $1}\n", 0, "x=${?:+ # $1}"),
+        (
+            "x=\"`echo \\\"'$1'\\\"`\"\n",
+            0,
+            "x=\"`echo \\\"'$1'\\\"`\"",
+        ),
+        ("x=`echo \\\\'$1\\\\'`\n", 0, "x=`echo \\\\'$1\\\\'`"),
+        (
+            "awk() { eval \"$@\"; }\nawk '{print $1}'\n",
+            1,
+            "awk '{print $1}'",
+        ),
+        (
+            "x=\"$1\"\nawk() { eval \"$@\"; }\nawk 'echo$IFS$x'\n",
+            2,
+            "awk 'echo$IFS$x'",
+        ),
+        (
+            "awk() { bash -c \"$1\" _ \"$1\"; }\nawk 'echo $1'\n",
+            1,
+            "awk 'echo $1'",
+        ),
+        (
+            "true; awk() { eval \"$@\"; }\nawk 'echo $1'\n",
+            1,
+            "awk 'echo $1'",
+        ),
+        (
+            "shopt -s expand_aliases\nalias awk=eval\nawk 'echo $1'\n",
+            2,
+            "awk 'echo $1'",
+        ),
+        (
+            "echo \"`\necho \\\"\nawk '{print $1}'\n\\\"\n`\"\n",
+            2,
+            "awk '{print $1}'",
+        ),
+        (
+            "x=a\\\n#<<EOF cat\nEOF \nawk '{print $1}'\nEOF\n",
+            3,
+            "awk '{print $1}'",
+        ),
+        (
+            "cat <<\\\nEOF\nawk '{print $1}'\nEOF\n",
+            2,
+            "awk '{print $1}'",
+        ),
+        (
+            "cat <\\\n<EOF\nawk '{print $1}'\nEOF\n",
+            2,
+            "awk '{print $1}'",
+        ),
+    ] {
+        assert_eq!(
+            analyze(src).line_taint(line_idx, line_text),
+            TaintKind::External,
+            "must stay External: {src}"
+        );
+    }
+    // Single-quoted cat stdin args and quoted external commands must stay External.
+    for cmd_src in [
+        "x=$(cat '-')\ncat \"$x\"\n",
+        "x=$(cat '/dev/stdin')\ncat \"$x\"\n",
+        "x=$(cat '-n')\ncat \"$x\"\n",
+        "x=$('curl' http://example.org)\ncat \"$x\"\n",
+    ] {
+        assert_eq!(
+            taint_of(cmd_src, 1, "x"),
+            TaintKind::External,
+            "cmd_sub_taint must stay External: {cmd_src}"
+        );
+    }
+    // Same-length distinct line passed to line_taint must never be substituted.
+    let same_len_src = "A=\"lit\"\nawk '{print $1}'\n";
+    let same_len_map = analyze(same_len_src);
+    assert_eq!(
+        same_len_map.line_taint(1, "awk '{print $1}'"),
+        TaintKind::Clean
+    );
+    assert_eq!(
+        same_len_map.line_taint(1, "awk \"{print $1}\""),
+        TaintKind::External
+    );
+    // path_taint stays conservative on raw single-quoted segments.
+    let path_line = "rm -rf '/tmp/$1/sub'";
+    assert_eq!(
+        analyze(path_line).path_taint(0, path_line),
+        TaintKind::External
+    );
+}
