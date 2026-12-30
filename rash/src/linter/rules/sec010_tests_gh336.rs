@@ -1152,6 +1152,14 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; rm -rf build\n",
             4,
         ),
+        (
+            "#!/bin/sh\nx=ok\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo \"$x\"\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncat <<EOF\ncd /safe\nEOF\nrm -rf build\n",
+            6,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(

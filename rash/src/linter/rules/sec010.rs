@@ -235,6 +235,7 @@ fn track_cwd_taint(
         return;
     };
     let not_in_literal = !regions.is_literal(line_num + 1, cd_col + 1)
+        && !is_heredoc_line(regions, line_num)
         && !regions
             .layout()
             .get(line_num)
@@ -245,16 +246,20 @@ fn track_cwd_taint(
         return;
     }
     let after_cd = line.get(cd_col + 2..).unwrap_or("");
+    let mut tainted_here = false;
     if after_cd.contains('$') {
         let kind = taint.line_taint(line_num, line);
         if kind != TaintKind::Clean {
             cwd.oldpwd = cwd.kind;
             cwd.kind = Some(kind);
+            tainted_here = true;
         }
-    } else if after_cd
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '#'))
-        .filter(|t| !t.is_empty())
-        .any(|t| t.trim_matches(|c| c == '"' || c == '\'') == "-")
+    }
+    if !tainted_here
+        && after_cd
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '#'))
+            .filter(|t| !t.is_empty())
+            .any(|t| t.trim_matches(|c| c == '"' || c == '\'') == "-")
     {
         let next = cwd.oldpwd.or(cwd.kind);
         cwd.oldpwd = cwd.kind;
