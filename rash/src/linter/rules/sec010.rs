@@ -185,7 +185,8 @@ fn check_relative_rm(
     kind: TaintKind,
     result: &mut LintResult,
 ) {
-    let args = line.get(rm_col + 2..).unwrap_or("");
+    let raw_args = line.get(rm_col + 2..).unwrap_or("");
+    let args = raw_args.split([';', '&', '|']).next().unwrap_or(raw_args);
     // Strip quotes so `rm -rf "/tmp/x"` is read as absolute, not relative.
     let operands: Vec<&str> = args
         .split_whitespace()
@@ -207,6 +208,39 @@ fn check_relative_rm(
     }
 }
 
+fn track_cwd_clause(
+    clause: &str,
+    base_col: usize,
+    full_line: &str,
+    line_num: usize,
+    taint: &TaintMap,
+    cwd: &mut CwdTaint,
+    result: &mut LintResult,
+) {
+    if let Some(cd_col) = find_command(clause, "cd") {
+        let args = clause.get(cd_col + 2..).unwrap_or("");
+        let target = args
+            .split(char::is_whitespace)
+            .find(|t| !t.is_empty())
+            .unwrap_or("");
+        if target.contains('$') {
+            let kind = taint.line_taint(line_num, full_line);
+            if kind != TaintKind::Clean {
+                cwd.kind = Some(kind);
+            }
+        } else if target
+            .trim_matches(|c| c == '"' || c == '\'')
+            .starts_with('/')
+        {
+            cwd.kind = None;
+        }
+        return;
+    }
+    if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(clause, "rm")) {
+        check_relative_rm(full_line, base_col + rm_col, line_num, kind, result);
+    }
+}
+
 fn track_cwd_taint(
     line: &str,
     line_num: usize,
@@ -214,30 +248,16 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    let Some(cd_col) = find_command(line, "cd") else {
-        if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(line, "rm")) {
-            check_relative_rm(line, rm_col, line_num, kind, result);
-        }
-        return;
-    };
-    let args = line.get(cd_col + 2..).unwrap_or("");
-    let target = args
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
-        .find(|t| !t.is_empty())
-        .unwrap_or("");
-    if target.contains('$') {
-        let kind = taint.line_taint(line_num, line);
-        if kind != TaintKind::Clean {
-            cwd.kind = Some(kind);
-        }
-    } else {
-        let unquoted = target.trim_matches(|c| c == '"' || c == '\'');
-        if unquoted.starts_with('/') {
-            cwd.kind = None;
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b';' | b'&' | b'|') {
+            track_cwd_clause(&line[start..idx], start, line, line_num, taint, cwd, result);
+            start = idx + 1;
         }
     }
-    if let (Some(kind), Some(rel_rm)) = (cwd.kind, find_command(args, "rm")) {
-        check_relative_rm(line, cd_col + 2 + rel_rm, line_num, kind, result);
+    if start < line.len() {
+        track_cwd_clause(&line[start..], start, line, line_num, taint, cwd, result);
     }
 }
 
@@ -440,10 +460,12 @@ fn is_sensitive_env_var(name: &str) -> bool {
         || matches!(
             name,
             "PATH"
+                | "path"
                 | "IFS"
                 | "ENV"
                 | "BASH_ENV"
                 | "CDPATH"
+                | "cdpath"
                 | "SHELLOPTS"
                 | "BASHOPTS"
                 | "TMPDIR"
@@ -451,9 +473,14 @@ fn is_sensitive_env_var(name: &str) -> bool {
                 | "ZDOTDIR"
                 | "PS4"
                 | "FPATH"
+                | "fpath"
+                | "MODULE_PATH"
+                | "module_path"
                 | "SHELL"
                 | "SUDO_ASKPASS"
                 | "GCONV_PATH"
+                | "PWD"
+                | "OLDPWD"
         )
 }
 
@@ -749,7 +776,8 @@ fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
     let prefix = line.get(..match_start).unwrap_or("");
     if has_non_blank_whitespace(prefix)
         || prefix.contains([
-            ';', '&', '|', '<', '>', '(', ')', '{', '}', '\'', '"', '\\', '`', '$', '#',
+            ';', '&', '|', '<', '>', '(', ')', '{', '}', '\'', '"', '\\', '`', '$', '#', '*', '?',
+            '[', '~',
         ])
     {
         return false;
@@ -989,7 +1017,9 @@ fn is_pure_clean_rhs(rhs: &str) -> bool {
     if is_mktemp_cmdsub(rhs) {
         return true;
     }
-    if rhs.contains([';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '~']) {
+    if rhs.contains([
+        ';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '~', '*', '?', '[',
+    ]) {
         return false;
     }
     if let Some(inner) = rhs.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
@@ -1052,12 +1082,15 @@ fn file_changes_dir(lines: &[&str]) -> bool {
 }
 
 fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
+    let preceding = &ctx.lines[..ctx.open_idx];
+    if matches!(name, "PWD" | "OLDPWD") && file_changes_dir(preceding) {
+        return false;
+    }
     let taint_clean = (ctx.open_idx..=ctx.end_idx + 1)
         .all(|at| ctx.taint.var_taint(at, name) == TaintKind::Clean);
     if !taint_clean || line_writes_var(ctx.lines[ctx.open_idx], name) {
         return false;
     }
-    let preceding = &ctx.lines[..ctx.open_idx];
     let mut writes = 0usize;
     for &line in preceding {
         if line_writes_var(line, name) {
@@ -1234,25 +1267,7 @@ fn step_quoted_clean(
     true
 }
 
-fn step_unquoted_dollar(rest: &str, i: &mut usize, ctx: &ForwardedCtx<'_>) -> ScanStep {
-    if rest.as_bytes().get(*i + 1) == Some(&b'"') {
-        return ScanStep::Reject;
-    }
-    match consume_clean_dollar(rest, *i, ctx) {
-        Some(next) => {
-            *i = next;
-            ScanStep::Continue
-        }
-        None => ScanStep::Reject,
-    }
-}
-
-fn step_unquoted_clean(
-    rest: &str,
-    i: &mut usize,
-    st: &mut ForwardedScanState,
-    ctx: &ForwardedCtx<'_>,
-) -> ScanStep {
+fn step_unquoted_clean(rest: &str, i: &mut usize, st: &mut ForwardedScanState) -> ScanStep {
     let bytes = rest.as_bytes();
     let b = bytes[*i];
     if b == b'\\' {
@@ -1273,11 +1288,8 @@ fn step_unquoted_clean(
         *i += 1;
         return ScanStep::Continue;
     }
-    if matches!(b, b'(' | b'`' | b'~' | b'*' | b'?' | b'[') {
+    if matches!(b, b'(' | b'`' | b'~' | b'*' | b'?' | b'[' | b'$') {
         return ScanStep::Reject;
-    }
-    if b == b'$' {
-        return step_unquoted_dollar(rest, i, ctx);
     }
     if is_command_terminator(bytes, *i, was_escaped, was_redir) {
         return ScanStep::Done;
@@ -1305,7 +1317,7 @@ fn scan_clean_forwarded_line(rest: &str, ctx: &ForwardedCtx<'_>) -> bool {
             }
             continue;
         }
-        match step_unquoted_clean(rest, &mut i, &mut st, ctx) {
+        match step_unquoted_clean(rest, &mut i, &mut st) {
             ScanStep::Continue => {}
             ScanStep::Done => return true,
             ScanStep::Reject => return false,

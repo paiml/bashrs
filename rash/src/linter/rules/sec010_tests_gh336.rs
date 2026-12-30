@@ -858,3 +858,47 @@ fn test_child_shell_positive_preceding_allowlist_blocks_zsh_ld_sudo_and_globs() 
         "set -euo pipefail + mktemp + sudo -u sh -c must stay clear, got: {safe_errs:?}"
     );
 }
+
+#[test]
+fn test_child_shell_r12_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
+    for src in [
+        "#!/bin/zsh\npath=\"$1\"\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\np='*'\nsh -c '\n  rm -rf \"$1\"\n' _ $p\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+    for (src, want_line) in [
+        (
+            "#!/bin/sh\nPWD=/safe\ncd \"$1\"\nsh -c '\n  cd /safe\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nt=*\nsh -c '\n  cd /safe\n  rm -rf \"$1\"\n' _ $t\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nenv -u * bash -c '\n  cd /safe\n  rm -rf \"$1\"\n' _\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\"; cd /safe\n' _ build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf \"$1\" && echo /done\n' _ build\n",
+            4,
+        ),
+    ] {
+        let lines = sec010_lines(src);
+        assert!(
+            lines.contains(&want_line),
+            "SEC010 must fire on line {want_line} for:\n{src}\ngot: {lines:?}"
+        );
+    }
+}
