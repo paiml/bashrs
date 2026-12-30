@@ -131,7 +131,7 @@ pub fn check(source: &str) -> LintResult {
     let heredoc_body = regions.quoted_heredoc_lines();
 
     let lines: Vec<&str> = source.lines().collect();
-    let masked_lines = mask_child_shell_source(&lines, &taint, &regions);
+    let masked = mask_child_shell_source(&lines, &taint, &regions);
     let mut cwd = CwdTaint::default();
     for (line_num, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -143,10 +143,20 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        let masked = &masked_lines[line_num];
-        check_file_ops(masked, line_num, &taint, &mut result);
+        check_file_ops(
+            &masked.for_file_ops[line_num],
+            line_num,
+            &taint,
+            &mut result,
+        );
         check_traversal_patterns(line, line_num, &mut result);
-        track_cwd_taint(masked, line_num, &taint, &mut cwd, &mut result);
+        track_cwd_taint(
+            &masked.for_cwd[line_num],
+            line_num,
+            &taint,
+            &mut cwd,
+            &mut result,
+        );
     }
 
     result
@@ -211,23 +221,33 @@ fn track_cwd_taint(
 /// Maximum number of lines a single-quoted `sh -c '...'` child script may span.
 const CHILD_SHELL_MAX_LINES: usize = 64;
 
+struct MaskedChildSource {
+    for_file_ops: Vec<String>,
+    for_cwd: Vec<String>,
+}
+
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
 /// multi-line) is a different shell scope; its `$1`..`$9` / `$@` / `$*` are
 /// that child's own positionals, not this script's input. Replace ONLY child
-/// positional parameters (same byte lengths, preserving spans and keeping all
-/// non-positional variables, env vars, and child-internal sources visible) when
-/// `QuotedRegions` confirms unquoted code, the closing quote is clean, and
-/// forwarded arguments pass the strict clean-argument allowlist.
+/// positional parameters for file-op checks (preserving spans and keeping all
+/// non-positional variables, env vars, and child-internal sources visible), and
+/// blank the child body for parent `CwdTaint` tracking, only when `QuotedRegions`
+/// and conservative preceding-context, wrapper, forwarded-arg, and `set`/`eval`
+/// checks all confirm a clean child shell scope.
 fn mask_child_shell_source(
     lines: &[&str],
     taint: &TaintMap,
     regions: &crate::linter::quoting::QuotedRegions,
-) -> Vec<String> {
+) -> MaskedChildSource {
     static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'").unwrap()
     });
-    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
-    if regions.has_unterminated() || has_ambiguous_heredoc(lines, regions) {
+    let owned: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    let mut out = MaskedChildSource {
+        for_file_ops: owned.clone(),
+        for_cwd: owned,
+    };
+    if regions.has_unterminated() {
         return out;
     }
     let mut skip_until: Option<(usize, usize)> = None;
@@ -257,42 +277,115 @@ fn is_heredoc_line(regions: &crate::linter::quoting::QuotedRegions, idx: usize) 
         .is_some_and(|l| l.heredoc != crate::linter::quoting::HeredocLine::None)
 }
 
-fn has_ambiguous_heredoc(lines: &[&str], regions: &crate::linter::quoting::QuotedRegions) -> bool {
-    for (idx, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with('#') || is_heredoc_line(regions, idx) {
+fn is_heredoc_end(regions: &crate::linter::quoting::QuotedRegions, idx: usize) -> bool {
+    regions
+        .layout()
+        .get(idx)
+        .is_some_and(|l| l.heredoc == crate::linter::quoting::HeredocLine::End)
+}
+
+fn line_is_ambiguous_preceding(
+    lines: &[&str],
+    idx: usize,
+    open_idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let line = lines[idx];
+    if is_heredoc_end(regions, idx) {
+        return line.ends_with([' ', '\t']);
+    }
+    if line.trim_start().starts_with('#') || is_heredoc_line(regions, idx) {
+        return false;
+    }
+    let cont_hash = idx < open_idx
+        && ends_with_unescaped_backslash(line)
+        && lines.get(idx + 1).is_some_and(|n| n.starts_with('#'));
+    cont_hash
+        || line_has_unquoted_backtick(line, idx, regions)
+        || line_has_ambiguous_hash(line, idx, regions)
+        || line_has_complex_brace_expansion(line, idx, regions)
+        || line_has_ambiguous_heredoc(line, idx, regions)
+}
+
+fn has_ambiguous_preceding_context(
+    lines: &[&str],
+    open_idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    (0..=open_idx).any(|idx| line_is_ambiguous_preceding(lines, idx, open_idx, regions))
+}
+
+fn line_has_unquoted_backtick(
+    line: &str,
+    idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    line.as_bytes()
+        .iter()
+        .enumerate()
+        .any(|(col, &b)| b == b'`' && !regions.is_literal(idx + 1, col + 1))
+}
+
+fn line_has_ambiguous_hash(
+    line: &str,
+    idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> bool {
+    let bytes = line.as_bytes();
+    let mut prev_escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            prev_escaped = true;
+            i += 2;
             continue;
         }
-        if line_has_ambiguous_heredoc(line, idx, regions) {
+        if bytes[i] == b'#'
+            && i > 0
+            && !regions.is_literal(idx + 1, i + 1)
+            && (prev_escaped || bytes[i - 1] == b')')
+        {
             return true;
         }
+        prev_escaped = false;
+        i += 1;
     }
     false
 }
 
-fn in_unclosed_arith(
+fn brace_expansion_is_complex(bytes: &[u8], start: usize) -> bool {
+    let mut j = start;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b == b'}' {
+            return false;
+        }
+        if matches!(b, b'\'' | b'"' | b'\\' | b'`' | b'(' | b'<' | b'{' | b';') {
+            return true;
+        }
+        j += 1;
+    }
+    true
+}
+
+fn line_has_complex_brace_expansion(
     line: &str,
     idx: usize,
-    end: usize,
     regions: &crate::linter::quoting::QuotedRegions,
 ) -> bool {
     let bytes = line.as_bytes();
-    let (mut opens, mut closes, mut j) = (0usize, 0usize, 0usize);
-    while j + 1 < end {
-        if regions.is_literal(idx + 1, j + 1) {
-            j += 1;
-            continue;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'$'
+            && bytes[i + 1] == b'{'
+            && !regions.is_literal(idx + 1, i + 1)
+            && brace_expansion_is_complex(bytes, i + 2)
+        {
+            return true;
         }
-        if bytes[j] == b'(' && bytes[j + 1] == b'(' {
-            opens += 1;
-            j += 2;
-        } else if bytes[j] == b')' && bytes[j + 1] == b')' {
-            closes += 1;
-            j += 2;
-        } else {
-            j += 1;
-        }
+        i += 1;
     }
-    opens > closes
+    false
 }
 
 fn line_has_ambiguous_heredoc(
@@ -313,7 +406,10 @@ fn line_has_ambiguous_heredoc(
             i += 3;
             continue;
         }
-        if !in_unclosed_arith(line, idx, i, regions) && !is_strict_heredoc_delim(&bytes[i + 2..]) {
+        if line.contains("((")
+            || ends_with_unescaped_backslash(line)
+            || !is_strict_heredoc_delim(&bytes[i + 2..])
+        {
             return true;
         }
         i += 2;
@@ -338,7 +434,7 @@ fn is_strict_bare_delim(bytes: &[u8], start: usize) -> bool {
     let mut j = start + 1;
     while bytes
         .get(j)
-        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         j += 1;
     }
@@ -348,6 +444,9 @@ fn is_strict_bare_delim(bytes: &[u8], start: usize) -> bool {
 fn is_strict_quoted_delim(bytes: &[u8], start: usize, quote: u8) -> bool {
     let mut j = start + 1;
     while j < bytes.len() && bytes[j] != quote {
+        if !(bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-')) {
+            return false;
+        }
         j += 1;
     }
     j > start + 1 && j < bytes.len() && is_delim_boundary(bytes.get(j + 1))
@@ -366,17 +465,7 @@ fn is_strict_heredoc_delim(after: &[u8]) -> bool {
     }
 }
 
-const ALLOWED_CHILD_WRAPPERS: &[&str] = &[
-    "sudo", "su", "env", "timeout", "nice", "nohup", "exec", "command", "time", "chroot", "setsid",
-    "stdbuf", "ionice", "if", "then", "else", "elif", "do", "!",
-];
-
-fn step_prefix_byte(
-    bytes: &[u8],
-    i: &mut usize,
-    quote: &mut Option<u8>,
-    brace_depth: &mut usize,
-) -> bool {
+fn step_prefix_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
     if *quote == Some(b'\'') {
         if b == b'\'' {
@@ -386,56 +475,211 @@ fn step_prefix_byte(
         return true;
     }
     if b == b'\\' {
+        if *i + 1 >= bytes.len() {
+            return false;
+        }
         *i += 2;
         return true;
     }
-    if b == b'`' && quote.is_none() {
-        return false;
-    }
-    if b == b'$' && bytes.get(*i + 1) == Some(&b'{') {
-        *brace_depth += 1;
-        *i += 2;
-        return true;
-    }
-    if b == b'}' && *brace_depth > 0 {
-        *brace_depth -= 1;
-    } else if Some(b) == *quote {
+    if b == b'"' {
         *quote = None;
-    } else if quote.is_none() && (b == b'\'' || b == b'"') {
-        *quote = Some(b);
     }
     *i += 1;
     true
 }
 
-fn prefix_has_open_brace_or_quote(prefix: &str) -> bool {
+fn step_prefix_unquoted(
+    bytes: &[u8],
+    i: &mut usize,
+    quote: &mut Option<u8>,
+    cmd_start: &mut usize,
+) -> bool {
+    let b = bytes[*i];
+    if b == b'\\' {
+        if *i + 1 >= bytes.len() {
+            return false;
+        }
+        *i += 2;
+        return true;
+    }
+    if b == b'#' {
+        return false;
+    }
+    if b == b'\'' || b == b'"' {
+        *quote = Some(b);
+    } else if matches!(b, b';' | b'&' | b'|' | b'(' | b'{') {
+        *cmd_start = *i + 1;
+    }
+    *i += 1;
+    true
+}
+
+fn find_command_segment_start(prefix: &str) -> Option<usize> {
     let bytes = prefix.as_bytes();
     let mut quote: Option<u8> = None;
-    let mut brace_depth = 0usize;
-    let mut i = 0;
+    let mut cmd_start = 0usize;
+    let mut i = 0usize;
     while i < bytes.len() {
-        if !step_prefix_byte(bytes, &mut i, &mut quote, &mut brace_depth) {
-            return true;
+        let ok = if quote.is_some() {
+            step_prefix_quoted(bytes, &mut i, &mut quote)
+        } else {
+            step_prefix_unquoted(bytes, &mut i, &mut quote, &mut cmd_start)
+        };
+        if !ok {
+            return None;
         }
     }
-    quote.is_some() || brace_depth > 0
+    quote.is_none().then_some(cmd_start)
+}
+
+fn is_valid_env_assign(tok: &str) -> bool {
+    let Some((name, _)) = tok.split_once('=') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn consume_flag_options(
+    tokens: &[&str],
+    mut pos: usize,
+    flags: &[&str],
+    arg_flags: &[&str],
+    allow_env: bool,
+) -> Option<usize> {
+    while let Some(&tok) = tokens.get(pos) {
+        if tok == "--" {
+            return Some(pos + 1);
+        }
+        if flags.contains(&tok) {
+            pos += 1;
+        } else if arg_flags.contains(&tok) {
+            tokens.get(pos + 1)?;
+            pos += 2;
+        } else if allow_env && is_valid_env_assign(tok) {
+            pos += 1;
+        } else {
+            break;
+        }
+    }
+    Some(pos)
+}
+
+fn consume_timeout_wrapper(tokens: &[&str], pos: usize) -> Option<usize> {
+    let pos = consume_flag_options(
+        tokens,
+        pos + 1,
+        &["--preserve-status", "--foreground", "-v"],
+        &["-s", "-k"],
+        false,
+    )?;
+    let dur = tokens.get(pos)?;
+    dur.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+        .then_some(pos + 1)
+}
+
+fn consume_nice_wrapper(tokens: &[&str], pos: usize) -> Option<usize> {
+    let mut p = pos + 1;
+    while let Some(&tok) = tokens.get(p) {
+        if tok == "--" {
+            return Some(p + 1);
+        }
+        if tok == "-n" {
+            tokens.get(p + 1)?;
+            p += 2;
+        } else if tok.starts_with('-')
+            && tok.len() > 1
+            && tok[1..].bytes().all(|b| b.is_ascii_digit())
+        {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    Some(p)
+}
+
+fn consume_stdbuf_wrapper(tokens: &[&str], pos: usize) -> Option<usize> {
+    let mut p = pos + 1;
+    while let Some(&tok) = tokens.get(p) {
+        if tok == "--" {
+            return Some(p + 1);
+        }
+        if matches!(tok, "-i" | "-o" | "-e") {
+            tokens.get(p + 1)?;
+            p += 2;
+        } else if matches!(tok.as_bytes(), [b'-', b'i' | b'o' | b'e', _, ..]) {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    Some(p)
+}
+
+fn consume_allowed_wrapper(tokens: &[&str], pos: usize) -> Option<usize> {
+    match *tokens.get(pos)? {
+        "sudo" => consume_flag_options(
+            tokens,
+            pos + 1,
+            &["-H", "-E", "-n", "-i", "-s", "-A", "-k", "-K", "-v"],
+            &["-u", "-g", "-C", "-p", "-r", "-t"],
+            true,
+        ),
+        "env" => consume_flag_options(tokens, pos + 1, &["-i", "-0"], &["-u", "-C"], true),
+        "timeout" => consume_timeout_wrapper(tokens, pos),
+        "nice" => consume_nice_wrapper(tokens, pos),
+        "stdbuf" => consume_stdbuf_wrapper(tokens, pos),
+        "ionice" => consume_flag_options(tokens, pos + 1, &["-t"], &["-c", "-n"], false),
+        "nohup" | "command" | "time" | "setsid" => {
+            consume_flag_options(tokens, pos + 1, &["-p", "-v", "-w"], &[], false)
+        }
+        "exec" => consume_flag_options(tokens, pos + 1, &["-c", "-l"], &["-a"], false),
+        "chroot" => {
+            let p = consume_flag_options(tokens, pos + 1, &[], &[], false)?;
+            tokens.get(p)?.starts_with('/').then_some(p + 1)
+        }
+        _ => None,
+    }
+}
+
+fn tokens_are_allowed_wrappers(tokens: &[&str]) -> bool {
+    let mut pos = 0usize;
+    while tokens
+        .get(pos)
+        .is_some_and(|t| matches!(*t, "if" | "then" | "else" | "elif" | "do" | "!"))
+    {
+        pos += 1;
+    }
+    while tokens.get(pos).is_some_and(|t| is_valid_env_assign(t)) {
+        pos += 1;
+    }
+    while pos < tokens.len() {
+        let Some(next) = consume_allowed_wrapper(tokens, pos) else {
+            return false;
+        };
+        pos = next;
+    }
+    true
 }
 
 fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
     let prefix = line.get(..match_start).unwrap_or("");
-    if prefix_has_open_brace_or_quote(prefix) {
+    let Some(cmd_start) = find_command_segment_start(prefix) else {
         return false;
-    }
-    let cmd_start = prefix.rfind([';', '&', '|', '(', ')']).map_or(0, |p| p + 1);
+    };
     let seg = &prefix[cmd_start..];
-    if seg.contains(['`', '$', '<', '>', '"', '\'']) {
+    if seg.contains(['\'', '"', '\\', '`', '$', '<', '>', '(', ')', '{', '}', '#']) {
         return false;
     }
     let tokens: Vec<&str> = seg.split_whitespace().collect();
-    let first = tokens
-        .iter()
-        .find(|t| !t.contains('=') || t.starts_with('-'));
-    first.is_none_or(|cmd| ALLOWED_CHILD_WRAPPERS.contains(cmd))
+    tokens_are_allowed_wrappers(&tokens)
 }
 
 fn is_clean_close_boundary(line: &str, close_col: usize) -> bool {
@@ -451,22 +695,38 @@ fn is_pure_set_flag(w: &str) -> bool {
         && w[1..].bytes().all(|b| b.is_ascii_alphabetic())
 }
 
-fn set_clause_rebinds(part: &str) -> bool {
-    let mut words = part.split_whitespace();
-    if words.next() != Some("set") {
-        return false;
-    }
+fn is_valid_set_option_name(arg: &str) -> bool {
+    !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'-')
+}
+
+fn set_args_rebind(args: &[&str]) -> bool {
     let mut expect_opt = false;
-    for w in words {
+    for &arg in args {
         if expect_opt {
+            if !is_valid_set_option_name(arg) {
+                return true;
+            }
             expect_opt = false;
-            continue;
+        } else if is_pure_set_flag(arg) {
+            expect_opt = arg.ends_with('o');
+        } else {
+            return true;
         }
-        if w == "-o" || w == "+o" {
-            expect_opt = true;
-            continue;
+    }
+    expect_opt
+}
+
+fn clause_rebinds_positionals(part: &str) -> bool {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    for (w_idx, &w) in words.iter().enumerate() {
+        let canon: String = w.chars().filter(|&c| c != '\\' && c != '"').collect();
+        if canon == "eval" {
+            return true;
         }
-        if !is_pure_set_flag(w) {
+        if canon == "set" && set_args_rebind(&words[w_idx + 1..]) {
             return true;
         }
     }
@@ -484,7 +744,10 @@ fn child_body_rebinds_positionals(
         let Some(slice) = line.get(from..to) else {
             continue;
         };
-        if slice.split([';', '&', '|']).any(set_clause_rebinds) {
+        if slice
+            .split([';', '&', '|', '(', ')', '{', '}'])
+            .any(clause_rebinds_positionals)
+        {
             return true;
         }
     }
@@ -498,7 +761,7 @@ fn try_mask_child_match(
     taint: &TaintMap,
     regions: &crate::linter::quoting::QuotedRegions,
     skip_until: &mut Option<(usize, usize)>,
-    out: &mut [String],
+    out: &mut MaskedChildSource,
 ) {
     let (match_start, body_start) = span;
     if skip_until.is_some_and(|end| (idx, match_start) <= end) {
@@ -506,6 +769,7 @@ fn try_mask_child_match(
     }
     if regions.layout().get(idx).is_some_and(|l| l.joins)
         || regions.is_literal(idx + 1, match_start + 1)
+        || has_ambiguous_preceding_context(lines, idx, regions)
         || !is_allowed_child_command(lines[idx], match_start)
     {
         return;
@@ -520,7 +784,12 @@ fn try_mask_child_match(
     {
         return;
     }
-    blank_child_positionals(out, (idx, body_start), (close_idx, close_col));
+    blank_child_positionals(
+        &mut out.for_file_ops,
+        (idx, body_start),
+        (close_idx, close_col),
+    );
+    blank_child_span(&mut out.for_cwd, (idx, body_start), (close_idx, close_col));
 }
 
 fn find_child_close(
@@ -543,13 +812,13 @@ fn find_child_close(
 }
 
 fn ends_with_unescaped_backslash(line: &str) -> bool {
-    let trimmed = line.trim_end();
+    let trimmed = line.trim_end_matches('\r');
     let count = trimmed.bytes().rev().take_while(|&b| b == b'\\').count();
     count % 2 == 1
 }
 
-fn var_is_external(taint: &TaintMap, open_idx: usize, end_idx: usize, name: &str) -> bool {
-    (open_idx..=end_idx + 1).any(|at| taint.var_taint(at, name) == TaintKind::External)
+fn var_is_clean(taint: &TaintMap, open_idx: usize, end_idx: usize, name: &str) -> bool {
+    (open_idx..=end_idx + 1).all(|at| taint.var_taint(at, name) == TaintKind::Clean)
 }
 
 fn consume_clean_dollar(
@@ -580,7 +849,7 @@ fn consume_clean_dollar(
         end += 1;
     }
     let name = rest.get(i + 1..end)?;
-    (!var_is_external(taint, open_idx, idx, name)).then_some(end)
+    var_is_clean(taint, open_idx, idx, name).then_some(end)
 }
 
 fn consume_clean_braced(
@@ -606,7 +875,7 @@ fn consume_clean_braced(
         return None;
     }
     let name = rest.get(start..end)?;
-    (!var_is_external(taint, open_idx, idx, name)).then_some(end + 1)
+    var_is_clean(taint, open_idx, idx, name).then_some(end + 1)
 }
 
 fn join_forwarded_lines(
@@ -626,7 +895,7 @@ fn join_forwarded_lines(
             logical.push_str(rest);
             return Some((logical, idx));
         }
-        let trimmed = rest.trim_end();
+        let trimmed = rest.trim_end_matches('\r');
         logical.push_str(trimmed.strip_suffix('\\').unwrap_or(trimmed));
     }
     None
@@ -651,16 +920,16 @@ fn is_word_start_comment(bytes: &[u8], i: usize) -> bool {
         || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
 }
 
-fn is_command_terminator(bytes: &[u8], i: usize) -> bool {
+fn is_command_terminator(bytes: &[u8], i: usize, prev_escaped: bool) -> bool {
     match bytes[i] {
         b';' | b')' => true,
-        b'#' => is_word_start_comment(bytes, i),
+        b'#' => !prev_escaped && is_word_start_comment(bytes, i),
         b'&' => {
-            let after_redir = i > 0 && matches!(bytes[i - 1], b'>' | b'<');
+            let after_redir = !prev_escaped && i > 0 && matches!(bytes[i - 1], b'>' | b'<');
             let before_redir = bytes.get(i + 1) == Some(&b'>');
             !after_redir && !before_redir
         }
-        b'|' => !(i > 0 && bytes[i - 1] == b'>'),
+        b'|' => !(!prev_escaped && i > 0 && bytes[i - 1] == b'>'),
         _ => false,
     }
 }
@@ -682,7 +951,8 @@ fn step_quoted_clean(
     let Some(q) = *quote else {
         return true;
     };
-    let b = rest.as_bytes()[*i];
+    let bytes = rest.as_bytes();
+    let b = bytes[*i];
     if b == q {
         *quote = None;
         *i += 1;
@@ -693,6 +963,9 @@ fn step_quoted_clean(
         return true;
     }
     if b == b'\\' {
+        if *i + 1 >= bytes.len() {
+            return false;
+        }
         *i += 2;
         return true;
     }
@@ -714,6 +987,7 @@ fn step_unquoted_clean(
     rest: &str,
     i: &mut usize,
     quote: &mut Option<u8>,
+    prev_escaped: &mut bool,
     open_idx: usize,
     idx: usize,
     taint: &TaintMap,
@@ -721,9 +995,15 @@ fn step_unquoted_clean(
     let bytes = rest.as_bytes();
     let b = bytes[*i];
     if b == b'\\' {
+        if *i + 1 >= bytes.len() {
+            return ScanStep::Reject;
+        }
         *i += 2;
+        *prev_escaped = true;
         return ScanStep::Continue;
     }
+    let was_escaped = *prev_escaped;
+    *prev_escaped = false;
     if b == b'\'' || b == b'"' {
         *quote = Some(b);
         *i += 1;
@@ -739,7 +1019,7 @@ fn step_unquoted_clean(
         *i = next;
         return ScanStep::Continue;
     }
-    if is_command_terminator(bytes, *i) {
+    if is_command_terminator(bytes, *i, was_escaped) {
         return ScanStep::Done;
     }
     *i += 1;
@@ -749,21 +1029,42 @@ fn step_unquoted_clean(
 fn scan_clean_forwarded_line(rest: &str, open_idx: usize, idx: usize, taint: &TaintMap) -> bool {
     let len = rest.len();
     let mut quote: Option<u8> = None;
+    let mut prev_escaped = false;
     let mut i = 0;
     while i < len {
         if quote.is_some() {
+            prev_escaped = false;
             if !step_quoted_clean(rest, &mut i, &mut quote, open_idx, idx, taint) {
                 return false;
             }
             continue;
         }
-        match step_unquoted_clean(rest, &mut i, &mut quote, open_idx, idx, taint) {
+        match step_unquoted_clean(
+            rest,
+            &mut i,
+            &mut quote,
+            &mut prev_escaped,
+            open_idx,
+            idx,
+            taint,
+        ) {
             ScanStep::Continue => {}
             ScanStep::Done => return true,
             ScanStep::Reject => return false,
         }
     }
     quote.is_none()
+}
+
+fn blank_child_span(out: &mut [String], start: (usize, usize), end: (usize, usize)) {
+    for (idx, line) in out.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
+        let from = if idx == start.0 { start.1 } else { 0 };
+        let to = if idx == end.0 { end.1 } else { line.len() };
+        if from < to && to <= line.len() && line.is_char_boundary(from) && line.is_char_boundary(to)
+        {
+            line.replace_range(from..to, &" ".repeat(to - from));
+        }
+    }
 }
 
 fn blank_child_positionals(out: &mut [String], start: (usize, usize), end: (usize, usize)) {

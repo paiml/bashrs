@@ -1102,9 +1102,7 @@ impl Scanner {
     fn is_in_word(&self, bytes: &[u8], i: usize) -> bool {
         match i.checked_sub(1).and_then(|p| bytes.get(p)) {
             None => self.word_open,
-            Some(b) => {
-                !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'(' | b')' | b'`')
-            }
+            Some(b) => !b.is_ascii_whitespace() && !matches!(b, b';' | b'&' | b'|' | b'('),
         }
     }
 
@@ -2057,5 +2055,13 @@ mod heredoc_opener_tests {
         assert_eq!(body("cat <<EOF\nb $A\nEOF\nls $F\n"), [2]);
         assert_eq!(body("cat <<\\EOF\nb $A\nEOF\nls $F\n"), [2]);
         assert_eq!(body("x=$(cat <<EOF\nb\nEOF\n)\nls $F\n"), [2]);
+    }
+
+    #[test]
+    fn hash_after_command_substitution_is_not_a_comment() {
+        let r1 = QuotedRegions::analyze("echo $(true)#anchor; echo \"$x\"\n");
+        assert_eq!(r1.layout()[0].comment, None);
+        let r2 = QuotedRegions::analyze("echo `true`#anchor; echo \"$x\"\n");
+        assert_eq!(r2.layout()[0].comment, None);
     }
 }

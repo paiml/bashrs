@@ -483,7 +483,7 @@ fn test_child_shell_braced_expansions_taint_poisoning_and_env_sources_fire() {
 }
 
 #[test]
-fn test_child_shell_r3_set_xargs_splicing_heredoc_and_backtick_fire() {
+fn test_child_shell_set_xargs_splicing_heredoc_and_backtick_fire() {
     for src in [
         "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  set -- \"$T\"\n  rm -rf \"$1\"\n'\n",
         "#!/bin/sh\necho \"$1\" | sh -c '\n  read -r p\n  set -- \"$p\"\n  rm -rf \"$1\"\n'\n",
@@ -513,4 +513,75 @@ fn test_child_shell_r3_set_xargs_splicing_heredoc_and_backtick_fire() {
             "SEC010 Error must fire for:\n{src}"
         );
     }
+}
+
+#[test]
+fn test_child_shell_chained_wrappers_escapes_heredocs_and_ambient_fire() {
+    for src in [
+        "#!/bin/sh\necho $(true)#'\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\necho `true`#'\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\necho \\ # \"\n  sh -c '\n\"\nrm -rf \"$1\"\n# '\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" | env xargs sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\necho \"$1\" | sudo xargs sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\necho \"$1\" | timeout 10 xargs sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" | xargs -I \\; sh -c '\n  rm -rf \"$1\"\n' _ \\;\n",
+        "#!/bin/sh\necho \"$1\" | xargs -d \\; sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _\\ # \"$1\"\n",
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$2\"\n' _ \\;#foo \"$1\"\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  { set -- \"$T\"; }\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\necho \"$1\" | sh -c '\n  while read -r p; do set -- \"$p\"\n    rm -rf \"$1\"\n  done\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  \\set -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  eval \"set -- \\$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  set -o \\\n  errexit -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\ncat <<\"E\\\\OF\" >/dev/null\nE\\\\OF\nsh -c '\nE\\OF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\ncat <<EOF >/dev/null\nEOF \nsh -c '\nEOF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\n((cat <<EOF >/dev/null))\nsh -c '\nEOF\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\necho $(( ((1) ) )); cat <<123 >/dev/null\nsh -c '\n123\nrm -rf \"$1\"\n# '\n",
+        "#!/bin/sh\nx=1\necho \"${x:-'}\"\necho '}\"\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\nx=1\necho \"${x:-\"}\"$(echo '\"' \\') ; sh -c '}\"\nrm -rf \"$1\"\n# ' ; }\"\n",
+        "#!/bin/sh\nx=1; t=\"$1\"; sh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_ambient_forwarded_arg_not_silenced() {
+    let src = "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"$USER_FILE\"\n";
+    assert!(
+        check(src).diagnostics.iter().any(|d| d.code == "SEC010"),
+        "ambient forwarded arg must not be silenced"
+    );
+}
+
+#[test]
+fn test_child_shell_cd_does_not_reset_parent_cwd_taint() {
+    let src = "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n'\nrm -rf build\n";
+    let errs: Vec<usize> = check(src)
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .map(|d| d.span.start_line)
+        .collect();
+    assert!(
+        errs.contains(&6),
+        "rm -rf build on line 6 must still fire SEC010 Error after child cd /safe, got: {errs:?}"
+    );
+}
+
+#[test]
+fn test_child_shell_set_euo_pipefail_and_timeout_stay_clear() {
+    let src = "#!/bin/sh\nt=$(mktemp -d)\ntimeout 30 bash -c '\n  set -euo pipefail\n  cd \"$1\" && ls\n' _ \"$t\"\n";
+    let errs: Vec<_> = check(src)
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .collect();
+    assert!(errs.is_empty(), "expected 0 SEC010 errors, got: {errs:?}");
 }
