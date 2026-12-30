@@ -1032,6 +1032,54 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n'\nrm -rf build\necho \"\n",
             6,
         ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'cat <<EOF\n  cd /safe\nEOF\n'\nrm -rf build\n",
+            7,
+        ),
+        (
+            "#!/bin/sh\nx=1; sh -c '\n  echo hi\n                    ' _ \"<<\"\ncd \"$1\"\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  echo hi\n# ' _ ; rm -rf \"$1\"\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\nsh -c '\n  echo hi\n# ' _ ; cd \"$1\"\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'cd /safe' \\\n  _\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  echo '\\''hi'\\''\n  cd /safe\n'\nrm -rf build\n",
+            7,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -e -c '\n  cd /safe\n'\nrm -rf build\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n  cd -\n  rm -rf build\n' _\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\nHOME=\"$1\"\ncd \"$1\" || exit 1\ncd ~\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\nfalse && cd /safe\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe &\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe | cat\nrm -rf build\n",
+            4,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(

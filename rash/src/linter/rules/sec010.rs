@@ -135,11 +135,13 @@ pub fn check(source: &str) -> LintResult {
     let mut cwd = CwdTaint::default();
     let mut active_child_cwd: Option<(usize, usize, CwdTaint)> = None;
     for (line_num, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
+        let in_child = active_child_cwd.is_some() || masked.child_line_mask[line_num];
+        let effective_trimmed = masked.for_parent_cwd[line_num].trim();
 
-        if (active_child_cwd.is_none() && trimmed.starts_with('#'))
-            || is_heredoc_pattern(line)
-            || heredoc_body.contains(&(line_num + 1))
+        if !in_child
+            && (effective_trimmed.starts_with('#')
+                || is_heredoc_pattern(line)
+                || heredoc_body.contains(&(line_num + 1)))
         {
             continue;
         }
@@ -172,6 +174,7 @@ pub fn check(source: &str) -> LintResult {
 #[derive(Default, Clone)]
 struct CwdTaint {
     kind: Option<TaintKind>,
+    oldpwd: Option<TaintKind>,
 }
 
 struct ChildCwdSpan {
@@ -195,6 +198,31 @@ fn pad_outside(line: &str, from: usize, to: usize) -> String {
     out
 }
 
+fn resume_active_child_cwd(
+    line: &str,
+    line_num: usize,
+    taint: &TaintMap,
+    active_child: &mut Option<(usize, usize, CwdTaint)>,
+    result: &mut LintResult,
+) -> Option<usize> {
+    let Some((end_line, end_col, child_cwd)) = active_child.as_mut() else {
+        return Some(0);
+    };
+    if line_num > *end_line {
+        *active_child = None;
+        return Some(0);
+    }
+    if line_num < *end_line {
+        track_cwd_taint(line, line_num, taint, child_cwd, result);
+        return None;
+    }
+    let end_col = *end_col;
+    let child_part = pad_outside(line, 0, end_col);
+    track_cwd_taint(&child_part, line_num, taint, child_cwd, result);
+    *active_child = None;
+    Some((end_col + 1).min(line.len()))
+}
+
 fn track_parent_and_child_cwd(
     line: &str,
     line_num: usize,
@@ -204,18 +232,10 @@ fn track_parent_and_child_cwd(
     active_child: &mut Option<(usize, usize, CwdTaint)>,
     result: &mut LintResult,
 ) {
-    let mut cursor = 0usize;
-    if let Some((end_line, end_col, child_cwd)) = active_child.as_mut() {
-        if line_num < *end_line {
-            track_cwd_taint(line, line_num, taint, child_cwd, result);
-            return;
-        }
-        let end_col = *end_col;
-        let child_part = pad_outside(line, 0, end_col);
-        track_cwd_taint(&child_part, line_num, taint, child_cwd, result);
-        *active_child = None;
-        cursor = (end_col + 1).min(line.len());
-    }
+    let Some(mut cursor) = resume_active_child_cwd(line, line_num, taint, active_child, result)
+    else {
+        return;
+    };
 
     for span in spans.iter().filter(|s| s.start_line == line_num) {
         if span.match_start < cursor {
@@ -225,13 +245,12 @@ fn track_parent_and_child_cwd(
             let prefix = pad_outside(line, cursor, span.match_start);
             track_cwd_taint(&prefix, line_num, taint, cwd, result);
         }
+        let mut child_cwd = cwd.clone();
         if span.end_line == line_num {
-            let mut child_cwd = cwd.clone();
             let child_part = pad_outside(line, span.body_start, span.end_col);
             track_cwd_taint(&child_part, line_num, taint, &mut child_cwd, result);
             cursor = (span.end_col + 1).min(line.len());
         } else {
-            let mut child_cwd = cwd.clone();
             let child_part = pad_outside(line, span.body_start, line.len());
             track_cwd_taint(&child_part, line_num, taint, &mut child_cwd, result);
             *active_child = Some((span.end_line, span.end_col, child_cwd));
@@ -253,19 +272,32 @@ fn is_cwd_comment_start(bytes: &[u8], i: usize) -> bool {
     i == 0 || bytes[i - 1].is_ascii_whitespace() || matches!(bytes[i - 1], b';' | b'&' | b'|')
 }
 
-fn cwd_clause_sep_len(bytes: &[u8], i: usize) -> usize {
+#[derive(Clone, Copy)]
+enum CwdSepKind {
+    Semi,
+    Cond,
+    Subshell,
+}
+
+fn is_redir_amp(bytes: &[u8], i: usize) -> bool {
+    (i > 0 && matches!(bytes[i - 1], b'>' | b'<')) || bytes.get(i + 1) == Some(&b'>')
+}
+
+fn cwd_clause_sep(bytes: &[u8], i: usize) -> Option<(usize, CwdSepKind)> {
     match bytes[i] {
-        b';' => 1,
-        b'&' if bytes.get(i + 1) == Some(&b'&') => 2,
-        b'|' if bytes.get(i + 1) == Some(&b'|') => 2,
-        _ => 0,
+        b';' => Some((1, CwdSepKind::Semi)),
+        b'&' if bytes.get(i + 1) == Some(&b'&') => Some((2, CwdSepKind::Cond)),
+        b'|' if bytes.get(i + 1) == Some(&b'|') => Some((2, CwdSepKind::Cond)),
+        b'&' if !is_redir_amp(bytes, i) => Some((1, CwdSepKind::Subshell)),
+        b'|' => Some((1, CwdSepKind::Subshell)),
+        _ => None,
     }
 }
 
 enum CwdScanStep {
     Advance(usize),
     Comment,
-    Separator(usize),
+    Separator(usize, CwdSepKind),
 }
 
 fn step_quoted_byte(bytes: &[u8], i: usize, quote: &mut u8) -> usize {
@@ -294,35 +326,58 @@ fn step_cwd_clause_scan(bytes: &[u8], i: usize, quote: &mut u8) -> CwdScanStep {
     if b == b'#' && is_cwd_comment_start(bytes, i) {
         return CwdScanStep::Comment;
     }
-    let sep = cwd_clause_sep_len(bytes, i);
-    if sep > 0 {
-        CwdScanStep::Separator(sep)
-    } else {
-        CwdScanStep::Advance(1)
+    match cwd_clause_sep(bytes, i) {
+        Some((len, kind)) => CwdScanStep::Separator(len, kind),
+        None => CwdScanStep::Advance(1),
     }
 }
 
-fn split_cwd_clauses(line: &str) -> Vec<(usize, &str)> {
+struct CwdClause<'a> {
+    offset: usize,
+    text: &'a str,
+    conditional: bool,
+    subshell: bool,
+}
+
+fn make_cwd_clause<'a>(
+    offset: usize,
+    text: &'a str,
+    conditional: bool,
+    ends_subshell: bool,
+) -> CwdClause<'a> {
+    let starts_subshell = text.trim_start().starts_with('(');
+    CwdClause {
+        offset,
+        text,
+        conditional,
+        subshell: starts_subshell || ends_subshell,
+    }
+}
+
+fn split_cwd_clauses(line: &str) -> Vec<CwdClause<'_>> {
     let bytes = line.as_bytes();
     let mut clauses = Vec::new();
     let mut start = 0usize;
     let mut i = 0usize;
     let mut quote = 0u8;
+    let mut next_cond = false;
     while i < bytes.len() {
         match step_cwd_clause_scan(bytes, i, &mut quote) {
             CwdScanStep::Advance(n) => i += n,
             CwdScanStep::Comment => {
-                clauses.push((start, &line[start..i]));
+                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, false));
                 return clauses;
             }
-            CwdScanStep::Separator(sep) => {
-                clauses.push((start, &line[start..i]));
+            CwdScanStep::Separator(sep, kind) => {
+                let ends_sub = matches!(kind, CwdSepKind::Subshell);
+                clauses.push(make_cwd_clause(start, &line[start..i], next_cond, ends_sub));
+                next_cond = matches!(kind, CwdSepKind::Cond);
                 i += sep;
                 start = i;
             }
         }
     }
-    clauses.push((start, &line[start..]));
+    clauses.push(make_cwd_clause(start, &line[start..], next_cond, false));
     clauses
 }
 
@@ -352,24 +407,32 @@ fn cd_target_arg(args: &str) -> &str {
 }
 
 fn apply_cd_clause(
-    clause: &str,
+    clause: &CwdClause<'_>,
     cd_col: usize,
     line: &str,
     line_num: usize,
     taint: &TaintMap,
     cwd: &mut CwdTaint,
 ) {
-    let args = clause.get(cd_col + 2..).unwrap_or("");
+    let args = clause.text.get(cd_col + 2..).unwrap_or("");
     let target = cd_target_arg(args);
     if target.contains('$') {
         let kind = taint.line_taint(line_num, line);
         if kind != TaintKind::Clean {
+            cwd.oldpwd = cwd.kind;
             cwd.kind = Some(kind);
         }
         return;
     }
     let unquoted = target.trim_matches(|c| c == '"' || c == '\'');
-    if unquoted.starts_with('/') || unquoted.starts_with('~') {
+    if unquoted == "-" {
+        let next = cwd.oldpwd.or(cwd.kind);
+        cwd.oldpwd = cwd.kind;
+        cwd.kind = next;
+        return;
+    }
+    if !clause.conditional && !clause.subshell && unquoted.starts_with('/') {
+        cwd.oldpwd = cwd.kind;
         cwd.kind = None;
     }
 }
@@ -416,15 +479,15 @@ fn track_cwd_taint(
     cwd: &mut CwdTaint,
     result: &mut LintResult,
 ) {
-    for (clause_offset, clause) in split_cwd_clauses(line) {
-        if let Some(cd_col) = find_command(clause, "cd") {
-            apply_cd_clause(clause, cd_col, line, line_num, taint, cwd);
+    for clause in split_cwd_clauses(line) {
+        if let Some(cd_col) = find_command(clause.text, "cd") {
+            apply_cd_clause(&clause, cd_col, line, line_num, taint, cwd);
             continue;
         }
-        if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(clause, "rm")) {
+        if let (Some(kind), Some(rm_col)) = (cwd.kind, find_command(clause.text, "rm")) {
             check_rm_clause(
-                clause,
-                clause_offset,
+                clause.text,
+                clause.offset,
                 rm_col,
                 line.len(),
                 line_num,
@@ -442,6 +505,7 @@ struct MaskedChildSource {
     for_file_ops: Vec<String>,
     for_parent_cwd: Vec<String>,
     unmasked_child_spans: Vec<ChildCwdSpan>,
+    child_line_mask: Vec<bool>,
 }
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
@@ -458,14 +522,17 @@ fn mask_child_shell_source(
     regions: &crate::linter::quoting::QuotedRegions,
 ) -> MaskedChildSource {
     static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh[ \t]+-[a-zA-Z]*c[a-zA-Z]*[ \t]+(?:--[ \t]+)?'")
-            .unwrap()
+        regex::Regex::new(
+            r"\b(?:ba|da|z|k)?sh(?:[ \t]+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|-o[ \t]+[a-zA-Z0-9_-]+))*[ \t]+-[a-zA-Z]*c[a-zA-Z]*[ \t]+(?:--[ \t]+)?'",
+        )
+        .unwrap()
     });
     let owned: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
     let mut out = MaskedChildSource {
         for_file_ops: owned.clone(),
         for_parent_cwd: owned,
         unmasked_child_spans: Vec::new(),
+        child_line_mask: vec![false; lines.len()],
     };
     let allow_positional_mask = !regions.has_unterminated();
     let mut skip_until: Option<(usize, usize)> = None;
@@ -1062,6 +1129,27 @@ fn child_body_is_safe_to_scope(lines: &[&str], start: (usize, usize), end: (usiz
     true
 }
 
+fn is_simple_sh_c_open(open_text: &str) -> bool {
+    let mut parts = open_text.split_whitespace();
+    let Some(_sh) = parts.next() else {
+        return false;
+    };
+    let Some(flag) = parts.next() else {
+        return false;
+    };
+    let Some(quote) = parts.next() else {
+        return false;
+    };
+    flag.starts_with('-') && !flag.starts_with("--") && quote == "'" && parts.next().is_none()
+}
+
+fn mark_child_lines(mask: &mut [bool], start_line: usize, end_line: usize) {
+    let last = end_line.min(mask.len().saturating_sub(1));
+    for slot in mask.iter_mut().take(last + 1).skip(start_line) {
+        *slot = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_mask_child_match(
     lines: &[&str],
@@ -1077,24 +1165,26 @@ fn try_mask_child_match(
     if skip_until.is_some_and(|end| (idx, match_start) <= end) {
         return;
     }
-    if regions.layout().get(idx).is_some_and(|l| l.joins)
-        || regions.is_literal(idx + 1, match_start + 1)
-    {
+    if regions.is_literal(idx + 1, match_start + 1) {
         return;
     }
+    let line_joins = regions.layout().get(idx).is_some_and(|l| l.joins);
+    let simple_open = lines[idx]
+        .get(match_start..body_start)
+        .is_some_and(is_simple_sh_c_open);
     let bounded_close = find_child_close(lines, idx, body_start, regions, CHILD_SHELL_MAX_LINES);
-    let Some((close_idx, close_col)) =
-        bounded_close.or_else(|| find_child_close(lines, idx, body_start, regions, lines.len()))
-    else {
+    let escaped_close = find_child_close_with_escapes(lines, idx, body_start, regions);
+    let has_quote_escape = escaped_close != bounded_close;
+    let Some((close_idx, close_col)) = escaped_close.or(bounded_close) else {
         return;
     };
     *skip_until = Some((close_idx, close_col));
-    let has_double_dash = lines[idx]
-        .get(match_start..body_start)
-        .is_some_and(|s| s.contains("--"));
+    mark_child_lines(&mut out.child_line_mask, idx, close_idx);
     if !allow_positional_mask
+        || line_joins
+        || !simple_open
         || bounded_close.is_none()
-        || has_double_dash
+        || has_quote_escape
         || !preceding_lines_are_simple(lines, idx)
         || !is_allowed_child_command(lines[idx], match_start)
         || !is_clean_close_boundary(lines[close_idx], close_col)
@@ -1121,6 +1211,44 @@ fn try_mask_child_match(
         (idx, body_start.saturating_sub(1)),
         (close_idx, (close_col + 1).min(lines[close_idx].len())),
     );
+}
+
+fn find_unconcatenated_squote(line: &str, from: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if bytes.get(i..i + 4) == Some(b"'\\''") {
+                i += 4;
+                continue;
+            }
+            if bytes.get(i..i + 5) == Some(b"'\"'\"'") {
+                i += 5;
+                continue;
+            }
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_child_close_with_escapes(
+    lines: &[&str],
+    start_idx: usize,
+    start_col: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> Option<(usize, usize)> {
+    for (idx, line) in lines.iter().enumerate().skip(start_idx) {
+        if idx > start_idx && is_heredoc_line(regions, idx) {
+            return None;
+        }
+        let from = if idx == start_idx { start_col } else { 0 };
+        if let Some(col) = find_unconcatenated_squote(line, from) {
+            return Some((idx, col));
+        }
+    }
+    None
 }
 
 fn find_child_close(
