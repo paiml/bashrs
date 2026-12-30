@@ -120,6 +120,9 @@ pub struct TaintMap {
     changes: HashMap<String, Vec<(usize, TaintKind)>>,
     /// 0-based indices of lines that belong to a function definition.
     in_function: HashSet<usize>,
+    /// Lines masked by [`crate::linter::quoting::mask_inert`], or empty when
+    /// the script has an unterminated quote (fail closed to raw lines).
+    masked_lines: Vec<String>,
 }
 
 impl TaintMap {
@@ -131,11 +134,22 @@ impl TaintMap {
         }
     }
 
+    fn effective_line<'a>(&'a self, line_idx: usize, raw: &'a str) -> &'a str {
+        if needs_raw_line(raw) {
+            return raw;
+        }
+        match self.masked_lines.get(line_idx) {
+            Some(masked) if masked.len() == raw.len() => masked.as_str(),
+            _ => raw,
+        }
+    }
+
     /// Highest taint among every variable expansion appearing in `line`.
     ///
     /// `Clean` means nothing on this line can be externally influenced.
     pub fn line_taint(&self, line_idx: usize, line: &str) -> TaintKind {
-        var_names(line)
+        let eff = self.effective_line(line_idx, line);
+        var_names(eff)
             .into_iter()
             .map(|name| {
                 // GH-359: an assignment earlier on this same line (`local d=…;
@@ -218,6 +232,21 @@ impl Ctx {
     }
 }
 
+/// Lines whose single-quoted operands can still be re-parsed or evaluated in
+/// arithmetic/subscript context by bash. Fail closed to raw unmasked text.
+fn needs_raw_line(line: &str) -> bool {
+    line.contains("$[")
+        || line.contains("((")
+        || line.contains("[[")
+        || word_pos(line, "eval").is_some()
+        || word_pos(line, "trap").is_some()
+        || word_pos(line, "declare").is_some()
+        || word_pos(line, "typeset").is_some()
+        || word_pos(line, "let").is_some()
+        || word_pos(line, "unset").is_some()
+        || word_pos(line, "printf").is_some()
+}
+
 /// Run the taint pass over a whole script.
 ///
 /// One ordered pass over the physical lines, plus three bounded pre-passes
@@ -225,6 +254,15 @@ impl Ctx {
 pub fn analyze(source: &str) -> TaintMap {
     let lines: Vec<&str> = source.lines().collect();
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
+    let masked_lines: Vec<String> = if crate::linter::quoting::unterminated_quote(source).is_some()
+    {
+        Vec::new()
+    } else {
+        crate::linter::quoting::mask_inert(source)
+            .lines()
+            .map(String::from)
+            .collect()
+    };
     let in_function = function_body_lines(&lines);
     let validators = collect_validator_functions(&lines);
     let mut untaints = guard_untaints(&lines, &in_function);
@@ -244,7 +282,15 @@ pub fn analyze(source: &str) -> TaintMap {
             continue;
         }
         ctx.in_function = in_function.contains(&idx);
-        apply_line(&mut ctx, line, idx + 1, blocks.get(idx).copied().flatten());
+        let eff = if needs_raw_line(line) {
+            *line
+        } else {
+            masked_lines
+                .get(idx)
+                .filter(|m| m.len() == line.len())
+                .map_or(*line, String::as_str)
+        };
+        apply_line(&mut ctx, eff, idx + 1, blocks.get(idx).copied().flatten());
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
         apply_parameter_change(&mut ctx, line, idx + 1);
@@ -253,6 +299,7 @@ pub fn analyze(source: &str) -> TaintMap {
     TaintMap {
         changes: ctx.changes,
         in_function,
+        masked_lines,
     }
 }
 

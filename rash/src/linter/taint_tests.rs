@@ -601,3 +601,76 @@ fn test_GH336_cat_after_newline_in_substitution_text_is_stdin() {
     assert_eq!(cmd_sub_taint("$(echo ok\n  cat)"), TaintKind::External);
     assert_eq!(cmd_sub_taint("$(echo ok cat)"), TaintKind::Clean);
 }
+
+#[test]
+fn test_mask_inert_skips_single_quoted_awk_fields() {
+    let src =
+        "tmp=/opt/model.bin\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\nrm -f \"$tmp\"\n";
+    assert_eq!(taint_of(src, 2, "got"), TaintKind::Clean);
+    // Tainted $tmp alongside awk '{print $1}' must still propagate External.
+    let tainted = "tmp=\"$1\"\ngot=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"\ncat \"$got\"\n";
+    assert_eq!(taint_of(tainted, 2, "got"), TaintKind::External);
+
+    let loop_src =
+        "for u in $(systemctl list-units | awk '{print $1}'); do\n  cat \"/sys/$u\"\ndone\n";
+    assert_eq!(taint_of(loop_src, 1, "u"), TaintKind::Clean);
+}
+
+#[test]
+fn test_mask_inert_preserves_multiline_heredocs_and_dynamic_evals() {
+    // Multi-line double quotes keep '$1' active.
+    let ml_dq = "sh -c \"\nrm -rf '$1'\n\"\n";
+    assert_eq!(
+        analyze(ml_dq).line_taint(1, "rm -rf '$1'"),
+        TaintKind::External
+    );
+    // Unquoted heredoc (closed and unterminated) keeps '$1' active.
+    let hd_closed = "sh <<EOF\nrm -rf '$1'\nEOF\n";
+    assert_eq!(
+        analyze(hd_closed).line_taint(1, "rm -rf '$1'"),
+        TaintKind::External
+    );
+    let hd_open = "sh <<EOF\nrm -rf '$1'\n";
+    assert_eq!(
+        analyze(hd_open).line_taint(1, "rm -rf '$1'"),
+        TaintKind::External
+    );
+    // Quoted heredoc is skipped.
+    let hd_quoted = "sh <<'EOF'\nx=\"$1\"\nEOF\n";
+    assert_eq!(taint_of(hd_quoted, 2, "x"), TaintKind::Ambient);
+    // Dynamic re-parsers and arithmetic/subscript contexts fail closed.
+    for (src, line_idx, line_text) in [
+        ("eval '$1'\n", 0, "eval '$1'"),
+        (
+            "trap 'rm -rf \"$1\"' EXIT\n",
+            0,
+            "trap 'rm -rf \"$1\"' EXIT",
+        ),
+        ("(( a['$1'] = 5 ))\n", 0, "(( a['$1'] = 5 ))"),
+        ("[[ a['$1'] -eq 5 ]]\n", 0, "[[ a['$1'] -eq 5 ]]"),
+        ("x=$[ m['$1'] ]\n", 0, "x=$[ m['$1'] ]"),
+        ("declare -i x='a[$1]'\n", 0, "declare -i x='a[$1]'"),
+        ("let 'y=a[$1]'\n", 0, "let 'y=a[$1]'"),
+        ("unset 'b[$1]'\n", 0, "unset 'b[$1]'"),
+        ("printf -v 'c[$1]' pwn\n", 0, "printf -v 'c[$1]' pwn"),
+        ("echo 'unclosed $1\n", 0, "echo 'unclosed $1"),
+        (
+            "x=\"`echo \"'$1'\" \"a\"`\"\n",
+            0,
+            "x=\"`echo \"'$1'\" \"a\"`\"",
+        ),
+        ("x=\"${?+\"'$1'\"}\"\n", 0, "x=\"${?+\"'$1'\"}\""),
+    ] {
+        assert_eq!(
+            analyze(src).line_taint(line_idx, line_text),
+            TaintKind::External,
+            "must fail closed: {src}"
+        );
+    }
+    // path_taint remains conservative on raw segments.
+    let path_line = "rm -rf \"/tmp/'$1'/sub\"";
+    assert_eq!(
+        analyze(path_line).path_taint(0, path_line),
+        TaintKind::External
+    );
+}
