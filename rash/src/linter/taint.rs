@@ -21,7 +21,7 @@
 //! are two bounded pre-passes. See `KNOWN LIMITATIONS` at the bottom.
 
 use crate::linter::case_guard::checked_names;
-use crate::linter::shell_words::Script;
+use crate::linter::shell_words::{Reach, Script};
 use std::collections::{HashMap, HashSet};
 
 /// Maximum number of lines scanned looking for a guard block's closer.
@@ -120,9 +120,9 @@ pub struct TaintMap {
     changes: HashMap<String, Vec<(usize, TaintKind)>>,
     /// 0-based indices of lines that belong to a function definition.
     in_function: HashSet<usize>,
-    /// Lines masked by [`crate::linter::quoting::mask_inert`], or empty when
-    /// the script has an unterminated quote (fail closed to raw lines).
-    masked_lines: Vec<String>,
+    /// 0-based line index -> `(raw_line, masked_line)` only for lines where a
+    /// verified single-quoted `awk` program argument was masked.
+    awk_masked: HashMap<usize, (String, String)>,
 }
 
 impl TaintMap {
@@ -135,11 +135,8 @@ impl TaintMap {
     }
 
     fn effective_line<'a>(&'a self, line_idx: usize, raw: &'a str) -> &'a str {
-        if needs_raw_line(raw) {
-            return raw;
-        }
-        match self.masked_lines.get(line_idx) {
-            Some(masked) if masked.len() == raw.len() => masked.as_str(),
+        match self.awk_masked.get(&line_idx) {
+            Some((stored_raw, masked)) if stored_raw == raw => masked.as_str(),
             _ => raw,
         }
     }
@@ -232,19 +229,157 @@ impl Ctx {
     }
 }
 
-/// Lines whose single-quoted operands can still be re-parsed or evaluated in
-/// arithmetic/subscript context by bash. Fail closed to raw unmasked text.
-fn needs_raw_line(line: &str) -> bool {
-    line.contains("$[")
-        || line.contains("((")
-        || line.contains("[[")
-        || word_pos(line, "eval").is_some()
-        || word_pos(line, "trap").is_some()
-        || word_pos(line, "declare").is_some()
-        || word_pos(line, "typeset").is_some()
-        || word_pos(line, "let").is_some()
-        || word_pos(line, "unset").is_some()
-        || word_pos(line, "printf").is_some()
+/// True when any non-comment line opens an unquoted heredoc (`<<EOF` / `<<-EOF`).
+fn has_unquoted_heredoc_opener(lines: &[&str]) -> bool {
+    for line in lines {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find("<<") {
+            let after = &rest[pos + 2..];
+            if let Some(stripped) = after.strip_prefix('<') {
+                rest = stripped;
+                continue;
+            }
+            let delim = after.strip_prefix('-').unwrap_or(after).trim_start();
+            if delim
+                .as_bytes()
+                .first()
+                .is_some_and(|&b| !matches!(b, b'\'' | b'"' | b'\\'))
+            {
+                return true;
+            }
+            rest = after;
+        }
+    }
+    false
+}
+
+fn is_unshadowed_awk_cmd(
+    script: &Script<'_>,
+    idx: usize,
+    cmd: &crate::linter::shell_words::ScriptCommand,
+) -> bool {
+    let is_awk = cmd
+        .words()
+        .first()
+        .is_some_and(|w| matches!(w.raw.as_str(), "awk" | "gawk" | "mawk" | "nawk"));
+    cmd.reach == Reach::Code
+        && is_awk
+        && !script
+            .commands()
+            .iter()
+            .any(|ch| ch.parent == Some(idx) && ch.reach == Reach::Given)
+}
+
+fn line_byte_starts(source: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0usize;
+    for seg in source.split_inclusive('\n') {
+        starts.push(offset);
+        offset += seg.len();
+    }
+    starts
+}
+
+/// Build `0-based line_idx -> (raw_line, masked_line)` masking ONLY pure
+/// single-quoted arguments of literal `Reach::Code` `awk`/`gawk`/`mawk`/`nawk`
+/// commands whose interior bytes are also confirmed inert by `mask_inert`.
+fn build_awk_masked_lines(
+    source: &str,
+    lines: &[&str],
+    script: &Script<'_>,
+    heredoc_body: &HashSet<usize>,
+) -> HashMap<usize, (String, String)> {
+    if crate::linter::quoting::unterminated_quote(source).is_some()
+        || has_unquoted_heredoc_opener(lines)
+    {
+        return HashMap::new();
+    }
+    let inert = crate::linter::quoting::mask_inert(source);
+    let line_starts = line_byte_starts(source);
+    let mut out = HashMap::new();
+    for (idx, cmd) in script.commands().iter().enumerate() {
+        if !is_unshadowed_awk_cmd(script, idx, cmd) {
+            continue;
+        }
+        let line_idx = line_starts
+            .partition_point(|&s| s <= cmd.start())
+            .saturating_sub(1);
+        let (Some(&line_start), Some(&raw_line)) = (line_starts.get(line_idx), lines.get(line_idx))
+        else {
+            continue;
+        };
+        if heredoc_body.contains(&(line_idx + 1))
+            || raw_line.contains("${")
+            || raw_line.contains('`')
+        {
+            continue;
+        }
+        mask_awk_args_on_line(
+            cmd.words(),
+            line_idx,
+            line_start,
+            raw_line,
+            inert.as_bytes(),
+            &mut out,
+        );
+    }
+    out
+}
+
+fn inert_single_quoted_rel_span(
+    w: &crate::linter::shell_words::ShellWord,
+    line_start: usize,
+    line_end: usize,
+    inert_bytes: &[u8],
+) -> Option<(usize, usize)> {
+    let raw = w.raw.as_bytes();
+    if raw.len() < 3 || raw[0] != b'\'' || raw[raw.len() - 1] != b'\'' {
+        return None;
+    }
+    if raw[1..raw.len() - 1].contains(&b'\'') {
+        return None;
+    }
+    let w_start = w.col.saturating_sub(1);
+    let w_end = w_start + raw.len();
+    if w_start < line_start || w_end > line_end {
+        return None;
+    }
+    let all_inert = inert_bytes
+        .get(w_start + 1..w_end - 1)
+        .is_some_and(|s| s.iter().all(|&b| b == b'x'));
+    all_inert.then_some((w_start - line_start + 1, w_end - line_start - 1))
+}
+
+fn mask_awk_args_on_line(
+    words: &[crate::linter::shell_words::ShellWord],
+    line_idx: usize,
+    line_start: usize,
+    raw_line: &str,
+    inert_bytes: &[u8],
+    out: &mut HashMap<usize, (String, String)>,
+) {
+    let line_end = line_start + raw_line.len();
+    for w in words.iter().skip(1) {
+        let Some((rel_start, rel_end)) =
+            inert_single_quoted_rel_span(w, line_start, line_end, inert_bytes)
+        else {
+            continue;
+        };
+        let entry = out
+            .entry(line_idx)
+            .or_insert_with(|| (raw_line.to_string(), raw_line.to_string()));
+        let mut bytes = entry.1.as_bytes().to_vec();
+        if let Some(slice) = bytes.get_mut(rel_start..rel_end) {
+            slice.fill(b'x');
+            if let Ok(masked) = String::from_utf8(bytes) {
+                entry.1 = masked;
+            }
+        }
+    }
 }
 
 /// Run the taint pass over a whole script.
@@ -254,19 +389,12 @@ fn needs_raw_line(line: &str) -> bool {
 pub fn analyze(source: &str) -> TaintMap {
     let lines: Vec<&str> = source.lines().collect();
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
-    let masked_lines: Vec<String> = if crate::linter::quoting::unterminated_quote(source).is_some()
-    {
-        Vec::new()
-    } else {
-        crate::linter::quoting::mask_inert(source)
-            .lines()
-            .map(String::from)
-            .collect()
-    };
+    let script = Script::new(source);
+    let awk_masked = build_awk_masked_lines(source, &lines, &script, &heredoc_body);
     let in_function = function_body_lines(&lines);
     let validators = collect_validator_functions(&lines);
     let mut untaints = guard_untaints(&lines, &in_function);
-    for (idx, name) in checked_names(&Script::new(source)) {
+    for (idx, name) in checked_names(&script) {
         // `$1` in a function is another `$1`.
         let is_parameter = positional_taint(&name).is_some();
         let is_used = |l: &usize| lines.get(*l).is_some_and(|l| var_names(l).contains(&name));
@@ -282,14 +410,10 @@ pub fn analyze(source: &str) -> TaintMap {
             continue;
         }
         ctx.in_function = in_function.contains(&idx);
-        let eff = if needs_raw_line(line) {
-            *line
-        } else {
-            masked_lines
-                .get(idx)
-                .filter(|m| m.len() == line.len())
-                .map_or(*line, String::as_str)
-        };
+        let eff = awk_masked
+            .get(&idx)
+            .filter(|(stored_raw, _)| stored_raw == line)
+            .map_or(*line, |(_, masked)| masked.as_str());
         apply_line(&mut ctx, eff, idx + 1, blocks.get(idx).copied().flatten());
         apply_validator_call(&mut ctx, line, &validators, idx + 1);
         apply_untaints(&mut ctx, untaints.get(&idx), idx + 1);
@@ -299,7 +423,7 @@ pub fn analyze(source: &str) -> TaintMap {
     TaintMap {
         changes: ctx.changes,
         in_function,
-        masked_lines,
+        awk_masked,
     }
 }
 
