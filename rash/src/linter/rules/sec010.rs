@@ -385,63 +385,77 @@ fn step_self_contained_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8
     true
 }
 
-const PRECEDING_BANNED_WORDS: &[&str] = &[
-    "case",
-    "esac",
-    "function",
-    "alias",
-    "eval",
-    "source",
-    "shopt",
-    "trap",
-    "enable",
-    "builtin",
-    "command",
-    "exec",
-    "env",
-    "time",
-    "hash",
-    "set",
-    "chdir",
-    "let",
-    "if",
-    "then",
-    "elif",
-    "else",
-    "fi",
-    "while",
-    "until",
-    "for",
-    "select",
-    "do",
-    "done",
-    "declare",
-    "typeset",
-    "local",
-    "nameref",
-    "read",
-    "readarray",
-    "mapfile",
-    "printf",
-    "getopts",
+const PRECEDING_ALLOWED_COMMANDS: &[&str] = &[
+    "true",
+    "false",
+    ":",
+    "exit",
+    "echo",
+    "mkdir",
+    "touch",
+    "rm",
+    "cp",
+    "mv",
+    "ln",
+    "cat",
+    "chmod",
+    "chown",
+    "chgrp",
+    "install",
+    "test",
+    "[",
+    "cd",
+    "pwd",
+    "ls",
+    "git",
+    "mktemp",
+    "dirname",
+    "basename",
+    "sleep",
+    "date",
+    "id",
+    "uname",
+    "whoami",
+    "grep",
+    "sed",
+    "head",
+    "tail",
+    "cut",
+    "tr",
+    "sort",
+    "uniq",
+    "wc",
+    "tee",
+    "tar",
+    "gzip",
+    "curl",
+    "wget",
+    "systemctl",
+    "forjar",
 ];
 
-const PRECEDING_SENSITIVE_ENV_VARS: &[&str] = &[
-    "PATH",
-    "IFS",
-    "ENV",
-    "BASH_ENV",
-    "CDPATH",
-    "SHELLOPTS",
-    "BASHOPTS",
-    "TMPDIR",
-    "HOME",
-    "ZDOTDIR",
-    "PS4",
-    "FPATH",
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-];
+fn is_sensitive_env_var(name: &str) -> bool {
+    name.starts_with("LD_")
+        || name.starts_with("DYLD_")
+        || matches!(
+            name,
+            "PATH"
+                | "IFS"
+                | "ENV"
+                | "BASH_ENV"
+                | "CDPATH"
+                | "SHELLOPTS"
+                | "BASHOPTS"
+                | "TMPDIR"
+                | "HOME"
+                | "ZDOTDIR"
+                | "PS4"
+                | "FPATH"
+                | "SHELL"
+                | "SUDO_ASKPASS"
+                | "GCONV_PATH"
+        )
+}
 
 fn step_self_contained_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
@@ -472,14 +486,6 @@ fn step_self_contained_byte(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>)
     }
 }
 
-fn is_pure_command_word(cmd: &str) -> bool {
-    !cmd.is_empty()
-        && cmd != "."
-        && cmd
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
-}
-
 fn is_single_shell_word(rhs: &str) -> bool {
     let mut quote: Option<u8> = None;
     for &b in rhs.as_bytes() {
@@ -496,7 +502,47 @@ fn is_single_shell_word(rhs: &str) -> bool {
     quote.is_none()
 }
 
-fn clause_has_pure_command(clause: &str) -> bool {
+fn is_safe_set_opts(clause: &str) -> bool {
+    let Some(rest) = clause
+        .strip_prefix("set ")
+        .or_else(|| clause.strip_prefix("set\t"))
+    else {
+        return false;
+    };
+    let mut iter = rest.split_whitespace();
+    let mut seen = false;
+    while let Some(tok) = iter.next() {
+        seen = true;
+        match tok {
+            "-e" | "-u" | "-eu" | "-ue" | "-x" | "-ex" | "-eux" => {}
+            "-o" | "-euo" => {
+                let Some(opt) = iter.next() else {
+                    return false;
+                };
+                if !matches!(opt, "pipefail" | "errexit" | "nounset") {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    seen
+}
+
+fn is_export_or_readonly_prefix(rest: &str) -> bool {
+    rest.starts_with("export ")
+        || rest.starts_with("export\t")
+        || rest.starts_with("readonly ")
+        || rest.starts_with("readonly\t")
+}
+
+fn is_allowed_preceding_assign(rest: &str) -> Option<bool> {
+    let (lhs, rhs) = rest.split_once('=')?;
+    is_bare_shell_ident(lhs)
+        .then(|| !is_sensitive_env_var(lhs) && (is_mktemp_cmdsub(rhs) || is_single_shell_word(rhs)))
+}
+
+fn clause_is_allowed_preceding(clause: &str) -> bool {
     let trimmed = clause.trim();
     if trimmed.is_empty() {
         return true;
@@ -511,27 +557,18 @@ fn clause_has_pure_command(clause: &str) -> bool {
     if rest.is_empty() {
         return true;
     }
-    if let Some((lhs, rhs)) = rest.split_once('=') {
-        if is_bare_shell_ident(lhs) {
-            return is_mktemp_cmdsub(rhs) || is_single_shell_word(rhs);
-        }
+    if is_export_or_readonly_prefix(rest) {
+        return is_pure_export_or_readonly(rest);
+    }
+    if rest.starts_with("set ") || rest.starts_with("set\t") {
+        return is_safe_set_opts(rest);
+    }
+    if let Some(ok) = is_allowed_preceding_assign(rest) {
+        return ok;
     }
     rest.split_whitespace()
         .next()
-        .is_none_or(is_pure_command_word)
-}
-
-fn line_has_shadow_or_env_hijack(line: &str) -> bool {
-    PRECEDING_BANNED_WORDS
-        .iter()
-        .any(|w| line_has_shell_word(line, w))
-        || line.split_whitespace().any(|w| w == ".")
-        || PRECEDING_SENSITIVE_ENV_VARS
-            .iter()
-            .any(|v| line_writes_var(line, v))
-        || ((line_has_shell_word(line, "export") || line_has_shell_word(line, "readonly"))
-            && !is_pure_export_or_readonly(line))
-        || (line.contains("${") && line.contains('='))
+        .is_some_and(|cmd| PRECEDING_ALLOWED_COMMANDS.contains(&cmd))
 }
 
 fn line_is_strictly_self_contained(line: &str) -> bool {
@@ -542,8 +579,8 @@ fn line_is_strictly_self_contained(line: &str) -> bool {
         || line.contains("<<")
         || line.contains("[[")
         || line.contains("$'")
-        || line_has_shadow_or_env_hijack(line)
-        || !line.split([';', '&', '|']).all(clause_has_pure_command)
+        || (line.contains("${") && line.contains('='))
+        || !line.split([';', '&', '|']).all(clause_is_allowed_preceding)
     {
         return false;
     }
@@ -577,7 +614,7 @@ fn is_valid_env_assign(tok: &str) -> bool {
     let Some((name, _)) = tok.split_once('=') else {
         return false;
     };
-    is_bare_shell_ident(name) && !PRECEDING_SENSITIVE_ENV_VARS.contains(&name)
+    is_bare_shell_ident(name) && !is_sensitive_env_var(name)
 }
 
 fn consume_flag_options(
@@ -664,7 +701,7 @@ fn consume_allowed_wrapper(tokens: &[&str], pos: usize) -> Option<usize> {
         "sudo" => consume_flag_options(
             tokens,
             pos + 1,
-            &["-H", "-E", "-n", "-i", "-s", "-A", "-k", "-K", "-v"],
+            &["-H", "-E", "-n", "-i", "-k", "-K", "-v"],
             &["-u", "-g", "-C", "-p", "-r", "-t"],
             true,
         ),
@@ -920,15 +957,17 @@ fn is_pure_export_or_readonly(line: &str) -> bool {
     let s = line.trim();
     let Some(rest) = s
         .strip_prefix("export ")
+        .or_else(|| s.strip_prefix("export\t"))
         .or_else(|| s.strip_prefix("readonly "))
+        .or_else(|| s.strip_prefix("readonly\t"))
     else {
         return false;
     };
     let rest = rest.trim_start();
     if let Some((lhs, rhs)) = rest.split_once('=') {
-        is_bare_shell_ident(lhs) && is_pure_clean_rhs(rhs)
+        is_bare_shell_ident(lhs) && !is_sensitive_env_var(lhs) && is_pure_clean_rhs(rhs)
     } else {
-        is_bare_shell_ident(rest)
+        is_bare_shell_ident(rest) && !is_sensitive_env_var(rest)
     }
 }
 
@@ -1234,7 +1273,7 @@ fn step_unquoted_clean(
         *i += 1;
         return ScanStep::Continue;
     }
-    if matches!(b, b'(' | b'`' | b'~') {
+    if matches!(b, b'(' | b'`' | b'~' | b'*' | b'?' | b'[') {
         return ScanStep::Reject;
     }
     if b == b'$' {

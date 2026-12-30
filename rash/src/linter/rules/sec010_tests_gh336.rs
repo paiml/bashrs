@@ -816,3 +816,45 @@ fn test_child_shell_quoted_assign_prefix_hash_set_chdir_and_child_cwd_fire() {
         );
     }
 }
+
+#[test]
+fn test_child_shell_positive_preceding_allowlist_blocks_zsh_ld_sudo_and_globs() {
+    for src in [
+        "#!/bin/zsh\nt=/safe\nprint -v t -r -- \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/zsh\nt=/safe\nzparseopts -D -a t x:\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/zsh\nt=/safe\nnoglob \"e\"xport \"t\"=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/zsh\nnoglob \"c\"d \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/zsh\n- \"c\"d \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/zsh\nnocorrect \"c\"d \"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/zsh\nautoload -Uz sh\nsh -c '\n  rm -rf \"$1\"\n' _ /safe\n",
+        "#!/bin/sh\nLD_AUDIT=\"$1\"\nexport LD_AUDIT\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nLD_PRELOAD=\"$1\"\nexport LD_PRELOAD\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nDYLD_INSERT_LIBRARIES=\"$1\"\nexport DYLD_INSERT_LIBRARIES\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nSHELL=\"$1\"\nsudo -s sh -c '\n  rm -rf \"$1\"\n' _ /safe\n",
+        "#!/bin/sh\nSUDO_ASKPASS=\"$1\"\nsudo -A sh -c '\n  rm -rf \"$1\"\n' _ /safe\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+    let glob_src = "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  cd /safe\n  rm -rf \"$1\"\n' _ *\n";
+    let glob_lines = sec010_lines(glob_src);
+    assert!(
+        glob_lines.contains(&5),
+        "forwarded glob must not mask child rm on line 5, got: {glob_lines:?}"
+    );
+    let safe_src = "#!/bin/sh\nset -euo pipefail\nt=$(mktemp -d)\nsudo -u appuser sh -c '\n  cd \"$1\" && git init -q r\n' _ \"$t\"\n";
+    let safe_errs: Vec<_> = check(safe_src)
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .collect();
+    assert!(
+        safe_errs.is_empty(),
+        "set -euo pipefail + mktemp + sudo -u sh -c must stay clear, got: {safe_errs:?}"
+    );
+}
