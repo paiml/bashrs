@@ -1207,6 +1207,28 @@ fn test_cwd_taint_non_regressions_and_safe_cd_resets() {
             "#!/bin/sh\nsh -c 'echo ok' _ /safe ; sh() { command sh \"$@\" \"$1\"; }\nsh -c '\n  rm -rf \"$1\"\n' _ /safe\n",
             4,
         ),
+        (
+            "#!/bin/sh\nif sh -c 'false' _ /safe\nthen sh -c 'true' _ /safe\n  USER_FILE=/safe\nelse sh -c '\n  rm -rf \"$1\"\n' _ \"$USER_FILE\"\nfi\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\nsh -c 'echo ok' _ /safe <<true\nUSER_FILE=/safe\ntrue\nsh -c '\n  rm -rf \"$1\"\n' _ \"$USER_FILE\"\n",
+            6,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /nonexistent && true || rm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app && true & rm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app && cd - && rm -rf build\n",
+            3,
+        ),
+        ("#!/bin/sh\ncd -- -\"$1\" || exit 1\nrm -rf build\n", 3),
+        ("#!/bin/sh\ncd -\"$1\" || exit 1\nrm -rf build\n", 3),
     ] {
         let diags = check(src).diagnostics;
         assert!(

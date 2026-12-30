@@ -242,7 +242,12 @@ fn is_safe_and_cd(line: &str) -> bool {
         )
         .unwrap()
     });
-    !line.contains(';') && SAFE_AND_CD.is_match(line)
+    let Some(m) = SAFE_AND_CD.find(line) else {
+        return false;
+    };
+    let rest = &line[m.end()..];
+    !rest.contains([';', '|', '(', ')', '`', '\\', '\n'])
+        && !rest.replace(">&", "").replace("<&", "").contains('&')
 }
 
 fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
@@ -325,6 +330,30 @@ fn strip_inline_comment_for_cd<'a>(
     }
 }
 
+fn is_cd_flag(tok: &str) -> bool {
+    tok.starts_with('-')
+        && tok.len() > 1
+        && tok[1..]
+            .bytes()
+            .all(|b| matches!(b, b'L' | b'P' | b'e' | b'@'))
+}
+
+fn extract_cd_target(args: &str) -> &str {
+    let clause = args.split([';', '&', '|']).next().unwrap_or("");
+    let mut end_of_opts = false;
+    for tok in clause.split_whitespace() {
+        if !end_of_opts && tok == "--" {
+            end_of_opts = true;
+            continue;
+        }
+        if !end_of_opts && is_cd_flag(tok) {
+            continue;
+        }
+        return tok;
+    }
+    ""
+}
+
 fn update_cwd_on_cd(
     code_part: &str,
     line_num: usize,
@@ -354,10 +383,7 @@ fn update_cwd_on_cd(
         return;
     }
     let args = code_part.get(cd_col + 2..).unwrap_or("");
-    let target = args
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
-        .find(|t| !(t.is_empty() || (t.starts_with('-') && t.len() > 1)))
-        .unwrap_or("");
+    let target = extract_cd_target(args);
     if target.contains('$') {
         let kind = taint.line_taint(line_num, code_part);
         if kind != TaintKind::Clean {
@@ -784,24 +810,63 @@ fn line_is_strictly_self_contained(line: &str) -> bool {
     quote.is_none()
 }
 
-fn preceding_lines_are_simple(lines: &[&str], open_idx: usize, out: &MaskedChildSource) -> bool {
-    for (i, &line) in lines[..open_idx].iter().enumerate() {
-        if out.child_line_mask.get(i).copied().unwrap_or(false)
-            && !out.for_parent_cwd[i].contains([';', '&', '|', '(', ')', '{', '}', '`', '\\'])
-        {
-            continue;
-        }
-        if has_non_blank_whitespace(line) {
-            return false;
-        }
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        if !line_is_strictly_self_contained(line) {
-            return false;
-        }
+fn is_simple_masked_child_line(
+    regions: &crate::linter::quoting::QuotedRegions,
+    i: usize,
+    out: &MaskedChildSource,
+) -> bool {
+    if !out.child_line_mask.get(i).copied().unwrap_or(false) || is_heredoc_line(regions, i) {
+        return false;
     }
-    true
+    let masked = &out.for_parent_cwd[i];
+    if masked.contains([';', '&', '|', '(', ')', '{', '}', '`', '\\', '<']) {
+        return false;
+    }
+    !matches!(
+        masked.split_whitespace().next(),
+        Some(
+            "if" | "then"
+                | "else"
+                | "elif"
+                | "do"
+                | "fi"
+                | "done"
+                | "case"
+                | "esac"
+                | "for"
+                | "while"
+                | "until"
+                | "!"
+        )
+    )
+}
+
+fn is_simple_preceding_line(
+    line: &str,
+    i: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+    out: &MaskedChildSource,
+) -> bool {
+    if is_heredoc_line(regions, i) {
+        return false;
+    }
+    if is_simple_masked_child_line(regions, i, out) {
+        return true;
+    }
+    !has_non_blank_whitespace(line)
+        && (line.trim_start().starts_with('#') || line_is_strictly_self_contained(line))
+}
+
+fn preceding_lines_are_simple(
+    lines: &[&str],
+    open_idx: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+    out: &MaskedChildSource,
+) -> bool {
+    lines[..open_idx]
+        .iter()
+        .enumerate()
+        .all(|(i, &line)| is_simple_preceding_line(line, i, regions, out))
 }
 
 fn is_valid_env_assign(tok: &str) -> bool {
@@ -1151,7 +1216,7 @@ fn try_mask_child_match(
         return;
     };
     *skip_until = Some((close_idx, close_col));
-    if !preceding_lines_are_simple(lines, idx, out)
+    if !preceding_lines_are_simple(lines, idx, regions, out)
         || !is_allowed_child_command(lines[idx], match_start)
         || !is_clean_close_boundary(lines[close_idx], close_col)
         || !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint)
@@ -1533,7 +1598,7 @@ fn step_unquoted_clean(rest: &str, i: &mut usize, st: &mut ForwardedScanState) -
         *i += 1;
         return ScanStep::Continue;
     }
-    if matches!(b, b'(' | b'`' | b'~' | b'*' | b'?' | b'[' | b'$') {
+    if matches!(b, b'(' | b'`' | b'~' | b'*' | b'?' | b'[' | b'$' | b'<') {
         return ScanStep::Reject;
     }
     if is_command_terminator(bytes, *i, was_escaped, was_redir) {
