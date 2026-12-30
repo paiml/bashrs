@@ -207,7 +207,8 @@ fn strip_literals_and_comment(
 
 const CWD_RESET_BLOCK_WORDS: &[&str] = &[
     "if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "select", "do",
-    "done", "function", "break", "continue", "alias", "eval", "trap",
+    "done", "function", "break", "continue", "return", "alias", "eval", "trap", "enable", "shopt",
+    "source",
 ];
 
 fn line_blocks_cwd_reset(
@@ -231,7 +232,7 @@ fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
 fn is_standalone_safe_cd(line: &str) -> bool {
     static SAFE_CD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+/[A-Za-z0-9._/@:+-]+(?:[ \t]+(?:[0-9]*>\|?[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*(?:[ \t]*\|\|[ \t]*(?:exit|return)(?:[ \t]+[0-9]+)?)?[ \t]*$",
+            r"^[ \t]*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+/[A-Za-z0-9._/@:+-]+(?:[ \t]+(?:[0-9]*>\|?[A-Za-z0-9._/@:+-]+|[0-9]*>&[0-9]+))*(?:[ \t]*\|\|[ \t]*exit(?:[ \t]+[0-9]+)?)?[ \t]*$",
         )
         .unwrap()
     });
@@ -262,25 +263,40 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
 }
 
 fn consume_redir_prefix(bytes: &[u8], i: usize) -> Option<usize> {
+    if matches!(bytes.get(i), Some(b'>' | b'<')) && bytes.get(i + 1) == Some(&b'(') {
+        return None;
+    }
     if bytes.get(i) == Some(&b'&') && bytes.get(i + 1) == Some(&b'>') {
-        let extra = usize::from(bytes.get(i + 2) == Some(&b'>'));
-        return Some(i + 2 + extra);
+        let mut k = i + 2;
+        while matches!(bytes.get(k), Some(b'>' | b'|' | b'!')) {
+            k += 1;
+        }
+        return Some(k);
     }
     let mut j = i;
     while bytes.get(j).is_some_and(u8::is_ascii_digit) {
         j += 1;
     }
-    if !matches!(bytes.get(j), Some(b'>' | b'<')) {
+    if !matches!(bytes.get(j), Some(b'>' | b'<')) || bytes.get(j + 1) == Some(&b'(') {
         return None;
     }
     let mut k = j + 1;
-    if matches!(bytes.get(k), Some(b'>' | b'<' | b'|' | b'&')) {
+    while matches!(bytes.get(k), Some(b'>' | b'<' | b'|' | b'&' | b'!')) {
         k += 1;
     }
-    if bytes.get(j) == Some(&b'<') && k == j + 2 && bytes.get(k) == Some(&b'<') {
+    if bytes.get(j) == Some(&b'<') && k == j + 2 && bytes.get(k) == Some(&b'-') {
         k += 1;
     }
     Some(k)
+}
+
+fn push_next_rm_char(rest: &str, i: &mut usize, out: &mut String) -> bool {
+    let Some(ch) = rest[*i..].chars().next() else {
+        return false;
+    };
+    out.push(ch);
+    *i += ch.len_utf8();
+    true
 }
 
 fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, allow_escape: bool, out: &mut String) {
@@ -294,11 +310,57 @@ fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, allow_escape: bool, o
         if allow_escape && b == b'\\' && *i + 1 < bytes.len() {
             *i += 1;
         }
-        let Some(ch) = rest[*i..].chars().next() else {
+        if !push_next_rm_char(rest, i, out) {
             return;
-        };
-        out.push(ch);
-        *i += ch.len_utf8();
+        }
+    }
+}
+
+fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> bool {
+    let bytes = rest.as_bytes();
+    let b = bytes[*i];
+    if b == b'$' && bytes.get(*i + 1) == Some(&b'\'') {
+        *i += 2;
+        consume_rm_quoted(rest, i, b'\'', true, out);
+        return true;
+    }
+    if b == b'\'' || b == b'"' {
+        *i += 1;
+        consume_rm_quoted(rest, i, b, b == b'"', out);
+        return true;
+    }
+    if b == b'\\' && *i + 1 < bytes.len() {
+        *i += 1;
+    }
+    push_next_rm_char(rest, i, out)
+}
+
+fn consume_rm_parens(rest: &str, i: &mut usize, out: &mut String) {
+    let bytes = rest.as_bytes();
+    if bytes.get(*i) != Some(&b'(') {
+        return;
+    }
+    out.push('(');
+    *i += 1;
+    let mut depth = 1usize;
+    while *i < bytes.len() && depth > 0 {
+        match bytes[*i] {
+            b'(' => {
+                depth += 1;
+                out.push('(');
+                *i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                out.push(')');
+                *i += 1;
+            }
+            _ => {
+                if !step_rm_atom(rest, i, out) {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -307,27 +369,20 @@ fn read_rm_word(rest: &str, i: &mut usize) -> String {
     let mut out = String::new();
     while *i < bytes.len() {
         let b = bytes[*i];
-        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'<' | b'>') {
+        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')') {
             break;
         }
-        if b == b'$' && bytes.get(*i + 1) == Some(&b'\'') {
-            *i += 2;
-            consume_rm_quoted(rest, i, b'\'', true, &mut out);
-        } else if b == b'\'' {
-            *i += 1;
-            consume_rm_quoted(rest, i, b'\'', false, &mut out);
-        } else if b == b'"' {
-            *i += 1;
-            consume_rm_quoted(rest, i, b'"', true, &mut out);
-        } else {
-            if b == b'\\' && *i + 1 < bytes.len() {
-                *i += 1;
-            }
-            let Some(ch) = rest[*i..].chars().next() else {
+        if matches!(b, b'<' | b'>') {
+            if bytes.get(*i + 1) != Some(&b'(') {
                 break;
-            };
-            out.push(ch);
-            *i += ch.len_utf8();
+            }
+            out.push(b as char);
+            *i += 1;
+            consume_rm_parens(rest, i, &mut out);
+        } else if b == b'(' {
+            consume_rm_parens(rest, i, &mut out);
+        } else if !step_rm_atom(rest, i, &mut out) {
+            break;
         }
     }
     out
@@ -460,15 +515,11 @@ fn track_cwd_taint(
     result: &mut LintResult,
 ) {
     let prev_kind = cwd.kind;
-    let blocks_reset = line_blocks_cwd_reset(line, line_num, regions);
-    if (cwd.kind.is_some() || cwd.oldpwd.is_some()) && blocks_reset {
+    if line_blocks_cwd_reset(line, line_num, regions) {
         cwd.reset_blocked = true;
     }
     if let Some(cd_col) = find_command(line, "cd") {
         update_cwd_on_cd(line, line_num, cd_col, taint, regions, cwd);
-        if (cwd.kind.is_some() || cwd.oldpwd.is_some()) && blocks_reset {
-            cwd.reset_blocked = true;
-        }
     }
     if let Some(kind) = max_taint(prev_kind, cwd.kind) {
         check_rm_under_tainted_cwd(line, line_num, kind, result);

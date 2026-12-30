@@ -1228,6 +1228,62 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd $'-'\nrm -rf build\n",
             5,
         ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat) build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rfv > >(tee /tmp/rm.log) build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat 'a)b') build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf <(true) build\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\nshopt -s extglob\ncd \"$1\" || exit 1\nrm -rf /tmp/@(a) build\n",
+            4,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >&|/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf &>|/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >>|/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >>&|/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf &>>|/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >&!/dev/null build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\nprepare() {\n  cd \"$1\" || return 1\n  test -f .skip && return 0\n  cd /safe\n}\nprepare \"$1\"\nrm -rf build\n",
+            8,
+        ),
+        (
+            "#!/bin/sh\nprepare() {\n  cd \"$1\" || return 1\n  cd /nonexistent || return 1\n}\nprepare \"$1\"\nrm -rf build\n",
+            7,
+        ),
+        (
+            "#!/bin/sh\ncd() { [ \"$1\" = \"/safe\" ] || \\cd \"$@\"; }\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
+            5,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
@@ -1278,6 +1334,10 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
         ),
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\" >/dev/null 2>&1\n",
+            3,
+        ),
+        (
+            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat) /tmp/foo\n",
             3,
         ),
     ] {
