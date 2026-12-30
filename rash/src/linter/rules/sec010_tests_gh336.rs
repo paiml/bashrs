@@ -960,6 +960,34 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\nFOO=1 cd \"$1\" || exit 1\nrm -rf build\n",
             3,
         ),
+        (
+            "#!/bin/sh\ncd \"$1\"\nsh -c ' cd /safe >/dev/null'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\nif true; then\n  cd \"$1\"\n  sh -c ' cd /safe'\n  rm -rf build\nfi\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\"\ntrue && sh -c ' cd /safe'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\"\nsh -c ' cd /safe' _ ~\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\"\nsh -c ' cd /safe && echo \"$HOME\"'\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\"\nA=éééé sh -c 'xcdy ab ' _\nrm -rf build\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\ncd /opt\nsh -c ' cd \"$1\" && rm -rf build' _ \"$1\"\n",
+            3,
+        ),
     ] {
         let lines = sec010_lines(src);
         assert!(

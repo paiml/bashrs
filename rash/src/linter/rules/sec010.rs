@@ -858,8 +858,6 @@ fn try_mask_child_match(
     }
     if regions.layout().get(idx).is_some_and(|l| l.joins)
         || regions.is_literal(idx + 1, match_start + 1)
-        || !preceding_lines_are_simple(lines, idx)
-        || !is_allowed_child_command(lines[idx], match_start)
     {
         return;
     }
@@ -867,13 +865,13 @@ fn try_mask_child_match(
         return;
     };
     *skip_until = Some((close_idx, close_col));
-    if !is_clean_close_boundary(lines[close_idx], close_col)
+    if !preceding_lines_are_simple(lines, idx)
+        || !is_allowed_child_command(lines[idx], match_start)
+        || !is_clean_close_boundary(lines[close_idx], close_col)
         || !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint)
         || !child_body_is_safe_to_scope(lines, (idx, body_start), (close_idx, close_col))
+        || file_changes_dir(&lines[..idx])
     {
-        return;
-    }
-    if file_changes_dir(&lines[..idx]) {
         blank_child_cd_lines(
             &mut out.for_parent_cwd,
             (idx, body_start),
@@ -901,11 +899,23 @@ fn blank_child_cd_lines(out: &mut [String], start: (usize, usize), end: (usize, 
             && to <= line.len()
             && line.is_char_boundary(from)
             && line.is_char_boundary(to)
-            && find_command(&line[from..to], "cd").is_some()
+            && child_span_clears_parent_cwd(line, from, to)
         {
             line.replace_range(from..to, &" ".repeat(to - from));
         }
     }
+}
+
+fn child_span_clears_parent_cwd(line: &str, from: usize, to: usize) -> bool {
+    let Some(cd_pos) = find_command(line, "cd") else {
+        return false;
+    };
+    if cd_pos < from || cd_pos >= to {
+        return false;
+    }
+    let after_cd = &line[cd_pos + 2..];
+    let target = after_cd.split_whitespace().next().unwrap_or("");
+    !target.contains('$') && !target.is_empty() && !target.starts_with('-')
 }
 
 fn find_child_close(
