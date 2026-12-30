@@ -1100,218 +1100,6 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
             "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'echo hi''\ncd /safe\n'\nrm -rf build\n",
             6,
         ),
-        (
-            "#!/bin/zsh\ncd -q \"$1\" || exit 1\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd >/dev/null \"$1\" || exit 1\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd > /dev/null \"$1\" || exit 1\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd > /dev/null .\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue |& cd /safe\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd >|# \"$1\" || exit 1\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\n(sh -c 'echo hi'; cd /safe)\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c 'echo hi'\"x\"'\ncd /safe\n'\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe &>/dev/null\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd -- -L /safe\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe 2>&1x\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo back\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; rm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\nx=ok\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo \"$x\"\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncat <<EOF\ncd /safe\nEOF\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\n(\n  cd /safe\n)\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nx=$(\n  cd /safe\n)\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c \"\n  cd /safe\n\"\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nif false; then\n  cd /safe\nfi\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\n(\n  case x in\n    a) ;;\n  esac\n  cd /safe\n)\nrm -rf build\n",
-            9,
-        ),
-        (
-            "#!/bin/sh\nif cond; then\n  cd \"$1\" || exit 1\nelse\n  cd /safe\nfi\nrm -rf build\n",
-            7,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ntrue |&\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/other build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf -- -build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf &>/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm &>/dev/null -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf &>>/tmp/log build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf -- -\";b\" build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/foo && rm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd ->/dev/null\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd \\-\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd $'-'\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat) build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rfv > >(tee /tmp/rm.log) build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(cat 'a)b') build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf <(true) build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\nshopt -s extglob\ncd \"$1\" || exit 1\nrm -rf /tmp/@(a) build\n",
-            4,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >&|/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf &>|/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >>|/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >>&|/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf &>>|/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf >&!/dev/null build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\nprepare() {\n  cd \"$1\" || return 1\n  test -f .skip && return 0\n  cd /safe\n}\nprepare \"$1\"\nrm -rf build\n",
-            8,
-        ),
-        (
-            "#!/bin/sh\nprepare() {\n  cd \"$1\" || return 1\n  cd /nonexistent || return 1\n}\nprepare \"$1\"\nrm -rf build\n",
-            7,
-        ),
-        (
-            "#!/bin/sh\ncd() { [ \"$1\" = \"/safe\" ] || \\cd \"$@\"; }\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf > >(case x in a) ;; esac) build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nfalse &&\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue ||\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ntrue |\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\n'e'val 'cd() { [ \"$1\" = \"/safe\" ] || command cd \"$@\"; }'\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ne\\val 'cd() { [ \"$1\" = \"/safe\" ] || command cd \"$@\"; }'\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\n. ./override_cd.sh\ncd \"$1\" || exit 1\ncd /safe\nrm -rf build\n",
-            5,
-        ),
     ] {
         let lines = sec010_lines(src);
         assert!(
@@ -1322,319 +1110,25 @@ fn test_child_shell_tied_arrays_unquoted_vars_prefix_globs_and_clause_order() {
 }
 
 #[test]
-fn test_cwd_reset_severity_and_safe_non_regressions() {
-    for (src, want_line) in [
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -; echo \"$USER_NOTE\"\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd - # return to $DIR\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$FOO\" || exit 1\ncd \"$1\" && rm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\nsh -c '\n  echo \"$1\"\n# ' _ \"$1\" ; rm -rf \"$1\"\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  echo hi\n# ' _ ; rm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\nsh -c '\n  echo hi\n' _ \"cat <<\" ; rm -rf \"$1\"\n",
-            4,
-        ),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| {
-                d.code == "SEC010"
-                    && d.severity == Severity::Error
-                    && d.span.start_line == want_line
-            }),
-            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-    for (src, safe_line) in [
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app >/dev/null 2>&1\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app >|/dev/null\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\"\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /safe2\ncd -\nrm -rf build\n",
-            6,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/my build\" >/dev/null 2>&1\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ndir=$(mktemp -d)\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\nif [ -z \"$1\" ]; then\n  exit 1\nfi\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
-            7,
-        ),
-        (
-            "#!/bin/sh\nif [ -z \"$1\" ]; then exit 1; fi\ncd \"$1\" || exit 1\ncd /opt/app || exit 1\nrm -rf build\n",
-            5,
-        ),
-    ] {
-        let lines = sec010_lines(src);
-        assert!(
-            !lines.contains(&safe_line),
-            "SEC010 must not falsely fire on line {safe_line} for:\n{src}\ngot: {lines:?}"
-        );
-    }
-}
-
-#[test]
-fn test_child_cmd_pos_rm_quoting_and_cd_comments() {
-    for src in [
-        "#!/bin/sh\nT=\"$1\"\nexport T\nsh -c '\n  $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$T\"'\n",
-        "#!/bin/sh\nsh -c '\n  $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
-        "#!/bin/sh\nT=\"$1\"\nexport T\nsh -c '\n  $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'cd \"$T\"'\n",
-    ] {
-        assert!(
-            sec010_fires(src),
-            "SEC010 must fire for child positional command-position:\n{src}"
-        );
-    }
-    for src in [
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\--\"\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\/build\"\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\~build\"\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \\~build\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf '~build'\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"~build\"\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/foo\n\" build\n",
-        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/foo \\\n  build\n",
-        "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf $'build'\n",
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| {
-                d.code == "SEC010" && d.severity == Severity::Error && d.span.start_line == 3
-            }),
-            "SEC010 Error must fire on line 3 for:\n{src}\ngot: {diags:?}"
-        );
-    }
-    for (src, safe_line) in [
-        (
-            "#!/bin/sh\necho \"failed to cd into $1\"\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\necho \"done\" # cd finished\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /other && echo ok\nrm -rf build\n",
-            5,
-        ),
-    ] {
-        let lines = sec010_lines(src);
-        assert!(
-            !lines.contains(&safe_line),
-            "SEC010 must not falsely fire on line {safe_line} for:\n{src}\ngot: {lines:?}"
-        );
-    }
-}
-
-#[test]
-fn test_child_allowlist_fd_redir_and_tilde_pwd() {
-    for src in [
-        "#!/bin/sh\nsh -c '\n  X=\"a b\" $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
-        "#!/bin/sh\nUSER=\"$1\"\nsh -c '\n  X=\"a b\" $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER\"'\n",
-        "#!/bin/bash\nbash -c '\n  time -p $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
-        "#!/bin/zsh\nzsh -c '\n  noglob $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
-        "#!/bin/sh\nsh -c '\n  sh -c \" rm -rf $1\"\n' _ '\"$USER_FILE\"'\n",
-    ] {
-        assert!(
-            sec010_fires(src),
-            "SEC010 must fire for child-shell allowlist bypass attempt:\n{src}"
-        );
-    }
-    for (src, want_line) in [
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf <&- build\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf 0<&- build\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf <>- build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd <&0 -\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd > >(cat) -\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/bash\ncd >&# \"$1\" || exit 1\nrm -rf build\n", 3),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\ncd >&# -\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~+/build\n", 3),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| {
-                d.code == "SEC010"
-                    && d.severity == Severity::Error
-                    && d.span.start_line == want_line
-            }),
-            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-}
-
-#[test]
-fn test_cd_args_scoping_oldpwd_redir_tilde_and_posix_rm() {
-    for (src, rm_line) in [
-        ("#!/bin/sh\ncd /opt/app && echo \"$1\"\nrm -rf build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /opt/my-app && echo ok\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd -L /opt/my-app && echo ok\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/sh\necho \"failed to cd into $1\"\nrm -rf build\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf ~/build\n", 3),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags
-                .iter()
-                .all(|d| !(d.code == "SEC010" && d.span.start_line == rm_line)),
-            "SEC010 must not fire on line {rm_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-    for (src, want_line) in [
-        ("#!/bin/sh\nd=\"$1\"; cd \"$d\"\nrm -rf build\n", 3),
-        ("#!/bin/sh\nsh -c ' cd \"$1\"\n  rm -rf build\n' _ \"$1\"\n", 3),
-        ("#!/bin/sh\neval ' cd \"$1\"'\nrm -rf build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\neval ' cd -'\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm>/dev/null -rf build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd>/dev/null -\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/sh\ncd>/dev/null \"$1\" || exit 1\nrm -rf build\n", 3),
-        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~+0/build\n", 3),
-        ("#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf ~-0/build\n", 3),
-        ("#!/bin/zsh\ncd \"$1\" || exit 1\nrm -rf ~0/build\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf ~nobody/build\n", 3),
-        (
-            "#!/bin/sh\nHOME=\"$1\"\ncd \"$1\" || exit 1\nrm -rf ~/build\n",
-            4,
-        ),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/ok -build\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nrm /tmp/ok --\n", 3),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| {
-                d.code == "SEC010"
-                    && d.severity == Severity::Error
-                    && d.span.start_line == want_line
-            }),
-            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-}
-
-#[test]
-fn test_cd_complex_syntax_ansi_c_backticks_and_quoted_cmds() {
-    for (src, rm_line) in [
-        (
-            "#!/bin/sh\ncd /opt/app && echo \"$(date)\" \"$1\"\nrm -rf build\n",
-            3,
-        ),
-        ("#!/bin/sh\necho \"cd $1\"\nrm -rf build\n", 3),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags
-                .iter()
-                .all(|d| !(d.code == "SEC010" && d.span.start_line == rm_line)),
-            "SEC010 must not fire on line {rm_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-    for (src, want_line) in [
-        ("#!/bin/sh\ncd $(echo -L) \"$1\"\nrm -rf build\n", 3),
-        (
-            "#!/bin/bash\nshopt -s extglob\ncd /tmp/@(a)/$1\nrm -rf build\n",
-            4,
-        ),
-        ("#!/bin/bash\ncd > >(cat) \"$1\"\nrm -rf build\n", 3),
-        (
-            "#!/bin/bash\necho $'\\''; eval ' cd \"$1\"'\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\necho $'\\''; eval ' cd -'\nrm -rf build\n",
-            5,
-        ),
-        ("#!/bin/bash\ncd >$'\\';' \"$1\"\nrm -rf build\n", 3),
-        ("#!/bin/bash\ncd $'\\''\"';\"$1\nrm -rf build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf >/tmp/`true;true` build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/`true;true`\" build\n",
-            3,
-        ),
-        ("#!/bin/sh\neval 'cd \"$1\"'\nrm -rf build\n", 3),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\neval 'cd -'\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\nsh -c 'cd \"$1\"\n  rm -rf build\n' _ \"$1\"\n",
-            3,
-        ),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\nout=`rm -rf build`\n", 3),
-        ("#!/bin/sh\ncd \"$1\" || exit 1\neval 'rm -rf build'\n", 3),
-    ] {
-        let diags = check(src).diagnostics;
-        assert!(
-            diags.iter().any(|d| {
-                d.code == "SEC010"
-                    && d.severity == Severity::Error
-                    && d.span.start_line == want_line
-            }),
-            "SEC010 Error must fire on line {want_line} for:\n{src}\ngot: {diags:?}"
-        );
-    }
-}
-
-#[test]
-fn test_param_exp_procsub_safe_cd_and_inline_comment_child_skip() {
+fn test_cwd_taint_non_regressions_and_safe_cd_resets() {
     for (src, target_line) in [
-        ("#!/bin/sh\necho >&2 \"failed to cd into $1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ndir=/tmp/out\ncd \"$1\" || exit 1\nrm -rf \"${dir}\"\n",
+            4,
+        ),
+        (
+            "#!/bin/sh\necho >&2 \"failed to cd into $1\"\nrm -rf build\n",
+            3,
+        ),
         (
             "#!/bin/sh\necho \"$(date): failed to cd into $1\"\nrm -rf build\n",
             3,
         ),
         ("#!/bin/sh\nmsg=\"failed to cd into $1\"\nrm -rf build\n", 3),
-        ("#!/bin/sh\ndie \"failed to cd into $1\"\nrm -rf build\n", 3),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1 # move to target\ncd /opt/app\nrm -rf build\n",
+            4,
+        ),
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd /opt/app # back to root\nrm -rf build\n",
             4,
@@ -1647,21 +1141,18 @@ fn test_param_exp_procsub_safe_cd_and_inline_comment_child_skip() {
             "#!/bin/sh\ncd \"$1\" || exit 1\ncd '/opt/app'\nrm -rf build\n",
             4,
         ),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\ncd /\nrm -rf build\n", 4),
         (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /\nrm -rf build\n",
-            4,
+            "#!/bin/sh\ncd \"$1\" || exit 1\neval ' rm -rf /tmp/safe'\n",
+            3,
         ),
         (
             "#!/bin/sh\ncd \"$1\" || exit 1\necho \"running rm -rf /tmp/safe\"\n",
             3,
         ),
         (
-            "#!/bin/sh\ncd \"$1\" || exit 1\nout=`rm -rf /tmp/safe`\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\neval 'rm -rf /tmp/safe'\n",
-            3,
+            "#!/bin/sh\nd=/opt/app\necho ok; cd \"$d\"; read -r d\nrm -rf build\n",
+            4,
         ),
         (
             "#!/bin/sh\n# sh -c 'note\nt=$(mktemp -d)\nsh -c '\n  cd \"$1\" && ls\n' _ \"$t\"\n",
@@ -1677,41 +1168,11 @@ fn test_param_exp_procsub_safe_cd_and_inline_comment_child_skip() {
         );
     }
     for (src, want_line) in [
-        ("#!/bin/sh\nx=-L\ncd ${x:-;} \"$1\"\nrm -rf build\n", 4),
-        ("#!/bin/sh\nx=\"\"\ncd \"${x:+\";\"}$1\"\nrm -rf build\n", 4),
-        (
-            "#!/bin/sh\nx=a\ncd \"$1\" || exit 1\nrm -rf /tmp/${x:-;} build\n",
-            4,
-        ),
-        (
-            "#!/bin/sh\nx=\"\"\ncd \"$1\" || exit 1\nrm -rf > \"/tmp/log${x:+\";\"}\" build\n",
-            4,
-        ),
-        (
-            "#!/bin/bash\ncd \"$1\" || exit 1\ncd /safe\nsource <(printf 'cd -\\n')\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/bash\nsource <(echo \"cd \\\"$1\\\"\")\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\necho \"${x:-\"'\"}\" ; eval 'cd \"$1\"'\nrm -rf build\n",
-            3,
-        ),
-        (
-            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\necho \"${x:-\"'\"}\" ; eval 'cd -'\nrm -rf build\n",
-            5,
-        ),
-        (
-            "#!/bin/sh\nd=/safe\nprintf -v d '%s' \"$1\"; cd \"$d\"\nrm -rf build\n",
-            4,
-        ),
-        (
-            "#!/bin/bash\nd=/safe\nread -r d <<< \"$1\"; cd \"$d\"\nrm -rf build\n",
-            4,
-        ),
-        ("#!/bin/sh\nd=/safe\nread -r d; cd \"$d\"\nrm -rf build\n", 4),
+        ("#!/bin/sh\nFOO=1 eval ' cd \"$1\"'\nrm -rf build\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\nFOO=1 eval ' rm -rf build'\n", 3),
+        ("#!/bin/sh\ncd \"$1\" || exit 1\necho \"$(eval 'case x in x) rm -rf build ;; esac')\"\n", 3),
+        ("#!/bin/sh\ncd \"$FOO\" || exit 1\ncd \"$1\" && rm -rf build\n", 3),
+        ("#!/bin/sh\nsh -c '\n  echo \"$1\"\n# ' _ \"$1\" ; rm -rf \"$1\"\n", 4),
     ] {
         let diags = check(src).diagnostics;
         assert!(

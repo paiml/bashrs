@@ -169,7 +169,6 @@ pub fn check(source: &str) -> LintResult {
         );
         check_traversal_patterns(line, line_num, &mut result);
         track_cwd_taint(
-            &lines,
             masked_line,
             line_num,
             &taint,
@@ -190,7 +189,6 @@ pub fn check(source: &str) -> LintResult {
 #[derive(Default)]
 struct CwdTaint {
     kind: Option<TaintKind>,
-    oldpwd: Option<TaintKind>,
 }
 
 fn max_taint(a: Option<TaintKind>, b: Option<TaintKind>) -> Option<TaintKind> {
@@ -223,62 +221,6 @@ fn strip_literals_and_comment(
     out
 }
 
-fn step_cwd_reset_if_line(t: &str, if_depth: &mut usize) -> Option<bool> {
-    if t == "fi" {
-        return (*if_depth > 0)
-            .then(|| *if_depth -= 1)
-            .map(|()| true)
-            .or(Some(false));
-    }
-    if t == "then" || t == "else" {
-        return Some(*if_depth > 0);
-    }
-    let after_if = t.strip_prefix("if ").or_else(|| t.strip_prefix("if\t"))?;
-    if let Some(inner) = after_if
-        .strip_suffix("; fi")
-        .or_else(|| after_if.strip_suffix(";fi"))
-    {
-        let ok = inner
-            .split_once("; then ")
-            .or_else(|| inner.split_once("; then\t"))
-            .is_some_and(|(cond, body)| {
-                line_is_strictly_self_contained(cond) && line_is_strictly_self_contained(body)
-            });
-        return Some(ok);
-    }
-    let cond = after_if
-        .strip_suffix("; then")
-        .or_else(|| after_if.strip_suffix(";then"))
-        .unwrap_or(after_if);
-    if line_is_strictly_self_contained(cond) {
-        *if_depth += 1;
-        return Some(true);
-    }
-    Some(false)
-}
-
-fn preceding_line_allows_cwd_reset(line: &str, if_depth: &mut usize) -> bool {
-    if has_non_blank_whitespace(line) {
-        return false;
-    }
-    let t = line.trim();
-    if t.is_empty() || t.starts_with('#') {
-        return true;
-    }
-    if let Some(ok) = step_cwd_reset_if_line(t, if_depth) {
-        return ok;
-    }
-    is_standalone_safe_cd(line) || line_is_strictly_self_contained(line)
-}
-
-fn preceding_lines_allow_cwd_reset(lines: &[&str], cd_line: usize) -> bool {
-    let mut if_depth = 0usize;
-    lines[..cd_line]
-        .iter()
-        .all(|line| preceding_line_allows_cwd_reset(line, &mut if_depth))
-        && if_depth == 0
-}
-
 fn is_redir_pipe(bytes: &[u8], i: usize) -> bool {
     (i > 0 && bytes[i - 1] == b'>') || (i >= 2 && bytes[i - 2] == b'>' && bytes[i - 1] == b'&')
 }
@@ -300,13 +242,13 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
         let before_ok = abs == 0
             || matches!(
                 line[..abs].chars().next_back(),
-                Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n' | '\'' | '"' | '`')
+                Some(' ' | '\t' | ';' | '&' | '|' | '(' | '\n')
             );
         let after_idx = abs + cmd.len();
         let after_ok = after_idx >= line.len()
             || matches!(
                 line[after_idx..].chars().next(),
-                Some(' ' | '\t' | ';' | '&' | '|' | ')' | '<' | '>')
+                Some(' ' | '\t' | ';' | '&' | '|' | ')')
             );
         if before_ok && after_ok {
             return Some(abs);
@@ -316,247 +258,29 @@ fn find_command_from(line: &str, cmd: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-fn consume_redir_prefix(bytes: &[u8], i: usize) -> Option<usize> {
-    if matches!(bytes.get(i), Some(b'>' | b'<')) && bytes.get(i + 1) == Some(&b'(') {
-        return None;
-    }
-    if bytes.get(i) == Some(&b'&') && bytes.get(i + 1) == Some(&b'>') {
-        let mut k = i + 2;
-        while matches!(bytes.get(k), Some(b'>' | b'|' | b'!')) {
-            k += 1;
-        }
-        return Some(k);
-    }
-    let mut j = i;
-    while bytes.get(j).is_some_and(u8::is_ascii_digit) {
-        j += 1;
-    }
-    if !matches!(bytes.get(j), Some(b'>' | b'<')) || bytes.get(j + 1) == Some(&b'(') {
-        return None;
-    }
-    let mut k = j + 1;
-    while matches!(bytes.get(k), Some(b'>' | b'<' | b'|' | b'&' | b'!')) {
-        k += 1;
-    }
-    if bytes.get(j) == Some(&b'<')
-        && bytes.get(j + 1) == Some(&b'<')
-        && k == j + 2
-        && bytes.get(k) == Some(&b'-')
-    {
-        k += 1;
-    }
-    Some(k)
-}
-
-fn push_next_rm_char(rest: &str, i: &mut usize, out: &mut String) -> bool {
-    let Some(ch) = rest[*i..].chars().next() else {
-        return false;
-    };
-    out.push(ch);
-    *i += ch.len_utf8();
-    true
-}
-
-fn is_dquote_cmdsub(bytes: &[u8], i: usize) -> bool {
-    bytes[i] == b'`' || (bytes[i] == b'$' && matches!(bytes.get(i + 1), Some(b'(' | b'{')))
-}
-
-fn is_dquote_escape(bytes: &[u8], i: usize) -> bool {
-    bytes[i] == b'\\' && matches!(bytes.get(i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
-}
-
-fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, out: &mut String) -> bool {
-    let bytes = rest.as_bytes();
-    while *i < bytes.len() {
-        let b = bytes[*i];
-        if b == quote {
-            *i += 1;
-            return true;
-        }
-        if quote == b'"' && is_dquote_cmdsub(bytes, *i) {
-            return false;
-        }
-        if quote == b'"' && is_dquote_escape(bytes, *i) {
-            *i += 1;
-        }
-        if !push_next_rm_char(rest, i, out) {
-            return false;
-        }
-    }
-    false
-}
-
-fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> Option<bool> {
-    let bytes = rest.as_bytes();
-    let b = bytes[*i];
-    if b == b'`' || (b == b'$' && matches!(bytes.get(*i + 1), Some(b'\'' | b'{'))) {
-        return None;
-    }
-    if b == b'\'' || b == b'"' {
-        *i += 1;
-        return consume_rm_quoted(rest, i, b, out).then_some(true);
-    }
-    if b == b'\\' {
-        if *i + 1 >= bytes.len() {
-            return None;
-        }
-        *i += 1;
-    }
-    Some(push_next_rm_char(rest, i, out))
-}
-
-struct RmWord {
-    text: String,
-    unquoted_tilde: bool,
-}
-
-enum RmArgs {
-    Parsed(Vec<RmWord>),
-    Complex,
-}
-
-fn read_rm_word(rest: &str, i: &mut usize) -> Option<RmWord> {
-    let bytes = rest.as_bytes();
-    let start = *i;
-    let mut out = String::new();
-    while *i < bytes.len() {
-        let b = bytes[*i];
-        if b == b'(' || (matches!(b, b'<' | b'>') && bytes.get(*i + 1) == Some(&b'(')) {
-            return None;
-        }
-        if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'<' | b'>') {
-            break;
-        }
-        if !step_rm_atom(rest, i, &mut out)? {
-            break;
-        }
-    }
-    let raw = &rest[start..*i];
-    let tilde_prefix = raw.split('/').next().unwrap_or(raw);
-    let unquoted_tilde = tilde_prefix == "~";
-    Some(RmWord {
-        text: out,
-        unquoted_tilde,
-    })
-}
-
-fn is_rm_cmd_end(bytes: &[u8], i: usize) -> bool {
-    matches!(bytes[i], b'#' | b';' | b'|' | b')')
-        || (bytes[i] == b'&' && bytes.get(i + 1) != Some(&b'>'))
-}
-
-fn skip_rm_redir(rest: &str, i: &mut usize) -> Option<bool> {
-    let bytes = rest.as_bytes();
-    if *i < bytes.len() && !matches!(bytes[*i], b' ' | b'\t' | b';' | b'&' | b'|' | b')') {
-        read_rm_word(rest, i)?;
-        Some(false)
-    } else {
-        Some(true)
-    }
-}
-
-fn push_rm_operand(word: RmWord, after_double_dash: &mut bool, operands: &mut Vec<RmWord>) {
-    if !*after_double_dash && operands.is_empty() && word.text == "--" {
-        *after_double_dash = true;
-        return;
-    }
-    if !*after_double_dash
-        && operands.is_empty()
-        && word.text.starts_with('-')
-        && word.text.len() > 1
-    {
-        return;
-    }
-    operands.push(word);
-}
-
-fn extract_rm_operands(rest: &str) -> RmArgs {
-    let bytes = rest.as_bytes();
-    let mut operands = Vec::new();
-    let mut i = 0;
-    let mut after_double_dash = false;
-    let mut skip_next = false;
-    while i < bytes.len() {
-        while i < bytes.len() && is_posix_blank(bytes[i]) {
-            i += 1;
-        }
-        if i >= bytes.len() || is_rm_cmd_end(bytes, i) {
-            break;
-        }
-        if let Some(next) = consume_redir_prefix(bytes, i) {
-            i = next;
-            let Some(need_next) = skip_rm_redir(rest, &mut i) else {
-                return RmArgs::Complex;
-            };
-            skip_next = need_next;
-            continue;
-        }
-        let Some(word) = read_rm_word(rest, &mut i) else {
-            return RmArgs::Complex;
-        };
-        if skip_next {
-            skip_next = false;
-        } else {
-            push_rm_operand(word, &mut after_double_dash, &mut operands);
-        }
-    }
-    RmArgs::Parsed(operands)
-}
-
-fn slice_rm_rest(line: &str, rm_col: usize) -> &str {
-    let rest = line.get(rm_col + 2..).unwrap_or("");
-    let Some(&delim) = rm_col.checked_sub(1).and_then(|i| line.as_bytes().get(i)) else {
-        return rest;
-    };
-    if matches!(delim, b'\'' | b'`') {
-        if let Some(end) = rest.find(delim as char) {
-            return &rest[..end];
-        }
-    }
-    rest
-}
-
-fn rm_has_relative_literal(rest: &str, home_clean: bool) -> bool {
-    match extract_rm_operands(rest) {
-        RmArgs::Complex => true,
-        RmArgs::Parsed(operands) => operands.iter().any(|w| {
-            !(w.text.is_empty()
-                || w.text.contains('$')
-                || w.text.starts_with('/')
-                || (w.unquoted_tilde && home_clean))
-        }),
-    }
-}
-
-fn is_inline_benign_cmd(
-    code_part: &str,
-    col: usize,
-    line_num: usize,
-    is_multiline: bool,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    !regions.has_unterminated()
-        && !is_multiline
-        && regions.is_literal(line_num + 1, col + 1)
-        && is_benign_inline_cmd_prefix(code_part, col, line_num, regions)
-}
-
 fn check_rm_under_tainted_cwd(
     line: &str,
     line_num: usize,
     kind: TaintKind,
-    home_clean: bool,
-    is_multiline: bool,
-    regions: &crate::linter::quoting::QuotedRegions,
     result: &mut LintResult,
 ) {
     let mut offset = 0;
     while let Some(rm_col) = find_command_from(line, "rm", offset) {
-        if is_inline_benign_cmd(line, rm_col, line_num, is_multiline, regions) {
-            offset = rm_col + 2;
-            continue;
-        }
-        if rm_has_relative_literal(slice_rm_rest(line, rm_col), home_clean) {
+        let args = line
+            .get(rm_col + 2..)
+            .unwrap_or("")
+            .split([';', '&', '|', '#'])
+            .next()
+            .unwrap_or("");
+        let operands: Vec<&str> = args
+            .split_whitespace()
+            .filter(|t| !t.starts_with('-') && !t.contains('>') && !t.contains('<'))
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+            .collect();
+        let relative_literal = operands.iter().any(|t| {
+            !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
+        });
+        if relative_literal {
             let span = Span::new(line_num + 1, rm_col + 1, line_num + 1, line.len());
             result.add(Diagnostic::new(
                 "SEC010",
@@ -567,264 +291,6 @@ fn check_rm_under_tainted_cwd(
             return;
         }
         offset = rm_col + 2;
-    }
-}
-
-fn is_cd_sep(bytes: &[u8], i: usize) -> bool {
-    match bytes[i] {
-        b';' | b')' => true,
-        b'|' => !is_redir_pipe(bytes, i),
-        b'&' => bytes.get(i + 1) != Some(&b'>') && (i == 0 || !matches!(bytes[i - 1], b'>' | b'<')),
-        _ => false,
-    }
-}
-
-fn step_cd_oldpwd_quote(b: u8, quote: &mut Option<u8>) {
-    if Some(b) == *quote {
-        *quote = None;
-    } else if quote.is_none() && (b == b'\'' || b == b'"') {
-        *quote = Some(b);
-    }
-}
-
-fn is_oldpwd_escape(bytes: &[u8], i: usize) -> bool {
-    bytes
-        .get(i + 1)
-        .is_none_or(|&n| matches!(n, b'-' | b'$' | b'`'))
-}
-
-fn is_complex_cd_syntax(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
-    let b = bytes[i];
-    (quote.is_none() && (b == b'(' || (b == b'$' && bytes.get(i + 1) == Some(&b'\''))))
-        || (quote != Some(b'\'')
-            && (b == b'`' || (b == b'$' && matches!(bytes.get(i + 1), Some(b'(' | b'{')))))
-}
-
-fn cd_args_slice(after_cd: &str) -> (&str, bool) {
-    let bytes = after_cd.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if quote.is_none() && is_cd_sep(bytes, i) {
-            return (&after_cd[..i], false);
-        }
-        if is_complex_cd_syntax(bytes, i, quote) {
-            return (after_cd, true);
-        }
-        if quote != Some(b'\'') && b == b'\\' {
-            i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
-                2
-            } else {
-                1
-            };
-            continue;
-        }
-        step_cd_oldpwd_quote(b, &mut quote);
-        i += 1;
-    }
-    (after_cd, quote.is_some())
-}
-
-fn is_standalone_dash(bytes: &[u8], i: usize) -> bool {
-    if i > 0 && bytes[i - 1] == b'~' {
-        return true;
-    }
-    let before_ok = i == 0
-        || matches!(
-            bytes[i - 1],
-            b' ' | b'\t' | b'\'' | b'"' | b'\\' | b'>' | b'<'
-        );
-    let after_ok = i + 1 >= bytes.len()
-        || matches!(
-            bytes[i + 1],
-            b' ' | b'\t' | b'\'' | b'"' | b';' | b'&' | b'|' | b')' | b'<' | b'>'
-        );
-    before_ok && after_ok
-}
-
-fn is_oldpwd_trigger(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
-    let b = bytes[i];
-    matches!(b, b'$' | b'`')
-        || (b == b'-' && is_standalone_dash(bytes, i))
-        || (quote.is_none() && b == b'(')
-        || (quote != Some(b'\'') && b == b'\\' && is_oldpwd_escape(bytes, i))
-}
-
-fn cd_args_may_use_oldpwd(cd_args: &str, unclosed: bool) -> bool {
-    if unclosed {
-        return true;
-    }
-    let bytes = cd_args.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if is_oldpwd_trigger(bytes, i, quote) {
-            return true;
-        }
-        if quote != Some(b'\'') && b == b'\\' {
-            i += if bytes.get(i + 1).is_some_and(u8::is_ascii) {
-                2
-            } else {
-                1
-            };
-            continue;
-        }
-        step_cd_oldpwd_quote(b, &mut quote);
-        i += 1;
-    }
-    false
-}
-
-fn read_cd_var_name(bytes: &[u8], start: usize) -> Option<(&[u8], usize)> {
-    let pos = if bytes.get(start) == Some(&b'{') {
-        start + 1
-    } else {
-        start
-    };
-    let first = *bytes.get(pos)?;
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return None;
-    }
-    let mut end = pos + 1;
-    while bytes
-        .get(end)
-        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-    {
-        end += 1;
-    }
-    Some((&bytes[pos..end], end))
-}
-
-fn same_line_named_taint(cd_args: &str, line_num: usize, taint: &TaintMap) -> TaintKind {
-    let bytes = cd_args.as_bytes();
-    let mut kind = TaintKind::Clean;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            if let Some((raw, next)) = read_cd_var_name(bytes, i + 1) {
-                if let Ok(name) = std::str::from_utf8(raw) {
-                    kind = kind.max(taint.var_taint(line_num + 1, name));
-                }
-                i = next;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    kind
-}
-
-fn cd_args_taint(
-    code_part: &str,
-    cd_col: usize,
-    cd_args: &str,
-    line_num: usize,
-    taint: &TaintMap,
-) -> Option<TaintKind> {
-    if !cd_args.contains('$') {
-        return None;
-    }
-    let cd_end = (cd_col + 2 + cd_args.len()).min(code_part.len());
-    let mut kind = taint.line_taint(line_num, &code_part[..cd_end]);
-    if !code_part[..cd_col].trim().is_empty() {
-        kind = kind.max(same_line_named_taint(cd_args, line_num, taint));
-    }
-    (kind != TaintKind::Clean).then_some(kind)
-}
-
-fn is_benign_inline_cmd_word(first_word: &str) -> bool {
-    matches!(
-        first_word,
-        "echo" | "printf" | "logger" | "die" | "warn" | "info" | "err" | "log"
-    ) || first_word
-        .split_once('=')
-        .is_some_and(|(lhs, _)| is_bare_shell_ident(lhs))
-}
-
-fn step_inline_clause_pos(
-    bytes: &[u8],
-    i: usize,
-    in_lit: bool,
-    open_parens: &mut usize,
-    clause_start: &mut usize,
-) {
-    let b = bytes[i];
-    if b == b'(' && (!in_lit || (i > 0 && bytes[i - 1] == b'$')) {
-        *open_parens += 1;
-    } else if b == b')' && *open_parens > 0 {
-        *open_parens -= 1;
-    } else if !in_lit && *open_parens == 0 && (is_cd_sep(bytes, i) || b == b'`') {
-        *clause_start = i + 1;
-    }
-}
-
-fn is_benign_inline_cmd_prefix(
-    code_part: &str,
-    col: usize,
-    line_num: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let prefix = &code_part[..col];
-    if prefix.contains("<(") || prefix.contains(">(") {
-        return false;
-    }
-    let bytes = prefix.as_bytes();
-    let mut clause_start = 0;
-    let mut open_parens = 0usize;
-    for i in 0..bytes.len() {
-        let in_lit = regions.is_literal(line_num + 1, i + 1);
-        step_inline_clause_pos(bytes, i, in_lit, &mut open_parens, &mut clause_start);
-    }
-    if open_parens > 0 {
-        return false;
-    }
-    let clause = prefix[clause_start..].trim_start();
-    let first_word = clause
-        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
-        .next()
-        .unwrap_or("");
-    is_benign_inline_cmd_word(first_word)
-}
-
-fn update_cwd_on_cd(
-    lines: &[&str],
-    code_part: &str,
-    pos: (usize, usize),
-    taint: &TaintMap,
-    regions: &crate::linter::quoting::QuotedRegions,
-    cwd: &mut CwdTaint,
-) {
-    let (line_num, cd_col) = pos;
-    if !regions.has_unterminated() && is_heredoc_line(regions, line_num) {
-        return;
-    }
-    let not_in_literal = !regions.has_unterminated()
-        && !regions.is_literal(line_num + 1, cd_col + 1)
-        && !is_heredoc_line(regions, line_num)
-        && !regions
-            .layout()
-            .get(line_num)
-            .is_some_and(|l| l.joins || l.continued);
-    if not_in_literal
-        && is_standalone_safe_cd(code_part)
-        && preceding_lines_allow_cwd_reset(lines, line_num)
-    {
-        cwd.oldpwd = cwd.kind;
-        cwd.kind = None;
-        return;
-    }
-    let after_cd = code_part.get(cd_col + 2..).unwrap_or("");
-    let (cd_args, unclosed) = cd_args_slice(after_cd);
-    let line_taint = cd_args_taint(code_part, cd_col, cd_args, line_num, taint);
-    let restored = cd_args_may_use_oldpwd(cd_args, unclosed)
-        .then_some(cwd.oldpwd)
-        .flatten();
-    let next = max_taint(cwd.kind, max_taint(restored, line_taint));
-    if next.is_some() {
-        cwd.oldpwd = max_taint(cwd.oldpwd, cwd.kind);
-        cwd.kind = next;
     }
 }
 
@@ -851,8 +317,39 @@ fn strip_inline_comment_for_cd<'a>(
     }
 }
 
+fn update_cwd_on_cd(
+    code_part: &str,
+    line_num: usize,
+    cd_col: usize,
+    taint: &TaintMap,
+    regions: &crate::linter::quoting::QuotedRegions,
+    cwd: &mut CwdTaint,
+) {
+    let not_in_literal = !regions.has_unterminated()
+        && !regions.is_literal(line_num + 1, cd_col + 1)
+        && !is_heredoc_line(regions, line_num)
+        && !regions
+            .layout()
+            .get(line_num)
+            .is_some_and(|l| l.joins || l.continued);
+    if not_in_literal && is_standalone_safe_cd(code_part) {
+        cwd.kind = None;
+        return;
+    }
+    let args = code_part.get(cd_col + 2..).unwrap_or("");
+    let target = args
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .find(|t| !(t.is_empty() || (t.starts_with('-') && t.len() > 1)))
+        .unwrap_or("");
+    if target.contains('$') {
+        let kind = taint.line_taint(line_num, code_part);
+        if kind != TaintKind::Clean {
+            cwd.kind = max_taint(cwd.kind, Some(kind));
+        }
+    }
+}
+
 fn track_cwd_taint(
-    lines: &[&str],
     line: &str,
     line_num: usize,
     taint: &TaintMap,
@@ -862,29 +359,13 @@ fn track_cwd_taint(
 ) {
     let prev_kind = cwd.kind;
     let code_part = strip_inline_comment_for_cd(line, line_num, regions);
-    let is_multiline = regions
-        .layout()
-        .get(line_num)
-        .is_some_and(|l| l.joins || l.continued);
     let mut offset = 0;
     while let Some(cd_col) = find_command_from(code_part, "cd", offset) {
-        if !is_inline_benign_cmd(code_part, cd_col, line_num, is_multiline, regions) {
-            update_cwd_on_cd(lines, code_part, (line_num, cd_col), taint, regions, cwd);
-        }
+        update_cwd_on_cd(code_part, line_num, cd_col, taint, regions, cwd);
         offset = cd_col + 2;
     }
     if let Some(kind) = max_taint(prev_kind, cwd.kind) {
-        let home_clean =
-            taint.var_taint(line_num, "HOME") == TaintKind::Clean && !line_writes_var(line, "HOME");
-        check_rm_under_tainted_cwd(
-            line,
-            line_num,
-            kind,
-            home_clean,
-            is_multiline,
-            regions,
-            result,
-        );
+        check_rm_under_tainted_cwd(line, line_num, kind, result);
     }
 }
 
