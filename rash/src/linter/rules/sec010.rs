@@ -129,8 +129,10 @@ pub fn check(source: &str) -> LintResult {
     // rule fires on a line the script never executes.
     let heredoc_body = crate::linter::heredoc::quoted_heredoc_lines(source);
 
+    let lines: Vec<&str> = source.lines().collect();
+    let masked_lines = mask_child_shell_source(&lines, &taint, &heredoc_body);
     let mut cwd = CwdTaint::default();
-    for (line_num, line) in source.lines().enumerate() {
+    for (line_num, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
         if trimmed.starts_with('#')
@@ -140,10 +142,10 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        let masked = mask_child_shell_scripts(line);
-        check_file_ops(&masked, line_num, &taint, &mut result);
+        let masked = &masked_lines[line_num];
+        check_file_ops(masked, line_num, &taint, &mut result);
         check_traversal_patterns(line, line_num, &mut result);
-        track_cwd_taint(&masked, line_num, &taint, &mut cwd, &mut result);
+        track_cwd_taint(masked, line_num, &taint, &mut cwd, &mut result);
     }
 
     result
@@ -205,19 +207,187 @@ fn track_cwd_taint(
     }
 }
 
-/// GH-528: the single-quoted script of `sh -c` / `bash -c` is a different shell
-/// scope; its `$1` is that child's own positional, not this script's input.
-/// Blank it (same length, so spans stay valid) before the rule looks at the line.
-fn mask_child_shell_scripts(line: &str) -> String {
-    static CHILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'([^']*)'").unwrap()
+/// Maximum number of lines a single-quoted `sh -c '...'` child script may span.
+const CHILD_SHELL_MAX_LINES: usize = 64;
+
+/// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
+/// multi-line) is a different shell scope; its `$1` is that child's own
+/// positional, not this script's input. Blank it (same byte lengths, so spans
+/// stay valid) only when the closing quote is present and forwarded arguments
+/// after it are not externally tainted.
+fn mask_child_shell_source(
+    lines: &[&str],
+    taint: &TaintMap,
+    heredoc_body: &std::collections::HashSet<usize>,
+) -> Vec<String> {
+    static CHILD_OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'").unwrap()
     });
-    let mut out = line.to_string();
-    for caps in CHILD.captures_iter(line) {
-        let body = caps.get(1).expect("group 1");
-        out.replace_range(body.range(), &" ".repeat(body.len()));
+    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    let mut skip_until: Option<(usize, usize)> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with('#') || heredoc_body.contains(&(idx + 1)) {
+            continue;
+        }
+        for m in CHILD_OPEN.find_iter(line) {
+            try_mask_child_match(
+                lines,
+                idx,
+                (m.start(), m.end()),
+                taint,
+                heredoc_body,
+                &mut skip_until,
+                &mut out,
+            );
+        }
     }
     out
+}
+
+fn try_mask_child_match(
+    lines: &[&str],
+    idx: usize,
+    span: (usize, usize),
+    taint: &TaintMap,
+    heredoc_body: &std::collections::HashSet<usize>,
+    skip_until: &mut Option<(usize, usize)>,
+    out: &mut [String],
+) {
+    let (match_start, body_start) = span;
+    if skip_until.is_some_and(|end| (idx, match_start) <= end) {
+        return;
+    }
+    if !is_unquoted_pos(lines[idx], match_start) {
+        return;
+    }
+    let Some((close_idx, close_col)) = find_child_close(lines, idx, body_start, heredoc_body)
+    else {
+        return;
+    };
+    *skip_until = Some((close_idx, close_col));
+    if lines[close_idx].as_bytes().get(close_col + 1) == Some(&b'\\') {
+        return;
+    }
+    if forwarded_args_external(lines, close_idx, close_col + 1, taint) {
+        return;
+    }
+    blank_span(out, (idx, body_start), (close_idx, close_col));
+}
+
+fn is_unquoted_pos(line: &str, target: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < target && i < bytes.len() {
+        match quote {
+            Some(q) if bytes[i] == q => {
+                quote = None;
+                i += 1;
+            }
+            Some(b'"') if bytes[i] == b'\\' => i += 2,
+            Some(_) => i += 1,
+            None if bytes[i] == b'\\' => i += 2,
+            None if bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                return false;
+            }
+            None if bytes[i] == b'\'' || bytes[i] == b'"' => {
+                quote = Some(bytes[i]);
+                i += 1;
+            }
+            None => i += 1,
+        }
+    }
+    quote.is_none()
+}
+
+fn find_child_close(
+    lines: &[&str],
+    start_idx: usize,
+    start_col: usize,
+    heredoc_body: &std::collections::HashSet<usize>,
+) -> Option<(usize, usize)> {
+    let limit = (start_idx + CHILD_SHELL_MAX_LINES).min(lines.len());
+    for (idx, line) in lines.iter().enumerate().take(limit).skip(start_idx) {
+        if idx > start_idx && heredoc_body.contains(&(idx + 1)) {
+            return None;
+        }
+        let from = if idx == start_idx { start_col } else { 0 };
+        if let Some(rel) = line.get(from..)?.find('\'') {
+            return Some((idx, from + rel));
+        }
+    }
+    None
+}
+
+fn ends_with_unescaped_backslash(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    let count = trimmed.bytes().rev().take_while(|&b| b == b'\\').count();
+    count % 2 == 1
+}
+
+fn forwarded_args_external(
+    lines: &[&str],
+    close_idx: usize,
+    start_col: usize,
+    taint: &TaintMap,
+) -> bool {
+    let limit = (close_idx + 4).min(lines.len());
+    for (idx, line) in lines.iter().enumerate().take(limit).skip(close_idx) {
+        let rest = if idx == close_idx {
+            line.get(start_col..).unwrap_or("")
+        } else {
+            line
+        };
+        let seg = forwarded_segment(rest);
+        if seg.contains("$'") || seg.contains('`') || seg.contains("$(") {
+            return true;
+        }
+        if taint.line_taint(idx, seg) == TaintKind::External {
+            return true;
+        }
+        if !ends_with_unescaped_backslash(rest) {
+            return false;
+        }
+    }
+    true
+}
+
+fn forwarded_segment(rest: &str) -> &str {
+    let bytes = rest.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => {
+                quote = None;
+                i += 1;
+            }
+            Some(b'"') if b == b'\\' => i += 2,
+            Some(_) => i += 1,
+            None if b == b'\\' => i += 2,
+            None if b == b'\'' || b == b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            None if matches!(b, b';' | b'&' | b'|' | b')' | b'#') => {
+                return rest.get(..i).unwrap_or(rest);
+            }
+            None => i += 1,
+        }
+    }
+    rest
+}
+
+fn blank_span(out: &mut [String], start: (usize, usize), end: (usize, usize)) {
+    for (idx, line) in out.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
+        let from = if idx == start.0 { start.1 } else { 0 };
+        let to = if idx == end.0 { end.1 } else { line.len() };
+        if from < to && to <= line.len() && line.is_char_boundary(from) && line.is_char_boundary(to)
+        {
+            line.replace_range(from..to, &" ".repeat(to - from));
+        }
+    }
 }
 
 /// Find a command in a line (word boundary detection)

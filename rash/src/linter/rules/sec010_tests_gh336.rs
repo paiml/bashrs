@@ -293,3 +293,98 @@ fn test_GH336_quoted_absolute_rm_after_tainted_cd_is_not_relative() {
         "quoted absolute rm misread as relative: {lines:?}"
     );
 }
+
+#[test]
+fn test_multiline_child_shell_with_clean_arg_stays_clear() {
+    let src = "#!/bin/sh\nt=$(mktemp -d)\nsudo -u appuser sh -c '\n  cd \"$1\" && git init -q r && cd r\n  [ -d .git ]' _ \"$t\"\n";
+    let errs: Vec<_> = check(src)
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .collect();
+    assert!(errs.is_empty(), "expected 0 SEC010 errors, got: {errs:?}");
+}
+
+#[test]
+fn test_multiline_child_shell_with_external_forwarded_arg_fires() {
+    let src = "#!/bin/sh\nsh -c '\n  cd \"$1\" && rm -rf out\n' _ \"$1\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "external forwarded arg must still fire SEC010"
+    );
+}
+
+#[test]
+fn test_multiline_child_shell_continued_external_arg_fires() {
+    let src = "#!/bin/sh\nsh -c '\n  cd \"$1\"\n' _ \\\n  \"$1\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "line-continued external forwarded arg must still fire SEC010"
+    );
+}
+
+#[test]
+fn test_unclosed_multiline_child_shell_fails_closed() {
+    let src = "#!/bin/sh\nsh -c '\n  cd \"$1\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "unclosed child shell quote must fail closed"
+    );
+}
+
+#[test]
+fn test_multiline_child_shell_cmd_subst_forwarded_arg_fires() {
+    let src = "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' _ \"$(curl -s https://example.com/p)\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "command substitution forwarded arg must fail closed"
+    );
+}
+
+#[test]
+fn test_multiline_child_shell_nested_sh_c_with_external_arg_fires() {
+    let src = "#!/bin/sh\nsh -c '\n  sh -c \"echo nested\"\n  rm -rf \"$1\"\n' _ \"$1\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "nested sh -c inside tainted child shell must still fire SEC010"
+    );
+}
+
+#[test]
+fn test_inline_comment_sh_c_does_not_mask_following_line() {
+    let src = "#!/bin/sh\necho ok # sh -c 'fake\nrm -rf \"$1\"\n# '\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "inline comment sh -c must not mask following code"
+    );
+}
+
+#[test]
+fn test_escaped_single_quote_child_shell_fails_closed() {
+    let src = "#!/bin/sh\nsh -c 'echo '\\''hi'\\''; rm -rf \"$1\"' _ \"$1\"\n";
+    assert!(
+        check(src)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+        "adjacent escaped single-quote child shell must fail closed"
+    );
+}
