@@ -304,202 +304,122 @@ fn line_has_shell_word(line: &str, word: &str) -> bool {
     false
 }
 
-fn line_has_unquoted_heredoc_op(
-    line: &str,
-    idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'<' && bytes[i + 1] == b'<' && !regions.is_literal(idx + 1, i + 1) {
-            if bytes.get(i + 2) == Some(&b'<') {
-                i += 3;
-                continue;
-            }
-            return true;
-        }
-        i += 1;
+fn consume_simple_braced_ident(bytes: &[u8], start: usize) -> Option<usize> {
+    let first = *bytes.get(start)?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
     }
-    false
-}
-
-fn line_is_ambiguous_preceding(
-    lines: &[&str],
-    idx: usize,
-    open_idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let line = lines[idx];
-    if has_non_blank_whitespace(line) || is_heredoc_line(regions, idx) {
-        return true;
+    let mut j = start + 1;
+    while bytes
+        .get(j)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        j += 1;
     }
-    if line.trim_start().starts_with('#') {
-        return false;
-    }
-    let cont_hash = idx < open_idx
-        && ends_with_unescaped_backslash(line)
-        && lines.get(idx + 1).is_some_and(|n| n.starts_with('#'));
-    let multiline_cmdsub = idx < open_idx
-        && line.contains("$(")
-        && regions.layout().get(idx + 1).is_some_and(|l| l.joins);
-    cont_hash
-        || multiline_cmdsub
-        || line.contains("$'")
-        || line_has_shell_word(line, "case")
-        || line_has_shell_word(line, "esac")
-        || line_has_unquoted_heredoc_op(line, idx, regions)
-        || line_has_unquoted_backtick(line, idx, regions)
-        || line_has_ambiguous_hash(line, idx, regions)
-        || line_has_complex_brace_expansion(line, idx, regions)
+    (bytes.get(j) == Some(&b'}')).then_some(j + 1)
 }
 
-fn has_ambiguous_preceding_context(
-    lines: &[&str],
-    open_idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    (0..=open_idx).any(|idx| line_is_ambiguous_preceding(lines, idx, open_idx, regions))
-}
-
-fn line_has_unquoted_backtick(
-    line: &str,
-    idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    line.as_bytes()
-        .iter()
-        .enumerate()
-        .any(|(col, &b)| b == b'`' && !regions.is_literal(idx + 1, col + 1))
-}
-
-fn line_has_ambiguous_hash(
-    line: &str,
-    idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let bytes = line.as_bytes();
-    let mut prev_escaped = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            prev_escaped = true;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'#'
-            && i > 0
-            && !regions.is_literal(idx + 1, i + 1)
-            && (prev_escaped || bytes[i - 1] == b')')
-        {
-            return true;
-        }
-        prev_escaped = false;
-        i += 1;
-    }
-    false
-}
-
-fn brace_expansion_is_complex(bytes: &[u8], start: usize) -> bool {
+fn consume_simple_cmdsub(bytes: &[u8], start: usize) -> Option<usize> {
     let mut j = start;
-    while j < bytes.len() {
+    while j < bytes.len() && bytes[j] != b')' {
         let b = bytes[j];
-        if b == b'}' {
-            return false;
-        }
-        if matches!(b, b'\'' | b'"' | b'\\' | b'`' | b'(' | b'<' | b'{' | b';') {
-            return true;
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'.' | b'-' | b'/')) {
+            return None;
         }
         j += 1;
     }
-    true
+    (j > start && j < bytes.len()).then_some(j + 1)
 }
 
-fn line_has_complex_brace_expansion(
-    line: &str,
-    idx: usize,
-    regions: &crate::linter::quoting::QuotedRegions,
-) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'$'
-            && bytes[i + 1] == b'{'
-            && !regions.is_literal(idx + 1, i + 1)
-            && brace_expansion_is_complex(bytes, i + 2)
-        {
-            return true;
-        }
-        i += 1;
+fn consume_simple_preceding_dollar(bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes.get(i + 1) {
+        Some(b'{') => consume_simple_braced_ident(bytes, i + 2),
+        Some(b'(') => consume_simple_cmdsub(bytes, i + 2),
+        _ => Some(i + 1),
     }
-    false
 }
 
-fn step_prefix_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
+fn step_self_contained_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
-    if *quote == Some(b'\'') {
-        if b == b'\'' {
-            *quote = None;
-        }
+    if Some(b) == *quote {
+        *quote = None;
         *i += 1;
         return true;
     }
-    if b == b'\\' {
-        if *i + 1 >= bytes.len() {
+    if *quote == Some(b'"') && b == b'$' {
+        let Some(next) = consume_simple_preceding_dollar(bytes, *i) else {
             return false;
-        }
-        *i += 2;
+        };
+        *i = next;
         return true;
-    }
-    if b == b'"' {
-        *quote = None;
     }
     *i += 1;
     true
 }
 
-fn step_prefix_unquoted(
-    bytes: &[u8],
-    i: &mut usize,
-    quote: &mut Option<u8>,
-    cmd_start: &mut usize,
-) -> bool {
+fn step_self_contained_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
-    if b == b'\\' {
-        if *i + 1 >= bytes.len() {
-            return false;
-        }
-        *i += 2;
-        return true;
-    }
     if b == b'#' {
         return false;
     }
     if b == b'\'' || b == b'"' {
         *quote = Some(b);
-    } else if matches!(b, b';' | b'&' | b'|' | b'(') {
-        *cmd_start = *i + 1;
+        *i += 1;
+        return true;
+    }
+    if b == b'$' {
+        let Some(next) = consume_simple_preceding_dollar(bytes, *i) else {
+            return false;
+        };
+        *i = next;
+        return true;
     }
     *i += 1;
     true
 }
 
-fn find_command_segment_start(prefix: &str) -> Option<usize> {
-    let bytes = prefix.as_bytes();
+fn step_self_contained_byte(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
+    if quote.is_some() {
+        step_self_contained_quoted(bytes, i, quote)
+    } else {
+        step_self_contained_unquoted(bytes, i, quote)
+    }
+}
+
+fn line_is_strictly_self_contained(line: &str) -> bool {
+    if line.contains(['\\', '`'])
+        || line.contains("<<")
+        || line.contains("[[")
+        || line.contains("$'")
+        || line_has_shell_word(line, "case")
+        || line_has_shell_word(line, "esac")
+    {
+        return false;
+    }
+    let bytes = line.as_bytes();
     let mut quote: Option<u8> = None;
-    let mut cmd_start = 0usize;
-    let mut i = 0usize;
+    let mut i = 0;
     while i < bytes.len() {
-        let ok = if quote.is_some() {
-            step_prefix_quoted(bytes, &mut i, &mut quote)
-        } else {
-            step_prefix_unquoted(bytes, &mut i, &mut quote, &mut cmd_start)
-        };
-        if !ok {
-            return None;
+        if !step_self_contained_byte(bytes, &mut i, &mut quote) {
+            return false;
         }
     }
-    quote.is_none().then_some(cmd_start)
+    quote.is_none()
+}
+
+fn preceding_lines_are_simple(lines: &[&str], open_idx: usize) -> bool {
+    for &line in &lines[..open_idx] {
+        if has_non_blank_whitespace(line) {
+            return false;
+        }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line_is_strictly_self_contained(line) {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_valid_env_assign(tok: &str) -> bool {
@@ -640,18 +560,18 @@ fn tokens_are_allowed_wrappers(tokens: &[&str]) -> bool {
 }
 
 fn is_allowed_child_command(line: &str, match_start: usize) -> bool {
+    if match_start > 0 && !is_posix_blank(line.as_bytes()[match_start - 1]) {
+        return false;
+    }
     let prefix = line.get(..match_start).unwrap_or("");
-    let Some(cmd_start) = find_command_segment_start(prefix) else {
-        return false;
-    };
-    if cmd_start > 0 && prefix[..cmd_start].contains('=') {
-        return false;
-    }
-    let seg = &prefix[cmd_start..];
-    if seg.contains(['\'', '"', '\\', '`', '$', '<', '>', '(', ')', '{', '}', '#']) {
+    if has_non_blank_whitespace(prefix)
+        || prefix.contains([
+            ';', '&', '|', '<', '>', '(', ')', '{', '}', '\'', '"', '\\', '`', '$', '#',
+        ])
+    {
         return false;
     }
-    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    let tokens: Vec<&str> = prefix.split_whitespace().collect();
     tokens_are_allowed_wrappers(&tokens)
 }
 
@@ -692,77 +612,58 @@ fn set_args_rebind(args: &[&str]) -> bool {
     expect_opt
 }
 
-fn is_clause_prefix_keyword(w: &str) -> bool {
-    matches!(
-        w,
-        "if" | "then"
-            | "else"
-            | "elif"
-            | "do"
-            | "!"
-            | "while"
-            | "until"
-            | "for"
-            | "command"
-            | "builtin"
-            | "exec"
-            | "time"
-    )
-}
-
-fn clause_cmd_has_dollar(words: &[&str]) -> bool {
-    let cmd = words
-        .iter()
-        .find(|&&w| !is_clause_prefix_keyword(w) && !is_valid_env_assign(w));
-    cmd.is_some_and(|w| w.contains('$'))
-}
-
-fn clause_rebinds_positionals(part: &str) -> bool {
-    let words: Vec<&str> = part
-        .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    if clause_cmd_has_dollar(&words) {
-        return true;
+fn slice_has_only_child_positionals(slice: &str) -> bool {
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let Some(len) = child_positional_len(bytes, i, bytes.len()) else {
+                return false;
+            };
+            i += len;
+            continue;
+        }
+        if bytes[i] == b'{' || bytes[i] == b'}' {
+            return false;
+        }
+        i += 1;
     }
+    true
+}
+
+fn child_clause_is_safe(part: &str) -> bool {
+    let words: Vec<&str> = part.split_whitespace().collect();
     for (w_idx, &w) in words.iter().enumerate() {
-        let canon: String = w.chars().filter(|&c| c != '\\' && c != '"').collect();
-        if matches!(canon.as_str(), "eval" | "function" | "source" | ".") {
-            return true;
+        let canon: String = w.chars().filter(|&c| c != '"').collect();
+        if matches!(
+            canon.as_str(),
+            "eval" | "alias" | "trap" | "function" | "source" | "." | "read" | "shopt"
+        ) {
+            return false;
         }
         if canon == "set" && set_args_rebind(&words[w_idx + 1..]) {
-            return true;
+            return false;
         }
     }
-    false
+    true
 }
 
-fn child_body_rebinds_positionals(
-    lines: &[&str],
-    start: (usize, usize),
-    end: (usize, usize),
-) -> bool {
+fn child_body_is_safe_to_scope(lines: &[&str], start: (usize, usize), end: (usize, usize)) -> bool {
     for (idx, line) in lines.iter().enumerate().take(end.0 + 1).skip(start.0) {
         let from = if idx == start.0 { start.1 } else { 0 };
         let to = if idx == end.0 { end.1 } else { line.len() };
         let Some(slice) = line.get(from..to) else {
-            continue;
+            return false;
         };
-        if ends_with_unescaped_backslash(slice)
-            || slice.contains("$(")
-            || slice.contains('`')
-            || slice.contains("()")
+        if has_non_blank_whitespace(slice)
+            || slice.contains(['\\', '`', '(', ')', '<', '>'])
+            || !slice_has_only_child_positionals(slice)
+            || !slice.split([';', '&', '|']).all(child_clause_is_safe)
         {
-            return true;
-        }
-        if slice
-            .split([';', '&', '|', '(', ')', '{', '}'])
-            .any(clause_rebinds_positionals)
-        {
-            return true;
+            return false;
         }
     }
-    false
+    true
 }
 
 fn try_mask_child_match(
@@ -780,7 +681,7 @@ fn try_mask_child_match(
     }
     if regions.layout().get(idx).is_some_and(|l| l.joins)
         || regions.is_literal(idx + 1, match_start + 1)
-        || has_ambiguous_preceding_context(lines, idx, regions)
+        || !preceding_lines_are_simple(lines, idx)
         || !is_allowed_child_command(lines[idx], match_start)
     {
         return;
@@ -791,7 +692,7 @@ fn try_mask_child_match(
     *skip_until = Some((close_idx, close_col));
     if !is_clean_close_boundary(lines[close_idx], close_col)
         || !forwarded_args_are_clean(lines, idx, close_idx, close_col + 1, taint)
-        || child_body_rebinds_positionals(lines, (idx, body_start), (close_idx, close_col))
+        || !child_body_is_safe_to_scope(lines, (idx, body_start), (close_idx, close_col))
     {
         return;
     }
@@ -835,30 +736,131 @@ struct ForwardedCtx<'a> {
     end_idx: usize,
 }
 
-fn line_has_secondary_assign(line: &str, assign: &str) -> bool {
+const DYNAMIC_VAR_WRITERS: &[&str] = &[
+    "eval",
+    "source",
+    "alias",
+    "trap",
+    "declare",
+    "typeset",
+    "local",
+    "nameref",
+    "read",
+    "readarray",
+    "mapfile",
+    "printf",
+    "for",
+    "select",
+    "getopts",
+];
+
+fn line_has_dynamic_var_writer(line: &str) -> bool {
     if line.trim_start().starts_with('#') {
         return false;
     }
-    if line_has_shell_word(line, "printf") && line.contains("-v") {
+    if DYNAMIC_VAR_WRITERS
+        .iter()
+        .any(|w| line_has_shell_word(line, w))
+        || line.split_whitespace().any(|w| w == ".")
+    {
         return true;
     }
-    let Some(pos) = line.find(assign) else {
+    line.contains("${") && line.contains('=')
+}
+
+fn is_mktemp_cmdsub(rhs: &str) -> bool {
+    let inner = rhs
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(rhs);
+    let Some(body) = inner.strip_prefix("$(").and_then(|s| s.strip_suffix(')')) else {
         return false;
     };
-    line[..pos].contains([';', '&', '|', '('])
+    (body == "mktemp" || body.starts_with("mktemp "))
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'.' | b'-' | b'/'))
+}
+
+fn is_pure_clean_rhs(rhs: &str) -> bool {
+    if is_mktemp_cmdsub(rhs) {
+        return true;
+    }
+    if rhs.contains([';', '&', '|', '$', '`', '(', ')', '<', '>', '\\']) {
+        return false;
+    }
+    if let Some(inner) = rhs.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return !inner.contains('\'');
+    }
+    if let Some(inner) = rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return !inner.contains('"');
+    }
+    !rhs.contains([' ', '\t', '\'', '"'])
+}
+
+fn is_pure_clean_assignment_line(line: &str, name: &str) -> bool {
+    let mut s = line.trim();
+    if let Some(rest) = s
+        .strip_prefix("export ")
+        .or_else(|| s.strip_prefix("readonly "))
+    {
+        s = rest.trim_start();
+    }
+    let Some(rest) = s.strip_prefix(name) else {
+        return false;
+    };
+    let Some(rhs) = rest.strip_prefix('=') else {
+        return false;
+    };
+    is_pure_clean_rhs(rhs)
+}
+
+fn line_writes_var(line: &str, name: &str) -> bool {
+    if line.trim_start().starts_with('#') {
+        return false;
+    }
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = line[start..].find(name) {
+        let pos = start + rel;
+        let end = pos + name.len();
+        let before_ok =
+            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+        if before_ok
+            && (line[end..].starts_with('=')
+                || line[end..].starts_with("+=")
+                || line[end..].starts_with('['))
+        {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
 }
 
 fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
     let taint_clean = (ctx.open_idx..=ctx.end_idx + 1)
         .all(|at| ctx.taint.var_taint(at, name) == TaintKind::Clean);
-    if !taint_clean {
+    if !taint_clean
+        || ctx
+            .lines
+            .iter()
+            .take(ctx.open_idx + 1)
+            .any(|l| line_has_dynamic_var_writer(l))
+        || line_writes_var(ctx.lines[ctx.open_idx], name)
+    {
         return false;
     }
-    let assign = format!("{name}=");
-    !ctx.lines
-        .iter()
-        .take(ctx.open_idx + 1)
-        .any(|line| line_has_secondary_assign(line, &assign))
+    let mut writes = 0usize;
+    for &line in &ctx.lines[..ctx.open_idx] {
+        if line_writes_var(line, name) {
+            if !is_pure_clean_assignment_line(line, name) {
+                return false;
+            }
+            writes += 1;
+        }
+    }
+    writes > 0 || matches!(name, "HOME" | "PWD" | "TMPDIR")
 }
 
 fn consume_clean_dollar(rest: &str, i: usize, ctx: &ForwardedCtx<'_>) -> Option<usize> {

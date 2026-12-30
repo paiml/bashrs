@@ -617,3 +617,50 @@ fn test_child_shell_brace_formfeed_case_func_and_multi_assign_fire() {
         );
     }
 }
+
+#[test]
+fn test_child_shell_clobber_redirect_multiline_hash_regex_and_var_writes_fire() {
+    for src in [
+        "#!/bin/sh\necho \"$1\" | xargs >|nohup sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nfind \"$1\" -exec >|nohup sh -c '\n  rm -rf \"$1\"\n' _ {} \\;\n",
+        "#!/bin/sh\ny=\"\n# `echo \\\"'\\\"`\n# \"'`\"\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/bash\n[[ a =~ (#) ]] && echo '\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/bash\n[[ a =~ a|# ]] && echo '\nsh -c '\nrm -rf \"$1\"\necho ' # '\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  f( ) {\n    rm -rf \"$1\"\n  }\n  f \"$T\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  c=set\n  </dev/null \"$c\" -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  c=set\n  command -- \"$c\" -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  alias x=set\n  x -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/bash\nexport T=\"$1\"\nbash -c '\n  s{e..e}t -- \"$T\"\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\nexport T=\"$1\"\nsh -c '\n  c=set\n  trap \"\\\"$c\\\" -- \\\"$T\\\"\n  rm -rf \\\"\\$1\\\"\" EXIT\n'\n",
+        "#!/bin/sh\nt=/safe; t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nx=1 t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nexport x=1 t=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=\"\"\n: \"${t:=$1}\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nfor t; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\ndone\n",
+        "#!/bin/bash\nt=/safe/\nt+=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/bash\nt=/safe\nt[0]=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_internal_ambient_cd_still_warns() {
+    let src = "#!/bin/sh\nsh -c '\n  cd \"$FOO\" || exit 1\n  rm -rf build\n'\n";
+    let lines: Vec<usize> = check(src)
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SEC010")
+        .map(|d| d.span.start_line)
+        .collect();
+    assert!(
+        lines.contains(&4),
+        "rm -rf build on line 4 must still fire SEC010 Warning after child cd \"$FOO\", got: {lines:?}"
+    );
+}
