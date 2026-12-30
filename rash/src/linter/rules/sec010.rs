@@ -353,49 +353,59 @@ fn push_next_rm_char(rest: &str, i: &mut usize, out: &mut String) -> bool {
     true
 }
 
-fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, allow_escape: bool, out: &mut String) {
+fn consume_rm_quoted(rest: &str, i: &mut usize, quote: u8, out: &mut String) -> bool {
     let bytes = rest.as_bytes();
     while *i < bytes.len() {
         let b = bytes[*i];
         if b == quote {
             *i += 1;
-            return;
+            return true;
         }
-        if allow_escape && b == b'\\' && *i + 1 < bytes.len() {
+        if quote == b'"'
+            && b == b'\\'
+            && matches!(bytes.get(*i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
+        {
             *i += 1;
         }
         if !push_next_rm_char(rest, i, out) {
-            return;
+            return false;
         }
     }
+    false
 }
 
-fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> bool {
+fn step_rm_atom(rest: &str, i: &mut usize, out: &mut String) -> Option<bool> {
     let bytes = rest.as_bytes();
     let b = bytes[*i];
     if b == b'$' && bytes.get(*i + 1) == Some(&b'\'') {
-        *i += 2;
-        consume_rm_quoted(rest, i, b'\'', true, out);
-        return true;
+        return None;
     }
     if b == b'\'' || b == b'"' {
         *i += 1;
-        consume_rm_quoted(rest, i, b, b == b'"', out);
-        return true;
+        return consume_rm_quoted(rest, i, b, out).then_some(true);
     }
-    if b == b'\\' && *i + 1 < bytes.len() {
+    if b == b'\\' {
+        if *i + 1 >= bytes.len() {
+            return None;
+        }
         *i += 1;
     }
-    push_next_rm_char(rest, i, out)
+    Some(push_next_rm_char(rest, i, out))
+}
+
+struct RmWord {
+    text: String,
+    unquoted_tilde: bool,
 }
 
 enum RmArgs {
-    Parsed(Vec<String>),
+    Parsed(Vec<RmWord>),
     Complex,
 }
 
-fn read_rm_word(rest: &str, i: &mut usize) -> Option<String> {
+fn read_rm_word(rest: &str, i: &mut usize) -> Option<RmWord> {
     let bytes = rest.as_bytes();
+    let start = *i;
     let mut out = String::new();
     while *i < bytes.len() {
         let b = bytes[*i];
@@ -405,11 +415,17 @@ fn read_rm_word(rest: &str, i: &mut usize) -> Option<String> {
         if matches!(b, b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'<' | b'>') {
             break;
         }
-        if !step_rm_atom(rest, i, &mut out) {
+        if !step_rm_atom(rest, i, &mut out)? {
             break;
         }
     }
-    Some(out)
+    let raw = &rest[start..*i];
+    let tilde_prefix = raw.split('/').next().unwrap_or(raw);
+    let unquoted_tilde = raw.starts_with('~') && !tilde_prefix.contains(['\'', '"', '\\']);
+    Some(RmWord {
+        text: out,
+        unquoted_tilde,
+    })
 }
 
 fn is_rm_cmd_end(bytes: &[u8], i: usize) -> bool {
@@ -427,12 +443,12 @@ fn skip_rm_redir(rest: &str, i: &mut usize) -> Option<bool> {
     }
 }
 
-fn push_rm_operand(word: String, after_double_dash: &mut bool, operands: &mut Vec<String>) {
-    if !*after_double_dash && word == "--" {
+fn push_rm_operand(word: RmWord, after_double_dash: &mut bool, operands: &mut Vec<RmWord>) {
+    if !*after_double_dash && word.text == "--" {
         *after_double_dash = true;
         return;
     }
-    if !*after_double_dash && word.starts_with('-') && word.len() > 1 {
+    if !*after_double_dash && word.text.starts_with('-') && word.text.len() > 1 {
         return;
     }
     operands.push(word);
@@ -482,8 +498,11 @@ fn check_rm_under_tainted_cwd(
         let rest = line.get(rm_col + 2..).unwrap_or("");
         let has_relative_literal = match extract_rm_operands(rest) {
             RmArgs::Complex => true,
-            RmArgs::Parsed(operands) => operands.iter().any(|t| {
-                !t.is_empty() && !t.contains('$') && !t.starts_with('/') && !t.starts_with('~')
+            RmArgs::Parsed(operands) => operands.iter().any(|w| {
+                !w.text.is_empty()
+                    && !w.text.contains('$')
+                    && !w.text.starts_with('/')
+                    && !w.unquoted_tilde
             }),
         };
         if has_relative_literal {
@@ -500,15 +519,67 @@ fn check_rm_under_tainted_cwd(
     }
 }
 
+fn is_cd_sep(bytes: &[u8], i: usize) -> bool {
+    match bytes[i] {
+        b';' | b')' => true,
+        b'|' => !is_redir_pipe(bytes, i),
+        b'&' => bytes.get(i + 1) != Some(&b'>') && (i == 0 || bytes[i - 1] != b'>'),
+        _ => false,
+    }
+}
+
+fn step_cd_oldpwd_quote(b: u8, quote: &mut Option<u8>) {
+    if Some(b) == *quote {
+        *quote = None;
+    } else if quote.is_none() && (b == b'\'' || b == b'"') {
+        *quote = Some(b);
+    }
+}
+
+fn is_oldpwd_escape(bytes: &[u8], i: usize) -> bool {
+    bytes
+        .get(i + 1)
+        .is_none_or(|&n| matches!(n, b'-' | b'$' | b'`'))
+}
+
+fn is_oldpwd_trigger(bytes: &[u8], i: usize, quote: Option<u8>) -> bool {
+    let b = bytes[i];
+    matches!(b, b'-' | b'$' | b'`')
+        || (quote != Some(b'\'') && b == b'\\' && is_oldpwd_escape(bytes, i))
+}
+
+fn cd_args_may_use_oldpwd(after_cd: &str) -> bool {
+    let bytes = after_cd.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote.is_none() && is_cd_sep(bytes, i) {
+            break;
+        }
+        if is_oldpwd_trigger(bytes, i, quote) {
+            return true;
+        }
+        if quote != Some(b'\'') && b == b'\\' {
+            i += 2;
+            continue;
+        }
+        step_cd_oldpwd_quote(b, &mut quote);
+        i += 1;
+    }
+    quote.is_some()
+}
+
 fn update_cwd_on_cd(
     lines: &[&str],
+    code_part: &str,
     line: &str,
-    line_num: usize,
-    cd_col: usize,
+    pos: (usize, usize),
     taint: &TaintMap,
     regions: &crate::linter::quoting::QuotedRegions,
     cwd: &mut CwdTaint,
 ) {
+    let (line_num, cd_col) = pos;
     if !regions.has_unterminated() && is_heredoc_line(regions, line_num) {
         return;
     }
@@ -527,17 +598,42 @@ fn update_cwd_on_cd(
         cwd.kind = None;
         return;
     }
-    let after_cd = line.get(cd_col + 2..).unwrap_or("");
+    let after_cd = code_part.get(cd_col + 2..).unwrap_or("");
     let line_taint = if after_cd.contains('$') {
-        let kind = taint.line_taint(line_num, line);
+        let kind = taint.line_taint(line_num, code_part);
         (kind != TaintKind::Clean).then_some(kind)
     } else {
         None
     };
-    let next = max_taint(cwd.kind, max_taint(cwd.oldpwd, line_taint));
+    let restored = cd_args_may_use_oldpwd(after_cd)
+        .then_some(cwd.oldpwd)
+        .flatten();
+    let next = max_taint(cwd.kind, max_taint(restored, line_taint));
     if next.is_some() {
         cwd.oldpwd = max_taint(cwd.oldpwd, cwd.kind);
         cwd.kind = next;
+    }
+}
+
+fn strip_inline_comment_for_cd<'a>(
+    line: &'a str,
+    line_num: usize,
+    regions: &crate::linter::quoting::QuotedRegions,
+) -> &'a str {
+    if regions.has_unterminated() {
+        return line;
+    }
+    let Some(c) = regions.layout().get(line_num).and_then(|l| l.comment) else {
+        return line;
+    };
+    let bytes = line.as_bytes();
+    let is_real_comment = c == 0
+        || matches!(bytes[c - 1], b' ' | b'\t' | b';' | b'&' | b'(')
+        || (bytes[c - 1] == b'|' && !is_redir_pipe(bytes, c - 1));
+    if is_real_comment {
+        line.get(..c).unwrap_or(line)
+    } else {
+        line
     }
 }
 
@@ -551,8 +647,25 @@ fn track_cwd_taint(
     result: &mut LintResult,
 ) {
     let prev_kind = cwd.kind;
-    if let Some(cd_col) = find_command(line, "cd") {
-        update_cwd_on_cd(lines, line, line_num, cd_col, taint, regions, cwd);
+    let code_part = strip_inline_comment_for_cd(line, line_num, regions);
+    let is_joined = regions.layout().get(line_num).is_some_and(|l| l.joins);
+    let mut offset = 0;
+    while let Some(cd_col) = find_command_from(code_part, "cd", offset) {
+        let skip_inline_lit = !regions.has_unterminated()
+            && !is_joined
+            && regions.is_literal(line_num + 1, cd_col + 1);
+        if !skip_inline_lit {
+            update_cwd_on_cd(
+                lines,
+                code_part,
+                line,
+                (line_num, cd_col),
+                taint,
+                regions,
+                cwd,
+            );
+        }
+        offset = cd_col + 2;
     }
     if let Some(kind) = max_taint(prev_kind, cwd.kind) {
         check_rm_under_tainted_cwd(line, line_num, kind, result);
@@ -1141,10 +1254,26 @@ fn slice_has_only_child_positionals(slice: &str) -> bool {
     true
 }
 
+fn is_child_cmd_prefix_word(canon: &str) -> bool {
+    matches!(
+        canon,
+        "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "time" | "coproc"
+    ) || canon
+        .split_once('=')
+        .is_some_and(|(lhs, _)| is_bare_shell_ident(lhs))
+}
+
 fn child_clause_is_safe(part: &str) -> bool {
     let words: Vec<&str> = part.split_whitespace().collect();
+    let mut saw_cmd = false;
     for (w_idx, &w) in words.iter().enumerate() {
         let canon: String = w.chars().filter(|&c| c != '"').collect();
+        if !saw_cmd && !is_child_cmd_prefix_word(&canon) {
+            saw_cmd = true;
+            if canon.contains('$') {
+                return false;
+            }
+        }
         if matches!(
             canon.as_str(),
             "eval"
@@ -1158,6 +1287,14 @@ fn child_clause_is_safe(part: &str) -> bool {
                 | "enable"
                 | "zmodload"
                 | "autoload"
+                | "command"
+                | "builtin"
+                | "exec"
+                | "nohup"
+                | "env"
+                | "xargs"
+                | "nice"
+                | "timeout"
         ) {
             return false;
         }
@@ -1282,10 +1419,17 @@ fn is_bare_shell_ident(s: &str) -> bool {
 
 fn is_pure_export_or_readonly(line: &str) -> bool {
     let s = line.trim();
-    let Some(rest) = s
+    if let Some(rest) = s
         .strip_prefix("export ")
         .or_else(|| s.strip_prefix("export\t"))
-        .or_else(|| s.strip_prefix("readonly "))
+    {
+        let Some((lhs, rhs)) = rest.trim_start().split_once('=') else {
+            return false;
+        };
+        return is_bare_shell_ident(lhs) && !is_sensitive_env_var(lhs) && is_pure_clean_rhs(rhs);
+    }
+    let Some(rest) = s
+        .strip_prefix("readonly ")
         .or_else(|| s.strip_prefix("readonly\t"))
     else {
         return false;

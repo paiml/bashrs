@@ -1400,3 +1400,56 @@ fn test_cwd_reset_severity_and_safe_non_regressions() {
         );
     }
 }
+
+#[test]
+fn test_child_cmd_pos_rm_quoting_and_cd_comments() {
+    for src in [
+        "#!/bin/sh\nT=\"$1\"\nexport T\nsh -c '\n  $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$T\"'\n",
+        "#!/bin/sh\nsh -c '\n  $1 $2\n  rm -rf \"$1\"\n' _ eval 'set -- \"$USER_FILE\"'\n",
+        "#!/bin/sh\nT=\"$1\"\nexport T\nsh -c '\n  $1 \"$2\"\n  rm -rf \"$1\"\n' _ eval 'cd \"$T\"'\n",
+    ] {
+        assert!(
+            sec010_fires(src),
+            "SEC010 must fire for child positional command-position:\n{src}"
+        );
+    }
+    for src in [
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\--\"\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\/build\"\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"\\~build\"\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \\~build\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf '~build'\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"~build\"\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf \"/tmp/foo\n\" build\n",
+        "#!/bin/sh\ncd \"$1\" || exit 1\nrm -rf /tmp/foo \\\n  build\n",
+        "#!/bin/bash\ncd \"$1\" || exit 1\nrm -rf $'build'\n",
+    ] {
+        let diags = check(src).diagnostics;
+        assert!(
+            diags.iter().any(|d| {
+                d.code == "SEC010" && d.severity == Severity::Error && d.span.start_line == 3
+            }),
+            "SEC010 Error must fire on line 3 for:\n{src}\ngot: {diags:?}"
+        );
+    }
+    for (src, safe_line) in [
+        (
+            "#!/bin/sh\necho \"failed to cd into $1\"\nrm -rf build\n",
+            3,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\necho \"done\" # cd finished\nrm -rf build\n",
+            5,
+        ),
+        (
+            "#!/bin/sh\ncd \"$1\" || exit 1\ncd /safe\ncd /other && echo ok\nrm -rf build\n",
+            5,
+        ),
+    ] {
+        let lines = sec010_lines(src);
+        assert!(
+            !lines.contains(&safe_line),
+            "SEC010 must not falsely fire on line {safe_line} for:\n{src}\ngot: {lines:?}"
+        );
+    }
+}
