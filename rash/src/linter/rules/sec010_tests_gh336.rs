@@ -664,3 +664,58 @@ fn test_child_shell_internal_ambient_cd_still_warns() {
         "rm -rf build on line 4 must still fire SEC010 Warning after child cd \"$FOO\", got: {lines:?}"
     );
 }
+
+#[test]
+fn test_child_shell_redir_hash_tilde_shadowing_loops_and_env_hijack_fire() {
+    for src in [
+        "#!/bin/sh\nsh -c '\n  rm -rf \"$1\"\n' >|# _ \"$1\"\n",
+        "#!/bin/bash\nbash -c '\n  rm -rf \"$1\"\n' >&# _ \"$1\"\n",
+        "#!/bin/sh\nHOME=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ ~\n",
+        "#!/bin/sh\nHOME=\"$1\"\nt=~\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nexport 't'=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\nreadonly 't'=\"$1\"\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nA=\"$1\"\nsh() { command sh \"$@\" \"$A\"; }\nsh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\np=\"$1\"\nsudo() { \"$@\" _ \"$p\"; }\nsudo sh -c '\n  rm -rf \"$1\"\n'\n",
+        "#!/bin/sh\np=\"$1\"\nmktemp() {\n  echo \"$p\"\n}\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nalias env='xargs'\nenv sh -c '\n  rm -rf \"$1\"\n' _\n",
+        "#!/bin/sh\nt=/safe\ni=\"\"\nwhile [ \"$i\" != \"xx\" ]; do\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\n  t=\"$1\"\n  i=\"${i}x\"\ndone\n",
+        "#!/bin/bash\npushd \"$1\" >/dev/null\nsh -c '\n  rm -rf \"$1\"\n' _ \"$PWD\"\n",
+        "#!/bin/sh\nexport TMPDIR=\"$1\"\nt=$(mktemp -d)\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+    ] {
+        assert!(
+            check(src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "SEC010" && d.severity == Severity::Error),
+            "SEC010 Error must fire for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_conditional_clean_assign_does_not_silence_ambient() {
+    for src in [
+        "#!/bin/sh\nif false; then\n  t=/safe\nfi\nsh -c '\n  rm -rf \"$1\"\n' _ \"$t\"\n",
+        "#!/bin/sh\nt=/safe\n: && cleanup() {\n  sh -c '\n    rm -rf \"$1\"\n  ' _ \"$t\"\n}\nt=\"$1\"\ncleanup\n",
+    ] {
+        assert!(
+            check(src).diagnostics.iter().any(|d| d.code == "SEC010"),
+            "SEC010 must not be silenced for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn test_child_shell_inherits_tainted_parent_cwd_for_relative_rm() {
+    let src = "#!/bin/sh\ncd \"$1\" || exit 1\nsh -c '\n  rm -rf build\n' _\n";
+    let errs: Vec<usize> = check(src)
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "SEC010" && d.severity == Severity::Error)
+        .map(|d| d.span.start_line)
+        .collect();
+    assert!(
+        errs.contains(&4),
+        "rm -rf build on line 4 must fire SEC010 Error under inherited tainted parent cwd, got: {errs:?}"
+    );
+}

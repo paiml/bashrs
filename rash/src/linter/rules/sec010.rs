@@ -133,6 +133,7 @@ pub fn check(source: &str) -> LintResult {
     let lines: Vec<&str> = source.lines().collect();
     let masked = mask_child_shell_source(&lines, &taint, &regions);
     let mut cwd = CwdTaint::default();
+    let mut child_cwd = CwdTaint::default();
     for (line_num, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
 
@@ -150,8 +151,14 @@ pub fn check(source: &str) -> LintResult {
             &mut result,
         );
         check_traversal_patterns(line, line_num, &mut result);
+        if masked.starts_child[line_num] {
+            child_cwd = cwd;
+        }
+        if let Some(ref child_line) = masked.child_body_only[line_num] {
+            track_cwd_taint(child_line, line_num, &taint, &mut child_cwd, &mut result);
+        }
         track_cwd_taint(
-            &masked.for_cwd[line_num],
+            &masked.for_parent_cwd[line_num],
             line_num,
             &taint,
             &mut cwd,
@@ -166,7 +173,7 @@ pub fn check(source: &str) -> LintResult {
 /// attacker-influenced for every later line, until a `cd` to a literal path.
 /// The per-line check cannot see that, so a later `rm` whose operands are
 /// relative literals is flagged here, at the severity of the `cd`'s taint.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct CwdTaint {
     kind: Option<TaintKind>,
 }
@@ -223,7 +230,9 @@ const CHILD_SHELL_MAX_LINES: usize = 64;
 
 struct MaskedChildSource {
     for_file_ops: Vec<String>,
-    for_cwd: Vec<String>,
+    for_parent_cwd: Vec<String>,
+    child_body_only: Vec<Option<String>>,
+    starts_child: Vec<bool>,
 }
 
 /// GH-528: the single-quoted script of `sh -c` / `bash -c` (single-line or
@@ -231,9 +240,9 @@ struct MaskedChildSource {
 /// that child's own positionals, not this script's input. Replace ONLY child
 /// positional parameters for file-op checks (preserving spans and keeping all
 /// non-positional variables, env vars, and child-internal sources visible), and
-/// blank the child body for parent `CwdTaint` tracking, only when `QuotedRegions`
-/// and conservative preceding-context, wrapper, forwarded-arg, and `set`/`eval`
-/// checks all confirm a clean child shell scope.
+/// track child `CwdTaint` in an inherited isolated scope, only when positive
+/// allowlists across preceding context, opener prefix, forwarded-arg
+/// provenance, and child body all confirm a clean child shell scope.
 fn mask_child_shell_source(
     lines: &[&str],
     taint: &TaintMap,
@@ -243,9 +252,12 @@ fn mask_child_shell_source(
         regex::Regex::new(r"\b(?:ba|da|z|k)?sh\s+-[a-zA-Z]*c[a-zA-Z]*\s+'").unwrap()
     });
     let owned: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+    let len = owned.len();
     let mut out = MaskedChildSource {
         for_file_ops: owned.clone(),
-        for_cwd: owned,
+        for_parent_cwd: owned,
+        child_body_only: vec![None; len],
+        starts_child: vec![false; len],
     };
     if regions.has_unterminated() {
         return out;
@@ -357,9 +369,24 @@ fn step_self_contained_quoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8
     true
 }
 
+const PRECEDING_BANNED_WORDS: &[&str] = &[
+    "case", "esac", "function", "alias", "eval", "source", "shopt", "trap", "enable", "builtin",
+];
+
+const PRECEDING_SENSITIVE_ENV_VARS: &[&str] = &[
+    "PATH",
+    "IFS",
+    "ENV",
+    "BASH_ENV",
+    "CDPATH",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "TMPDIR",
+];
+
 fn step_self_contained_unquoted(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
     let b = bytes[*i];
-    if b == b'#' {
+    if matches!(b, b'#' | b'(' | b')' | b'{' | b'}') {
         return false;
     }
     if b == b'\'' || b == b'"' {
@@ -386,13 +413,22 @@ fn step_self_contained_byte(bytes: &[u8], i: &mut usize, quote: &mut Option<u8>)
     }
 }
 
+fn line_has_shadow_or_env_hijack(line: &str) -> bool {
+    PRECEDING_BANNED_WORDS
+        .iter()
+        .any(|w| line_has_shell_word(line, w))
+        || line.split_whitespace().any(|w| w == ".")
+        || PRECEDING_SENSITIVE_ENV_VARS
+            .iter()
+            .any(|v| line_writes_var(line, v))
+}
+
 fn line_is_strictly_self_contained(line: &str) -> bool {
     if line.contains(['\\', '`'])
         || line.contains("<<")
         || line.contains("[[")
         || line.contains("$'")
-        || line_has_shell_word(line, "case")
-        || line_has_shell_word(line, "esac")
+        || line_has_shadow_or_env_hijack(line)
     {
         return false;
     }
@@ -701,7 +737,31 @@ fn try_mask_child_match(
         (idx, body_start),
         (close_idx, close_col),
     );
-    blank_child_span(&mut out.for_cwd, (idx, body_start), (close_idx, close_col));
+    blank_child_span(
+        &mut out.for_parent_cwd,
+        (idx, body_start),
+        (close_idx, close_col),
+    );
+    record_child_body_slices(out, (idx, body_start), (close_idx, close_col));
+}
+
+fn record_child_body_slices(
+    out: &mut MaskedChildSource,
+    start: (usize, usize),
+    end: (usize, usize),
+) {
+    out.starts_child[start.0] = true;
+    for idx in start.0..=end.0 {
+        let line = &out.for_file_ops[idx];
+        let from = if idx == start.0 { start.1 } else { 0 };
+        let to = if idx == end.0 { end.1 } else { line.len() };
+        if from < to && to <= line.len() && line.is_char_boundary(from) && line.is_char_boundary(to)
+        {
+            let mut padded = " ".repeat(from);
+            padded.push_str(&line[from..to]);
+            out.child_body_only[idx] = Some(padded);
+        }
+    }
 }
 
 fn find_child_close(
@@ -754,6 +814,31 @@ const DYNAMIC_VAR_WRITERS: &[&str] = &[
     "getopts",
 ];
 
+fn is_bare_shell_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_pure_export_or_readonly(line: &str) -> bool {
+    let s = line.trim();
+    let Some(rest) = s
+        .strip_prefix("export ")
+        .or_else(|| s.strip_prefix("readonly "))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    if let Some((lhs, rhs)) = rest.split_once('=') {
+        is_bare_shell_ident(lhs) && is_pure_clean_rhs(rhs)
+    } else {
+        is_bare_shell_ident(rest)
+    }
+}
+
 fn line_has_dynamic_var_writer(line: &str) -> bool {
     if line.trim_start().starts_with('#') {
         return false;
@@ -762,6 +847,11 @@ fn line_has_dynamic_var_writer(line: &str) -> bool {
         .iter()
         .any(|w| line_has_shell_word(line, w))
         || line.split_whitespace().any(|w| w == ".")
+    {
+        return true;
+    }
+    if (line_has_shell_word(line, "export") || line_has_shell_word(line, "readonly"))
+        && !is_pure_export_or_readonly(line)
     {
         return true;
     }
@@ -786,7 +876,7 @@ fn is_pure_clean_rhs(rhs: &str) -> bool {
     if is_mktemp_cmdsub(rhs) {
         return true;
     }
-    if rhs.contains([';', '&', '|', '$', '`', '(', ')', '<', '>', '\\']) {
+    if rhs.contains([';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '~']) {
         return false;
     }
     if let Some(inner) = rhs.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
@@ -838,29 +928,56 @@ fn line_writes_var(line: &str, name: &str) -> bool {
     false
 }
 
+fn count_unconditional_clean_writes(lines: &[&str], open_idx: usize, name: &str) -> usize {
+    let mut depth = 0usize;
+    let mut writes = 0usize;
+    for &line in &lines[..open_idx] {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if line_has_shell_word(line, "fi") || line_has_shell_word(line, "done") {
+            depth = depth.saturating_sub(1);
+        }
+        if depth == 0 && line_writes_var(line, name) {
+            writes += 1;
+        }
+        if line_has_shell_word(line, "if")
+            || line_has_shell_word(line, "while")
+            || line_has_shell_word(line, "until")
+        {
+            depth += 1;
+        }
+    }
+    writes
+}
+
+fn file_changes_dir(lines: &[&str]) -> bool {
+    lines.iter().any(|l| {
+        !l.trim_start().starts_with('#')
+            && (line_has_shell_word(l, "cd")
+                || line_has_shell_word(l, "pushd")
+                || line_has_shell_word(l, "popd"))
+    })
+}
+
 fn var_is_clean(ctx: &ForwardedCtx<'_>, name: &str) -> bool {
     let taint_clean = (ctx.open_idx..=ctx.end_idx + 1)
         .all(|at| ctx.taint.var_taint(at, name) == TaintKind::Clean);
-    if !taint_clean
-        || ctx
-            .lines
-            .iter()
-            .take(ctx.open_idx + 1)
-            .any(|l| line_has_dynamic_var_writer(l))
-        || line_writes_var(ctx.lines[ctx.open_idx], name)
-    {
+    if !taint_clean || line_writes_var(ctx.lines[ctx.open_idx], name) {
         return false;
     }
-    let mut writes = 0usize;
-    for &line in &ctx.lines[..ctx.open_idx] {
-        if line_writes_var(line, name) {
-            if !is_pure_clean_assignment_line(line, name) {
-                return false;
-            }
-            writes += 1;
-        }
+    let all_writes_clean = ctx.lines.iter().all(|l| {
+        !line_has_dynamic_var_writer(l)
+            && (!line_writes_var(l, name) || is_pure_clean_assignment_line(l, name))
+    });
+    if !all_writes_clean {
+        return false;
     }
-    writes > 0 || matches!(name, "HOME" | "PWD" | "TMPDIR")
+    let writes = count_unconditional_clean_writes(ctx.lines, ctx.open_idx, name);
+    if writes > 0 {
+        return true;
+    }
+    matches!(name, "HOME" | "TMPDIR") || (name == "PWD" && !file_changes_dir(ctx.lines))
 }
 
 fn consume_clean_dollar(rest: &str, i: usize, ctx: &ForwardedCtx<'_>) -> Option<usize> {
@@ -956,10 +1073,10 @@ fn is_word_start_comment(bytes: &[u8], i: usize) -> bool {
         || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
 }
 
-fn is_command_terminator(bytes: &[u8], i: usize, prev_escaped: bool) -> bool {
+fn is_command_terminator(bytes: &[u8], i: usize, prev_escaped: bool, prev_redir: bool) -> bool {
     match bytes[i] {
         b';' | b')' => true,
-        b'#' => !prev_escaped && is_word_start_comment(bytes, i),
+        b'#' => !prev_escaped && !prev_redir && is_word_start_comment(bytes, i),
         b'&' => {
             let after_redir = !prev_escaped && i > 0 && matches!(bytes[i - 1], b'>' | b'<');
             let before_redir = bytes.get(i + 1) == Some(&b'>');
@@ -974,6 +1091,13 @@ enum ScanStep {
     Continue,
     Done,
     Reject,
+}
+
+#[derive(Default)]
+struct ForwardedScanState {
+    quote: Option<u8>,
+    prev_escaped: bool,
+    prev_redir: bool,
 }
 
 fn step_quoted_clean(
@@ -1020,8 +1144,7 @@ fn step_quoted_clean(
 fn step_unquoted_clean(
     rest: &str,
     i: &mut usize,
-    quote: &mut Option<u8>,
-    prev_escaped: &mut bool,
+    st: &mut ForwardedScanState,
     ctx: &ForwardedCtx<'_>,
 ) -> ScanStep {
     let bytes = rest.as_bytes();
@@ -1031,17 +1154,20 @@ fn step_unquoted_clean(
             return ScanStep::Reject;
         }
         *i += 2;
-        *prev_escaped = true;
+        st.prev_escaped = true;
+        st.prev_redir = false;
         return ScanStep::Continue;
     }
-    let was_escaped = *prev_escaped;
-    *prev_escaped = false;
+    let was_escaped = st.prev_escaped;
+    let was_redir = st.prev_redir;
+    st.prev_escaped = false;
+    st.prev_redir = false;
     if b == b'\'' || b == b'"' {
-        *quote = Some(b);
+        st.quote = Some(b);
         *i += 1;
         return ScanStep::Continue;
     }
-    if b == b'(' || b == b'`' {
+    if matches!(b, b'(' | b'`' | b'~') {
         return ScanStep::Reject;
     }
     if b == b'$' {
@@ -1051,8 +1177,11 @@ fn step_unquoted_clean(
         *i = next;
         return ScanStep::Continue;
     }
-    if is_command_terminator(bytes, *i, was_escaped) {
+    if is_command_terminator(bytes, *i, was_escaped, was_redir) {
         return ScanStep::Done;
+    }
+    if matches!(b, b'&' | b'|') {
+        st.prev_redir = true;
     }
     *i += 1;
     ScanStep::Continue
@@ -1063,24 +1192,24 @@ fn scan_clean_forwarded_line(rest: &str, ctx: &ForwardedCtx<'_>) -> bool {
         return false;
     }
     let len = rest.len();
-    let mut quote: Option<u8> = None;
-    let mut prev_escaped = false;
+    let mut st = ForwardedScanState::default();
     let mut i = 0;
     while i < len {
-        if quote.is_some() {
-            prev_escaped = false;
-            if !step_quoted_clean(rest, &mut i, &mut quote, ctx) {
+        if st.quote.is_some() {
+            st.prev_escaped = false;
+            st.prev_redir = false;
+            if !step_quoted_clean(rest, &mut i, &mut st.quote, ctx) {
                 return false;
             }
             continue;
         }
-        match step_unquoted_clean(rest, &mut i, &mut quote, &mut prev_escaped, ctx) {
+        match step_unquoted_clean(rest, &mut i, &mut st, ctx) {
             ScanStep::Continue => {}
             ScanStep::Done => return true,
             ScanStep::Reject => return false,
         }
     }
-    quote.is_none()
+    st.quote.is_none()
 }
 
 fn blank_child_span(out: &mut [String], start: (usize, usize), end: (usize, usize)) {

@@ -205,8 +205,10 @@ impl QuotedRegions {
                 .for_each(|l| *l = LineLayout::default());
         }
 
-        let unterminated_construct =
-            !scanner.stack.is_empty() || scanner.body.is_some() || scanner.quote_open_at.is_some();
+        let unterminated_construct = !scanner.stack.is_empty()
+            || scanner.body.is_some()
+            || !scanner.pending.is_empty()
+            || scanner.quote_open_at.is_some();
 
         Self {
             layout,
