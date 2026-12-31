@@ -267,6 +267,20 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if ((cat <(for x in 1; do echo 1; done) ); true); then echo ok; fi",
     "if (( $( ((echo 1; >if case foo in); echo 3) ) && do )); then echo ok; fi",
     "if (( $(case $x in [\\\n]) echo 1;; esac) && do )); then echo ok; fi",
+    r#"x="`echo '\`' ; echo '\`' ; if (( 1 && do )); then echo ok; fi`""#,
+    "if (( $(case $x in [$(case $y in [)] ) echo 1;; esac))] ) echo 2;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(>f case foo in))] ) echo 1;; esac) && do )); then echo ok; fi",
+    "x=\"`if (( $(if [[ ($x == [\\\n])a]) ]]; then echo 1; fi) && do )); then echo ok; fi`\"",
+    r#"if (( $(case $x in [[:a'b:]]') echo '1';; esac) && do )); then echo ok; fi"#,
+    r#"if (( $(case '[a' in [$(if [[ ")" =~ [)] ]]; then echo a; fi)) echo 1;; esac) && do )); then echo ok; fi"#,
+    r#"if (( $(case '[' in [$(foo() case $y in a)a[0]=1;; esac)) echo 1;; esac) && do )); then echo ok; fi"#,
+    r#"if (( $(case '[' in [$(>if case foo in))a[0]=1;; esac) && do )); then echo ok; fi"#,
+    "if (( x <(case + in) && do )); then echo ok; fi",
+    "if (( x >(case + in) && do )); then echo ok; fi",
+    "if (( $(if [[ ($x =~ [a) ]]; then echo 0; else echo 1; fi) && do )); then echo ok; fi",
+    "op=+; if (( if $op do )); then echo ok; fi",
+    "op=+; if (( (case $op in) && do )); then echo ok; fi",
+    "if [[ $(( if && do )) == 1 ]]; then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -335,6 +349,38 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "if [[ ($x == [\\\n]) ]]; then echo ok; fi\nif true; do echo bad; fi",
     "x=\"`echo \\\"a\\\\\\\n\\\" ; [[ a\\\" ; if true; do echo bad; fi`\"",
     "if ((cat <(if true; do echo bad; fi) ); true); then echo ok; fi",
+    concat!(
+        r#"x="`echo '\`'`"; echo "; [[ ""#,
+        "\nif true; do echo bad; fi"
+    ),
+    concat!(
+        r#"x="`echo $'a\\\`'`"; echo "; [[ ""#,
+        "\nif true; do echo bad; fi"
+    ),
+    concat!(
+        r#"x=`echo $'a\\' ; [[ '`"#,
+        "\necho \"; [[ \"\nif true; do echo bad; fi"
+    ),
+    concat!(
+        r#"x=`echo "a\\" ; [[ "`"#,
+        "\necho \"; [[ \"\nif true; do echo bad; fi"
+    ),
+    concat!(r#"x=`echo \\"`; echo "; [[ ""#, "\nif true; do echo bad; fi"),
+    r#"x=`echo "a\\\" ; echo "; [[ "; if true; do echo bad; fi`"#,
+    "x=\"`if [[ a == a ]]\\\n; then echo 1; fi; if true; do echo bad; fi`\"",
+    concat!(
+        r#"if [[ $x == [[:a'b:]]' ]]; then echo '1'; fi"#,
+        "\nif true; do echo bad; fi"
+    ),
+    concat!(
+        r#"if [[ ($x == [$(if [[ ")" =~ [)] ]]; then echo a; fi)) ]]; then echo ok; fi"#,
+        "\nif true; do echo bad; fi"
+    ),
+    concat!(
+        r#"if [[ ($x == [$(foo() case $y in a)a[0]=1;; esac)) ]]; then echo ok; fi"#,
+        "\nif true; do echo bad; fi"
+    ),
+    "if [[ ($x =~ [a) ]]; then echo ok; fi\nif true; do echo bad; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[

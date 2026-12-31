@@ -44,22 +44,11 @@ pub(super) fn is_compound_opener(word: &[u8]) -> bool {
     )
 }
 
-pub(super) fn skip_comment(bytes: &[u8], start: usize, in_backtick: bool) -> usize {
-    if !in_backtick {
-        return bytes[start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(bytes.len(), |off| start + off);
-    }
-    let mut i = start + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'\n' | b'`' => return i,
-            _ => i += 1,
-        }
-    }
-    bytes.len()
+pub(super) fn skip_comment(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |off| start + off)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,21 +105,21 @@ fn in_skip_span(offset: usize, intervals: &[(usize, usize)]) -> bool {
     idx > 0 && offset < intervals[idx - 1].1
 }
 
-fn emit_wrong_do(
-    is_elif: bool,
-    open_off: usize,
-    do_end_off: usize,
-    script: &Script<'_>,
-    result: &mut LintResult,
-) {
+struct EmitCtx<'a> {
+    root_script: &'a Script<'a>,
+    map_offset: &'a dyn Fn(usize) -> usize,
+    result: &'a mut LintResult,
+}
+
+fn emit_wrong_do(is_elif: bool, open_off: usize, do_end_off: usize, ctx: &mut EmitCtx<'_>) {
     let message = if is_elif {
         "'elif' uses 'then', not 'do'. Change 'do' to 'then'"
     } else {
         "'if' statements use 'then', not 'do'. Change 'do' to 'then'"
     };
-    let (start_line, start_col) = script.position(open_off);
-    let (end_line, end_col) = script.position(do_end_off);
-    result.add(Diagnostic::new(
+    let (start_line, start_col) = ctx.root_script.position((ctx.map_offset)(open_off));
+    let (end_line, end_col) = ctx.root_script.position((ctx.map_offset)(do_end_off));
+    ctx.result.add(Diagnostic::new(
         "SC2136",
         Severity::Error,
         message.to_string(),
@@ -147,12 +136,7 @@ fn handle_elif(offset: usize, state: &mut ScopeState) {
     }
 }
 
-fn handle_do(
-    do_end_off: usize,
-    state: &mut ScopeState,
-    script: &Script<'_>,
-    result: &mut LintResult,
-) {
+fn handle_do(do_end_off: usize, state: &mut ScopeState, ctx: &mut EmitCtx<'_>) {
     let Some(top) = state.clauses.last_mut() else {
         return;
     };
@@ -160,23 +144,17 @@ fn handle_do(
         Clause::LoopCond => *top = Clause::LoopBody,
         Clause::IfCond(open_off) => {
             *top = Clause::IfBody;
-            emit_wrong_do(false, open_off, do_end_off, script, result);
+            emit_wrong_do(false, open_off, do_end_off, ctx);
         }
         Clause::ElifCond(open_off) => {
             *top = Clause::IfBody;
-            emit_wrong_do(true, open_off, do_end_off, script, result);
+            emit_wrong_do(true, open_off, do_end_off, ctx);
         }
         Clause::IfBody | Clause::LoopBody => {}
     }
 }
 
-fn handle_reserved(
-    raw: &str,
-    offset: usize,
-    state: &mut ScopeState,
-    script: &Script<'_>,
-    result: &mut LintResult,
-) {
+fn handle_reserved(raw: &str, offset: usize, state: &mut ScopeState, ctx: &mut EmitCtx<'_>) {
     match raw {
         "if" => state.clauses.push(Clause::IfCond(offset)),
         "elif" => handle_elif(offset, state),
@@ -203,7 +181,7 @@ fn handle_reserved(
                 state.clauses.pop();
             }
         }
-        "do" => handle_do(offset + raw.len(), state, script, result),
+        "do" => handle_do(offset + raw.len(), state, ctx),
         _ => {}
     }
 }
@@ -212,14 +190,13 @@ fn process_command(
     cmd: &ScriptCommand,
     state: &mut ScopeState,
     skip_intervals: &[(usize, usize)],
-    script: &Script<'_>,
-    result: &mut LintResult,
+    ctx: &mut EmitCtx<'_>,
 ) {
     for word in cmd.words() {
         if word.role == WordRole::Reserved {
             let offset = word.col.saturating_sub(1);
             if !in_skip_span(offset, skip_intervals) {
-                handle_reserved(&word.raw, offset, state, script, result);
+                handle_reserved(&word.raw, offset, state, ctx);
             }
         }
     }
@@ -272,20 +249,49 @@ fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Opt
     (idx > 0 && cmd_start < segments[idx - 1].1).then(|| segments[idx - 1].2)
 }
 
-pub fn check(source: &str) -> LintResult {
-    let script = Script::new(source);
+fn check_inner(
+    source: &str,
+    script: &Script<'_>,
+    map_offset: &dyn Fn(usize) -> usize,
+    root_script: &Script<'_>,
+    result: &mut LintResult,
+) {
     let scanned = arith::collect_skip_regions(source);
     let skip_intervals = build_skip_intervals(scanned.skip_regions);
     let proc_segments = build_proc_segments(&scanned.proc_substs);
     let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();
-    let mut result = LintResult::new();
+    let mut ctx = EmitCtx {
+        root_script,
+        map_offset,
+        result,
+    };
 
     for cmd in script.code() {
         let key = (cmd.parent, proc_subst_scope(cmd.start(), &proc_segments));
         let state = scopes.entry(key).or_default();
-        process_command(cmd, state, &skip_intervals, &script, &mut result);
+        process_command(cmd, state, &skip_intervals, &mut ctx);
     }
 
+    for (unescaped, raw) in scanned.backticks {
+        if let Ok(inner_src) = std::str::from_utf8(&unescaped) {
+            let max = raw.len() - 1;
+            let inner_script = Script::new(inner_src);
+            let inner_map = |off: usize| map_offset(raw[off.min(max)]);
+            check_inner(
+                inner_src,
+                &inner_script,
+                &inner_map,
+                root_script,
+                ctx.result,
+            );
+        }
+    }
+}
+
+pub fn check(source: &str) -> LintResult {
+    let root_script = Script::new(source);
+    let mut result = LintResult::new();
+    check_inner(source, &root_script, &|off| off, &root_script, &mut result);
     result
 }
 

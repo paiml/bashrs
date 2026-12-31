@@ -33,7 +33,7 @@ impl RegexState {
     }
 }
 
-impl<'a> ParenScanner<'a> {
+impl<'a, 'b> ParenScanner<'a, 'b> {
     fn reset_regex(&mut self) {
         if let Some((_, regex)) = self.scope_db.last_mut() {
             regex.reset();
@@ -97,21 +97,13 @@ impl<'a> ParenScanner<'a> {
 
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
         match self.bytes[i] {
-            b'\\' if self.in_double_backtick() => {
-                if let Some((next, _)) = self.step_backtick_bs(i, false) {
-                    self.mark_bracket_inside();
-                    return next;
-                }
-                self.step_regex_bracket_plain(i)
-            }
             b'$' => {
                 self.mark_bracket_inside();
                 self.step_dollar(i)
             }
             b'`' => {
                 self.mark_bracket_inside();
-                self.toggle_backtick(i, false);
-                i + 1
+                self.scan_backtick(i, false)
             }
             b @ (b'"' | b'\'') if i < self.quote_limit => {
                 self.mark_bracket_inside();
@@ -165,15 +157,16 @@ impl<'a> ParenScanner<'a> {
         if b == b')' || (b == b'(' && self.is_extglob_open(i, regex.is_glob)) {
             return self.step_regex_paren(i, b, regex.group_base);
         }
-        self.step_regex_pattern_char(i, b, regex.is_glob)
+        self.step_regex_pattern_char(i, b, regex)
     }
 
-    fn step_regex_pattern_char(&mut self, i: usize, b: u8, is_glob: bool) -> Option<usize> {
+    fn step_regex_pattern_char(&mut self, i: usize, b: u8, regex: RegexState) -> Option<usize> {
         self.at_word_start = false;
+        let allow_space = !regex.is_glob && self.frames.len() > regex.group_base;
         match b {
-            b'[' if !is_glob || self.has_closing_bracket_from(i + 1) => {
-                if let Some((_, regex)) = self.scope_db.last_mut() {
-                    regex.bracket = BracketState::First;
+            b'[' if self.has_closing_bracket_from(i + 1, allow_space) => {
+                if let Some((_, r)) = self.scope_db.last_mut() {
+                    r.bracket = BracketState::First;
                 }
                 Some(i + 1)
             }
@@ -181,14 +174,7 @@ impl<'a> ParenScanner<'a> {
                 self.line_num += 1;
                 Some(i + 1)
             }
-            b'\\' => {
-                if self.in_double_backtick() {
-                    if let Some((next, _)) = self.step_backtick_bs(i, false) {
-                        return Some(next);
-                    }
-                }
-                Some(self.step_quoted_escape(i))
-            }
+            b'\\' => Some(self.step_quoted_escape(i)),
             _ => Some(i + 1),
         }
     }
@@ -207,7 +193,7 @@ impl<'a> ParenScanner<'a> {
         if self.consume_special_word(word, end) {
             return;
         }
-        if self.advance_case_word(word) {
+        if self.advance_case_word(word, end) {
             self.after_time = false;
             return;
         }
@@ -320,7 +306,7 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn advance_case_word(&mut self, word: &[u8]) -> bool {
+    fn advance_case_word(&mut self, word: &[u8], end: usize) -> bool {
         let depth = self.frames.len();
         let Some(phase) = self
             .cases
@@ -337,6 +323,15 @@ impl<'a> ParenScanner<'a> {
                 true
             }
             CasePhase::ExpectIn if word == b"in" => {
+                if self.in_arith()
+                    && self
+                        .bytes
+                        .get(super::mask_state::skip_ws_and_cont(self.bytes, end))
+                        == Some(&b')')
+                {
+                    self.cases.pop();
+                    return false;
+                }
                 self.set_case_phase(CasePhase::InPattern {
                     pat_parens: 0,
                     at_pat_start: true,
