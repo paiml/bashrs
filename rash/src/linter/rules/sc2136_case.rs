@@ -16,7 +16,6 @@ pub(super) enum RegexRhs {
 pub(super) struct RegexState {
     pub(super) rhs: RegexRhs,
     pub(super) bracket: BracketState,
-    pub(super) posix: u8,
     pub(super) group_base: usize,
     pub(super) is_glob: bool,
 }
@@ -25,13 +24,12 @@ impl RegexState {
     pub(super) fn reset(&mut self) {
         self.rhs = RegexRhs::Off;
         self.bracket = BracketState::Outside;
-        self.posix = 0;
         self.group_base = 0;
         self.is_glob = false;
     }
 
     fn step_bracket(&mut self, bytes: &[u8], i: usize) -> usize {
-        step_bracket_fields(&mut self.bracket, &mut self.posix, bytes, i)
+        step_bracket_fields(&mut self.bracket, bytes, i)
     }
 }
 
@@ -88,8 +86,24 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
+    fn step_regex_bracket_plain(&mut self, i: usize) -> usize {
+        let next = match self.scope_db.last_mut() {
+            Some((_, regex)) => regex.step_bracket(self.bytes, i),
+            None => i + 1,
+        };
+        self.line_num += self.bytes[i..next].iter().filter(|&&b| b == b'\n').count();
+        next
+    }
+
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
         match self.bytes[i] {
+            b'\\' if self.in_double_backtick() => {
+                if let Some(next) = self.step_backtick_bs(i, false) {
+                    self.mark_bracket_inside();
+                    return next;
+                }
+                self.step_regex_bracket_plain(i)
+            }
             b'$' => {
                 self.mark_bracket_inside();
                 self.step_dollar(i)
@@ -103,14 +117,7 @@ impl<'a> ParenScanner<'a> {
                 self.mark_bracket_inside();
                 self.open_quote(i, b)
             }
-            _ => {
-                let next = match self.scope_db.last_mut() {
-                    Some((_, regex)) => regex.step_bracket(self.bytes, i),
-                    None => i + 1,
-                };
-                self.line_num += self.bytes[i..next].iter().filter(|&&b| b == b'\n').count();
-                next
-            }
+            _ => self.step_regex_bracket_plain(i),
         }
     }
 
@@ -205,7 +212,7 @@ impl<'a> ParenScanner<'a> {
             return;
         }
         if self.cmd_pos {
-            self.handle_cmd_keyword(word, start);
+            self.handle_cmd_keyword(word, start, end);
         } else {
             self.after_fn_name = false;
         }
@@ -248,25 +255,9 @@ impl<'a> ParenScanner<'a> {
         None
     }
 
-    fn skip_word_in_arith(&mut self, word: &[u8], end: usize) -> bool {
-        let depth = self.frames.len();
-        let active_case = self.cases.last().is_some_and(|c| c.frame_depth == depth);
-        let opens_case = self.cmd_pos && word == b"case" && self.is_case_keyword_ahead(end);
-        let opens_db =
-            self.cmd_pos && word == b"[[" && !self.in_double_bracket() && !self.in_dollar_arith();
-        if active_case || opens_case || opens_db {
-            return false;
-        }
-        self.cmd_pos = is_prefix_keyword(word);
-        true
-    }
-
     fn consume_special_word(&mut self, word: &[u8], end: usize) -> bool {
         if self.consume_double_bracket_word(word, end) {
             return true;
-        }
-        if self.in_arith() {
-            return self.skip_word_in_arith(word, end);
         }
         if let Some(consumed) = self.consume_coproc_word(word) {
             return consumed;
@@ -288,17 +279,21 @@ impl<'a> ParenScanner<'a> {
         false
     }
 
-    fn handle_cmd_keyword(&mut self, word: &[u8], start: usize) {
+    fn handle_cmd_keyword(&mut self, word: &[u8], start: usize, end: usize) {
         self.after_fn_name = false;
         match word {
-            b"[[" if !self.in_double_bracket() => {
+            b"[["
+                if !self.in_double_bracket()
+                    && (!self.in_arith()
+                        || super::mask_state::skip_ws_and_cont(self.bytes, end) > end) =>
+            {
                 if let Some((open, _)) = self.scope_db.last_mut() {
                     *open = Some((self.frames.len(), start));
                 }
                 self.cmd_pos = false;
                 self.after_time = false;
             }
-            b"case" => {
+            b"case" if !self.in_arith() || self.is_case_keyword_ahead(end) => {
                 self.cases.push(CaseFrame {
                     frame_depth: self.frames.len(),
                     phase: CasePhase::ExpectWord,
@@ -306,12 +301,12 @@ impl<'a> ParenScanner<'a> {
                 self.cmd_pos = false;
                 self.after_time = false;
             }
-            b"function" => {
+            b"function" if !self.in_arith() || self.is_case_keyword_ahead(end) => {
                 self.expect_func_name = true;
                 self.cmd_pos = false;
                 self.after_time = false;
             }
-            b"coproc" => {
+            b"coproc" if !self.in_arith() || self.is_case_keyword_ahead(end) => {
                 self.after_coproc = true;
                 self.cmd_pos = true;
                 self.after_time = false;
@@ -346,7 +341,6 @@ impl<'a> ParenScanner<'a> {
                     pat_parens: 0,
                     at_pat_start: true,
                     bracket: BracketState::Outside,
-                    posix: 0,
                 });
                 self.cmd_pos = false;
                 true
@@ -381,7 +375,6 @@ impl<'a> ParenScanner<'a> {
                 pat_parens,
                 at_pat_start: false,
                 bracket: BracketState::Outside,
-                posix: 0,
             });
         }
     }
@@ -412,7 +405,6 @@ impl<'a> ParenScanner<'a> {
             pat_parens: 0,
             at_pat_start: true,
             bracket: BracketState::Outside,
-            posix: 0,
         });
         self.cmd_pos = true;
         self.at_word_start = true;

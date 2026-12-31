@@ -3,7 +3,7 @@
 use super::{Frame, ParenScanner};
 use crate::linter::rules::sc2136::{skip_comment, word_at};
 
-fn skip_ws_and_cont(bytes: &[u8], mut pos: usize) -> usize {
+pub(super) fn skip_ws_and_cont(bytes: &[u8], mut pos: usize) -> usize {
     loop {
         while matches!(bytes.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
             pos += 1;
@@ -114,7 +114,14 @@ impl<'a> ParenScanner<'a> {
 
     pub(super) fn step_double_quote(&mut self, i: usize) -> usize {
         match self.bytes[i] {
-            b'\\' => self.step_quoted_escape(i),
+            b'\\' => {
+                if self.in_double_backtick() {
+                    if let Some(next) = self.step_backtick_bs(i, true) {
+                        return next;
+                    }
+                }
+                self.step_quoted_escape(i)
+            }
             b'"' => {
                 self.pop_frame(i);
                 self.mark_word_token();
@@ -133,8 +140,13 @@ impl<'a> ParenScanner<'a> {
                 i + 2
             }
             b'`' => {
-                self.open_backtick(i, true);
-                i + 1
+                if self.in_double_backtick() {
+                    self.pop_frame(i);
+                    i
+                } else {
+                    self.open_backtick(i, true);
+                    i + 1
+                }
             }
             b'\n' => {
                 self.line_num += 1;
@@ -142,60 +154,48 @@ impl<'a> ParenScanner<'a> {
             }
             _ => i + 1,
         }
+    }
+
+    fn step_backtick_double_bs(&mut self, i: usize) -> usize {
+        if matches!(
+            self.bytes.get(i + 2..i + 4),
+            Some(b"\\\\" | b"\\\"" | b"\\$" | b"\\`")
+        ) {
+            return i + 4;
+        }
+        if self.bytes.get(i + 2) == Some(&b'`') {
+            return i + 2;
+        }
+        if self.bytes.get(i + 2) == Some(&b'\n') {
+            self.line_num += 1;
+            return i + 3;
+        }
+        if self.bytes.get(i + 2..i + 4) == Some(b"\r\n") {
+            self.line_num += 1;
+            return i + 4;
+        }
+        (i + 3).min(self.bytes.len())
     }
 
     pub(super) fn step_backtick_bs(&mut self, i: usize, close_on_quote: bool) -> Option<usize> {
-        if self.bytes.get(i..i + 4) == Some(b"\\\\\\\\")
-            || self.bytes.get(i..i + 4) == Some(b"\\\\\\\"")
-        {
-            return Some(i + 4);
+        if self.bytes.get(i..i + 2) == Some(b"\\\\") {
+            return Some(self.step_backtick_double_bs(i));
         }
-        if self.bytes.get(i..i + 2) == Some(b"\\\"") {
-            if close_on_quote {
-                self.pop_frame(i);
-                self.mark_word_token();
-                return Some(i + 2);
-            }
-            if i < self.quote_limit {
-                self.mark_word_token();
-                self.note_open_quote(i);
-                self.push_frame(Frame::BacktickDoubleQuote);
-                return Some(i + 2);
-            }
+        if self.bytes.get(i..i + 2) != Some(b"\\\"") {
+            return None;
+        }
+        if close_on_quote {
+            self.pop_frame(i);
+            self.mark_word_token();
+            return Some(i + 2);
+        }
+        if i < self.quote_limit {
+            self.mark_word_token();
+            self.note_open_quote(i);
+            self.push_frame(Frame::DoubleQuote);
+            return Some(i + 2);
         }
         None
-    }
-
-    pub(super) fn step_backtick_double_quote(&mut self, i: usize) -> usize {
-        if self.bytes[i] == b'\\' {
-            if let Some(next) = self.step_backtick_bs(i, true) {
-                return next;
-            }
-            return self.step_quoted_escape(i);
-        }
-        match self.bytes[i] {
-            b'`' => {
-                self.pop_frame(i);
-                i
-            }
-            b'$' if self.bytes.get(i + 1) == Some(&b'(') => {
-                self.push_frame(Frame::CmdSubst(i));
-                self.cmd_pos = true;
-                self.at_word_start = true;
-                self.clear_word_prefixes();
-                i + 2
-            }
-            b'$' if self.bytes.get(i + 1) == Some(&b'{') => {
-                self.push_frame(Frame::Brace { in_double: true });
-                self.clear_word_prefixes();
-                i + 2
-            }
-            b'\n' => {
-                self.line_num += 1;
-                i + 1
-            }
-            _ => i + 1,
-        }
     }
 
     pub(super) fn step_brace(&mut self, i: usize, in_double: bool) -> usize {
@@ -335,16 +335,16 @@ impl<'a> ParenScanner<'a> {
             self.push_frame(Frame::ProcSubst(i));
             self.cmd_pos = true;
             self.at_word_start = true;
-            self.redir_keeps_cmd_pos = false;
             return i + 2;
         }
-        self.redir_keeps_cmd_pos = self.cmd_pos;
         self.cmd_pos = false;
         self.at_word_start = true;
         self.clear_word_prefixes();
-        let adv = if matches!(
+        let adv = if self.bytes.get(i..i + 3) == Some(b"<<<") {
+            3
+        } else if matches!(
             self.bytes.get(i..i + 2),
-            Some(b">|" | b">&" | b"<&" | b"<>")
+            Some(b">>" | b"<<" | b">|" | b">&" | b"<&" | b"<>")
         ) {
             2
         } else {

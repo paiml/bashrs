@@ -243,7 +243,21 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $( ((echo case foo in); echo 1) ) && do )); then echo ok; fi",
     "if (( $( ((echo 1; if [[ $x =~ [)] ]]; then echo 2; fi); echo 3) ) && do )); then echo ok; fi",
     "if (( if \\\n && do )); then echo ok; fi",
-    "if (( $(>/dev/null case $x in a) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(>/dev/null case foo in) && do )); then echo ok; fi",
+    "if (( $(case $x in [)a[0]=1;; esac) && do )); then echo ok; fi",
+    "if [[ $x == [$'\\''] ]]; then echo ok; fi\nif (( $(case $x in [)] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [${a:-]}) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [`echo a b`)] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [${a:-a b})] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$'\\' ')] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [\"$(echo \" \")\")] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(case $y in a) echo \" \";; esac))] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(if [[ $x == [[:a)] ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x == [[:[)] ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $((echo 1; if [[ $a =~ [)] ]]; then echo 2; fi); echo 3) && do )); then echo ok; fi",
+    "if (( $( ((echo 1; foo() case $x in a) echo 2;; esac; foo); echo 3) ) && do )); then echo ok; fi",
+    "if (( $( ((echo 1; time -p case $x in a) echo 2;; esac); echo 3) ) && do )); then echo ok; fi",
+    "x=\"`if (( $(if [[ $x =~ [\\\"a]\\\")] ]]; then echo 1; fi) && do )); then echo ok; fi`\"",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -298,6 +312,13 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "x=\"`echo \\\"a\\\\\\\\\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
     "x=\"`echo \\\"${a#\\\\\\\"}\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
     "x=\"`if [[ $x =~ \\\"(\\\" ]]; then echo 1; fi`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "if [[ !(-n a)]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ ($x == [)&&a] ]]; then echo 1; fi\nif true; do echo bad; fi",
+    "if [[ $x =~ ([[:a]) ]]; then echo ok; fi\nif true; do echo bad; fi",
+    ">/dev/null [[ a\nif true; do echo bad; fi",
+    "x=\"`echo \\\\\"hi`\"; echo \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`echo \"a\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`echo \\\"a\" ; echo '$('`\"\necho \"; [[ \"\nif true; do echo bad; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[
@@ -403,6 +424,25 @@ fn test_sc2136_nested_quotes_substitutions_and_depth() {
         "[".repeat(4000),
     );
     assert_eq!(check(&bracket_scale).diagnostics.len(), 0);
+
+    let ansi_bracket_scale = format!(
+        "if [[ $x == {}$'\\']' ]]; then echo ok; fi\n",
+        "[$'\\'']".repeat(5000),
+    );
+    assert_eq!(check(&ansi_bracket_scale).diagnostics.len(), 0);
+
+    let unclosed_bracket_scale = format!("x='unclosed\n{}", "[\"]".repeat(5000));
+    assert_eq!(check(&unclosed_bracket_scale).diagnostics.len(), 0);
+
+    let arith_db_scale = format!("$(({}{}", "(".repeat(2000), "[[;".repeat(2000));
+    assert_eq!(check(&arith_db_scale).diagnostics.len(), 0);
+
+    let nested_cmdsub_bracket = format!(
+        "{}a{}",
+        "[$(if [[ $x == ".repeat(500),
+        " ]]; then :; fi)]".repeat(500),
+    );
+    assert_eq!(check(&nested_cmdsub_bracket).diagnostics.len(), 0);
 }
 
 #[test]
