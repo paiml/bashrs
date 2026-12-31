@@ -273,13 +273,51 @@ fn process_command(
     }
 }
 
-fn proc_subst_scope(cmd_start: usize, proc_substs: &[(usize, usize)]) -> Option<usize> {
-    proc_substs
+fn flush_proc_segments(
+    target: usize,
+    cursor: &mut usize,
+    active: &mut Vec<(usize, usize)>,
+    out: &mut Vec<(usize, usize, usize)>,
+) {
+    while let Some(&(end, id)) = active.last() {
+        if end > target {
+            break;
+        }
+        if end > *cursor {
+            out.push((*cursor, end, id));
+        }
+        *cursor = (*cursor).max(end);
+        active.pop();
+    }
+    if let Some(&(_, id)) = active.last() {
+        if target > *cursor {
+            out.push((*cursor, target, id));
+        }
+    }
+    *cursor = (*cursor).max(target);
+}
+
+fn build_proc_segments(proc_substs: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
+    let mut indexed: Vec<(usize, usize, usize)> = proc_substs
         .iter()
         .enumerate()
-        .filter(|&(_, &(s, e))| cmd_start > s && cmd_start < e)
-        .min_by_key(|&(_, &(s, e))| e - s)
-        .map(|(idx, _)| idx)
+        .map(|(id, &(s, e))| (s + 1, e, id))
+        .collect();
+    indexed.sort_by_key(|&(start, end, _)| (start, Reverse(end)));
+    let mut active: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end, id) in indexed {
+        flush_proc_segments(start, &mut cursor, &mut active, &mut out);
+        active.push((end, id));
+    }
+    flush_proc_segments(usize::MAX, &mut cursor, &mut active, &mut out);
+    out
+}
+
+fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Option<usize> {
+    let idx = segments.partition_point(|&(start, _, _)| start <= cmd_start);
+    (idx > 0 && cmd_start < segments[idx - 1].1).then(|| segments[idx - 1].2)
 }
 
 pub fn check(source: &str) -> LintResult {
@@ -287,14 +325,12 @@ pub fn check(source: &str) -> LintResult {
     let masked = masked_bytes(source);
     let scanned = arith::collect_arith_regions(&masked);
     let arith_intervals = build_arith_intervals(scanned.arith_regions);
+    let proc_segments = build_proc_segments(&scanned.proc_substs);
     let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();
     let mut result = LintResult::new();
 
     for cmd in script.code() {
-        let key = (
-            cmd.parent,
-            proc_subst_scope(cmd.start(), &scanned.proc_substs),
-        );
+        let key = (cmd.parent, proc_subst_scope(cmd.start(), &proc_segments));
         let state = scopes.entry(key).or_default();
         process_command(cmd, state, &arith_intervals, &script, &mut result);
     }

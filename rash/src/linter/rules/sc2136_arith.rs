@@ -87,7 +87,7 @@ impl<'a> ParenScanner<'a> {
         self.scope_db.last().is_some_and(|(d, _)| d.is_some())
     }
 
-    fn clear_word_prefixes(&mut self) {
+    pub(super) fn clear_word_prefixes(&mut self) {
         self.after_time = false;
         self.expect_func_name = false;
         self.after_fn_name = false;
@@ -99,7 +99,7 @@ impl<'a> ParenScanner<'a> {
         self.frames.last().map(|f| f.frame)
     }
 
-    fn push_frame(&mut self, frame: Frame) {
+    pub(super) fn push_frame(&mut self, frame: Frame) {
         let in_arith = match frame {
             Frame::Paren(i) => self.paren_opens_arith(i),
             Frame::Brace => self.in_arith(),
@@ -139,7 +139,7 @@ impl<'a> ParenScanner<'a> {
             || matches!(top.frame, Frame::CmdSubst(s) if s + 2 == i)
     }
 
-    fn pop_frame(&mut self) -> Option<Frame> {
+    pub(super) fn pop_frame(&mut self) -> Option<Frame> {
         let popped = self.frames.pop()?;
         if matches!(
             popped.frame,
@@ -179,7 +179,7 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn toggle_backtick(&mut self, i: usize) {
+    pub(super) fn toggle_backtick(&mut self, i: usize) {
         if let Some(Frame::Backtick(start)) = self.top_frame() {
             self.pop_frame();
             self.regions.push((start, i + 1, false));
@@ -192,7 +192,7 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn step_dollar(&mut self, i: usize) -> usize {
+    pub(super) fn step_dollar(&mut self, i: usize) -> usize {
         match self.bytes.get(i + 1) {
             Some(b'{') => {
                 self.push_frame(Frame::Brace);

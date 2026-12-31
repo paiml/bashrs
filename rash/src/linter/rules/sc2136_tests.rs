@@ -182,6 +182,16 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $(if [[ $x =~ a[)] ]]; then echo 1; fi) && do )); then echo ok; fi",
     "if (( $(if [[ $x =~ (a|#) ]]; then echo 1; fi) && do )); then echo ok; fi",
     "if (( $(if [[ ($x =~ a)]]; then case $x in a) echo 1;; esac; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ (a b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ (a;b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ (a&&b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ (a||b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ (a#b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if [[ $x =~ [ ]]; then echo 1; fi; if (( do > 0 )); then echo ok; fi",
+    "if [[ $x =~ [[: ]]; then echo 1; fi; if (( do > 0 )); then echo ok; fi",
+    "if (( $(if [[ $x =~ [$(if [ -f / ]; then echo a; fi)] ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ \\\n    (a b) ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x =~ <(echo a) ]]; then echo 1; fi) && do )); then echo ok; fi",
     "if (( $( (case $x in a) echo 1;; esac); echo 1) && do )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
@@ -304,6 +314,9 @@ fn test_sc2136_nested_quotes_substitutions_and_depth() {
         "(( i++ ))\n".repeat(2000)
     );
     assert_eq!(check(&seq).diagnostics.len(), 0);
+
+    let proc_scale = "cat <(echo 1)\n".repeat(2000);
+    assert_eq!(check(&proc_scale).diagnostics.len(), 0);
 }
 
 #[test]

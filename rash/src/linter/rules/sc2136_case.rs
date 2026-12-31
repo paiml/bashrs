@@ -1,6 +1,6 @@
 //! `case` / `[[ ... =~ ... ]]` / `coproc` state transitions for the SC2136 arithmetic scanner.
 
-use super::{CaseFrame, CasePhase, ParenScanner};
+use super::{CaseFrame, CasePhase, Frame, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub(super) struct RegexState {
     pub(super) rhs: RegexRhs,
     pub(super) bracket: BracketState,
     pub(super) posix: u8,
+    pub(super) group_base: usize,
 }
 
 impl RegexState {
@@ -31,6 +32,7 @@ impl RegexState {
         self.rhs = RegexRhs::Off;
         self.bracket = BracketState::Outside;
         self.posix = 0;
+        self.group_base = 0;
     }
 
     fn step_posix(&mut self, bytes: &[u8], i: usize) -> usize {
@@ -73,21 +75,62 @@ impl RegexState {
 }
 
 impl<'a> ParenScanner<'a> {
+    fn reset_regex(&mut self) {
+        if let Some((_, regex)) = self.scope_db.last_mut() {
+            regex.reset();
+        }
+    }
+
+    fn step_regex_awaiting(&mut self, i: usize, rhs: RegexRhs) -> Option<Option<usize>> {
+        if rhs != RegexRhs::AwaitingPattern {
+            return None;
+        }
+        let b = self.bytes[i];
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            return Some(None);
+        }
+        if self.bytes.get(i..i + 2) == Some(b"\\\n") {
+            return Some(Some(i + 2));
+        }
+        if self.bytes.get(i..i + 3) == Some(b"\\\r\n") {
+            return Some(Some(i + 3));
+        }
+        if let Some((_, regex)) = self.scope_db.last_mut() {
+            regex.rhs = RegexRhs::InPattern;
+        }
+        None
+    }
+
     pub(super) fn step_regex_rhs(&mut self, i: usize) -> Option<usize> {
-        let (_, regex) = self.scope_db.last_mut()?;
+        let &(_, regex) = self.scope_db.last()?;
         if regex.rhs == RegexRhs::Off {
             return None;
         }
-        if regex.rhs == RegexRhs::AwaitingPattern {
-            if matches!(self.bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
-                return None;
-            }
-            regex.rhs = RegexRhs::InPattern;
+        if let Some(res) = self.step_regex_awaiting(i, regex.rhs) {
+            return res;
+        }
+        if self.frames.len() == regex.group_base && self.is_regex_term(i) {
+            self.reset_regex();
+            return None;
         }
         if regex.bracket != BracketState::Outside {
-            return Some(regex.step_bracket(self.bytes, i));
+            return Some(self.step_regex_bracket_byte(i));
         }
-        self.step_regex_in_pattern(i)
+        self.step_regex_in_pattern(i, regex.group_base)
+    }
+
+    fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
+        match self.bytes[i] {
+            b'$' => self.step_dollar(i),
+            b'`' => {
+                self.toggle_backtick(i);
+                i + 1
+            }
+            _ => match self.scope_db.last_mut() {
+                Some((_, regex)) => regex.step_bracket(self.bytes, i),
+                None => i + 1,
+            },
+        }
     }
 
     fn is_regex_term(&self, i: usize) -> bool {
@@ -97,16 +140,35 @@ impl<'a> ParenScanner<'a> {
             || (self.at_word_start && self.bytes.get(i..i + 2) == Some(b"]]"))
     }
 
-    fn step_regex_in_pattern(&mut self, i: usize) -> Option<usize> {
-        if self.is_regex_term(i) {
-            if let Some((_, regex)) = self.scope_db.last_mut() {
-                regex.reset();
-            }
+    fn step_regex_paren(&mut self, i: usize, b: u8, group_base: usize) -> Option<usize> {
+        if b == b'(' {
+            self.clear_word_prefixes();
+            self.push_frame(Frame::Paren(i));
+            self.cmd_pos = false;
+            self.at_word_start = false;
+            return Some(i + 1);
+        }
+        if self.frames.len() > group_base {
+            self.clear_word_prefixes();
+            self.pop_frame();
+            self.at_word_start = false;
+            return Some(i + 1);
+        }
+        self.reset_regex();
+        None
+    }
+
+    fn step_regex_in_pattern(&mut self, i: usize, group_base: usize) -> Option<usize> {
+        let b = self.bytes[i];
+        if matches!(b, b'$' | b'`')
+            || (matches!(b, b'<' | b'>')
+                && self.at_word_start
+                && self.bytes.get(i + 1) == Some(&b'('))
+        {
             return None;
         }
-        let b = self.bytes[i];
-        if matches!(b, b'$' | b'`' | b'(' | b')' | b'<' | b'>') {
-            return None;
+        if matches!(b, b'(' | b')') {
+            return self.step_regex_paren(i, b, group_base);
         }
         self.at_word_start = false;
         match b {
@@ -160,6 +222,7 @@ impl<'a> ParenScanner<'a> {
         };
         if word == b"=~" {
             regex.rhs = RegexRhs::AwaitingPattern;
+            regex.group_base = depth;
         } else if word == b"]]" && depth == open_depth {
             *open = None;
             regex.reset();
