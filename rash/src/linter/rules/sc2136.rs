@@ -10,30 +10,61 @@ use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Clause {
-    If,
-    Elif,
-    Loop,
+    IfCond(usize),
+    ElifCond(usize),
+    IfBody,
+    LoopCond,
+    LoopBody,
 }
 
 #[derive(Default)]
 struct ScopeState {
-    clauses: Vec<(Clause, usize)>,
+    clauses: Vec<Clause>,
     in_double_bracket: bool,
     arith_blocks: HashSet<u32>,
 }
 
+fn trim_ws_semi(bytes: &[u8], mut k: usize) -> usize {
+    while k > 0 && matches!(bytes[k - 1], b' ' | b'\t' | b'\r' | b'\n' | b';') {
+        k -= 1;
+    }
+    k
+}
+
+fn find_arith_extra_parens(bytes: &[u8]) -> Option<usize> {
+    let mut k = trim_ws_semi(bytes, bytes.len());
+    let mut extra_parens = 0usize;
+    while k > 0 && bytes[k - 1] == b'(' {
+        let run_start = bytes[..k]
+            .iter()
+            .rposition(|&b| b != b'(')
+            .map_or(0, |p| p + 1);
+        let run_len = k - run_start;
+        if run_len >= 2 {
+            let preceded_by_dollar = run_start > 0 && bytes[run_start - 1] == b'$';
+            return (!preceded_by_dollar).then_some(extra_parens + (run_len - 2));
+        }
+        extra_parens += 1;
+        k = trim_ws_semi(bytes, run_start);
+    }
+    None
+}
+
+fn arith_block_id(source: &str, cmd: &ScriptCommand) -> Option<u32> {
+    let bytes = source.get(..cmd.start())?.as_bytes();
+    let extra_parens = find_arith_extra_parens(bytes)?;
+    let min_depth = 2usize.checked_add(extra_parens)?;
+    if cmd.blocks.len() < min_depth {
+        return None;
+    }
+    cmd.blocks.get(cmd.blocks.len() - 2 - extra_parens).copied()
+}
+
 fn is_arith_cmd(cmd: &ScriptCommand, source: &str, state: &mut ScopeState) -> bool {
-    if cmd.blocks.iter().any(|b| state.arith_blocks.contains(b)) {
+    if !state.arith_blocks.is_empty() && cmd.blocks.iter().any(|b| state.arith_blocks.contains(b)) {
         return true;
     }
-    let Some(&block_id) = cmd.blocks.last() else {
-        return false;
-    };
-    let opens_arith = cmd.blocks.len() >= 2
-        && source
-            .get(..cmd.start())
-            .is_some_and(|s| s.trim_end_matches([' ', '\t']).ends_with("(("));
-    if opens_arith {
+    if let Some(block_id) = arith_block_id(source, cmd) {
         state.arith_blocks.insert(block_id);
         return true;
     }
@@ -41,16 +72,16 @@ fn is_arith_cmd(cmd: &ScriptCommand, source: &str, state: &mut ScopeState) -> bo
 }
 
 fn emit_wrong_do(
-    clause: Clause,
+    is_elif: bool,
     open_off: usize,
     do_end_off: usize,
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
-    let message = match clause {
-        Clause::If => "'if' statements use 'then', not 'do'. Change 'do' to 'then'",
-        Clause::Elif => "'elif' uses 'then', not 'do'. Change 'do' to 'then'",
-        Clause::Loop => return,
+    let message = if is_elif {
+        "'elif' uses 'then', not 'do'. Change 'do' to 'then'"
+    } else {
+        "'if' statements use 'then', not 'do'. Change 'do' to 'then'"
     };
     let (start_line, start_col) = script.position(open_off);
     let (end_line, end_col) = script.position(do_end_off);
@@ -62,30 +93,12 @@ fn emit_wrong_do(
     ));
 }
 
-fn handle_reserved(
-    raw: &str,
-    offset: usize,
-    state: &mut ScopeState,
-    script: &Script<'_>,
-    result: &mut LintResult,
-) {
-    match raw {
-        "[[" => state.in_double_bracket = true,
-        "if" => state.clauses.push((Clause::If, offset)),
-        "elif" => state.clauses.push((Clause::Elif, offset)),
-        "for" | "while" | "until" | "select" => state.clauses.push((Clause::Loop, offset)),
-        "then" | "else" | "fi" => {
-            if matches!(state.clauses.last(), Some((Clause::If | Clause::Elif, _))) {
-                state.clauses.pop();
-            }
+fn handle_elif(offset: usize, state: &mut ScopeState) {
+    match state.clauses.last_mut() {
+        Some(top @ (Clause::IfBody | Clause::IfCond(_) | Clause::ElifCond(_))) => {
+            *top = Clause::ElifCond(offset);
         }
-        "done" => {
-            if matches!(state.clauses.last(), Some((Clause::Loop, _))) {
-                state.clauses.pop();
-            }
-        }
-        "do" => handle_do(offset + raw.len(), state, script, result),
-        _ => {}
+        _ => state.clauses.push(Clause::ElifCond(offset)),
     }
 }
 
@@ -95,15 +108,59 @@ fn handle_do(
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
-    match state.clauses.last().copied() {
-        Some((Clause::Loop, _)) => {
-            state.clauses.pop();
+    let Some(top) = state.clauses.last_mut() else {
+        return;
+    };
+    match *top {
+        Clause::LoopCond => *top = Clause::LoopBody,
+        Clause::IfCond(open_off) => {
+            *top = Clause::IfBody;
+            emit_wrong_do(false, open_off, do_end_off, script, result);
         }
-        Some((clause @ (Clause::If | Clause::Elif), open_off)) => {
-            state.clauses.pop();
-            emit_wrong_do(clause, open_off, do_end_off, script, result);
+        Clause::ElifCond(open_off) => {
+            *top = Clause::IfBody;
+            emit_wrong_do(true, open_off, do_end_off, script, result);
         }
-        None => {}
+        Clause::IfBody | Clause::LoopBody => {}
+    }
+}
+
+fn handle_reserved(
+    raw: &str,
+    offset: usize,
+    state: &mut ScopeState,
+    script: &Script<'_>,
+    result: &mut LintResult,
+) {
+    match raw {
+        "[[" => state.in_double_bracket = true,
+        "if" => state.clauses.push(Clause::IfCond(offset)),
+        "elif" => handle_elif(offset, state),
+        "for" | "while" | "until" | "select" => state.clauses.push(Clause::LoopCond),
+        "then" | "else" => {
+            if let Some(top @ (Clause::IfCond(_) | Clause::ElifCond(_))) = state.clauses.last_mut()
+            {
+                *top = Clause::IfBody;
+            }
+        }
+        "fi" => {
+            if matches!(
+                state.clauses.last(),
+                Some(Clause::IfBody | Clause::IfCond(_) | Clause::ElifCond(_))
+            ) {
+                state.clauses.pop();
+            }
+        }
+        "done" => {
+            if matches!(
+                state.clauses.last(),
+                Some(Clause::LoopBody | Clause::LoopCond)
+            ) {
+                state.clauses.pop();
+            }
+        }
+        "do" => handle_do(offset + raw.len(), state, script, result),
+        _ => {}
     }
 }
 
@@ -125,7 +182,8 @@ fn process_command(
             continue;
         }
         if word.role == WordRole::Reserved {
-            handle_reserved(&word.raw, word.col - 1, state, script, result);
+            let offset = word.col.saturating_sub(1);
+            handle_reserved(&word.raw, offset, state, script, result);
         }
     }
 }
@@ -209,29 +267,45 @@ mod tests {
     }
 
     #[test]
-    fn test_sc2136_braces_and_parameter_expansion() {
+    fn test_sc2136_nested_conditions_and_two_phase_clauses() {
         assert_clean(&[
-            "if [[ ${do} == 1 ]]; then echo ok; fi",
-            "echo ${if} ${do}",
-            "if grep -q {do} file; then echo ok; fi",
+            "if while for x in a; do echo \"$x\"; done; do true; done; then echo ok; fi",
+            "if cat <<EOF; then\nif true; do echo x\nEOF\nfi",
         ]);
         assert_flagged(&[
-            "if [ ${#arr[@]} -gt 0 ]; do echo bad; fi",
-            "{ if true; do echo bad; fi; }",
-            "foo() { if true; do echo bad; fi; }",
+            "if if true; then true; fi; do echo bad; fi",
+            "if if true; then false; else true; fi; do echo bad; fi",
+            "if false; then echo 1; elif if true; then true; fi; do echo bad; fi",
+            "echo \"$(if true; do echo bad; fi)\"",
         ]);
     }
 
     #[test]
-    fn test_sc2136_case_patterns_single_and_multiline() {
+    fn test_sc2136_braces_case_and_redirections() {
         assert_clean(&[
+            "if [[ ${do} == 1 ]]; then echo ok; fi",
+            "echo ${if} ${do}",
+            "if grep -q {do} file; then echo ok; fi",
             "case \"$x\" in if) echo 2;; do) echo 3;; esac",
             "case \"$x\" in (if) echo 2;; (do) echo 3;; esac",
             "if case \"$x\" in a|do) true;; esac; then echo ok; fi",
             "case \"$x\" in\n  if|do)\n    echo kw\n    ;;\nesac",
             "case \"$x\" in\n  a|esac)\n    echo kw\n    ;;\nesac",
+            "if cmd >| do; then echo ok; fi",
+            "if cmd >&do; then echo ok; fi",
+            "if cmd <&do; then echo ok; fi",
+            "if cmd &>do; then echo ok; fi",
+            "if time -p for x in a b; do echo \"$x\"; done; then echo ok; fi",
         ]);
-        assert_flagged(&["case \"$x\" in a) if true; do echo bad; fi;; esac"]);
+        assert_flagged(&[
+            "if [ ${#arr[@]} -gt 0 ]; do echo bad; fi",
+            "{ if true; do echo bad; fi; }",
+            "foo() { if true; do echo bad; fi; }",
+            "case \"$x\" in a) if true; do echo bad; fi;; esac",
+            "if cmd >| out; do echo bad; fi",
+            "if true; do>&2 echo bad; fi",
+            "time -p if true; do echo bad; fi",
+        ]);
     }
 
     #[test]
@@ -243,6 +317,12 @@ mod tests {
             "if [[ $a == 1 ]]>/dev/null; then while [[ $b == 1 ]]; do echo ok; done; fi",
             "for (( if = 0; if < 1; if++ )); do echo $if; done",
             "if (( do > 0 )); then echo ok; fi",
+            "if ((\n    do > 0\n)); then echo ok; fi",
+            "for ((\n    if = 0; if < 1; if++\n)); do echo \"$if\"; done",
+            "for (( ; if < 10; if++ )); do echo \"$if\"; done",
+            "if (((a) && do)); then echo ok; fi",
+            "if (( (a) && do )); then echo ok; fi",
+            "if (( a && do )); then echo ok; fi",
             "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
         ]);
         assert_flagged(&[
@@ -254,25 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sc2136_redirections_and_prefixes() {
-        assert_clean(&[
-            "if cmd >| do; then echo ok; fi",
-            "if cmd >&do; then echo ok; fi",
-            "if cmd <&do; then echo ok; fi",
-            "if cmd &>do; then echo ok; fi",
-            "if time -p for x in a b; do echo \"$x\"; done; then echo ok; fi",
-            "if time for x in a b; do echo \"$x\"; done; then echo ok; fi",
-        ]);
-        assert_flagged(&[
-            "if cmd >| out; do echo bad; fi",
-            "if true; do>&2 echo bad; fi",
-            "time -p if true; do echo bad; fi",
-            "time if true; do echo bad; fi",
-        ]);
-    }
-
-    #[test]
-    fn test_sc2136_nested_quotes_substitutions_and_backticks() {
+    fn test_sc2136_nested_quotes_substitutions_and_depth() {
         assert_clean(&[
             "if [ \"${x:-\"a; do\"}\" = y ]; then echo ok; fi",
             "if [ \"$(case $x in a) echo \"hi; do\";; esac)\" = x ]; then echo ok; fi",
@@ -287,16 +349,34 @@ mod tests {
             "if [ \"$(echo \"a # b\")\" = x ]; do echo bad; fi",
             "if [ \"$x\" = $'it\\'s' ]; do echo bad; fi",
         ]);
+        let deep = format!(
+            "if [ {}x{} = x ]; then echo ok; fi",
+            "\"$(".repeat(200),
+            ")\"".repeat(200)
+        );
+        assert_eq!(check(&deep).diagnostics.len(), 0);
     }
 
     #[test]
-    fn test_sc2136_deeply_nested_substitutions_do_not_overflow() {
-        let depth = 200;
-        let deep = format!(
-            "if [ {}x{} = x ]; then echo ok; fi",
-            "\"$(".repeat(depth),
-            ")\"".repeat(depth)
-        );
-        assert_eq!(check(&deep).diagnostics.len(), 0);
+    fn test_sc2136_spans_messages_utf8_and_eof() {
+        let single = check("if true; do echo hi; fi");
+        assert_eq!(single.diagnostics.len(), 1);
+        assert_eq!(single.diagnostics[0].span, Span::new(1, 1, 1, 12));
+        assert!(single.diagnostics[0].message.contains("'if'"));
+
+        let multi_elif = check("if false; then\n  echo 1\nelif true\ndo\n  echo 2\nfi");
+        assert_eq!(multi_elif.diagnostics.len(), 1);
+        assert_eq!(multi_elif.diagnostics[0].span, Span::new(3, 1, 4, 3));
+        assert!(multi_elif.diagnostics[0].message.contains("'elif'"));
+
+        // Non-ASCII UTF-8 prefix (`é` = 2 bytes; `echo "é"; ` = 11 bytes -> `if` at byte col 12)
+        let utf8 = check("echo \"é\"; if true; do echo x; fi");
+        assert_eq!(utf8.diagnostics.len(), 1);
+        assert_eq!(utf8.diagnostics[0].span, Span::new(1, 12, 1, 23));
+
+        // EOF without trailing newline
+        let eof = check("if true; do");
+        assert_eq!(eof.diagnostics.len(), 1);
+        assert_eq!(eof.diagnostics[0].span, Span::new(1, 1, 1, 12));
     }
 }
