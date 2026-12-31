@@ -3,8 +3,10 @@
 // The 'do' keyword is for loops (for, while, until, select), not 'if' statements.
 // 'if' and 'elif' statements use 'then', not 'do'.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
+use crate::linter::quoting::{heredoc_body_lines, mask_literals};
 use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
@@ -24,6 +26,63 @@ enum Clause {
 struct ScopeState {
     clauses: Vec<Clause>,
     double_bracket_depth: Option<usize>,
+}
+
+fn masked_bytes(source: &str) -> Vec<u8> {
+    let mut bytes = mask_literals(source).into_bytes();
+    let heredocs = heredoc_body_lines(source);
+    if heredocs.is_empty() {
+        return bytes;
+    }
+    let mut line_num = 1usize;
+    for b in &mut bytes {
+        if *b == b'\n' {
+            line_num += 1;
+        } else if heredocs.contains(&line_num) {
+            *b = b' ';
+        }
+    }
+    bytes
+}
+
+fn flush_intervals(
+    target: usize,
+    cursor: &mut usize,
+    active: &mut Vec<(usize, bool)>,
+    out: &mut Vec<(usize, usize)>,
+) {
+    while let Some(&(end, is_arith)) = active.last() {
+        if end > target {
+            break;
+        }
+        if is_arith && end > *cursor {
+            out.push((*cursor, end));
+        }
+        *cursor = (*cursor).max(end);
+        active.pop();
+    }
+    if active.last().is_some_and(|&(_, is_arith)| is_arith) && target > *cursor {
+        out.push((*cursor, target));
+    }
+    *cursor = (*cursor).max(target);
+}
+
+fn build_arith_intervals(mut regions: Vec<(usize, usize, bool)>) -> Vec<(usize, usize)> {
+    regions.sort_by_key(|&(start, end, _)| (start, Reverse(end)));
+    let mut active: Vec<(usize, bool)> = Vec::new();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end, is_arith) in regions {
+        flush_intervals(start, &mut cursor, &mut active, &mut out);
+        active.push((end, is_arith));
+    }
+    flush_intervals(usize::MAX, &mut cursor, &mut active, &mut out);
+    out
+}
+
+fn in_arith_span(cmd_start: usize, intervals: &[(usize, usize)]) -> bool {
+    let idx = intervals.partition_point(|&(open, _)| open <= cmd_start);
+    idx > 0 && cmd_start < intervals[idx - 1].1
 }
 
 fn emit_wrong_do(
@@ -148,7 +207,7 @@ fn process_command(
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
-    if state.double_bracket_depth.is_none() && arith::in_arith_span(cmd.start(), arith_intervals) {
+    if state.double_bracket_depth.is_none() && in_arith_span(cmd.start(), arith_intervals) {
         return;
     }
     let depth = cmd.blocks.len();
@@ -159,7 +218,8 @@ fn process_command(
 
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
-    let arith_intervals = arith::find_arith_intervals(source);
+    let masked = masked_bytes(source);
+    let arith_intervals = build_arith_intervals(arith::collect_arith_regions(&masked));
     let mut scopes: HashMap<Option<usize>, ScopeState> = HashMap::new();
     let mut result = LintResult::new();
 

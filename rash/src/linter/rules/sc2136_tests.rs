@@ -127,6 +127,17 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( 1<<(if && do) )); then echo ok; fi",
     "if (( $(case in in (a) echo 1;; esac) && do )); then echo ok; fi",
     "if (( $(case \"\" in (a) echo 1;; esac) && do )); then echo ok; fi",
+    "x=`echo 1`#; if (( do > 0 )); then echo ok; fi",
+    "if (( `echo 10`#5 && do )); then echo ok; fi",
+    "if (( $(echo 10)#5 && do )); then echo ok; fi",
+    "echo `#`; if (( do > 0 )); then echo ok; fi",
+    "if (( `echo 1 # hi` && do )); then echo ok; fi",
+    "echo `echo case x in; if (( do > 0 )); then echo ok; fi`",
+    "> case\necho in\nif (( do > 0 )); then echo ok; fi",
+    "< case echo in\nif (( do > 0 )); then echo ok; fi",
+    "if (( $(time -p case $x in a) echo 1;; esac) && do )); then echo ok; fi",
+    "for (( case = 0; in < 10; if = 1 )); do echo ok; done",
+    "if (( case > 0 && x && in > 0 && do )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
 
