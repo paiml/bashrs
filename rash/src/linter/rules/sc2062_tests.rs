@@ -1,0 +1,173 @@
+use super::*;
+
+#[test]
+fn test_sc2062_unquoted_glob() {
+    let code = r#"grep *.txt file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+#[test]
+fn test_sc2062_bracket_expression() {
+    let code = r#"grep [0-9]+ data"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+#[test]
+fn test_sc2062_question_mark() {
+    let code = r#"grep file?.txt data"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+#[test]
+fn test_sc2062_quoted_single_ok() {
+    let code = r#"grep '*.txt' file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_sc2062_quoted_double_ok() {
+    let code = r#"grep "*.txt" file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_sc2062_no_special_chars_ok() {
+    let code = r#"grep pattern file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_sc2062_comment_ok() {
+    let code = r#"# grep *.txt file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_sc2062_with_flags() {
+    let code = r#"grep -r *.log ."#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+#[test]
+fn test_sc2062_pipe() {
+    let code = r#"cat file | grep [ERROR]"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+#[test]
+fn test_sc2062_variable_ok() {
+    let code = r#"grep "$pattern" file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+// ===== Issue #125: SSH remote command strings =====
+
+#[test]
+fn test_issue_125_ssh_remote_grep_not_flagged() {
+    let code = r#"ssh user@host "grep -E '^(Mem|Swap)' /proc/meminfo""#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_issue_125_ssh_with_pipe_not_flagged() {
+    let code = r#"ssh user@host "df -h | grep -E '^/dev/(nvme|mmcblk)'""#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_issue_125_ssh_simple_pattern() {
+    let code = r#"ssh server "grep [0-9]+ file""#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_issue_125_local_grep_still_flagged() {
+    let code = r#"grep -E ^[0-9]+ file"#;
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 1);
+}
+
+// ===== Issue #1512: Quoted patterns, bundled flags, ANSI-C, substs, redirs =====
+
+#[test]
+fn test_issue_1512_double_quoted_escaped_brackets_ok() {
+    let code = "#!/bin/sh\nset -eu\ngrep -E \"Validating|\\[x\\]|saved at\" log.txt\n";
+    let result = check(code);
+    assert_eq!(result.diagnostics.len(), 0);
+}
+
+#[test]
+fn test_issue_1512_quoted_patterns_with_flags_ok() {
+    for code in [
+        r#"grep -E '^[0-9]+' file"#,
+        r#"grep -E "[x]*?" file"#,
+        r#"grep -E '\[x\]|foo*bar?' file"#,
+        r#"grep -i "foo\"[x]bar*" file"#,
+        r#"grep -e "foo*" -e '[a-z]?' file"#,
+        r#"grep "pattern" *.log"#,
+        r#"grep -f patterns.txt *.log"#,
+        r#"grep -e "pat" -- *.log"#,
+        r#"grep -f patterns.txt -- *.log"#,
+        r#"grep -iefoo *.log"#,
+        r#"grep -ifpatterns.txt *.log"#,
+        r#"grep -if patterns.txt *.log"#,
+        r#"grep --directories skip "pat" *.log"#,
+        r#"grep --binary-files=text "pat" *.log"#,
+        r#"grep $'don\'t*' file"#,
+        r#"grep <*.log "pat""#,
+        r#"grep 2> /dev/null "pat" *.log"#,
+        r#"echo "$(grep 'foo*' file)""#,
+    ] {
+        let result = check(code);
+        assert_eq!(
+            result.diagnostics.len(),
+            0,
+            "Quoted/safe grep should not trigger SC2062: {code}"
+        );
+    }
+}
+
+#[test]
+fn test_issue_1512_unquoted_patterns_still_flagged() {
+    for code in [
+        r#"grep [a-z] file"#,
+        r#"grep -E foo* file"#,
+        r#"grep -E foo[x]bar file"#,
+        r#"grep -e "ok*" -e bad* file"#,
+        r#"grep -- [a-z]* file"#,
+        r#"grep -E "a"[x] file"#,
+        r#"x=$(grep -i foo* 'a file')"#,
+        r#"x="$(grep -i foo* 'a file')""#,
+        "x=\"`grep foo* file`\"",
+        r#"grep -nA 2 foo* file"#,
+        r#"grep -iFe[a-z]* file"#,
+        r#"grep -ie foo* file"#,
+        r#"if grep [a-z]* file; then echo ok; fi"#,
+        r#"LC_ALL=C grep [a-z]* file"#,
+        r#"sudo grep [a-z]* file"#,
+        r#"<in.txt grep [a-z]*"#,
+        r#"grep $'it\'s' file; grep [a-z]* file2"#,
+        r#"grep 2>/dev/null foo* file"#,
+        r#"grep &>/dev/null foo* file"#,
+    ] {
+        let result = check(code);
+        assert_eq!(
+            result.diagnostics.len(),
+            1,
+            "Unquoted pattern should trigger SC2062: {code}"
+        );
+    }
+}

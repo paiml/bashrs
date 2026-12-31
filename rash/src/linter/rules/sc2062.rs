@@ -20,15 +20,11 @@ impl Word {
     }
 }
 
-enum FlagKind {
-    Positional,
-    EndOpts,
-    PatternNext,
-    PatternInline,
-    FileNext,
-    FileInline,
-    ValueNext,
-    Bool,
+#[derive(PartialEq, Eq)]
+enum RedirKind {
+    None,
+    Attached,
+    Bare,
 }
 
 fn is_sep_byte(b: u8) -> bool {
@@ -38,6 +34,8 @@ fn is_sep_byte(b: u8) -> bool {
 fn sep_len(bytes: &[u8], i: usize) -> usize {
     if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'(') {
         2
+    } else if bytes[i] == b'&' && bytes.get(i + 1) == Some(&b'>') {
+        0
     } else if is_sep_byte(bytes[i]) {
         1
     } else {
@@ -49,13 +47,16 @@ fn is_word_break(bytes: &[u8], i: usize) -> bool {
     matches!(bytes[i], b' ' | b'\t') || sep_len(bytes, i) > 0
 }
 
-fn scan_quoted(bytes: &[u8], mut i: usize, quote: u8) -> usize {
+fn scan_quoted(bytes: &[u8], mut i: usize, quote: u8, escape: bool) -> usize {
     i += 1;
     while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if quote == b'"' => i = (i + 2).min(bytes.len()),
-            b if b == quote => return i + 1,
-            _ => i += 1,
+        let b = bytes[i];
+        if escape && b == b'\\' {
+            i = (i + 2).min(bytes.len());
+        } else if b == quote {
+            return i + 1;
+        } else {
+            i += 1;
         }
     }
     i
@@ -67,7 +68,9 @@ fn scan_word(bytes: &[u8], start: usize) -> (Word, usize) {
     while i < bytes.len() && !is_word_break(bytes, i) {
         match bytes[i] {
             b'\\' => i = (i + 2).min(bytes.len()),
-            q @ (b'\'' | b'"') => i = scan_quoted(bytes, i, q),
+            b'$' if bytes.get(i + 1) == Some(&b'\'') => i = scan_quoted(bytes, i + 1, b'\'', true),
+            b'\'' => i = scan_quoted(bytes, i, b'\'', false),
+            b'"' => i = scan_quoted(bytes, i, b'"', true),
             b'*' | b'?' | b'[' => {
                 has_unquoted_glob = true;
                 i += 1;
@@ -110,27 +113,61 @@ fn tokenize_line(line: &str) -> Vec<Word> {
     words
 }
 
-fn classify_prefix_flag(text: &str) -> FlagKind {
-    if text.starts_with("-e") || text.starts_with("--regexp=") {
-        FlagKind::PatternInline
-    } else if text.starts_with("-f") || text.starts_with("--file=") {
-        FlagKind::FileInline
-    } else if text.starts_with('-') && text.len() > 1 {
-        FlagKind::Bool
+fn redir_op_len(rest: &str) -> usize {
+    if rest.starts_with("<<<") {
+        3
+    } else if matches!(rest.get(..2), Some(">>" | ">&" | "<&" | "<>" | ">|")) {
+        2
+    } else if matches!(rest.as_bytes().first(), Some(b'>' | b'<')) {
+        1
     } else {
-        FlagKind::Positional
+        0
     }
 }
 
-fn classify_flag(text: &str) -> FlagKind {
-    match text {
-        "--" => FlagKind::EndOpts,
-        "-e" | "--regexp" => FlagKind::PatternNext,
-        "-f" | "--file" => FlagKind::FileNext,
-        "-m" | "--max-count" | "-A" | "-B" | "-C" | "--label" | "--include" | "--exclude"
-        | "--exclude-dir" => FlagKind::ValueNext,
-        _ => classify_prefix_flag(text),
+fn classify_redir(text: &str) -> RedirKind {
+    let rest = text
+        .strip_prefix('&')
+        .unwrap_or_else(|| text.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let op_len = redir_op_len(rest);
+    if op_len == 0 {
+        RedirKind::None
+    } else if rest.len() == op_len {
+        RedirKind::Bare
+    } else {
+        RedirKind::Attached
     }
+}
+
+fn is_env_assignment(text: &str) -> bool {
+    let Some((name, _)) = text.split_once('=') else {
+        return false;
+    };
+    let mut bytes = name.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    first_ok && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_cmd_prefix(text: &str) -> bool {
+    matches!(
+        text,
+        "if" | "then"
+            | "elif"
+            | "else"
+            | "while"
+            | "until"
+            | "do"
+            | "!"
+            | "{"
+            | "command"
+            | "sudo"
+            | "time"
+            | "env"
+            | "nohup"
+            | "exec"
+    ) || is_env_assignment(text)
 }
 
 #[derive(Default)]
@@ -143,9 +180,7 @@ struct GrepScan {
 
 impl GrepScan {
     fn step(&mut self, line: &str, arg: &Word) -> Option<bool> {
-        if self.after_dd {
-            return Some(arg.has_unquoted_glob);
-        }
+        let text = &line[arg.start..arg.end];
         if std::mem::take(&mut self.expect_pattern) {
             self.saw_e_or_f = true;
             return arg.has_unquoted_glob.then_some(true);
@@ -153,38 +188,92 @@ impl GrepScan {
         if std::mem::take(&mut self.skip_next) {
             return None;
         }
-        self.step_flag(arg, &line[arg.start..arg.end])
+        if self.skip_redir(text) {
+            return None;
+        }
+        if self.after_dd {
+            return Some(!self.saw_e_or_f && arg.has_unquoted_glob);
+        }
+        self.step_arg(arg, text)
     }
 
-    fn step_flag(&mut self, arg: &Word, text: &str) -> Option<bool> {
-        match classify_flag(text) {
-            FlagKind::EndOpts => {
-                self.after_dd = true;
-                None
+    fn skip_redir(&mut self, text: &str) -> bool {
+        match classify_redir(text) {
+            RedirKind::None => false,
+            RedirKind::Attached => true,
+            RedirKind::Bare => {
+                self.skip_next = true;
+                true
             }
-            FlagKind::PatternNext => {
-                self.expect_pattern = true;
-                None
-            }
-            FlagKind::PatternInline => {
-                self.saw_e_or_f = true;
-                arg.has_unquoted_glob.then_some(true)
-            }
-            FlagKind::FileNext => {
+        }
+    }
+
+    fn step_arg(&mut self, arg: &Word, text: &str) -> Option<bool> {
+        if text.starts_with("--") {
+            self.step_long_flag(arg, text)
+        } else if text.starts_with('-') && text.len() > 1 {
+            self.step_short_flags(arg, &text.as_bytes()[1..])
+        } else {
+            Some(!self.saw_e_or_f && arg.has_unquoted_glob)
+        }
+    }
+
+    fn step_long_flag(&mut self, arg: &Word, text: &str) -> Option<bool> {
+        match text {
+            "--" => self.after_dd = true,
+            "--regexp" => self.expect_pattern = true,
+            "--file" => {
                 self.saw_e_or_f = true;
                 self.skip_next = true;
-                None
             }
-            FlagKind::FileInline => {
-                self.saw_e_or_f = true;
-                None
-            }
-            FlagKind::ValueNext => {
+            "--max-count" | "--label" | "--include" | "--exclude" | "--exclude-dir"
+            | "--directories" | "--devices" | "--binary-files" | "--exclude-from" => {
                 self.skip_next = true;
-                None
             }
-            FlagKind::Bool => None,
-            FlagKind::Positional => Some(!self.saw_e_or_f && arg.has_unquoted_glob),
+            _ => return self.step_long_inline(arg, text),
+        }
+        None
+    }
+
+    fn step_long_inline(&mut self, arg: &Word, text: &str) -> Option<bool> {
+        if text.starts_with("--regexp=") {
+            self.saw_e_or_f = true;
+            return arg.has_unquoted_glob.then_some(true);
+        }
+        if text.starts_with("--file=") {
+            self.saw_e_or_f = true;
+        }
+        None
+    }
+
+    fn step_short_flags(&mut self, arg: &Word, flags: &[u8]) -> Option<bool> {
+        for (idx, &b) in flags.iter().enumerate() {
+            let at_end = idx + 1 == flags.len();
+            if let Some(done) = self.step_short_char(arg, b, at_end) {
+                return done;
+            }
+        }
+        None
+    }
+
+    fn step_short_char(&mut self, arg: &Word, b: u8, at_end: bool) -> Option<Option<bool>> {
+        match b {
+            b'e' => {
+                self.saw_e_or_f = true;
+                self.expect_pattern = at_end;
+                let res = (!at_end && arg.has_unquoted_glob).then_some(true);
+                Some(res)
+            }
+            b'f' => {
+                self.saw_e_or_f = true;
+                self.skip_next = at_end;
+                Some(None)
+            }
+            b'm' | b'A' | b'B' | b'C' | b'd' | b'D' => {
+                self.skip_next = at_end;
+                Some(None)
+            }
+            _ => None,
         }
     }
 }
@@ -199,21 +288,137 @@ fn check_grep_args(line: &str, args: &[Word], grep_start: usize) -> Option<(usiz
     None
 }
 
-fn find_unquoted_grep_pattern(line: &str) -> Option<(usize, usize)> {
-    let words = tokenize_line(line);
-    let mut at_cmd_pos = true;
-    for (idx, word) in words.iter().enumerate() {
-        let was_cmd = at_cmd_pos;
-        at_cmd_pos = word.is_sep;
-        let is_grep = was_cmd && !word.is_sep && &line[word.start..word.end] == "grep";
-        if let Some(span) = is_grep
-            .then(|| check_grep_args(line, &words[idx + 1..], word.start))
-            .flatten()
-        {
-            return Some(span);
+fn subst_opener(bytes: &[u8], i: usize) -> Option<(usize, u8)> {
+    if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'(') {
+        Some((i + 2, b')'))
+    } else if bytes[i] == b'`' {
+        Some((i + 1, b'`'))
+    } else {
+        None
+    }
+}
+
+fn find_subst_end(bytes: &[u8], start: usize, close: u8) -> usize {
+    let mut i = start;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        depth = depth
+            .saturating_add(usize::from(close == b')' && b == b'('))
+            .saturating_sub(usize::from(b == close));
+        if depth == 0 {
+            return i;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn scan_double_quoted_subst(line: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = start + 1;
+    let limit = end.saturating_sub(1);
+    while i < limit {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(limit);
+            continue;
+        }
+        let Some((inner_start, close)) = subst_opener(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        let inner_end = find_subst_end(bytes, inner_start, close).min(limit);
+        if let Some((s, e)) = find_unquoted_grep_pattern(&line[inner_start..inner_end]) {
+            return Some((inner_start + s, inner_start + e));
+        }
+        i = (inner_end + 1).min(limit);
+    }
+    None
+}
+
+fn find_subst_in_word(line: &str, word: &Word) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = word.start;
+    while i < word.end {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(word.end),
+            b'$' if bytes.get(i + 1) == Some(&b'\'') => i = scan_quoted(bytes, i + 1, b'\'', true),
+            b'\'' => i = scan_quoted(bytes, i, b'\'', false),
+            b'"' => {
+                let qend = scan_quoted(bytes, i, b'"', true);
+                if let Some(span) = scan_double_quoted_subst(line, i, qend) {
+                    return Some(span);
+                }
+                i = qend;
+            }
+            _ => i += 1,
         }
     }
     None
+}
+
+fn find_in_quoted_subst(line: &str, words: &[Word]) -> Option<(usize, usize)> {
+    words
+        .iter()
+        .filter(|w| !w.is_sep)
+        .find_map(|w| find_subst_in_word(line, w))
+}
+
+struct CmdScan {
+    at_cmd: bool,
+    skip_redir: bool,
+}
+
+impl CmdScan {
+    fn step(&mut self, line: &str, words: &[Word], idx: usize) -> Option<(usize, usize)> {
+        let word = &words[idx];
+        if word.is_sep {
+            self.at_cmd = true;
+            self.skip_redir = false;
+            return None;
+        }
+        if std::mem::take(&mut self.skip_redir) || !self.at_cmd {
+            return None;
+        }
+        self.step_cmd(line, words, idx)
+    }
+
+    fn step_cmd(&mut self, line: &str, words: &[Word], idx: usize) -> Option<(usize, usize)> {
+        let word = &words[idx];
+        let text = &line[word.start..word.end];
+        if text == "grep" {
+            self.at_cmd = false;
+            return check_grep_args(line, &words[idx + 1..], word.start);
+        }
+        match classify_redir(text) {
+            RedirKind::Attached => return None,
+            RedirKind::Bare => {
+                self.skip_redir = true;
+                return None;
+            }
+            RedirKind::None => {}
+        }
+        self.at_cmd = is_cmd_prefix(text);
+        None
+    }
+}
+
+fn find_unquoted_grep_pattern(line: &str) -> Option<(usize, usize)> {
+    let words = tokenize_line(line);
+    let mut scan = CmdScan {
+        at_cmd: true,
+        skip_redir: false,
+    };
+    for idx in 0..words.len() {
+        if let Some(span) = scan.step(line, &words, idx) {
+            return Some(span);
+        }
+    }
+    find_in_quoted_subst(line, &words)
 }
 
 pub fn check(source: &str) -> LintResult {
@@ -233,179 +438,5 @@ pub fn check(source: &str) -> LintResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sc2062_unquoted_glob() {
-        let code = r#"grep *.txt file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2062_bracket_expression() {
-        let code = r#"grep [0-9]+ data"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2062_question_mark() {
-        let code = r#"grep file?.txt data"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2062_quoted_single_ok() {
-        let code = r#"grep '*.txt' file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2062_quoted_double_ok() {
-        let code = r#"grep "*.txt" file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2062_no_special_chars_ok() {
-        let code = r#"grep pattern file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2062_comment_ok() {
-        let code = r#"# grep *.txt file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2062_with_flags() {
-        let code = r#"grep -r *.log ."#;
-        let result = check(code);
-        // Regex now handles optional flags before pattern
-        assert_eq!(result.diagnostics.len(), 1); // Has glob, should warn
-    }
-
-    #[test]
-    fn test_sc2062_pipe() {
-        let code = r#"cat file | grep [ERROR]"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2062_variable_ok() {
-        let code = r#"grep "$pattern" file"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    // ===== Issue #125: SSH remote command strings =====
-    // Patterns inside SSH command strings are evaluated remotely, not locally
-
-    #[test]
-    fn test_issue_125_ssh_remote_grep_not_flagged() {
-        // SSH command - grep is inside the quoted remote command string
-        let code = r#"ssh user@host "grep -E '^(Mem|Swap)' /proc/meminfo""#;
-        let result = check(code);
-        assert_eq!(
-            result.diagnostics.len(),
-            0,
-            "SC2062 must NOT flag grep inside SSH remote command string (Issue #125)"
-        );
-    }
-
-    #[test]
-    fn test_issue_125_ssh_with_pipe_not_flagged() {
-        // SSH command with pipe - still inside the quoted remote command
-        let code = r#"ssh user@host "df -h | grep -E '^/dev/(nvme|mmcblk)'""#;
-        let result = check(code);
-        assert_eq!(
-            result.diagnostics.len(),
-            0,
-            "SC2062 must NOT flag grep with pipe inside SSH remote command (Issue #125)"
-        );
-    }
-
-    #[test]
-    fn test_issue_125_ssh_simple_pattern() {
-        // Simple SSH grep command
-        let code = r#"ssh server "grep [0-9]+ file""#;
-        let result = check(code);
-        assert_eq!(
-            result.diagnostics.len(),
-            0,
-            "SC2062 must NOT flag grep pattern inside SSH command"
-        );
-    }
-
-    #[test]
-    fn test_issue_125_local_grep_still_flagged() {
-        // Local unquoted grep (not inside SSH) should still be flagged
-        let code = r#"grep -E ^[0-9]+ file"#;
-        let result = check(code);
-        assert_eq!(
-            result.diagnostics.len(),
-            1,
-            "Local grep with unquoted glob-like patterns SHOULD still be flagged"
-        );
-    }
-
-    #[test]
-    fn test_issue_1512_double_quoted_escaped_brackets_ok() {
-        let code = "#!/bin/sh\nset -eu\ngrep -E \"Validating|\\[x\\]|saved at\" log.txt\n";
-        let result = check(code);
-        assert_eq!(
-            result.diagnostics.len(),
-            0,
-            "Double-quoted grep pattern with escaped brackets must not trigger SC2062"
-        );
-    }
-
-    #[test]
-    fn test_issue_1512_quoted_patterns_with_flags_ok() {
-        for code in [
-            r#"grep -E '^[0-9]+' file"#,
-            r#"grep -E "[x]*?" file"#,
-            r#"grep -E '\[x\]|foo*bar?' file"#,
-            r#"grep -i "foo\"[x]bar*" file"#,
-            r#"grep -e "foo*" -e '[a-z]?' file"#,
-            r#"grep "pattern" *.log"#,
-            r#"grep -f patterns.txt *.log"#,
-        ] {
-            let result = check(code);
-            assert_eq!(
-                result.diagnostics.len(),
-                0,
-                "Quoted pattern should not trigger SC2062: {code}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_issue_1512_unquoted_patterns_still_flagged() {
-        for code in [
-            r#"grep [a-z] file"#,
-            r#"grep -E foo* file"#,
-            r#"grep -E foo[x]bar file"#,
-            r#"grep -e "ok*" -e bad* file"#,
-            r#"grep -- [a-z]* file"#,
-            r#"grep -E "a"[x] file"#,
-            r#"x=$(grep -i foo* 'a file')"#,
-        ] {
-            let result = check(code);
-            assert_eq!(
-                result.diagnostics.len(),
-                1,
-                "Unquoted pattern should trigger SC2062: {code}"
-            );
-        }
-    }
-}
+#[path = "sc2062_tests.rs"]
+mod tests;
