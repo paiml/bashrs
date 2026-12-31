@@ -52,8 +52,8 @@ fn check_line(line: &str, line_num: usize, result: &mut LintResult) {
             continue;
         }
 
-        let start_col = line[..pos].chars().count() + 1;
-        let end_col = start_col + m.as_str().chars().count();
+        let start_col = pos + 1;
+        let end_col = start_col + m.as_str().len();
 
         result.add(Diagnostic::new(
             "SC2030",
@@ -191,12 +191,20 @@ mod tests {
 
     #[test]
     fn test_sc2030_1511_real_subshell_after_quoted_string() {
-        let code = r#"show "a='(x=1)'"; (y=2)"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-        assert!(result.diagnostics[0].message.contains("'y'"));
-        assert_eq!(result.diagnostics[0].span.start_col, 19);
-        assert_eq!(result.diagnostics[0].span.end_col, 22);
+        let cases = [
+            (r#"show "a='(x=1)'"; (y=2)"#, 19, 22),
+            (r#"echo "it's"; (y=2)"#, 14, 17),
+            (r#"echo "a\"b"; (y=2)"#, 14, 17),
+        ];
+        for (code, start_col, end_col) in cases {
+            let result = check(code);
+            assert_eq!(result.diagnostics.len(), 1, "code: {code}");
+            let d = &result.diagnostics[0];
+            assert!(d.message.contains("'y'"), "code: {code}");
+            assert_eq!(d.span.start_col, start_col, "code: {code}");
+            assert_eq!(d.span.end_col, end_col, "code: {code}");
+            assert_eq!(&code[d.span.start_col - 1..d.span.end_col - 1], "(y=");
+        }
     }
 
     #[test]
@@ -215,14 +223,39 @@ mod tests {
         let quoted = "echo \"héllo\"; (foo=bar)";
         let res_quoted = check(quoted);
         assert_eq!(res_quoted.diagnostics.len(), 1);
-        assert!(res_quoted.diagnostics[0].message.contains("'foo'"));
+        let dq = &res_quoted.diagnostics[0];
+        assert!(dq.message.contains("'foo'"));
+        assert_eq!(dq.span.start_col, 16);
+        assert_eq!(dq.span.end_col, 21);
+        assert_eq!(&quoted[dq.span.start_col - 1..dq.span.end_col - 1], "(foo=");
 
         let unquoted = "echo héllo; (foo=bar)";
         let res_unquoted = check(unquoted);
         assert_eq!(res_unquoted.diagnostics.len(), 1);
-        assert!(res_unquoted.diagnostics[0].message.contains("'foo'"));
-        assert_eq!(res_unquoted.diagnostics[0].span.start_col, 13);
-        assert_eq!(res_unquoted.diagnostics[0].span.end_col, 18);
+        let du = &res_unquoted.diagnostics[0];
+        assert!(du.message.contains("'foo'"));
+        assert_eq!(du.span.start_col, 14);
+        assert_eq!(du.span.end_col, 19);
+        assert_eq!(
+            &unquoted[du.span.start_col - 1..du.span.end_col - 1],
+            "(foo="
+        );
+
+        let full_cases = [
+            "echo \"日本語日本語日\"; (x=1); echo \"hello world\"",
+            "echo éééééééééé; echo \"aaaaaaaaaa\"; (x=1)",
+        ];
+        for line in full_cases {
+            let full = crate::linter::lint_shell(line);
+            let sc2030: Vec<_> = full
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "SC2030")
+                .collect();
+            assert_eq!(sc2030.len(), 1, "line: {line}, got: {:?}", full.diagnostics);
+            let d = sc2030[0];
+            assert_eq!(&line[d.span.start_col - 1..d.span.end_col - 1], "(x=");
+        }
     }
 
     #[test]
@@ -231,5 +264,13 @@ mod tests {
         let result = check(code);
         assert_eq!(result.diagnostics.len(), 1);
         assert!(result.diagnostics[0].message.contains("'foo'"));
+
+        let full = crate::linter::lint_shell(code);
+        let sc2030_count = full
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2030")
+            .count();
+        assert_eq!(sc2030_count, 1, "got: {:?}", full.diagnostics);
     }
 }

@@ -266,7 +266,11 @@ const PAYLOADS: &[Payload] = &[
     Payload {
         code: "SC2030",
         bare: "(foo=bar)\n",
-        quoted: "show() { printf '%s\\n' \"$1\"; }\nshow \"python -c 'f(effort=\\\"none\\\")'\"\n",
+        quoted: concat!(
+            "show() { printf '%s\\n' \"$1\"; }\n",
+            "show \"python -c 'f(effort=\\\"none\\\")'\"\n",
+            "echo \"(foo=bar)\"\n",
+        ),
         found_at: "bashrs#1511",
     },
 ];
