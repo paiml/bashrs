@@ -6,12 +6,13 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use crate::linter::quoting::{heredoc_body_lines, mask_literals};
 use crate::linter::shell_words::{Script, ScriptCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[path = "sc2136_arith.rs"]
 mod arith;
+#[path = "sc2136_mask.rs"]
+mod mask;
 
 pub(super) fn is_shell_delim(b: u8) -> bool {
     matches!(
@@ -77,40 +78,23 @@ struct ScopeState {
     clauses: Vec<Clause>,
 }
 
-fn masked_bytes(source: &str) -> Vec<u8> {
-    let mut bytes = mask_literals(source).into_bytes();
-    let heredocs = heredoc_body_lines(source);
-    if heredocs.is_empty() {
-        return bytes;
-    }
-    let mut line_num = 1usize;
-    for b in &mut bytes {
-        if *b == b'\n' {
-            line_num += 1;
-        } else if heredocs.contains(&line_num) {
-            *b = b' ';
-        }
-    }
-    bytes
-}
-
 fn flush_intervals(
     target: usize,
     cursor: &mut usize,
     active: &mut Vec<(usize, bool)>,
     out: &mut Vec<(usize, usize)>,
 ) {
-    while let Some(&(end, is_arith)) = active.last() {
+    while let Some(&(end, is_skip)) = active.last() {
         if end > target {
             break;
         }
-        if is_arith && end > *cursor {
+        if is_skip && end > *cursor {
             out.push((*cursor, end));
         }
         *cursor = (*cursor).max(end);
         active.pop();
     }
-    if active.last().is_some_and(|&(_, is_arith)| is_arith) && target > *cursor {
+    if active.last().is_some_and(|&(_, is_skip)| is_skip) && target > *cursor {
         out.push((*cursor, target));
     }
     *cursor = (*cursor).max(target);
@@ -292,7 +276,7 @@ fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Opt
 
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
-    let masked = masked_bytes(source);
+    let masked = mask::masked_bytes(source);
     let scanned = arith::collect_skip_regions(&masked);
     let skip_intervals = build_skip_intervals(scanned.skip_regions);
     let proc_segments = build_proc_segments(&scanned.proc_substs);
