@@ -8,7 +8,7 @@ fn expansion_ranges(w: &ShellWord) -> Vec<(usize, usize)> {
         .iter()
         .chain(&w.substitutions)
         .map(|e| {
-            let start = e.col.saturating_sub(w.col);
+            let start = e.col.saturating_sub(w.col).min(w.raw.len());
             let end = e.end_col.saturating_sub(w.col).min(w.raw.len());
             (start, end)
         })
@@ -22,45 +22,58 @@ fn skip_end(skip: &[(usize, usize)], i: usize) -> Option<usize> {
         .max()
 }
 
-fn step_raw_backslash(bytes: &[u8], i: usize, quote: u8) -> (usize, usize) {
+fn step_raw_backslash(bytes: &[u8], i: usize, quote: u8) -> (usize, Option<u8>) {
     let next = (i + 2).min(bytes.len());
-    if quote == b'"' {
-        match bytes.get(i + 1) {
-            Some(b'\n') => (next, 0),
-            Some(b'$' | b'`' | b'"' | b'\\') => (next, 1),
-            _ => (i + 1, 1),
-        }
-    } else {
-        (next, 1)
+    let escaped = bytes.get(i + 1).copied();
+    if matches!(quote, 0 | b'"') && escaped == Some(b'\n') {
+        return (next, None);
     }
+    if quote == b'"' && !matches!(escaped, Some(b'$' | b'`' | b'"' | b'\\')) {
+        return (i + 1, Some(b'\\'));
+    }
+    (next, Some(escaped.unwrap_or(b'\\')))
 }
 
-fn step_raw_lit(bytes: &[u8], i: usize, quote: &mut u8) -> (usize, usize) {
+fn step_raw_lit(bytes: &[u8], i: usize, quote: &mut u8) -> (usize, Option<u8>) {
     match (*quote, bytes[i]) {
         (0, b'$') if bytes.get(i + 1) == Some(&b'\'') => {
             *quote = b'$';
-            (i + 2, 0)
+            (i + 2, None)
         }
         (0, b @ (b'\'' | b'"')) => {
             *quote = b;
-            (i + 1, 0)
+            (i + 1, None)
         }
         (b'\'', b'\'') | (b'"', b'"') | (b'$', b'\'') => {
             *quote = 0;
-            (i + 1, 0)
+            (i + 1, None)
         }
         (q, b'\\') if q != b'\'' => step_raw_backslash(bytes, i, q),
-        _ => (i + 1, 1),
+        (_, b) => (i + 1, Some(b)),
     }
+}
+
+fn unquote_prefix(bytes: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let (mut lit, mut ends) = (Vec::new(), Vec::new());
+    let (mut i, mut quote) = (0usize, 0u8);
+    while i < bytes.len() {
+        let (next, emitted) = step_raw_lit(bytes, i, &mut quote);
+        if let Some(b) = emitted {
+            lit.push(b);
+            ends.push(next);
+        }
+        i = next;
+    }
+    (lit, ends)
 }
 
 fn raw_offset_after_literal(raw: &str, mut need: usize) -> usize {
     let bytes = raw.as_bytes();
     let (mut i, mut quote) = (0usize, 0u8);
     while i < bytes.len() && need > 0 {
-        let (next, consumed) = step_raw_lit(bytes, i, &mut quote);
+        let (next, emitted) = step_raw_lit(bytes, i, &mut quote);
         i = next;
-        need -= consumed;
+        need -= usize::from(emitted.is_some());
     }
     i
 }
@@ -128,41 +141,45 @@ impl GrepScan {
     }
 
     fn step_dynamic_arg(&mut self, arg: &ShellWord) -> Option<bool> {
-        if arg.raw.starts_with('-') || arg.literal.starts_with('-') {
-            self.step_dynamic_flag(arg)
-        } else {
-            (!self.saw_e_or_f).then(|| has_unquoted_glob(arg, 0))
-        }
-    }
-
-    fn step_dynamic_flag(&mut self, arg: &ShellWord) -> Option<bool> {
         let first_exp = expansion_ranges(arg)
             .into_iter()
             .map(|(s, _)| s)
             .min()
             .unwrap_or(arg.raw.len());
-        let prefix = &arg.raw.as_bytes()[..first_exp];
-        if prefix.starts_with(b"--file=") {
+        let (lit, ends) = unquote_prefix(&arg.raw.as_bytes()[..first_exp]);
+        if !lit.starts_with(b"-") {
+            return (!self.saw_e_or_f).then(|| has_unquoted_glob(arg, 0));
+        }
+        self.step_dynamic_flag(arg, &lit, &ends)
+    }
+
+    fn step_dynamic_flag(&mut self, arg: &ShellWord, lit: &[u8], ends: &[usize]) -> Option<bool> {
+        if lit.starts_with(b"--file=") {
             self.saw_e_or_f = true;
             return None;
         }
-        if prefix.starts_with(b"--regexp=") {
+        if lit.starts_with(b"--regexp=") {
             self.saw_e_or_f = true;
-            return has_unquoted_glob(arg, b"--regexp=".len()).then_some(true);
+            let from = ends[b"--regexp=".len() - 1];
+            return has_unquoted_glob(arg, from).then_some(true);
         }
-        if prefix.starts_with(b"-") && !prefix.starts_with(b"--") {
-            return self.step_dynamic_short(arg, &prefix[1..]);
+        if !lit.starts_with(b"--") {
+            return self.step_dynamic_short(arg, &lit[1..], &ends[1..]);
         }
         None
     }
 
-    fn step_dynamic_short(&mut self, arg: &ShellWord, flags: &[u8]) -> Option<bool> {
+    fn step_dynamic_short(
+        &mut self,
+        arg: &ShellWord,
+        flags: &[u8],
+        ends: &[usize],
+    ) -> Option<bool> {
         for (idx, &b) in flags.iter().enumerate() {
             match b {
-                b'"' | b'\'' | b'\\' => return None,
                 b'e' => {
                     self.saw_e_or_f = true;
-                    return has_unquoted_glob(arg, idx + 2).then_some(true);
+                    return has_unquoted_glob(arg, ends[idx]).then_some(true);
                 }
                 b'f' => {
                     self.saw_e_or_f = true;

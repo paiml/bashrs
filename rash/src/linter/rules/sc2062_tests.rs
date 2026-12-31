@@ -148,6 +148,12 @@ fn test_issue_1512_quoted_patterns_with_flags_ok() {
         r#"grep -e"$pat" *.log"#,
         r#"grep -f"$patterns" *.log"#,
         r#"grep "--" -e *.log"#,
+        r#"grep "--file=$patterns" *.log"#,
+        r#"grep "--regexp=$pat" *.log"#,
+        r#"grep "-e$pat" *.log"#,
+        r#"grep "-f$patterns" *.log"#,
+        r#"grep -'e'"$pat" *.log"#,
+        r#"grep "$prefix"-foo *.log"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -212,6 +218,12 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
         r#"grep "--" [a-z]* file"#,
         r#"grep -"\a"e* file"#,
         r#"grep -"\e"* file"#,
+        r#"grep "--regexp=$pat"* file"#,
+        r#"grep "-e$pat"* file"#,
+        r#"grep -'e'$pat* file"#,
+        r#"grep "$prefix"-* file"#,
+        r#"grep ${prefix}-* file"#,
+        "grep -\\\ne* file",
     ] {
         let result = check(code);
         assert_eq!(
