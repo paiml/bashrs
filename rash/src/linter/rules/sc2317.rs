@@ -582,4 +582,14 @@ echo "really unreachable"
             "SC2317 must still fire on code after a real exit 0"
         );
     }
+
+    #[test]
+    fn test_1499_sc2317_or_group_exit_is_reachable() {
+        let code = "#!/bin/sh\nset -eu\ntrue || { echo no >&2; exit 1; }\necho after\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+        let multiline = "#!/bin/sh\nset -eu\ntrue || {\n  echo no >&2\n  exit 1\n}\necho after\n";
+        assert_eq!(check(multiline).diagnostics.len(), 0);
+        let unconditional = "#!/bin/sh\nset -eu\n{ echo no >&2; exit 1; }\necho after\n";
+        assert_eq!(check(unconditional).diagnostics.len(), 1);
+    }
 }

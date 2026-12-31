@@ -166,4 +166,17 @@ mod tests {
             assert_eq!(count(code), 0, "{code}");
         }
     }
+
+    #[test]
+    fn test_1499_sc2297_or_list_group_is_not_a_pipe() {
+        for code in [
+            "#!/bin/sh\nset -eu\ntrue || { echo no >&2; exit 1; }\necho after\n",
+            "#!/bin/sh\nset -eu\nrustup --version >/dev/null 2>&1 || true\n",
+            "true && { echo ok >&2; exit 1; }",
+            "a || { b < f; exit 1; }",
+        ] {
+            assert_eq!(check(code).diagnostics.len(), 0, "{code}");
+        }
+        assert_eq!(check("a || b | sort < f").diagnostics.len(), 1);
+    }
 }
