@@ -437,6 +437,10 @@ pub const QUOTE_SENSITIVE_RULES: &[&str] = &[
     "SC2036", // Quotes in backticks (BRS0002)
     "SC2053", // Quote the right side of = in [ ]
     "SC2062", // Quote the grep pattern
+    // bashrs#1511. Quoted `(name=value)` inside strings, heredocs, or trailing
+    // comments is literal text, not a subshell assignment; `$(...)`, `${...}`,
+    // and unquoted subshells remain visible in `mask_literals`.
+    "SC2030", // Variable modified in subshell
 ];
 
 /// Should a diagnostic from `code` be dropped when it lands inside a literal?
@@ -1566,6 +1570,8 @@ mod tests {
             ("SC2112", sc2112::check),
             // bashrs#431
             ("SC2096", sc2096::check),
+            // bashrs#1511
+            ("SC2030", sc2030::check),
         ]
     }
 

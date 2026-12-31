@@ -29,50 +29,42 @@ static SUBSHELL_ASSIGNMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::ne
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
+    let masked = crate::linter::quoting::mask_literals(source);
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
-
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-
-        // Look for variable assignments in subshells
-        for cap in SUBSHELL_ASSIGNMENT.captures_iter(line) {
-            let var_name = cap.get(1).unwrap().as_str();
-
-            // Skip if inside quotes
-            let full_match = cap.get(0).unwrap().as_str();
-            let pos = line.find(full_match).unwrap_or(0);
-            let before = &line[..pos];
-            let quote_count = before.matches('"').count() + before.matches('\'').count();
-            if quote_count % 2 == 1 {
-                continue;
-            }
-
-            // Skip command substitution $( ... ) - not a subshell
-            if pos > 0 && line.chars().nth(pos - 1) == Some('$') {
-                continue;
-            }
-
-            let start_col = pos + 1;
-            let end_col = start_col + full_match.len();
-
-            let diagnostic = Diagnostic::new(
-                "SC2030",
-                Severity::Warning,
-                format!(
-                    "Variable '{}' modified in subshell. Use var=$(cmd) to capture output or remove subshell",
-                    var_name
-                ),
-                Span::new(line_num, start_col, line_num, end_col),
-            );
-
-            result.add(diagnostic);
+    for (line_num, line) in masked.lines().enumerate() {
+        if !line.trim_start().starts_with('#') {
+            check_line(line, line_num + 1, &mut result);
         }
     }
 
     result
+}
+
+fn check_line(line: &str, line_num: usize, result: &mut LintResult) {
+    for cap in SUBSHELL_ASSIGNMENT.captures_iter(line) {
+        let (Some(m), Some(var_match)) = (cap.get(0), cap.get(1)) else {
+            continue;
+        };
+        let pos = m.start();
+
+        // Skip command substitution $( ... ) - not a subshell
+        if pos > 0 && line.as_bytes()[pos - 1] == b'$' {
+            continue;
+        }
+
+        let start_col = line[..pos].chars().count() + 1;
+        let end_col = start_col + m.as_str().chars().count();
+
+        result.add(Diagnostic::new(
+            "SC2030",
+            Severity::Warning,
+            format!(
+                "Variable '{}' modified in subshell. Use var=$(cmd) to capture output or remove subshell",
+                var_match.as_str()
+            ),
+            Span::new(line_num, start_col, line_num, end_col),
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +150,86 @@ mod tests {
         let result = check(code);
         // export is not caught by simple assignment pattern (would need separate check)
         assert_eq!(result.diagnostics.len(), 0);
+    }
+
+    #[test]
+    fn test_sc2030_1511_nested_quotes_repro() {
+        let code =
+            "show() { printf '%s\\n' \"$1\"; }\nshow \"python -c 'f(effort=\\\"none\\\")'\"\n";
+        assert_eq!(check(code).diagnostics.len(), 0);
+
+        let full = crate::linter::lint_shell(code);
+        let sc2030_count = full
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "SC2030")
+            .count();
+        assert_eq!(sc2030_count, 0, "got: {:?}", full.diagnostics);
+    }
+
+    #[test]
+    fn test_sc2030_1511_literal_contexts_ignored() {
+        let cases = [
+            "echo '(foo=bar)'\n",
+            "echo $'(foo=bar)'\n",
+            "echo \"escaped \\\"(foo=bar)\\\"\"\n",
+            "echo \"line1\n(effort=none)\nline3\"\n",
+            "cat <<EOF\n(foo=bar)\nEOF\n",
+            "cat <<'EOF'\n(foo=bar)\nEOF\n",
+            "echo ok # (foo=bar)\n",
+        ];
+        for code in cases {
+            let result = check(code);
+            assert_eq!(
+                result.diagnostics.len(),
+                0,
+                "unexpected SC2030 on literal case:\n{code}\ngot: {:?}",
+                result.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn test_sc2030_1511_real_subshell_after_quoted_string() {
+        let code = r#"show "a='(x=1)'"; (y=2)"#;
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'y'"));
+        assert_eq!(result.diagnostics[0].span.start_col, 19);
+        assert_eq!(result.diagnostics[0].span.end_col, 22);
+    }
+
+    #[test]
+    fn test_sc2030_1511_duplicate_subshells_distinct_columns() {
+        let code = "(a=1); (a=1)";
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.diagnostics[0].span.start_col, 1);
+        assert_eq!(result.diagnostics[0].span.end_col, 4);
+        assert_eq!(result.diagnostics[1].span.start_col, 8);
+        assert_eq!(result.diagnostics[1].span.end_col, 11);
+    }
+
+    #[test]
+    fn test_sc2030_1511_non_ascii_prefix() {
+        let quoted = "echo \"héllo\"; (foo=bar)";
+        let res_quoted = check(quoted);
+        assert_eq!(res_quoted.diagnostics.len(), 1);
+        assert!(res_quoted.diagnostics[0].message.contains("'foo'"));
+
+        let unquoted = "echo héllo; (foo=bar)";
+        let res_unquoted = check(unquoted);
+        assert_eq!(res_unquoted.diagnostics.len(), 1);
+        assert!(res_unquoted.diagnostics[0].message.contains("'foo'"));
+        assert_eq!(res_unquoted.diagnostics[0].span.start_col, 13);
+        assert_eq!(res_unquoted.diagnostics[0].span.end_col, 18);
+    }
+
+    #[test]
+    fn test_sc2030_1511_subshell_inside_double_quoted_cmdsub() {
+        let code = r#"echo "$( (foo=bar) )""#;
+        let result = check(code);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].message.contains("'foo'"));
     }
 }

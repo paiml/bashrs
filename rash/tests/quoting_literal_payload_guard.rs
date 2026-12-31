@@ -260,6 +260,15 @@ const PAYLOADS: &[Payload] = &[
         quoted: "printf '%s\\n' \"a <N>m b N>0\" >&2\n",
         found_at: "bashrs#431",
     },
+    // bashrs#1511. `(name=value)` inside a quoted string (including nested
+    // single quotes and escaped double quotes) is literal text, not a subshell
+    // assignment.
+    Payload {
+        code: "SC2030",
+        bare: "(foo=bar)\n",
+        quoted: "show() { printf '%s\\n' \"$1\"; }\nshow \"python -c 'f(effort=\\\"none\\\")'\"\n",
+        found_at: "bashrs#1511",
+    },
 ];
 
 fn error_codes(source: &str) -> Vec<String> {
