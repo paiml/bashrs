@@ -33,7 +33,8 @@ fn trim_ws_semi(bytes: &[u8], mut k: usize) -> usize {
 
 fn find_arith_extra_parens(bytes: &[u8]) -> Option<usize> {
     let mut k = trim_ws_semi(bytes, bytes.len());
-    let mut extra_parens = 0usize;
+    let mut total_parens = 0usize;
+    let mut found = None;
     while k > 0 && bytes[k - 1] == b'(' {
         let run_start = bytes[..k]
             .iter()
@@ -42,12 +43,12 @@ fn find_arith_extra_parens(bytes: &[u8]) -> Option<usize> {
         let run_len = k - run_start;
         if run_len >= 2 {
             let preceded_by_dollar = run_start > 0 && bytes[run_start - 1] == b'$';
-            return (!preceded_by_dollar).then_some(extra_parens + (run_len - 2));
+            found = (!preceded_by_dollar).then_some(total_parens + (run_len - 2));
         }
-        extra_parens += 1;
+        total_parens += run_len;
         k = trim_ws_semi(bytes, run_start);
     }
-    None
+    found
 }
 
 fn arith_block_id(source: &str, cmd: &ScriptCommand) -> Option<u32> {
@@ -270,6 +271,7 @@ mod tests {
     fn test_sc2136_nested_conditions_and_two_phase_clauses() {
         assert_clean(&[
             "if while for x in a; do echo \"$x\"; done; do true; done; then echo ok; fi",
+            "while if true; then true; fi; do echo ok; done",
             "if cat <<EOF; then\nif true; do echo x\nEOF\nfi",
         ]);
         assert_flagged(&[
@@ -323,11 +325,15 @@ mod tests {
             "if (((a) && do)); then echo ok; fi",
             "if (( (a) && do )); then echo ok; fi",
             "if (( a && do )); then echo ok; fi",
+            "if (( ((a + b) * c) && do )); then echo ok; fi",
+            "for (( ((i = 0)); if < 10; if++ )); do echo \"$if\"; done",
+            "for (( ; ((if < 10)); if++ )); do echo \"$if\"; done",
             "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
         ]);
         assert_flagged(&[
             "if (( ${x:-\")\"} )); do echo bad; fi",
             "if (( x > 0 )); do echo bad; fi",
+            "if ( (( a > 0 )); if true; do echo bad; fi ); then echo ok; fi",
             "if [[ $x == 1 ]]>/dev/null; do echo bad; fi",
             "if [[ $x == 1 ]]; do echo bad; fi",
         ]);
