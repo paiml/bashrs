@@ -105,9 +105,11 @@ impl<'a> ParenScanner<'a> {
             return Some(None);
         }
         if self.bytes.get(i..i + 2) == Some(b"\\\n") {
+            self.line_num += 1;
             return Some(Some(i + 2));
         }
         if self.bytes.get(i..i + 3) == Some(b"\\\r\n") {
+            self.line_num += 1;
             return Some(Some(i + 3));
         }
         if let Some((_, regex)) = self.scope_db.last_mut() {
@@ -146,13 +148,17 @@ impl<'a> ParenScanner<'a> {
                 if let Some((_, regex)) = self.scope_db.last_mut() {
                     regex.bracket = BracketState::Inside;
                 }
-                self.toggle_backtick(i);
+                self.toggle_backtick(i, false);
                 i + 1
             }
-            _ => match self.scope_db.last_mut() {
-                Some((_, regex)) => regex.step_bracket(self.bytes, i),
-                None => i + 1,
-            },
+            _ => {
+                let next = match self.scope_db.last_mut() {
+                    Some((_, regex)) => regex.step_bracket(self.bytes, i),
+                    None => i + 1,
+                };
+                self.line_num += self.bytes[i..next].iter().filter(|&&b| b == b'\n').count();
+                next
+            }
         }
     }
 
@@ -183,7 +189,7 @@ impl<'a> ParenScanner<'a> {
 
     fn step_regex_in_pattern(&mut self, i: usize, regex: RegexState) -> Option<usize> {
         let b = self.bytes[i];
-        if matches!(b, b'$' | b'`')
+        if matches!(b, b'$' | b'`' | b'"' | b'\'')
             || (matches!(b, b'<' | b'>')
                 && self.at_word_start
                 && self.bytes.get(i + 1) == Some(&b'('))
@@ -201,11 +207,7 @@ impl<'a> ParenScanner<'a> {
                 }
                 Some(i + 1)
             }
-            b'\\' => Some(if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-                i + 3
-            } else {
-                (i + 2).min(self.bytes.len())
-            }),
+            b'\\' => Some(self.step_quoted_escape(i)),
             _ => Some(i + 1),
         }
     }

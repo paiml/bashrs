@@ -223,6 +223,13 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if cmd <(if true; then cat <(for x in a; do echo \"$x\"; done); fi); then echo ok; fi",
     "if (( $( (case $x in a) echo 1;; esac); echo 1) && do )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
+    "if (( $(if [[ $x == @(#) ]]; then echo \"1)\"; fi | wc -c) && do )); then echo ok; fi",
+    "if (( \"$(case $a in foo) echo 1;; esac)\" && do )); then echo ok; fi",
+    "x=\"${a:-${b:-can't}}\"\nif (( do > 0 )); then echo ok; fi\ny=\"${a:-${b:-won't}}\"",
+    "x=\"`echo \\\"a'b\\\"`\"\nif (( do > 0 )); then echo ok; fi\ny=\"`echo \\\"c'd\\\"`\"",
+    "x=`echo 1 # \\\ncomment`\ncat <<EOF\n'\nEOF\nif (( do > 0 )); then echo ok; fi",
+    "((case $x in a) echo 1;; esac); echo 1)\nif (( do > 0 )); then echo ok; fi",
+    "x=$( ((case $x in a) echo 1;; esac); echo 1) )\nif (( do > 0 )); then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -257,6 +264,11 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "((echo $(case $x in a) echo 1;; esac)); if true; do echo bad; fi)",
     "if [[ $x == 1 ]]>/dev/null; do echo bad; fi",
     "if [[ $x == 1 ]]; do echo bad; fi",
+    "if [[ $x == @(#) ]]; then echo \"; [[ \"; fi\nif true; do echo bad; fi",
+    "echo $(echo 10)#5; echo \"; [[ \"\nif true; do echo bad; fi",
+    "x=`echo 1`#; echo \"; [[ \"\nif true; do echo bad; fi",
+    "echo \"$(case $a in foo) echo \"; [[ \";; esac)\"\nif true; do echo bad; fi",
+    "((case $x in a) echo 1;; esac); if true; do echo bad; fi)",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[

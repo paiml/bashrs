@@ -11,8 +11,6 @@ use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[path = "sc2136_arith.rs"]
 mod arith;
-#[path = "sc2136_mask.rs"]
-mod mask;
 
 pub(super) fn is_shell_delim(b: u8) -> bool {
     matches!(
@@ -32,7 +30,7 @@ pub(super) fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
     let mut end = i;
     while end < bytes.len()
         && !is_shell_delim(bytes[end])
-        && !matches!(bytes[end], b'$' | b'\\' | b'`' | b'<' | b'>')
+        && !matches!(bytes[end], b'$' | b'\\' | b'`' | b'<' | b'>' | b'"' | b'\'')
     {
         end += 1;
     }
@@ -276,8 +274,7 @@ fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Opt
 
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
-    let masked = mask::masked_bytes(source);
-    let scanned = arith::collect_skip_regions(&masked);
+    let scanned = arith::collect_skip_regions(source);
     let skip_intervals = build_skip_intervals(scanned.skip_regions);
     let proc_segments = build_proc_segments(&scanned.proc_substs);
     let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();

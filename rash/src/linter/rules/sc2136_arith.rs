@@ -1,25 +1,33 @@
-//! Single-pass arithmetic `(( ... ))` region collector for SC2136.
+//! Single-pass unified quote + arithmetic/scope region collector for SC2136.
 
-use super::{is_shell_delim, skip_comment, word_at};
+use std::collections::HashSet;
+
+use super::{is_shell_delim, word_at};
+use crate::linter::quoting::heredoc_body_lines;
 
 #[path = "sc2136_case.rs"]
 mod case_state;
+#[path = "sc2136_mask.rs"]
+mod mask_state;
 
 use case_state::RegexState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frame {
     Paren(usize),
-    Brace,
+    Brace { in_double: bool },
     CmdSubst(usize),
     ProcSubst(usize),
-    Backtick(usize),
+    Backtick { start: usize, in_double: bool },
+    DoubleQuote,
+    BacktickDoubleQuote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct StackFrame {
     frame: Frame,
     in_arith: bool,
+    in_double_backtick: bool,
     is_fn_cand: bool,
     opened_at_word_start: bool,
 }
@@ -43,6 +51,11 @@ struct CaseFrame {
 
 struct ParenScanner<'a> {
     bytes: &'a [u8],
+    heredocs: &'a HashSet<usize>,
+    quote_limit: usize,
+    quote_depth: usize,
+    first_open_quote: Option<usize>,
+    line_num: usize,
     frames: Vec<StackFrame>,
     cases: Vec<CaseFrame>,
     regions: Vec<(usize, usize, bool)>,
@@ -72,18 +85,22 @@ fn is_mid_word_glue(bytes: &[u8], mut end: usize) -> bool {
         }
     }
     match bytes.get(end) {
-        Some(b'$' | b'`') => true,
+        Some(b'$' | b'`' | b'"' | b'\'') => true,
         Some(&b) if saw_cont => !is_shell_delim(b) && !matches!(b, b'<' | b'>'),
         _ => false,
     }
 }
 
 impl<'a> ParenScanner<'a> {
-    fn in_arith(&self) -> bool {
+    pub(super) fn in_arith(&self) -> bool {
         self.frames.last().is_some_and(|f| f.in_arith)
     }
 
-    fn in_double_bracket(&self) -> bool {
+    pub(super) fn in_double_backtick(&self) -> bool {
+        self.frames.last().is_some_and(|f| f.in_double_backtick)
+    }
+
+    pub(super) fn in_double_bracket(&self) -> bool {
         self.scope_db.last().is_some_and(|(d, _)| d.is_some())
     }
 
@@ -95,18 +112,26 @@ impl<'a> ParenScanner<'a> {
         self.after_coproc_name = false;
     }
 
-    fn top_frame(&self) -> Option<Frame> {
+    pub(super) fn top_frame(&self) -> Option<Frame> {
         self.frames.last().map(|f| f.frame)
     }
 
     pub(super) fn push_frame(&mut self, frame: Frame) {
         let in_arith = match frame {
             Frame::Paren(i) => self.paren_opens_arith(i),
-            Frame::Brace => self.in_arith(),
-            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick(_) => {
+            Frame::Brace { .. } | Frame::DoubleQuote | Frame::BacktickDoubleQuote => {
+                self.in_arith()
+            }
+            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick { .. } => {
                 self.scope_db.push((None, RegexState::default()));
                 false
             }
+        };
+        let in_double_backtick = match frame {
+            Frame::Backtick { in_double, .. } => in_double,
+            Frame::BacktickDoubleQuote => true,
+            Frame::Paren(_) | Frame::Brace { .. } => self.in_double_backtick(),
+            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::DoubleQuote => false,
         };
         let is_fn_cand = matches!(frame, Frame::Paren(_))
             && self.after_fn_name
@@ -114,44 +139,43 @@ impl<'a> ParenScanner<'a> {
             && !self.in_double_bracket();
         let opened_at_word_start = self.at_word_start;
         self.after_fn_name = false;
-        if matches!(frame, Frame::Backtick(_)) {
+        if matches!(frame, Frame::Backtick { .. }) {
             self.backtick_depth += 1;
+        }
+        if matches!(frame, Frame::DoubleQuote | Frame::BacktickDoubleQuote) {
+            self.quote_depth += 1;
         }
         self.frames.push(StackFrame {
             frame,
             in_arith,
+            in_double_backtick,
             is_fn_cand,
             opened_at_word_start,
         });
-    }
-
-    /// Follows Bash's arithmetic-first parsing for unspaced `((` / `$((`
-    /// (spaced `$( (` is handled as a subshell, not arithmetic).
-    fn paren_opens_arith(&self, i: usize) -> bool {
-        if self.in_double_bracket() {
-            return false;
-        }
-        let Some(top) = self.frames.last() else {
-            return false;
-        };
-        top.in_arith
-            || matches!(top.frame, Frame::Paren(p) if p + 1 == i)
-            || matches!(top.frame, Frame::CmdSubst(s) if s + 2 == i)
     }
 
     pub(super) fn pop_frame(&mut self, close_pos: usize) -> Option<Frame> {
         let popped = self.frames.pop()?;
         if matches!(
             popped.frame,
-            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick(_)
+            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick { .. }
         ) && self.scope_db.len() > 1
         {
             if let Some((Some((_, db_start)), _)) = self.scope_db.pop() {
                 self.regions.push((db_start, close_pos, true));
             }
         }
-        if matches!(popped.frame, Frame::Backtick(_)) {
+        if matches!(popped.frame, Frame::Backtick { .. }) {
             self.backtick_depth = self.backtick_depth.saturating_sub(1);
+        }
+        if matches!(
+            popped.frame,
+            Frame::DoubleQuote | Frame::BacktickDoubleQuote
+        ) {
+            self.quote_depth = self.quote_depth.saturating_sub(1);
+            if self.quote_depth == 0 {
+                self.first_open_quote = None;
+            }
         }
         let depth = self.frames.len();
         while self.cases.last().is_some_and(|c| c.frame_depth > depth) {
@@ -171,7 +195,7 @@ impl<'a> ParenScanner<'a> {
         Some(popped.frame)
     }
 
-    fn mark_word_token(&mut self) {
+    pub(super) fn mark_word_token(&mut self) {
         self.cmd_pos = false;
         self.at_word_start = false;
         self.clear_word_prefixes();
@@ -183,57 +207,6 @@ impl<'a> ParenScanner<'a> {
             CasePhase::ExpectWord => top.phase = CasePhase::ExpectIn,
             CasePhase::InPattern { at_pat_start, .. } => *at_pat_start = false,
             _ => {}
-        }
-    }
-
-    pub(super) fn toggle_backtick(&mut self, i: usize) {
-        if let Some(Frame::Backtick(start)) = self.top_frame() {
-            self.pop_frame(i);
-            self.regions.push((start, i + 1, false));
-            self.mark_word_token();
-        } else {
-            self.push_frame(Frame::Backtick(i));
-            self.cmd_pos = true;
-            self.at_word_start = true;
-            self.clear_word_prefixes();
-        }
-    }
-
-    pub(super) fn step_dollar(&mut self, i: usize) -> usize {
-        match self.bytes.get(i + 1) {
-            Some(b'{') => {
-                self.push_frame(Frame::Brace);
-                self.clear_word_prefixes();
-                i + 2
-            }
-            Some(b'(') => {
-                self.push_frame(Frame::CmdSubst(i));
-                self.cmd_pos = true;
-                self.at_word_start = true;
-                self.clear_word_prefixes();
-                i + 2
-            }
-            _ => {
-                self.mark_word_token();
-                i + 1
-            }
-        }
-    }
-
-    fn step_brace(&mut self, i: usize) -> usize {
-        match self.bytes[i] {
-            b'\\' => (i + 2).min(self.bytes.len()),
-            b'}' => {
-                self.pop_frame(i);
-                self.mark_word_token();
-                i + 1
-            }
-            b'$' => self.step_dollar(i),
-            b'`' => {
-                self.toggle_backtick(i);
-                i + 1
-            }
-            _ => i + 1,
         }
     }
 
@@ -335,17 +308,6 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn step_backslash(&mut self, i: usize) -> usize {
-        if self.bytes.get(i + 1) == Some(&b'\n') {
-            return i + 2;
-        }
-        if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-            return i + 3;
-        }
-        self.mark_word_token();
-        (i + 2).min(self.bytes.len())
-    }
-
     fn step_redir(&mut self, i: usize) -> usize {
         if self.in_arith() {
             return i + 1;
@@ -380,11 +342,12 @@ impl<'a> ParenScanner<'a> {
         }
         match self.bytes[i] {
             b'\\' => self.step_backslash(i),
-            b'#' if self.at_word_start => skip_comment(self.bytes, i, self.backtick_depth > 0),
+            b'#' if self.at_word_start => self.step_comment(i),
+            b @ (b'"' | b'\'') => self.open_quote(i, b),
             b'$' => self.step_dollar(i),
             b'<' | b'>' => self.step_redir(i),
             b'`' => {
-                self.toggle_backtick(i);
+                self.toggle_backtick(i, false);
                 i + 1
             }
             b'(' => {
@@ -395,7 +358,12 @@ impl<'a> ParenScanner<'a> {
                 self.handle_close_paren(i);
                 i + 1
             }
-            b @ (b'\n' | b';' | b'|' | b'&') => {
+            b'\n' => {
+                self.step_sep(b'\n');
+                self.line_num += 1;
+                i + 1
+            }
+            b @ (b';' | b'|' | b'&') => {
                 self.step_sep(b);
                 i + 1
             }
@@ -428,9 +396,18 @@ pub(super) struct ScanRegions {
     pub(super) proc_substs: Vec<(usize, usize)>,
 }
 
-pub(super) fn collect_skip_regions(bytes: &[u8]) -> ScanRegions {
+fn run_scan(
+    bytes: &[u8],
+    heredocs: &HashSet<usize>,
+    quote_limit: usize,
+) -> (ScanRegions, Option<usize>) {
     let mut scanner = ParenScanner {
         bytes,
+        heredocs,
+        quote_limit,
+        quote_depth: 0,
+        first_open_quote: None,
+        line_num: 1,
         frames: Vec::new(),
         cases: Vec::new(),
         regions: Vec::new(),
@@ -447,10 +424,15 @@ pub(super) fn collect_skip_regions(bytes: &[u8]) -> ScanRegions {
     };
     let mut i = 0;
     while i < scanner.bytes.len() {
-        i = if scanner.top_frame() == Some(Frame::Brace) {
-            scanner.step_brace(i)
-        } else {
-            scanner.step_code(i)
+        if scanner.heredocs.contains(&scanner.line_num) {
+            i = scanner.skip_heredoc_line(i);
+            continue;
+        }
+        i = match scanner.top_frame() {
+            Some(Frame::DoubleQuote) => scanner.step_double_quote(i),
+            Some(Frame::BacktickDoubleQuote) => scanner.step_backtick_double_quote(i),
+            Some(Frame::Brace { in_double }) => scanner.step_brace(i, in_double),
+            _ => scanner.step_code(i),
         };
     }
     for (open, _) in scanner.scope_db {
@@ -458,8 +440,21 @@ pub(super) fn collect_skip_regions(bytes: &[u8]) -> ScanRegions {
             scanner.regions.push((db_start, bytes.len(), true));
         }
     }
-    ScanRegions {
-        skip_regions: scanner.regions,
-        proc_substs: scanner.proc_substs,
+    (
+        ScanRegions {
+            skip_regions: scanner.regions,
+            proc_substs: scanner.proc_substs,
+        },
+        scanner.first_open_quote,
+    )
+}
+
+pub(super) fn collect_skip_regions(source: &str) -> ScanRegions {
+    let bytes = source.as_bytes();
+    let heredocs = heredoc_body_lines(source);
+    let (regions, unclosed) = run_scan(bytes, &heredocs, bytes.len());
+    if let Some(limit) = unclosed {
+        return run_scan(bytes, &heredocs, limit).0;
     }
+    regions
 }
