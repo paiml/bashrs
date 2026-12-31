@@ -13,6 +13,49 @@ use crate::linter::{Diagnostic, LintResult, Severity, Span};
 #[path = "sc2136_arith.rs"]
 mod arith;
 
+fn is_shell_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'(' | b')'
+    )
+}
+
+pub(super) fn is_prefix_keyword(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"if" | b"then" | b"elif" | b"else" | b"while" | b"until" | b"do" | b"!" | b"{" | b"time"
+    )
+}
+
+pub(super) fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    let mut end = i;
+    while end < bytes.len()
+        && !is_shell_delim(bytes[end])
+        && !matches!(bytes[end], b'$' | b'\\' | b'`' | b'<' | b'>')
+    {
+        end += 1;
+    }
+    (end > i).then_some((&bytes[i..end], end))
+}
+
+pub(super) fn skip_comment(bytes: &[u8], start: usize, in_backtick: bool) -> usize {
+    if !in_backtick {
+        return bytes[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |off| start + off);
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(bytes.len()),
+            b'\n' | b'`' => return i,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Clause {
     IfCond(usize),
