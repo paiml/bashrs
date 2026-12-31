@@ -92,6 +92,17 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( \"${x:-\")\"}\" && do )); then echo ok; fi",
     "if (( \"$(echo \")\")\" && do )); then echo ok; fi",
     "if (( ${x#)} && do )); then echo ok; fi",
+    "cat <<EOF\ndon't forget\nEOF\nif (( do > 0 )); then echo ok; fi",
+    "cat <<'EOF'\ndon't forget\nEOF\nif (( do > 0 )); then echo ok; fi",
+    "x=\"${x//'/}\"\nif (( do > 0 )); then echo ok; fi",
+    "msg=\"${err:-can't open}\"\nif (( do > 0 )); then echo ok; fi",
+    "if (( \"${x:-'}\" && do )); then echo ok; fi",
+    "if (( \"${x:-$'}\" && do )); then echo ok; fi",
+    "if (( $(case $x in a) echo 1;; esac) && do )); then echo ok; fi",
+    "x=\"$(case $x in a) echo '\"';; esac)\"\nif (( do > 0 )); then echo ok; fi",
+    "case $x in\n  a)\n    if (( do > 0 )); then echo ok; fi\n    ;;\nesac",
+    "echo `if (( do > 0 )); then echo ok; fi`",
+    "if (( \\\r\n    do > 0\r\n)); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
 
@@ -104,6 +115,7 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "((echo \"${x:-\"))\"}\"); if true; do echo bad; fi)",
     "((echo \"$(printf \"))\")\"); if true; do echo bad; fi)",
     "((echo ${x:-))}); if true; do echo bad; fi)",
+    "((echo $(case $x in a) echo 1;; esac)); if true; do echo bad; fi)",
     "if [[ $x == 1 ]]>/dev/null; do echo bad; fi",
     "if [[ $x == 1 ]]; do echo bad; fi",
 ];

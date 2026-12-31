@@ -3,9 +3,10 @@
 // The 'do' keyword is for loops (for, while, until, select), not 'if' statements.
 // 'if' and 'elif' statements use 'then', not 'do'.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::linter::shell_words::{Script, ScriptCommand, WordRole};
+use crate::linter::quoting::{heredoc_body_lines, mask_literals};
+use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,268 +21,221 @@ enum Clause {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frame {
     Paren(usize),
-    DoubleQuote,
     Brace,
     CmdSubst,
     Backtick,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CasePhase {
+    ExpectIn,
+    InPattern,
+    InBody,
 }
 
 #[derive(Default)]
 struct ScopeState {
     clauses: Vec<Clause>,
     double_bracket_depth: Option<usize>,
-    arith_blocks: HashSet<u32>,
 }
 
-fn ws_semi_step(bytes: &[u8], k: usize) -> usize {
-    if k >= 3 && &bytes[k - 3..k] == b"\\\r\n" {
-        return 3;
+struct ParenScanner<'a> {
+    bytes: &'a [u8],
+    frames: Vec<Frame>,
+    cases: Vec<CasePhase>,
+    spans: Vec<(usize, usize)>,
+}
+
+fn masked_bytes(source: &str) -> Vec<u8> {
+    let mut bytes = mask_literals(source).into_bytes();
+    let heredocs = heredoc_body_lines(source);
+    if heredocs.is_empty() {
+        return bytes;
     }
-    if k >= 2 && &bytes[k - 2..k] == b"\\\n" {
-        return 2;
-    }
-    usize::from(matches!(bytes[k - 1], b' ' | b'\t' | b'\r' | b'\n' | b';'))
-}
-
-fn trim_ws_semi(bytes: &[u8], mut k: usize) -> usize {
-    while k > 0 {
-        let step = ws_semi_step(bytes, k);
-        if step == 0 {
-            break;
-        }
-        k -= step;
-    }
-    k
-}
-
-fn skip_single_quote(bytes: &[u8], start: usize) -> usize {
-    bytes[start..]
-        .iter()
-        .position(|&b| b == b'\'')
-        .map_or(bytes.len(), |off| start + off + 1)
-}
-
-fn skip_ansi_quote(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'\'' => return i + 1,
-            _ => i += 1,
+    let mut line_num = 1usize;
+    for b in &mut bytes {
+        if *b == b'\n' {
+            line_num += 1;
+        } else if heredocs.contains(&line_num) {
+            *b = b' ';
         }
     }
-    bytes.len()
+    bytes
 }
 
-fn is_comment_start(bytes: &[u8], i: usize) -> bool {
-    i == 0
-        || matches!(
-            bytes[i - 1],
-            b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'(' | b')'
-        )
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn skip_comment(bytes: &[u8], start: usize) -> usize {
-    bytes[start..]
-        .iter()
-        .position(|&b| b == b'\n')
-        .map_or(bytes.len(), |off| start + off + 1)
-}
-
-fn step_dollar(bytes: &[u8], i: usize, allow_ansi: bool, frames: &mut Vec<Frame>) -> usize {
-    match bytes.get(i + 1) {
-        Some(b'\'') if allow_ansi => skip_ansi_quote(bytes, i + 2),
-        Some(b'{') => {
-            frames.push(Frame::Brace);
-            i + 2
-        }
-        Some(b'(') => {
-            frames.push(Frame::CmdSubst);
-            i + 2
-        }
-        _ => i + 1,
+fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    if i > 0 && is_word_byte(bytes[i - 1]) {
+        return None;
     }
-}
-
-fn step_backtick(bytes: &[u8], i: usize, frames: &mut Vec<Frame>) -> usize {
-    match bytes[i] {
-        b'\\' => (i + 2).min(bytes.len()),
-        b'`' => {
-            frames.pop();
-            i + 1
-        }
-        _ => i + 1,
+    let mut end = i;
+    while end < bytes.len() && is_word_byte(bytes[end]) {
+        end += 1;
     }
+    (end > i).then_some((&bytes[i..end], end))
 }
 
-fn step_double_quote(bytes: &[u8], i: usize, frames: &mut Vec<Frame>) -> usize {
-    match bytes[i] {
-        b'\\' => (i + 2).min(bytes.len()),
-        b'"' => {
-            frames.pop();
-            i + 1
+impl<'a> ParenScanner<'a> {
+    fn toggle_backtick(&mut self) {
+        if self.frames.last() == Some(&Frame::Backtick) {
+            self.frames.pop();
+        } else {
+            self.frames.push(Frame::Backtick);
         }
-        b'`' => {
-            frames.push(Frame::Backtick);
-            i + 1
-        }
-        b'$' => step_dollar(bytes, i, false, frames),
-        _ => i + 1,
     }
-}
 
-fn step_brace(bytes: &[u8], i: usize, frames: &mut Vec<Frame>) -> usize {
-    match bytes[i] {
-        b'\\' => (i + 2).min(bytes.len()),
-        b'}' => {
-            frames.pop();
-            i + 1
-        }
-        b'\'' => skip_single_quote(bytes, i + 1),
-        b'"' => {
-            frames.push(Frame::DoubleQuote);
-            i + 1
-        }
-        b'`' => {
-            frames.push(Frame::Backtick);
-            i + 1
-        }
-        b'$' => step_dollar(bytes, i, true, frames),
-        _ => i + 1,
-    }
-}
-
-fn handle_close_paren(bytes: &[u8], i: usize, frames: &mut Vec<Frame>, opens: &mut HashSet<usize>) {
-    match frames.last().copied() {
-        Some(Frame::Paren(open)) => {
-            frames.pop();
-            if frames.last() == Some(&Frame::Paren(open.saturating_sub(1)))
-                && open > 0
-                && bytes.get(i + 1) == Some(&b')')
-            {
-                opens.insert(open - 1);
+    fn step_dollar(&mut self, i: usize) -> usize {
+        match self.bytes.get(i + 1) {
+            Some(b'{') => {
+                self.frames.push(Frame::Brace);
+                i + 2
             }
+            Some(b'(') => {
+                self.frames.push(Frame::CmdSubst);
+                i + 2
+            }
+            _ => i + 1,
         }
-        Some(Frame::CmdSubst) => {
-            frames.pop();
+    }
+
+    fn step_brace(&mut self, i: usize) -> usize {
+        match self.bytes[i] {
+            b'\\' => (i + 2).min(self.bytes.len()),
+            b'{' => {
+                self.frames.push(Frame::Brace);
+                i + 1
+            }
+            b'}' => {
+                self.frames.pop();
+                i + 1
+            }
+            b'$' if self.bytes.get(i + 1) == Some(&b'(') => {
+                self.frames.push(Frame::CmdSubst);
+                i + 2
+            }
+            b'`' => {
+                self.toggle_backtick();
+                i + 1
+            }
+            _ => i + 1,
         }
-        _ => {}
+    }
+
+    fn handle_case_word(&mut self, word: &[u8]) {
+        match word {
+            b"case" if self.cases.last() != Some(&CasePhase::InPattern) => {
+                self.cases.push(CasePhase::ExpectIn);
+            }
+            b"in" if self.cases.last() == Some(&CasePhase::ExpectIn) => {
+                if let Some(top) = self.cases.last_mut() {
+                    *top = CasePhase::InPattern;
+                }
+            }
+            b"esac" => {
+                self.cases.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_close_paren(&mut self, i: usize) {
+        if self.cases.last() == Some(&CasePhase::InPattern) {
+            if let Some(top) = self.cases.last_mut() {
+                *top = CasePhase::InBody;
+            }
+            return;
+        }
+        match self.frames.last().copied() {
+            Some(Frame::Paren(open)) => {
+                self.frames.pop();
+                if open > 0
+                    && self.frames.last() == Some(&Frame::Paren(open - 1))
+                    && self.bytes.get(i + 1) == Some(&b')')
+                {
+                    self.spans.push((open - 1, i + 2));
+                }
+            }
+            Some(Frame::CmdSubst) => {
+                self.frames.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn step_case_semi(&mut self, i: usize) -> Option<usize> {
+        if self.cases.last() != Some(&CasePhase::InBody) || self.bytes[i] != b';' {
+            return None;
+        }
+        let adv = match self.bytes.get(i..i + 3) {
+            Some(b";;&") => 3,
+            _ if matches!(self.bytes.get(i..i + 2), Some(b";;" | b";&")) => 2,
+            _ => return None,
+        };
+        if let Some(top) = self.cases.last_mut() {
+            *top = CasePhase::InPattern;
+        }
+        Some(i + adv)
+    }
+
+    fn step_code(&mut self, i: usize) -> usize {
+        if let Some(next) = self.step_case_semi(i) {
+            return next;
+        }
+        match self.bytes[i] {
+            b'\\' => (i + 2).min(self.bytes.len()),
+            b'$' => self.step_dollar(i),
+            b'`' => {
+                self.toggle_backtick();
+                i + 1
+            }
+            b'(' if self.cases.last() != Some(&CasePhase::InPattern) => {
+                self.frames.push(Frame::Paren(i));
+                i + 1
+            }
+            b')' => {
+                self.handle_close_paren(i);
+                i + 1
+            }
+            b if is_word_byte(b) => self.step_word(i),
+            _ => i + 1,
+        }
+    }
+
+    fn step_word(&mut self, i: usize) -> usize {
+        if let Some((word, end)) = word_at(self.bytes, i) {
+            self.handle_case_word(word);
+            return end;
+        }
+        i + 1
     }
 }
 
-fn step_code(bytes: &[u8], i: usize, frames: &mut Vec<Frame>, opens: &mut HashSet<usize>) -> usize {
-    match bytes[i] {
-        b'\\' => (i + 2).min(bytes.len()),
-        b'\'' => skip_single_quote(bytes, i + 1),
-        b'"' => {
-            frames.push(Frame::DoubleQuote);
-            i + 1
-        }
-        b'`' => {
-            frames.push(Frame::Backtick);
-            i + 1
-        }
-        b'#' if is_comment_start(bytes, i) => skip_comment(bytes, i),
-        b'$' => step_dollar(bytes, i, true, frames),
-        b'(' => {
-            frames.push(Frame::Paren(i));
-            i + 1
-        }
-        b')' => {
-            handle_close_paren(bytes, i, frames, opens);
-            i + 1
-        }
-        _ => i + 1,
-    }
-}
-
-fn find_double_paren_opens(bytes: &[u8]) -> HashSet<usize> {
-    let mut frames = Vec::new();
-    let mut opens = HashSet::new();
+fn find_double_paren_spans(source: &str) -> Vec<(usize, usize)> {
+    let bytes = masked_bytes(source);
+    let mut scanner = ParenScanner {
+        bytes: &bytes,
+        frames: Vec::new(),
+        cases: Vec::new(),
+        spans: Vec::new(),
+    };
     let mut i = 0;
-    while i < bytes.len() {
-        i = match frames.last().copied() {
-            Some(Frame::Backtick) => step_backtick(bytes, i, &mut frames),
-            Some(Frame::DoubleQuote) => step_double_quote(bytes, i, &mut frames),
-            Some(Frame::Brace) => step_brace(bytes, i, &mut frames),
-            None | Some(Frame::Paren(_) | Frame::CmdSubst) => {
-                step_code(bytes, i, &mut frames, &mut opens)
-            }
+    while i < scanner.bytes.len() {
+        i = if scanner.frames.last() == Some(&Frame::Brace) {
+            scanner.step_brace(i)
+        } else {
+            scanner.step_code(i)
         };
     }
-    opens
+    scanner.spans
 }
 
-fn has_dollar_prefix(source: &[u8], pos: usize) -> bool {
-    pos > 0 && source[pos - 1] == b'$'
-}
-
-fn match_arith_run(
-    source: &[u8],
-    run_start: usize,
-    k: usize,
-    total_parens: usize,
-    double_paren_opens: &HashSet<usize>,
-) -> Option<usize> {
-    if k - run_start < 2 {
-        return None;
-    }
-    let first = run_start + usize::from(has_dollar_prefix(source, run_start));
-    (first..=k - 2)
-        .find(|off| double_paren_opens.contains(off))
-        .map(|off| total_parens + (k - 2 - off))
-}
-
-fn find_arith_extra_parens(
-    source: &[u8],
-    cmd_start: usize,
-    double_paren_opens: &HashSet<usize>,
-) -> Option<usize> {
-    let mut k = trim_ws_semi(source, cmd_start);
-    let mut total_parens = 0usize;
-    let mut found = None;
-    while k > 0 && source[k - 1] == b'(' {
-        let run_start = source[..k]
-            .iter()
-            .rposition(|&b| b != b'(')
-            .map_or(0, |p| p + 1);
-        found = match_arith_run(source, run_start, k, total_parens, double_paren_opens).or(found);
-        if k - run_start >= 2 && has_dollar_prefix(source, run_start) {
-            break;
-        }
-        total_parens += k - run_start;
-        k = trim_ws_semi(source, run_start);
-    }
-    found
-}
-
-fn arith_block_id(
-    source: &str,
-    cmd: &ScriptCommand,
-    double_paren_opens: &HashSet<usize>,
-) -> Option<u32> {
-    let cmd_start = cmd.start().min(source.len());
-    let extra_parens = find_arith_extra_parens(source.as_bytes(), cmd_start, double_paren_opens)?;
-    let min_depth = 2usize.checked_add(extra_parens)?;
-    if cmd.blocks.len() < min_depth {
-        return None;
-    }
-    cmd.blocks.get(cmd.blocks.len() - 2 - extra_parens).copied()
-}
-
-fn is_arith_cmd(
-    cmd: &ScriptCommand,
-    source: &str,
-    state: &mut ScopeState,
-    double_paren_opens: &HashSet<usize>,
-) -> bool {
-    if !state.arith_blocks.is_empty() && cmd.blocks.iter().any(|b| state.arith_blocks.contains(b)) {
-        return true;
-    }
-    if let Some(block_id) = arith_block_id(source, cmd, double_paren_opens) {
-        state.arith_blocks.insert(block_id);
-        return true;
-    }
-    false
+fn in_arith_span(cmd_start: usize, arith_spans: &[(usize, usize)]) -> bool {
+    arith_spans
+        .iter()
+        .any(|&(open, close)| cmd_start > open && cmd_start < close)
 }
 
 fn emit_wrong_do(
@@ -381,7 +335,7 @@ fn handle_reserved(
 }
 
 fn process_word(
-    word: &crate::linter::shell_words::ShellWord,
+    word: &ShellWord,
     depth: usize,
     state: &mut ScopeState,
     script: &Script<'_>,
@@ -401,14 +355,12 @@ fn process_word(
 
 fn process_command(
     cmd: &ScriptCommand,
-    source: &str,
     state: &mut ScopeState,
-    double_paren_opens: &HashSet<usize>,
+    arith_spans: &[(usize, usize)],
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
-    if state.double_bracket_depth.is_none() && is_arith_cmd(cmd, source, state, double_paren_opens)
-    {
+    if state.double_bracket_depth.is_none() && in_arith_span(cmd.start(), arith_spans) {
         return;
     }
     let depth = cmd.blocks.len();
@@ -419,20 +371,13 @@ fn process_command(
 
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
-    let double_paren_opens = find_double_paren_opens(source.as_bytes());
+    let arith_spans = find_double_paren_spans(source);
     let mut scopes: HashMap<Option<usize>, ScopeState> = HashMap::new();
     let mut result = LintResult::new();
 
     for cmd in script.code() {
         let state = scopes.entry(cmd.parent).or_default();
-        process_command(
-            cmd,
-            source,
-            state,
-            &double_paren_opens,
-            &script,
-            &mut result,
-        );
+        process_command(cmd, state, &arith_spans, &script, &mut result);
     }
 
     result
