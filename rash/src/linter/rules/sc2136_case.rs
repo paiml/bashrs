@@ -3,7 +3,80 @@
 use super::{CaseFrame, CasePhase, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct RegexState {
+    pub(super) rhs: u8,
+    pub(super) bracket: u8,
+    pub(super) posix: u8,
+}
+
+impl RegexState {
+    pub(super) fn reset(&mut self) {
+        self.rhs = 0;
+        self.bracket = 0;
+        self.posix = 0;
+    }
+
+    fn step_posix(&mut self, bytes: &[u8], i: usize) -> usize {
+        if bytes[i] == self.posix && bytes.get(i + 1) == Some(&b']') {
+            self.posix = 0;
+            return i + 2;
+        }
+        i + 1
+    }
+
+    fn step_bracket(&mut self, bytes: &[u8], i: usize) -> usize {
+        if self.posix != 0 {
+            return self.step_posix(bytes, i);
+        }
+        match bytes[i] {
+            b'\\' => (i + 2).min(bytes.len()),
+            b'[' if matches!(bytes.get(i + 1), Some(b':' | b'.' | b'=')) => {
+                self.posix = bytes[i + 1];
+                self.bracket = 2;
+                i + 2
+            }
+            b'^' if self.bracket == 1 && i > 0 && bytes[i - 1] == b'[' => i + 1,
+            b']' => {
+                self.bracket = if self.bracket == 1 { 2 } else { 0 };
+                i + 1
+            }
+            _ => {
+                self.bracket = 2;
+                i + 1
+            }
+        }
+    }
+}
+
 impl<'a> ParenScanner<'a> {
+    pub(super) fn step_regex_rhs(&mut self, i: usize) -> Option<usize> {
+        if self.regex.rhs == 0 {
+            return None;
+        }
+        let b = self.bytes[i];
+        if self.regex.rhs == 1 {
+            if matches!(b, b' ' | b'\t' | b'\r') {
+                return None;
+            }
+            self.regex.rhs = 2;
+        }
+        if self.regex.bracket > 0 {
+            return Some(self.regex.step_bracket(self.bytes, i));
+        }
+        match b {
+            b'\\' => Some((i + 2).min(self.bytes.len())),
+            b'[' => {
+                self.regex.bracket = 1;
+                Some(i + 1)
+            }
+            b' ' | b'\t' | b'\r' | b'\n' | b'&' | b'|' | b';' => {
+                self.regex.reset();
+                None
+            }
+            _ => None,
+        }
+    }
     pub(super) fn in_active_pattern(&self) -> bool {
         matches!(
             self.cases.last(),
@@ -25,6 +98,8 @@ impl<'a> ParenScanner<'a> {
         }
         if self.cmd_pos {
             self.handle_cmd_keyword(word);
+        } else {
+            self.after_fn_name = false;
         }
     }
 
@@ -32,10 +107,13 @@ impl<'a> ParenScanner<'a> {
         let Some(open_depth) = self.scope_db.last().copied().flatten() else {
             return false;
         };
-        if word == b"]]" && self.frames.len() == open_depth {
+        if word == b"=~" {
+            self.regex.rhs = 1;
+        } else if word == b"]]" && self.frames.len() == open_depth {
             if let Some(top) = self.scope_db.last_mut() {
                 *top = None;
             }
+            self.regex.reset();
             self.cmd_pos = false;
         }
         true
@@ -71,12 +149,14 @@ impl<'a> ParenScanner<'a> {
         if self.expect_func_name {
             self.expect_func_name = false;
             self.cmd_pos = true;
+            self.after_fn_name = !word.contains(&b'=');
             return true;
         }
         false
     }
 
     fn handle_cmd_keyword(&mut self, word: &[u8]) {
+        self.after_fn_name = false;
         match word {
             b"[[" if !self.in_double_bracket() => {
                 if let Some(top) = self.scope_db.last_mut() {
@@ -104,8 +184,10 @@ impl<'a> ParenScanner<'a> {
                 self.after_time = false;
             }
             _ => {
+                let is_prefix = is_prefix_keyword(word);
                 self.after_time = word == b"time";
-                self.cmd_pos = is_prefix_keyword(word);
+                self.cmd_pos = is_prefix;
+                self.after_fn_name = !is_prefix && !word.contains(&b'=');
             }
         }
     }

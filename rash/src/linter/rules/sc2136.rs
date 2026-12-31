@@ -45,25 +45,6 @@ pub(super) fn is_compound_opener(word: &[u8]) -> bool {
     )
 }
 
-pub(super) fn skip_glob_bracket(bytes: &[u8], start: usize) -> usize {
-    let mut j = start + 1;
-    if matches!(bytes.get(j), Some(b'!' | b'^')) {
-        j += 1;
-    }
-    if bytes.get(j) == Some(&b']') {
-        j += 1;
-    }
-    while j < bytes.len() {
-        match bytes[j] {
-            b'\\' => j = (j + 2).min(bytes.len()),
-            b']' => return j + 1,
-            b'\n' => return start + 1,
-            _ => j += 1,
-        }
-    }
-    start + 1
-}
-
 pub(super) fn skip_comment(bytes: &[u8], start: usize, in_backtick: bool) -> usize {
     if !in_backtick {
         return bytes[start..]
@@ -280,10 +261,13 @@ fn process_command(
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
+    let depth = cmd.blocks.len();
+    if state.double_bracket_depth.is_some_and(|open| depth < open) {
+        state.double_bracket_depth = None;
+    }
     if state.double_bracket_depth.is_none() && in_arith_span(cmd.start(), arith_intervals) {
         return;
     }
-    let depth = cmd.blocks.len();
     for word in cmd.words() {
         process_word(word, depth, state, script, result);
     }
