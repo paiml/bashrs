@@ -26,6 +26,7 @@ pub(super) struct RegexState {
     pub(super) bracket: BracketState,
     pub(super) posix: u8,
     pub(super) group_base: usize,
+    pub(super) is_glob: bool,
 }
 
 impl RegexState {
@@ -34,6 +35,7 @@ impl RegexState {
         self.bracket = BracketState::Outside;
         self.posix = 0;
         self.group_base = 0;
+        self.is_glob = false;
     }
 
     fn step_posix(&mut self, bytes: &[u8], i: usize) -> usize {
@@ -67,6 +69,10 @@ impl RegexState {
                 i + 2
             }
             b'^' if self.bracket == BracketState::First => {
+                self.bracket = BracketState::AfterCaret;
+                i + 1
+            }
+            b'!' if self.is_glob && self.bracket == BracketState::First => {
                 self.bracket = BracketState::AfterCaret;
                 i + 1
             }
@@ -241,9 +247,10 @@ impl<'a> ParenScanner<'a> {
         let Some(open_depth) = *open else {
             return false;
         };
-        if word == b"=~" {
+        if matches!(word, b"=~" | b"==" | b"=" | b"!=") {
             regex.rhs = RegexRhs::AwaitingPattern;
             regex.group_base = depth;
+            regex.is_glob = word != b"=~";
         } else if word == b"]]" && depth == open_depth {
             *open = None;
             regex.reset();
