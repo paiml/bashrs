@@ -99,7 +99,7 @@ impl<'a> ParenScanner<'a> {
             return None;
         }
         let b = self.bytes[i];
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') || (b == b'#' && self.at_word_start) {
             return Some(None);
         }
         if self.bytes.get(i..i + 2) == Some(b"\\\n") {
