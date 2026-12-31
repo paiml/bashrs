@@ -174,9 +174,15 @@ mod tests {
             "#!/bin/sh\nset -eu\nrustup --version >/dev/null 2>&1 || true\n",
             "true && { echo ok >&2; exit 1; }",
             "a || { b < f; exit 1; }",
+            "a | b || c < f",
+            "a && b < f",
+            "a | b && c < f",
+            "a || {\n  b < f\n  exit 1\n}",
         ] {
             assert_eq!(check(code).diagnostics.len(), 0, "{code}");
         }
-        assert_eq!(check("a || b | sort < f").diagnostics.len(), 1);
+        for code in ["a || b | sort < f", "a |& sort < f"] {
+            assert_eq!(check(code).diagnostics.len(), 1, "{code}");
+        }
     }
 }

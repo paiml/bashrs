@@ -585,10 +585,15 @@ echo "really unreachable"
 
     #[test]
     fn test_1499_sc2317_or_group_exit_is_reachable() {
-        let code = "#!/bin/sh\nset -eu\ntrue || { echo no >&2; exit 1; }\necho after\n";
-        assert_eq!(check(code).diagnostics.len(), 0);
-        let multiline = "#!/bin/sh\nset -eu\ntrue || {\n  echo no >&2\n  exit 1\n}\necho after\n";
-        assert_eq!(check(multiline).diagnostics.len(), 0);
+        for code in [
+            "#!/bin/sh\nset -eu\ntrue || { echo no >&2; exit 1; }\necho after\n",
+            "#!/bin/sh\nset -eu\ntrue || {\n  echo no >&2\n  exit 1\n}\necho after\n",
+            "#!/bin/sh\nset -eu\nfalse && { echo bad >&2; exit 1; }\necho after\n",
+            "f() { true || { echo no >&2; return 1; }; echo after; }\n",
+            "#!/bin/sh\nset -eu\ntrue || { echo no >&2; exit 1; echo dead; }\necho after\n",
+        ] {
+            assert_eq!(check(code).diagnostics.len(), 0, "{code}");
+        }
         let unconditional = "#!/bin/sh\nset -eu\n{ echo no >&2; exit 1; }\necho after\n";
         assert_eq!(check(unconditional).diagnostics.len(), 1);
     }
