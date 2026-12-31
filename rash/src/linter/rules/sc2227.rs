@@ -3,19 +3,22 @@ use crate::linter::shell_words::{Script, ScriptCommand};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use std::collections::{HashMap, HashSet};
 
+fn is_truncating_output(bytes: &[u8], at: usize) -> bool {
+    let prev = at.checked_sub(1).and_then(|i| bytes.get(i));
+    let next = bytes.get(at + 1);
+    !matches!(prev, Some(b'>' | b'<')) && !matches!(next, Some(b'>' | b'&' | b'('))
+}
+
 /// Byte offset of a truncating output redirection (`>`, `>|`, `&>`, not `>>`, `>&`, `<>`, `>(`) on `c`.
+/// Skips stdout redirections that follow `2>&1` (POSIX stderr-piping idiom `cmd 2>&1 >/dev/null | grep`).
 fn output_redirect(source: &str, c: &ScriptCommand) -> Option<usize> {
     let bytes = source.as_bytes();
-    let is_truncating_output = |at: usize| {
-        let prev = at.checked_sub(1).and_then(|i| bytes.get(i));
-        let next = bytes.get(at + 1);
-        !matches!(prev, Some(b'>' | b'<')) && !matches!(next, Some(b'>' | b'&' | b'('))
-    };
     c.redirects
         .iter()
         .filter(|(op, _)| *op == b'>')
-        .find(|(_, at)| is_truncating_output(*at))
         .map(|(_, at)| *at)
+        .take_while(|&at| bytes.get(at + 1..at + 3) != Some(b"&1"))
+        .find(|&at| is_truncating_output(bytes, at))
 }
 
 /// Highest pipeline stage index present in `script.code()` for each pipeline id.
@@ -128,6 +131,7 @@ mod tests {
             "echo 'x > y' | grep x",
             "cmd > file # | comment",
             "cmd 2>&1 | grep x",
+            "cmd 2>&1 >/dev/null | grep x",
             "cmd <> f | cat",
             "tee >(wc -l) | grep x",
             "echo hi >| out.txt",
