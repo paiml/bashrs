@@ -1,180 +1,300 @@
 // SC2136: Unexpected 'do' in 'if' statement
 //
-// The 'do' keyword is for loops (for, while, until), not 'if' statements.
-// 'if' statements use 'then', not 'do'.
-//
-// Examples:
-// Bad:
-//   if [ -f file ]; do echo "exists"; done     // 'do' with if (should be 'then')
-//   if true; do command; fi                    // Wrong keyword
-//
-// Good:
-//   if [ -f file ]; then echo "exists"; fi     // 'then' for if statements
-//   while [ -f file ]; do echo "exists"; done  // 'do' for while loops
-//   for i in 1 2 3; do echo $i; done           // 'do' for for loops
-//
-// Impact: Syntax error, script will fail
+// The 'do' keyword is for loops (for, while, until, select), not 'if' statements.
+// 'if' and 'elif' statements use 'then', not 'do'.
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+use crate::linter::shell_words::{Script, ScriptCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
-use regex::Regex;
 
-static IF_DO: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: if ... do (should be then)
-    Regex::new(r"\bif\b[^\n]*;\s*do\b").unwrap()
-});
+#[path = "sc2136_arith.rs"]
+mod arith;
 
-static ELIF_DO: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    // Match: elif ... do (should be then)
-    Regex::new(r"\belif\b[^\n]*;\s*do\b").unwrap()
-});
+pub(super) fn is_shell_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'(' | b')'
+    )
+}
 
-pub fn check(source: &str) -> LintResult {
-    let mut result = LintResult::new();
+pub(super) fn is_prefix_keyword(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"if" | b"then" | b"elif" | b"else" | b"while" | b"until" | b"do" | b"!" | b"{" | b"time"
+    )
+}
 
-    for (line_num, line) in source.lines().enumerate() {
-        let line_num = line_num + 1;
+pub(super) fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    let mut end = i;
+    while end < bytes.len()
+        && !is_shell_delim(bytes[end])
+        && !matches!(bytes[end], b'$' | b'\\' | b'`' | b'<' | b'>' | b'"' | b'\'')
+    {
+        end += 1;
+    }
+    (end > i).then_some((&bytes[i..end], end))
+}
 
-        if line.trim_start().starts_with('#') {
-            continue;
+pub(super) fn is_compound_opener(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"{" | b"if" | b"while" | b"until" | b"for" | b"select" | b"case" | b"[["
+    )
+}
+
+pub(super) fn skip_comment(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |off| start + off)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clause {
+    IfCond(usize),
+    ElifCond(usize),
+    IfBody,
+    LoopCond,
+    LoopBody,
+}
+
+#[derive(Default)]
+struct ScopeState {
+    clauses: Vec<Clause>,
+}
+
+fn flush_intervals(
+    target: usize,
+    cursor: &mut usize,
+    active: &mut Vec<(usize, bool)>,
+    out: &mut Vec<(usize, usize)>,
+) {
+    while let Some(&(end, is_skip)) = active.last() {
+        if end > target {
+            break;
         }
+        if is_skip && end > *cursor {
+            out.push((*cursor, end));
+        }
+        *cursor = (*cursor).max(end);
+        active.pop();
+    }
+    if active.last().is_some_and(|&(_, is_skip)| is_skip) && target > *cursor {
+        out.push((*cursor, target));
+    }
+    *cursor = (*cursor).max(target);
+}
 
-        // Check for if ... do
-        if IF_DO.is_match(line) {
-            if let Some(mat) = IF_DO.find(line) {
-                let start_col = mat.start() + 1;
-                let end_col = mat.end() + 1;
+fn build_skip_intervals(mut regions: Vec<(usize, usize, bool)>) -> Vec<(usize, usize)> {
+    regions.sort_by_key(|&(start, end, _)| (start, Reverse(end)));
+    let mut active: Vec<(usize, bool)> = Vec::new();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end, is_skip) in regions {
+        flush_intervals(start, &mut cursor, &mut active, &mut out);
+        active.push((end, is_skip));
+    }
+    flush_intervals(usize::MAX, &mut cursor, &mut active, &mut out);
+    out
+}
 
-                let diagnostic = Diagnostic::new(
-                    "SC2136",
-                    Severity::Error,
-                    "'if' statements use 'then', not 'do'. Change 'do' to 'then'".to_string(),
-                    Span::new(line_num, start_col, line_num, end_col),
-                );
+fn in_skip_span(offset: usize, intervals: &[(usize, usize)]) -> bool {
+    let idx = intervals.partition_point(|&(open, _)| open <= offset);
+    idx > 0 && offset < intervals[idx - 1].1
+}
 
-                result.add(diagnostic);
+struct EmitCtx<'a> {
+    root_script: &'a Script<'a>,
+    map_offset: &'a dyn Fn(usize) -> usize,
+    result: &'a mut LintResult,
+}
+
+fn emit_wrong_do(is_elif: bool, open_off: usize, do_end_off: usize, ctx: &mut EmitCtx<'_>) {
+    let message = if is_elif {
+        "'elif' uses 'then', not 'do'. Change 'do' to 'then'"
+    } else {
+        "'if' statements use 'then', not 'do'. Change 'do' to 'then'"
+    };
+    let (start_line, start_col) = ctx.root_script.position((ctx.map_offset)(open_off));
+    let (end_line, end_col) = ctx.root_script.position((ctx.map_offset)(do_end_off));
+    ctx.result.add(Diagnostic::new(
+        "SC2136",
+        Severity::Error,
+        message.to_string(),
+        Span::new(start_line, start_col, end_line, end_col),
+    ));
+}
+
+fn handle_elif(offset: usize, state: &mut ScopeState) {
+    match state.clauses.last_mut() {
+        Some(top @ (Clause::IfBody | Clause::IfCond(_) | Clause::ElifCond(_))) => {
+            *top = Clause::ElifCond(offset);
+        }
+        _ => state.clauses.push(Clause::ElifCond(offset)),
+    }
+}
+
+fn handle_do(do_end_off: usize, state: &mut ScopeState, ctx: &mut EmitCtx<'_>) {
+    let Some(top) = state.clauses.last_mut() else {
+        return;
+    };
+    match *top {
+        Clause::LoopCond => *top = Clause::LoopBody,
+        Clause::IfCond(open_off) => {
+            *top = Clause::IfBody;
+            emit_wrong_do(false, open_off, do_end_off, ctx);
+        }
+        Clause::ElifCond(open_off) => {
+            *top = Clause::IfBody;
+            emit_wrong_do(true, open_off, do_end_off, ctx);
+        }
+        Clause::IfBody | Clause::LoopBody => {}
+    }
+}
+
+fn handle_reserved(raw: &str, offset: usize, state: &mut ScopeState, ctx: &mut EmitCtx<'_>) {
+    match raw {
+        "if" => state.clauses.push(Clause::IfCond(offset)),
+        "elif" => handle_elif(offset, state),
+        "for" | "while" | "until" | "select" => state.clauses.push(Clause::LoopCond),
+        "then" | "else" => {
+            if let Some(top @ (Clause::IfCond(_) | Clause::ElifCond(_))) = state.clauses.last_mut()
+            {
+                *top = Clause::IfBody;
             }
         }
+        "fi" => {
+            if matches!(
+                state.clauses.last(),
+                Some(Clause::IfBody | Clause::IfCond(_) | Clause::ElifCond(_))
+            ) {
+                state.clauses.pop();
+            }
+        }
+        "done" => {
+            if matches!(
+                state.clauses.last(),
+                Some(Clause::LoopBody | Clause::LoopCond)
+            ) {
+                state.clauses.pop();
+            }
+        }
+        "do" => handle_do(offset + raw.len(), state, ctx),
+        _ => {}
+    }
+}
 
-        // Check for elif ... do
-        if ELIF_DO.is_match(line) {
-            if let Some(mat) = ELIF_DO.find(line) {
-                let start_col = mat.start() + 1;
-                let end_col = mat.end() + 1;
-
-                let diagnostic = Diagnostic::new(
-                    "SC2136",
-                    Severity::Error,
-                    "'elif' uses 'then', not 'do'. Change 'do' to 'then'".to_string(),
-                    Span::new(line_num, start_col, line_num, end_col),
-                );
-
-                result.add(diagnostic);
+fn process_command(
+    cmd: &ScriptCommand,
+    state: &mut ScopeState,
+    skip_intervals: &[(usize, usize)],
+    ctx: &mut EmitCtx<'_>,
+) {
+    for word in cmd.words() {
+        if word.role == WordRole::Reserved {
+            let offset = word.col.saturating_sub(1);
+            if !in_skip_span(offset, skip_intervals) {
+                handle_reserved(&word.raw, offset, state, ctx);
             }
         }
     }
+}
 
+fn flush_proc_segments(
+    target: usize,
+    cursor: &mut usize,
+    active: &mut Vec<(usize, usize)>,
+    out: &mut Vec<(usize, usize, usize)>,
+) {
+    while let Some(&(end, id)) = active.last() {
+        if end > target {
+            break;
+        }
+        if end > *cursor {
+            out.push((*cursor, end, id));
+        }
+        *cursor = (*cursor).max(end);
+        active.pop();
+    }
+    if let Some(&(_, id)) = active.last() {
+        if target > *cursor {
+            out.push((*cursor, target, id));
+        }
+    }
+    *cursor = (*cursor).max(target);
+}
+
+fn build_proc_segments(proc_substs: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
+    let mut indexed: Vec<(usize, usize, usize)> = proc_substs
+        .iter()
+        .enumerate()
+        .map(|(id, &(s, e))| (s + 1, e, id))
+        .collect();
+    indexed.sort_by_key(|&(start, end, _)| (start, Reverse(end)));
+    let mut active: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for (start, end, id) in indexed {
+        flush_proc_segments(start, &mut cursor, &mut active, &mut out);
+        active.push((end, id));
+    }
+    flush_proc_segments(usize::MAX, &mut cursor, &mut active, &mut out);
+    out
+}
+
+fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Option<usize> {
+    let idx = segments.partition_point(|&(start, _, _)| start <= cmd_start);
+    (idx > 0 && cmd_start < segments[idx - 1].1).then(|| segments[idx - 1].2)
+}
+
+fn check_inner(
+    source: &str,
+    script: &Script<'_>,
+    map_offset: &dyn Fn(usize) -> usize,
+    root_script: &Script<'_>,
+    result: &mut LintResult,
+) {
+    let scanned = arith::collect_skip_regions(source);
+    let skip_intervals = build_skip_intervals(scanned.skip_regions);
+    let proc_segments = build_proc_segments(&scanned.proc_substs);
+    let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();
+    let mut ctx = EmitCtx {
+        root_script,
+        map_offset,
+        result,
+    };
+
+    for cmd in script.code() {
+        let key = (cmd.parent, proc_subst_scope(cmd.start(), &proc_segments));
+        let state = scopes.entry(key).or_default();
+        process_command(cmd, state, &skip_intervals, &mut ctx);
+    }
+
+    for (unescaped, raw) in scanned.backticks {
+        if let Ok(inner_src) = std::str::from_utf8(&unescaped) {
+            let max = raw.len() - 1;
+            let inner_script = Script::new(inner_src);
+            let inner_map = |off: usize| map_offset(raw[off.min(max)]);
+            check_inner(
+                inner_src,
+                &inner_script,
+                &inner_map,
+                root_script,
+                ctx.result,
+            );
+        }
+    }
+}
+
+pub fn check(source: &str) -> LintResult {
+    let root_script = Script::new(source);
+    let mut result = LintResult::new();
+    check_inner(source, &root_script, &|off| off, &root_script, &mut result);
     result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sc2136_if_do() {
-        let code = "if [ -f file ]; do echo \"exists\"; done";
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-        assert!(result.diagnostics[0].message.contains("'then'"));
-    }
-
-    #[test]
-    fn test_sc2136_if_then_ok() {
-        let code = "if [ -f file ]; then echo \"exists\"; fi";
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_while_do_ok() {
-        let code = "while [ -f file ]; do echo \"exists\"; done";
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_for_do_ok() {
-        let code = "for i in 1 2 3; do echo $i; done";
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_elif_do() {
-        let code = r#"
-if [ -f file1 ]; then
-    echo "1"
-elif [ -f file2 ]; do
-    echo "2"
-fi
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-        assert!(result.diagnostics[0].message.contains("'then'"));
-    }
-
-    #[test]
-    fn test_sc2136_elif_then_ok() {
-        let code = r#"
-if [ -f file1 ]; then
-    echo "1"
-elif [ -f file2 ]; then
-    echo "2"
-fi
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_comment_ok() {
-        let code = "# if [ -f file ]; do echo \"test\"";
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_case_do_ok() {
-        let code = r#"
-case $var in
-    pattern) do_something ;;
-esac
-"#;
-        let result = check(code);
-        // do_something is a function name, not keyword
-        assert_eq!(result.diagnostics.len(), 0);
-    }
-
-    #[test]
-    fn test_sc2136_nested_if_do() {
-        let code = r#"
-if [ -f outer ]; then
-    if [ -f inner ]; do
-        echo "nested"
-    fi
-fi
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 1);
-    }
-
-    #[test]
-    fn test_sc2136_multiple_errors() {
-        let code = r#"
-if [ -f file1 ]; do echo "1"; fi
-if [ -f file2 ]; do echo "2"; fi
-"#;
-        let result = check(code);
-        assert_eq!(result.diagnostics.len(), 2);
-    }
-}
+#[path = "sc2136_tests.rs"]
+mod tests;
