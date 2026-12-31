@@ -1,7 +1,15 @@
 //! Bracket-expression (`[...]`) scanning and case-pattern bracket stepping for SC2136.
 
-use super::mask_state::find_and_unescape_backtick;
+use super::mask_state::find_backtick_close;
 use super::{CaseFrame, CasePhase, Frame, ParenScanner};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BracketMode {
+    Case = 0,
+    Glob = 1,
+    RegexNoSpace = 2,
+    RegexAllowSpace = 3,
+}
 
 const TAG_SINGLE: u8 = 0;
 const TAG_ANSI: u8 = 1;
@@ -19,14 +27,17 @@ pub(super) enum BracketState {
     Inside,
 }
 
-fn skip_line_conts(bytes: &[u8], mut j: usize) -> usize {
+fn skip_line_conts(bytes: &[u8], mut j: usize) -> (usize, usize) {
+    let mut nl = 0usize;
     loop {
         if bytes.get(j..j + 2) == Some(b"\\\n") {
+            nl += 1;
             j += 2;
         } else if bytes.get(j..j + 3) == Some(b"\\\r\n") {
+            nl += 1;
             j += 3;
         } else {
-            return j;
+            return (j, nl);
         }
     }
 }
@@ -63,7 +74,7 @@ pub(super) fn match_posix_class(bytes: &[u8], i: usize) -> Option<usize> {
     let mut j = i + 2;
     while j < bytes.len() {
         if bytes[j] == delim && bytes.get(j + 1) == Some(&b']') {
-            return Some(j + 2);
+            return (j > i + 2).then_some(j + 2);
         }
         let invalid = if delim == b':' {
             !bytes[j].is_ascii_alphabetic()
@@ -116,11 +127,27 @@ pub(super) fn step_bracket_fields(bracket: &mut BracketState, bytes: &[u8], i: u
     }
 }
 
-fn is_scan_delim_at(bytes: &[u8], i: usize, allow_space: bool) -> bool {
-    (!allow_space && matches!(bytes[i], b' ' | b'\t'))
+fn is_close_paren_delim(bytes: &[u8], i: usize, mode: BracketMode) -> bool {
+    match mode {
+        BracketMode::RegexNoSpace | BracketMode::RegexAllowSpace => {
+            bytes.get(i + 1..i + 3) == Some(b"]]")
+        }
+        BracketMode::Glob => bytes.get(i + 1) != Some(&b']'),
+        BracketMode::Case => {
+            bytes.get(i + 1) != Some(&b']')
+                || !matches!(
+                    bytes.get(i + 2),
+                    Some(b' ' | b'\t' | b')' | b'|' | b'\r' | b'\n')
+                )
+        }
+    }
+}
+
+fn is_scan_delim_at(bytes: &[u8], i: usize, mode: BracketMode) -> bool {
+    (mode != BracketMode::RegexAllowSpace && matches!(bytes[i], b' ' | b'\t'))
         || matches!(bytes[i], b'\r' | b'\n' | b';')
         || (matches!(bytes[i], b'&' | b'|') && bytes.get(i + 1) == Some(&bytes[i]))
-        || (bytes[i] == b')' && bytes.get(i + 1) != Some(&b']'))
+        || (bytes[i] == b')' && is_close_paren_delim(bytes, i, mode))
 }
 
 impl<'a, 'b> ParenScanner<'a, 'b> {
@@ -153,92 +180,114 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
         Some(i + bpos)
     }
 
-    fn skip_scan_single(&mut self, start: usize, ansi: bool) -> usize {
+    fn skip_scan_single(&mut self, start: usize, ansi: bool) -> (usize, usize) {
         let tag = if ansi { TAG_ANSI } else { TAG_SINGLE };
-        if let Some(&(end, _)) = self.atom_end.get(&(start, tag)) {
-            return end;
+        if let Some(&hit) = self.atom_end.get(&(start, tag)) {
+            return hit;
         }
         let mut i = start + 1;
+        let mut nl = 0usize;
         while i < self.bytes.len() {
             match self.bytes[i] {
                 b'\\' if ansi => {
-                    i = if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-                        i + 3
+                    if self.bytes.get(i + 1) == Some(&b'\n') {
+                        nl += 1;
+                        i += 2;
+                    } else if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+                        nl += 1;
+                        i += 3;
                     } else {
-                        (i + 2).min(self.bytes.len())
-                    };
+                        i = (i + 2).min(self.bytes.len());
+                    }
                 }
                 b'\'' => {
                     i += 1;
                     break;
                 }
+                b'\n' => {
+                    nl += 1;
+                    i += 1;
+                }
                 _ => i += 1,
             }
         }
-        self.atom_end.insert((start, tag), (i, 0));
-        i
+        self.atom_end.insert((start, tag), (i, nl));
+        (i, nl)
     }
 
-    fn advance_bracket_dollar(&mut self, i: usize) -> usize {
+    fn advance_bracket_dollar(&mut self, i: usize, line: usize) -> (usize, usize) {
         match self.bytes.get(i + 1) {
             Some(b'\'') if i + 1 < self.quote_limit => self.skip_scan_single(i + 1, true),
-            Some(b'{') => {
-                self.scan_sub_frame(i, i + 2, Frame::Brace { in_double: false }, TAG_BRACE_PLAIN)
-            }
-            Some(b'(') => self.scan_sub_frame(i, i + 2, Frame::CmdSubst(i), TAG_CMDSUB),
-            _ => i + 1,
+            Some(b'{') => self.scan_sub_frame(
+                i,
+                i + 2,
+                line,
+                Frame::Brace { in_double: false },
+                TAG_BRACE_PLAIN,
+            ),
+            Some(b'(') => self.scan_sub_frame(i, i + 2, line, Frame::CmdSubst(i), TAG_CMDSUB),
+            _ => (i + 1, 0),
         }
     }
 
-    fn advance_bracket_atom(&mut self, i: usize) -> usize {
+    fn advance_bracket_atom(&mut self, i: usize, line: usize) -> (usize, usize) {
         match self.bytes[i] {
             b'\\' => {
-                if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-                    i + 3
+                if self.bytes.get(i + 1) == Some(&b'\n') {
+                    (i + 2, 1)
+                } else if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+                    (i + 3, 1)
                 } else {
-                    (i + 2).min(self.bytes.len())
+                    ((i + 2).min(self.bytes.len()), 0)
                 }
             }
             b'\'' if i < self.quote_limit => self.skip_scan_single(i, false),
             b'"' if i < self.quote_limit => {
-                self.scan_sub_frame(i, i + 1, Frame::DoubleQuote, TAG_DOUBLE)
+                self.scan_sub_frame(i, i + 1, line, Frame::DoubleQuote, TAG_DOUBLE)
             }
-            b'`' => find_and_unescape_backtick(self.bytes, i, false)
-                .map_or(i + 1, |(_, _, close)| close + 1),
-            b'$' => self.advance_bracket_dollar(i),
-            b'[' => match_posix_class(self.bytes, i).unwrap_or(i + 1),
-            _ => i + 1,
+            b'`' => find_backtick_close(self.bytes, i, false)
+                .map_or((i + 1, 0), |(close, nl)| (close + 1, nl)),
+            b'$' => self.advance_bracket_dollar(i, line),
+            b'[' => (match_posix_class(self.bytes, i).unwrap_or(i + 1), 0),
+            _ => (i + 1, 0),
         }
     }
 
-    fn scan_closing_bracket(&mut self, start: usize, allow_space: bool) -> Result<(), usize> {
-        let mut i = skip_line_conts(self.bytes, start);
+    fn scan_closing_bracket(&mut self, start: usize, mode: BracketMode) -> Result<(), usize> {
+        let mut line = self.line_num;
+        let (mut i, nl) = skip_line_conts(self.bytes, start);
+        line += nl;
         if matches!(self.bytes.get(i), Some(b'^' | b'!')) {
-            i = skip_line_conts(self.bytes, i + 1);
+            let (next, nl2) = skip_line_conts(self.bytes, i + 1);
+            i = next;
+            line += nl2;
         }
         if self.bytes.get(i) == Some(&b']') {
             i += 1;
         }
         while i < self.bytes.len() {
-            if is_scan_delim_at(self.bytes, i, allow_space) {
+            if is_scan_delim_at(self.bytes, i, mode) {
                 return Err(i);
             }
             if self.bytes[i] == b']' {
                 return Ok(());
             }
-            i = self.advance_bracket_atom(i);
+            let (next, nl_step) = self.advance_bracket_atom(i, line);
+            i = next;
+            line += nl_step;
         }
         Err(self.bytes.len())
     }
 
-    pub(super) fn has_closing_bracket_from(&mut self, start: usize, allow_space: bool) -> bool {
-        if start < self.no_close_bracket_until {
+    pub(super) fn has_closing_bracket_from(&mut self, start: usize, mode: BracketMode) -> bool {
+        let slot = mode as usize;
+        if start < self.no_close_bracket_until[slot] {
             return false;
         }
-        match self.scan_closing_bracket(start, allow_space) {
+        match self.scan_closing_bracket(start, mode) {
             Ok(()) => true,
             Err(end) => {
-                self.no_close_bracket_until = self.no_close_bracket_until.max(end);
+                self.no_close_bracket_until[slot] = self.no_close_bracket_until[slot].max(end);
                 false
             }
         }
@@ -253,7 +302,7 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
     }
 
     fn try_open_case_bracket(&mut self, i: usize) -> Option<usize> {
-        if self.bytes[i] != b'[' || !self.has_closing_bracket_from(i + 1, false) {
+        if self.bytes[i] != b'[' || !self.has_closing_bracket_from(i + 1, BracketMode::Case) {
             return None;
         }
         let depth = self.frames.len();

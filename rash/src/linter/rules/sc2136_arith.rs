@@ -30,7 +30,7 @@ struct StackFrame {
     in_arith: bool,
     is_fn_cand: bool,
     opened_at_word_start: bool,
-    saved_no_close_bracket_until: usize,
+    saved_no_close_bracket_until: [usize; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,7 @@ struct ParenScanner<'a, 'b> {
     after_coproc: bool,
     after_coproc_name: bool,
     scope_db: Vec<(Option<(usize, usize)>, RegexState)>,
-    no_close_bracket_until: usize,
+    no_close_bracket_until: [usize; 4],
     atom_end: &'b mut HashMap<(usize, u8), (usize, usize)>,
     is_sub_scan: bool,
     sub_depth: usize,
@@ -124,7 +124,7 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
             frame,
             Frame::CmdSubst(_) | Frame::ProcSubst { .. } | Frame::Brace { .. } | Frame::DoubleQuote
         ) {
-            self.no_close_bracket_until = 0;
+            self.no_close_bracket_until = [0; 4];
         }
         let in_arith = match frame {
             Frame::Paren(i) => self.paren_opens_arith(i),
@@ -385,16 +385,17 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
         &mut self,
         open_pos: usize,
         body_start: usize,
+        start_line_num: usize,
         frame: Frame,
         tag: u8,
-    ) -> usize {
-        if let Some(&(end, _)) = self.atom_end.get(&(open_pos, tag)) {
-            return end;
+    ) -> (usize, usize) {
+        if let Some(&hit) = self.atom_end.get(&(open_pos, tag)) {
+            return hit;
         }
-        if self.sub_depth >= 1024 {
-            return body_start;
+        if self.sub_depth >= 128 {
+            self.atom_end.insert((open_pos, tag), (self.bytes.len(), 0));
+            return (self.bytes.len(), 0);
         }
-        let start_line_num = self.line_num;
         let mut sub = ParenScanner::new(
             self.bytes,
             self.heredocs,
@@ -419,7 +420,7 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
         }
         let nl = sub.line_num.saturating_sub(start_line_num);
         sub.atom_end.insert((open_pos, tag), (i, nl));
-        i
+        (i, nl)
     }
 
     fn new(
@@ -451,7 +452,7 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
             after_coproc: false,
             after_coproc_name: false,
             scope_db: vec![(None, RegexState::default())],
-            no_close_bracket_until: 0,
+            no_close_bracket_until: [0; 4],
             atom_end,
             is_sub_scan,
             sub_depth,

@@ -95,6 +95,39 @@ pub(super) fn find_and_unescape_backtick(
     None
 }
 
+pub(super) fn find_backtick_close(
+    bytes: &[u8],
+    start: usize,
+    in_double: bool,
+) -> Option<(usize, usize)> {
+    let mut pos = start + 1;
+    let mut nl = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' => match bytes.get(pos + 1) {
+                Some(b'\\' | b'`' | b'$') => pos += 2,
+                Some(b'"') if in_double => pos += 2,
+                Some(b'\n') => {
+                    nl += 1;
+                    pos += 2;
+                }
+                Some(b'\r') if bytes.get(pos + 2) == Some(&b'\n') => {
+                    nl += 1;
+                    pos += 3;
+                }
+                _ => pos += 1,
+            },
+            b'`' => return Some((pos, nl)),
+            b'\n' => {
+                nl += 1;
+                pos += 1;
+            }
+            _ => pos += 1,
+        }
+    }
+    None
+}
+
 impl<'a, 'b> ParenScanner<'a, 'b> {
     fn note_open_quote(&mut self, pos: usize) {
         if self.first_open_quote.is_none() {

@@ -281,6 +281,14 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "op=+; if (( if $op do )); then echo ok; fi",
     "op=+; if (( (case $op in) && do )); then echo ok; fi",
     "if [[ $(( if && do )) == 1 ]]; then echo ok; fi",
+    "if (( $(if [[ ($s =~ [)a]) ]]; then echo 1; else echo 0; fi) && do )); then echo ok; fi",
+    r#"if (( $(if [[ "(" =~ [)(] ]]; then echo 0; else echo 1; fi) && do )); then echo ok; fi"#,
+    "if (( 1 + $(if [[ $x =~ [a([x )]) ]]; then echo 1; else echo 0; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ ($x =~ ['\n'$(cat <<EOF\n)\nEOF\n))]) ]]; then echo 1; else echo 0; fi) && do )); then echo ok; fi",
+    "if (( $(case foo in [a)]:;; esac) && do )); then echo ok; fi",
+    "op=+; if (( (case $op in + 1) && do )); then echo ok; fi",
+    "op=+; if (( (case $op in && 1) && do )); then echo ok; fi",
+    "op=+; if (( case $op in && do )); then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -381,6 +389,11 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
         "\nif true; do echo bad; fi"
     ),
     "if [[ ($x =~ [a) ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $s =~ [)(] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $s =~ [a)b(c] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $x =~ [a([x (]) ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $(case foo in [a)]:;; esac) == \"\" ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "op=+; if [[ $(( case $op in && 1 )) == 0 ]]; then echo ok; fi\nif true; do echo bad; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[
@@ -505,6 +518,15 @@ fn test_sc2136_nested_quotes_substitutions_and_depth() {
         " ]]; then :; fi)]".repeat(500),
     );
     assert_eq!(check(&nested_cmdsub_bracket).diagnostics.len(), 0);
+
+    let t0 = std::time::Instant::now();
+    let deep_regex_cmdsub = "[[ x =~ ([$(".repeat(40_000);
+    assert_eq!(check(&deep_regex_cmdsub).diagnostics.len(), 0);
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(1),
+        "deep_regex_cmdsub took {:?}",
+        t0.elapsed()
+    );
 }
 
 #[test]

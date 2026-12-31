@@ -1,6 +1,6 @@
 //! `case` / `[[ ... ]]` pattern RHS / `coproc` state transitions for the SC2136 scanner.
 
-use super::bracket_state::{step_bracket_fields, BracketState};
+use super::bracket_state::{step_bracket_fields, BracketMode, BracketState};
 use super::{CaseFrame, CasePhase, Frame, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
@@ -162,9 +162,15 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
 
     fn step_regex_pattern_char(&mut self, i: usize, b: u8, regex: RegexState) -> Option<usize> {
         self.at_word_start = false;
-        let allow_space = !regex.is_glob && self.frames.len() > regex.group_base;
+        let mode = if regex.is_glob {
+            BracketMode::Glob
+        } else if self.frames.len() > regex.group_base {
+            BracketMode::RegexAllowSpace
+        } else {
+            BracketMode::RegexNoSpace
+        };
         match b {
-            b'[' if self.has_closing_bracket_from(i + 1, allow_space) => {
+            b'[' if self.has_closing_bracket_from(i + 1, mode) => {
                 if let Some((_, r)) = self.scope_db.last_mut() {
                     r.bracket = BracketState::First;
                 }
@@ -323,12 +329,7 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
                 true
             }
             CasePhase::ExpectIn if word == b"in" => {
-                if self.in_arith()
-                    && self
-                        .bytes
-                        .get(super::mask_state::skip_ws_and_cont(self.bytes, end))
-                        == Some(&b')')
-                {
+                if self.in_arith() && is_in_arith_case_abort(self.bytes, end) {
                     self.cases.pop();
                     return false;
                 }
@@ -416,9 +417,21 @@ impl<'a, 'b> ParenScanner<'a, 'b> {
             return;
         }
         let abort = matches!(phase, CasePhase::ExpectWord)
-            || (matches!(phase, CasePhase::ExpectIn) && b != b'\n');
+            || (matches!(phase, CasePhase::ExpectIn) && b != b'\n')
+            || (matches!(phase, CasePhase::InPattern { pat_parens: 0, .. })
+                && matches!(b, b';' | b'&'));
         if abort {
             self.cases.pop();
         }
     }
+}
+
+fn is_in_arith_case_abort(bytes: &[u8], end: usize) -> bool {
+    let next = super::mask_state::skip_ws_and_cont(bytes, end);
+    matches!(
+        bytes.get(next),
+        Some(b')' | b';' | b'&' | b'=' | b',' | b'<' | b'>' | b'^' | b':' | b'%')
+    ) || bytes.get(next..next + 2) == Some(b"||")
+        || (matches!(bytes.get(next), Some(b'+' | b'-' | b'*' | b'/'))
+            && matches!(bytes.get(next + 1), Some(b' ' | b'\t' | b'=')))
 }
