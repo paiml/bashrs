@@ -230,6 +230,11 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "x=`echo 1 # \\\ncomment`\ncat <<EOF\n'\nEOF\nif (( do > 0 )); then echo ok; fi",
     "((case $x in a) echo 1;; esac); echo 1)\nif (( do > 0 )); then echo ok; fi",
     "x=$( ((case $x in a) echo 1;; esac); echo 1) )\nif (( do > 0 )); then echo ok; fi",
+    "x=$'unclosed\nif (( do > 0 )); then echo ok; fi",
+    "if (( if\n&& do )); then echo ok; fi",
+    "if (( $(if [[ $x == [)] ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "case $x in [(]) echo 1;; esac\nif (( do > 0 )); then echo ok; fi",
+    "if (( $( ((echo 1; case $x in a) echo 2;; esac); echo 3) ) && do )); then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -269,6 +274,13 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "x=`echo 1`#; echo \"; [[ \"\nif true; do echo bad; fi",
     "echo \"$(case $a in foo) echo \"; [[ \";; esac)\"\nif true; do echo bad; fi",
     "((case $x in a) echo 1;; esac); if true; do echo bad; fi)",
+    "if [[ $x =~ (a\nb) ]]; then echo ok; fi\ncat <<EOF\n[[\nEOF\nif true; do echo bad; fi",
+    "if [[ $x == [(] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if (($(case $x in [)] ) if true; do echo bad; fi;; esac))); then echo ok; fi",
+    "x=\"`echo \\\"a\\\\\\\"'b\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "if [[ $x =~ [']'] ]]; then echo ok; fi\necho \"; [[ \"\nif true; do echo bad; fi",
+    "if [[ $x =~ [\"a \"] ]]; then echo ok; fi\necho \"; [[ \"\nif true; do echo bad; fi",
+    "if (( $( ((echo 1; case $x in a) echo 2;; b) echo 3;; esac); if true; do echo bad; fi)) > 0 )); then echo ok; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[

@@ -10,7 +10,7 @@ mod case_state;
 #[path = "sc2136_mask.rs"]
 mod mask_state;
 
-use case_state::RegexState;
+use case_state::{BracketState, RegexState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frame {
@@ -39,6 +39,8 @@ enum CasePhase {
     InPattern {
         pat_parens: usize,
         at_pat_start: bool,
+        bracket: BracketState,
+        posix: u8,
     },
     InBody,
 }
@@ -218,6 +220,7 @@ impl<'a> ParenScanner<'a> {
             if let CasePhase::InPattern {
                 pat_parens,
                 at_pat_start,
+                ..
             } = &mut top.phase
             {
                 if *at_pat_start {
@@ -253,6 +256,16 @@ impl<'a> ParenScanner<'a> {
         self.pop_paren_or_subst(i);
     }
 
+    fn close_arith_paren(&mut self, open: usize, i: usize, popped_in_arith: bool) {
+        if popped_in_arith
+            && open > 0
+            && self.top_frame() == Some(Frame::Paren(open - 1))
+            && self.bytes.get(i + 1) == Some(&b')')
+        {
+            self.regions.push((open + 1, i + 2, true));
+        }
+    }
+
     fn pop_paren_or_subst(&mut self, i: usize) {
         match self.top_frame() {
             Some(Frame::Paren(open)) => {
@@ -261,13 +274,7 @@ impl<'a> ParenScanner<'a> {
                         (f.in_arith, f.is_fn_cand, f.opened_at_word_start)
                     });
                 self.pop_frame(i);
-                if popped_in_arith
-                    && open > 0
-                    && self.top_frame() == Some(Frame::Paren(open - 1))
-                    && self.bytes.get(i + 1) == Some(&b')')
-                {
-                    self.regions.push((open + 1, i + 2, true));
-                }
+                self.close_arith_paren(open, i, popped_in_arith);
                 let empty_fn_parens = is_fn_cand
                     && self.bytes[open + 1..i]
                         .iter()
@@ -335,6 +342,9 @@ impl<'a> ParenScanner<'a> {
 
     fn step_code(&mut self, i: usize) -> usize {
         if let Some(next) = self.step_regex_rhs(i) {
+            return next;
+        }
+        if let Some(next) = self.step_case_pattern_bracket(i) {
             return next;
         }
         if let Some(next) = self.step_case_semi(i) {

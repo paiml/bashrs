@@ -1,5 +1,6 @@
 //! `case` / `[[ ... ]]` pattern RHS / `coproc` state transitions for the SC2136 scanner.
 
+use super::mask_state::{has_closing_bracket, step_bracket_fields};
 use super::{CaseFrame, CasePhase, Frame, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
@@ -38,54 +39,8 @@ impl RegexState {
         self.is_glob = false;
     }
 
-    fn step_posix(&mut self, bytes: &[u8], i: usize) -> usize {
-        if bytes[i] == self.posix && bytes.get(i + 1) == Some(&b']') {
-            self.posix = 0;
-            return i + 2;
-        }
-        i + 1
-    }
-
-    fn step_bracket_escape(&mut self, bytes: &[u8], i: usize) -> usize {
-        if bytes.get(i + 1) == Some(&b'\n') {
-            return i + 2;
-        }
-        if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-            return i + 3;
-        }
-        self.bracket = BracketState::Inside;
-        (i + 2).min(bytes.len())
-    }
-
     fn step_bracket(&mut self, bytes: &[u8], i: usize) -> usize {
-        if self.posix != 0 {
-            return self.step_posix(bytes, i);
-        }
-        match bytes[i] {
-            b'\\' => self.step_bracket_escape(bytes, i),
-            b'[' if matches!(bytes.get(i + 1), Some(b':' | b'.' | b'=')) => {
-                self.posix = bytes[i + 1];
-                self.bracket = BracketState::Inside;
-                i + 2
-            }
-            b'^' if self.bracket == BracketState::First => {
-                self.bracket = BracketState::AfterCaret;
-                i + 1
-            }
-            b']' => {
-                self.bracket =
-                    if matches!(self.bracket, BracketState::First | BracketState::AfterCaret) {
-                        BracketState::Inside
-                    } else {
-                        BracketState::Outside
-                    };
-                i + 1
-            }
-            _ => {
-                self.bracket = BracketState::Inside;
-                i + 1
-            }
-        }
+        step_bracket_fields(&mut self.bracket, &mut self.posix, bytes, i)
     }
 }
 
@@ -136,20 +91,26 @@ impl<'a> ParenScanner<'a> {
         self.step_regex_in_pattern(i, regex)
     }
 
+    fn mark_bracket_inside(&mut self) {
+        if let Some((_, regex)) = self.scope_db.last_mut() {
+            regex.bracket = BracketState::Inside;
+        }
+    }
+
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
         match self.bytes[i] {
             b'$' => {
-                if let Some((_, regex)) = self.scope_db.last_mut() {
-                    regex.bracket = BracketState::Inside;
-                }
+                self.mark_bracket_inside();
                 self.step_dollar(i)
             }
             b'`' => {
-                if let Some((_, regex)) = self.scope_db.last_mut() {
-                    regex.bracket = BracketState::Inside;
-                }
+                self.mark_bracket_inside();
                 self.toggle_backtick(i, false);
                 i + 1
+            }
+            b @ (b'"' | b'\'') if i < self.quote_limit => {
+                self.mark_bracket_inside();
+                self.open_quote(i, b)
             }
             _ => {
                 let next = match self.scope_db.last_mut() {
@@ -187,29 +148,85 @@ impl<'a> ParenScanner<'a> {
         None
     }
 
-    fn step_regex_in_pattern(&mut self, i: usize, regex: RegexState) -> Option<usize> {
-        let b = self.bytes[i];
-        if matches!(b, b'$' | b'`' | b'"' | b'\'')
+    fn is_extglob_open(&self, i: usize, is_glob: bool) -> bool {
+        !is_glob || (i > 0 && matches!(self.bytes[i - 1], b'?' | b'*' | b'+' | b'@' | b'!'))
+    }
+
+    fn is_regex_delegate(&self, i: usize, b: u8) -> bool {
+        matches!(b, b'$' | b'`' | b'"' | b'\'')
             || (matches!(b, b'<' | b'>')
                 && self.at_word_start
                 && self.bytes.get(i + 1) == Some(&b'('))
-        {
+    }
+
+    fn step_regex_in_pattern(&mut self, i: usize, regex: RegexState) -> Option<usize> {
+        let b = self.bytes[i];
+        if self.is_regex_delegate(i, b) {
             return None;
         }
-        if matches!(b, b'(' | b')') {
+        if b == b')' || (b == b'(' && self.is_extglob_open(i, regex.is_glob)) {
             return self.step_regex_paren(i, b, regex.group_base);
         }
+        self.step_regex_pattern_char(i, b, regex.is_glob)
+    }
+
+    fn step_regex_pattern_char(&mut self, i: usize, b: u8, is_glob: bool) -> Option<usize> {
         self.at_word_start = false;
         match b {
-            b'[' if !regex.is_glob => {
+            b'[' if !is_glob || has_closing_bracket(self.bytes, i + 1) => {
                 if let Some((_, regex)) = self.scope_db.last_mut() {
                     regex.bracket = BracketState::First;
                 }
                 Some(i + 1)
             }
+            b'\n' => {
+                self.line_num += 1;
+                Some(i + 1)
+            }
             b'\\' => Some(self.step_quoted_escape(i)),
             _ => Some(i + 1),
         }
+    }
+
+    fn step_case_bracket_special(&mut self, i: usize, b: u8) -> usize {
+        match b {
+            b'$' => self.step_dollar(i),
+            b'`' => {
+                self.toggle_backtick(i, false);
+                i + 1
+            }
+            _ => self.open_quote(i, b),
+        }
+    }
+
+    pub(super) fn step_case_pattern_bracket(&mut self, i: usize) -> Option<usize> {
+        let depth = self.frames.len();
+        let top = self.cases.last_mut().filter(|c| c.frame_depth == depth)?;
+        let CasePhase::InPattern {
+            at_pat_start,
+            bracket,
+            posix,
+            ..
+        } = &mut top.phase
+        else {
+            return None;
+        };
+        let b = self.bytes[i];
+        if *bracket == BracketState::Outside {
+            let opens = b == b'[' && has_closing_bracket(self.bytes, i + 1);
+            if opens {
+                *bracket = BracketState::First;
+                *at_pat_start = false;
+            }
+            return opens.then_some(i + 1);
+        }
+        if matches!(b, b'$' | b'`') || (matches!(b, b'"' | b'\'') && i < self.quote_limit) {
+            *bracket = BracketState::Inside;
+            return Some(self.step_case_bracket_special(i, b));
+        }
+        let next = step_bracket_fields(bracket, posix, self.bytes, i);
+        self.line_num += self.bytes[i..next].iter().filter(|&&c| c == b'\n').count();
+        Some(next)
     }
     pub(super) fn in_active_pattern(&self) -> bool {
         matches!(
@@ -274,13 +291,27 @@ impl<'a> ParenScanner<'a> {
         None
     }
 
+    fn skip_word_in_arith(&self, word: &[u8], end: usize) -> bool {
+        let depth = self.frames.len();
+        let active_case = self.cases.last().is_some_and(|c| c.frame_depth == depth);
+        let opens_case = self.cmd_pos && word == b"case" && self.is_case_keyword_ahead(end);
+        !(active_case || opens_case)
+    }
+
     fn consume_special_word(&mut self, word: &[u8], end: usize) -> bool {
-        if self.consume_double_bracket_word(word, end) || self.in_arith() {
+        if self.consume_double_bracket_word(word, end) {
             return true;
+        }
+        if self.in_arith() {
+            return self.skip_word_in_arith(word, end);
         }
         if let Some(consumed) = self.consume_coproc_word(word) {
             return consumed;
         }
+        self.consume_time_or_func_word(word)
+    }
+
+    fn consume_time_or_func_word(&mut self, word: &[u8]) -> bool {
         if self.after_time && matches!(word, b"-p" | b"--") {
             self.after_time = word == b"-p";
             return true;
@@ -351,6 +382,8 @@ impl<'a> ParenScanner<'a> {
                 self.set_case_phase(CasePhase::InPattern {
                     pat_parens: 0,
                     at_pat_start: true,
+                    bracket: BracketState::Outside,
+                    posix: 0,
                 });
                 self.cmd_pos = false;
                 true
@@ -362,6 +395,7 @@ impl<'a> ParenScanner<'a> {
             CasePhase::InPattern {
                 pat_parens,
                 at_pat_start,
+                ..
             } => {
                 self.advance_pattern_word(word, pat_parens, at_pat_start);
                 true
@@ -383,6 +417,8 @@ impl<'a> ParenScanner<'a> {
             self.set_case_phase(CasePhase::InPattern {
                 pat_parens,
                 at_pat_start: false,
+                bracket: BracketState::Outside,
+                posix: 0,
             });
         }
     }
@@ -412,6 +448,8 @@ impl<'a> ParenScanner<'a> {
         self.set_case_phase(CasePhase::InPattern {
             pat_parens: 0,
             at_pat_start: true,
+            bracket: BracketState::Outside,
+            posix: 0,
         });
         self.cmd_pos = true;
         self.at_word_start = true;
