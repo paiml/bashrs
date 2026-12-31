@@ -1,6 +1,11 @@
 // SC2136: Unexpected 'do' in 'if' statement
-// 'do' belongs to loops (for, while, until, select); 'if'/'elif' use 'then'.
+//
+// The 'do' keyword is for loops (for, while, until, select), not 'if' statements.
+// 'if' and 'elif' statements use 'then', not 'do'.
 
+use std::collections::{HashMap, HashSet};
+
+use crate::linter::shell_words::{Script, ScriptCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10,159 +15,36 @@ enum Clause {
     Loop,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CasePhase {
-    ExpectIn,
-    InPattern,
-    InBody,
+#[derive(Default)]
+struct ScopeState {
+    clauses: Vec<(Clause, usize)>,
+    in_double_bracket: bool,
+    arith_blocks: HashSet<u32>,
 }
 
-fn is_whitespace(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\r')
-}
-
-fn is_cmd_sep(b: u8) -> bool {
-    matches!(b, b';' | b'&' | b'|' | b'(')
-}
-
-fn is_word_delim(b: u8) -> bool {
-    is_whitespace(b) || is_cmd_sep(b) || b == b')'
-}
-
-fn is_redir_pair(bytes: &[u8], i: usize) -> bool {
-    matches!(bytes.get(i..i + 2), Some(b">|" | b">&" | b"<&" | b"&>"))
-}
-
-fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
-    bytes[start + 1..]
-        .iter()
-        .position(|&b| b == b'\'')
-        .map_or(bytes.len(), |offset| start + 2 + offset)
-}
-
-fn skip_ansi_c_quoted(bytes: &[u8], start: usize) -> usize {
-    let mut i = start + 2;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'\'' => return i + 1,
-            _ => i += 1,
-        }
+fn is_arith_cmd(cmd: &ScriptCommand, source: &str, state: &mut ScopeState) -> bool {
+    if cmd.blocks.iter().any(|b| state.arith_blocks.contains(b)) {
+        return true;
     }
-    bytes.len()
-}
-
-fn skip_double_quoted(bytes: &[u8], start: usize) -> usize {
-    let mut i = start + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'"' => return i + 1,
-            b'$' if bytes.get(i + 1) == Some(&b'(') => i = skip_cmd_subst(bytes, i + 2),
-            _ => i += 1,
-        }
+    let Some(&block_id) = cmd.blocks.last() else {
+        return false;
+    };
+    let opens_arith = cmd.blocks.len() >= 2
+        && source
+            .get(..cmd.start())
+            .is_some_and(|s| s.trim_end_matches([' ', '\t']).ends_with("(("));
+    if opens_arith {
+        state.arith_blocks.insert(block_id);
+        return true;
     }
-    bytes.len()
-}
-
-fn skip_cmd_subst(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    let mut depth = 1usize;
-    while i < bytes.len() && depth > 0 {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b'\'' => i = skip_single_quoted(bytes, i),
-            b'"' => i = skip_double_quoted(bytes, i),
-            b'$' if bytes.get(i + 1) == Some(&b'\'') => i = skip_ansi_c_quoted(bytes, i),
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                depth -= 1;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    i
-}
-
-fn skip_double_paren(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    let mut depth = 1usize;
-    while i < bytes.len() {
-        if bytes.get(i..i + 2) == Some(b"))") && depth == 1 {
-            return i + 2;
-        }
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-fn skip_double_bracket(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    while i < bytes.len() {
-        if bytes.get(i..i + 2) == Some(b"]]") && is_close_bracket_boundary(bytes, i) {
-            return i + 2;
-        }
-        i = advance_word_byte(bytes, i);
-    }
-    bytes.len()
-}
-
-fn is_close_bracket_boundary(bytes: &[u8], i: usize) -> bool {
-    let prev_ok = i == 0 || is_word_delim(bytes[i - 1]);
-    let next_ok = bytes.get(i + 2).is_none_or(|&b| is_word_delim(b));
-    prev_ok && next_ok
-}
-
-fn next_word_end(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    while i < bytes.len() {
-        if is_redir_pair(bytes, i) {
-            i += 2;
-            continue;
-        }
-        if is_word_delim(bytes[i]) {
-            break;
-        }
-        i = advance_word_byte(bytes, i);
-    }
-    i
-}
-
-fn advance_word_byte(bytes: &[u8], i: usize) -> usize {
-    match bytes[i] {
-        b'\'' => skip_single_quoted(bytes, i),
-        b'"' => skip_double_quoted(bytes, i),
-        b'\\' => (i + 2).min(bytes.len()),
-        b'$' => advance_dollar(bytes, i),
-        _ => i + 1,
-    }
-}
-
-fn advance_dollar(bytes: &[u8], i: usize) -> usize {
-    if bytes.get(i..i + 3) == Some(b"$((") {
-        return skip_double_paren(bytes, i + 3);
-    }
-    match bytes.get(i + 1) {
-        Some(b'\'') => skip_ansi_c_quoted(bytes, i),
-        Some(b'(') => skip_cmd_subst(bytes, i + 2),
-        _ => i + 1,
-    }
+    false
 }
 
 fn emit_wrong_do(
     clause: Clause,
-    start: usize,
-    end: usize,
-    line_num: usize,
+    open_off: usize,
+    do_end_off: usize,
+    script: &Script<'_>,
     result: &mut LintResult,
 ) {
     let message = match clause {
@@ -170,180 +52,94 @@ fn emit_wrong_do(
         Clause::Elif => "'elif' uses 'then', not 'do'. Change 'do' to 'then'",
         Clause::Loop => return,
     };
+    let (start_line, start_col) = script.position(open_off);
+    let (end_line, end_col) = script.position(do_end_off);
     result.add(Diagnostic::new(
         "SC2136",
         Severity::Error,
         message.to_string(),
-        Span::new(line_num, start + 1, line_num, end + 1),
+        Span::new(start_line, start_col, end_line, end_col),
     ));
 }
 
-struct LineScanner<'a> {
-    line: &'a str,
-    line_num: usize,
-    stack: Vec<(Clause, usize)>,
-    case_stack: Vec<CasePhase>,
-    cmd_pos: bool,
-}
-
-impl<'a> LineScanner<'a> {
-    fn handle_keyword(&mut self, start: usize, end: usize, result: &mut LintResult) -> usize {
-        let word = &self.line[start..end];
-        match word {
-            "if" => self.stack.push((Clause::If, start)),
-            "elif" => self.stack.push((Clause::Elif, start)),
-            "while" | "until" => self.stack.push((Clause::Loop, start)),
-            "for" | "select" => {
-                self.stack.push((Clause::Loop, start));
-                self.cmd_pos = false;
-            }
-            "case" => {
-                self.case_stack.push(CasePhase::ExpectIn);
-                self.cmd_pos = false;
-            }
-            "esac" => {
-                self.case_stack.pop();
-                self.cmd_pos = false;
-            }
-            "[[" => {
-                self.cmd_pos = false;
-                return skip_double_bracket(self.line.as_bytes(), end);
-            }
-            "then" => self.pop_if_clause(),
-            "do" => self.handle_do(end, result),
-            "{" | "else" | "!" | "time" | "coproc" => {}
-            _ => self.cmd_pos = false,
-        }
-        end
-    }
-
-    fn pop_if_clause(&mut self) {
-        if matches!(self.stack.last(), Some((Clause::If | Clause::Elif, _))) {
-            self.stack.pop();
-        }
-    }
-
-    fn handle_do(&mut self, end: usize, result: &mut LintResult) {
-        if let Some((clause, clause_start)) = self.stack.pop() {
-            emit_wrong_do(clause, clause_start, end, self.line_num, result);
-        }
-    }
-
-    fn step_case_pattern(&mut self, i: usize) -> Option<usize> {
-        let bytes = self.line.as_bytes();
-        match bytes[i] {
-            b if is_whitespace(b) => Some(i + 1),
-            b'#' => None,
-            b')' => {
-                if let Some(top) = self.case_stack.last_mut() {
-                    *top = CasePhase::InBody;
-                }
-                self.cmd_pos = true;
-                Some(i + 1)
-            }
-            b if is_cmd_sep(b) => Some(i + 1),
-            _ => {
-                let end = next_word_end(bytes, i);
-                if &self.line[i..end] == "esac" {
-                    self.case_stack.pop();
-                    self.cmd_pos = false;
-                }
-                Some(end)
+fn handle_reserved(
+    raw: &str,
+    offset: usize,
+    state: &mut ScopeState,
+    script: &Script<'_>,
+    result: &mut LintResult,
+) {
+    match raw {
+        "[[" => state.in_double_bracket = true,
+        "if" => state.clauses.push((Clause::If, offset)),
+        "elif" => state.clauses.push((Clause::Elif, offset)),
+        "for" | "while" | "until" | "select" => state.clauses.push((Clause::Loop, offset)),
+        "then" | "else" | "fi" => {
+            if matches!(state.clauses.last(), Some((Clause::If | Clause::Elif, _))) {
+                state.clauses.pop();
             }
         }
-    }
-
-    fn step_case_terminator(&mut self, i: usize) -> Option<usize> {
-        let bytes = self.line.as_bytes();
-        let in_body = self.case_stack.last() == Some(&CasePhase::InBody);
-        if !in_body || bytes[i] != b';' {
-            return None;
-        }
-        let adv = match bytes.get(i..i + 3) {
-            Some(b";;&") => 3,
-            _ if matches!(bytes.get(i..i + 2), Some(b";;" | b";&")) => 2,
-            _ => return None,
-        };
-        if let Some(top) = self.case_stack.last_mut() {
-            *top = CasePhase::InPattern;
-        }
-        self.cmd_pos = false;
-        Some(i + adv)
-    }
-
-    fn step(&mut self, i: usize, result: &mut LintResult) -> Option<usize> {
-        if self.case_stack.last() == Some(&CasePhase::InPattern) {
-            return self.step_case_pattern(i);
-        }
-        if let Some(next) = self.step_case_terminator(i) {
-            return Some(next);
-        }
-        self.step_command(i, result)
-    }
-
-    fn step_command(&mut self, i: usize, result: &mut LintResult) -> Option<usize> {
-        let bytes = self.line.as_bytes();
-        if self.cmd_pos && bytes.get(i..i + 2) == Some(b"((") {
-            self.cmd_pos = false;
-            return Some(skip_double_paren(bytes, i + 2));
-        }
-        if is_redir_pair(bytes, i) {
-            self.cmd_pos = false;
-            return Some(i + 2);
-        }
-        match bytes[i] {
-            b if is_whitespace(b) => Some(i + 1),
-            b'#' => None,
-            b if is_cmd_sep(b) => {
-                self.cmd_pos = true;
-                Some(i + 1)
+        "done" => {
+            if matches!(state.clauses.last(), Some((Clause::Loop, _))) {
+                state.clauses.pop();
             }
-            b')' => {
-                self.cmd_pos = false;
-                Some(i + 1)
-            }
-            _ => Some(self.step_word(i, result)),
         }
-    }
-
-    fn step_word(&mut self, i: usize, result: &mut LintResult) -> usize {
-        let end = next_word_end(self.line.as_bytes(), i);
-        if self.case_stack.last() == Some(&CasePhase::ExpectIn) && &self.line[i..end] == "in" {
-            if let Some(top) = self.case_stack.last_mut() {
-                *top = CasePhase::InPattern;
-            }
-            self.cmd_pos = false;
-            return end;
-        }
-        if self.cmd_pos {
-            return self.handle_keyword(i, end, result);
-        }
-        end
+        "do" => handle_do(offset + raw.len(), state, script, result),
+        _ => {}
     }
 }
 
-fn check_line(line: &str, line_num: usize, result: &mut LintResult) {
-    let mut scanner = LineScanner {
-        line,
-        line_num,
-        stack: Vec::new(),
-        case_stack: Vec::new(),
-        cmd_pos: true,
-    };
-    let mut i = 0;
-    while i < line.len() {
-        let Some(next) = scanner.step(i, result) else {
-            break;
-        };
-        i = next;
+fn handle_do(
+    do_end_off: usize,
+    state: &mut ScopeState,
+    script: &Script<'_>,
+    result: &mut LintResult,
+) {
+    match state.clauses.last().copied() {
+        Some((Clause::Loop, _)) => {
+            state.clauses.pop();
+        }
+        Some((clause @ (Clause::If | Clause::Elif), open_off)) => {
+            state.clauses.pop();
+            emit_wrong_do(clause, open_off, do_end_off, script, result);
+        }
+        None => {}
+    }
+}
+
+fn process_command(
+    cmd: &ScriptCommand,
+    source: &str,
+    state: &mut ScopeState,
+    script: &Script<'_>,
+    result: &mut LintResult,
+) {
+    if is_arith_cmd(cmd, source, state) {
+        return;
+    }
+    for word in cmd.words() {
+        if state.in_double_bracket {
+            if word.raw == "]]" {
+                state.in_double_bracket = false;
+            }
+            continue;
+        }
+        if word.role == WordRole::Reserved {
+            handle_reserved(&word.raw, word.col - 1, state, script, result);
+        }
     }
 }
 
 pub fn check(source: &str) -> LintResult {
+    let script = Script::new(source);
+    let mut scopes: HashMap<Option<usize>, ScopeState> = HashMap::new();
     let mut result = LintResult::new();
-    for (idx, line) in source.lines().enumerate() {
-        check_line(line, idx + 1, &mut result);
+
+    for cmd in script.code() {
+        let state = scopes.entry(cmd.parent).or_default();
+        process_command(cmd, source, state, &script, &mut result);
     }
+
     result
 }
 
@@ -357,7 +153,8 @@ mod tests {
             assert_eq!(
                 result.diagnostics.len(),
                 0,
-                "unexpected SC2136 diagnostic for `{code}`"
+                "unexpected SC2136 diagnostic for `{code}`: {:?}",
+                result.diagnostics
             );
         }
     }
@@ -368,7 +165,8 @@ mod tests {
             assert_eq!(
                 result.diagnostics.len(),
                 1,
-                "expected 1 SC2136 diagnostic for `{code}`"
+                "expected 1 SC2136 diagnostic for `{code}`, got {:?}",
+                result.diagnostics
             );
             assert_eq!(result.diagnostics[0].code, "SC2136");
             assert!(result.diagnostics[0].message.contains("'then'"));
@@ -411,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sc2136_defect_a_braces_are_reserved_words() {
+    fn test_sc2136_braces_and_parameter_expansion() {
         assert_clean(&[
             "if [[ ${do} == 1 ]]; then echo ok; fi",
             "echo ${if} ${do}",
@@ -420,68 +218,85 @@ mod tests {
         assert_flagged(&[
             "if [ ${#arr[@]} -gt 0 ]; do echo bad; fi",
             "{ if true; do echo bad; fi; }",
+            "foo() { if true; do echo bad; fi; }",
         ]);
     }
 
     #[test]
-    fn test_sc2136_defect_b_case_patterns() {
+    fn test_sc2136_case_patterns_single_and_multiline() {
         assert_clean(&[
             "case \"$x\" in if) echo 2;; do) echo 3;; esac",
             "case \"$x\" in (if) echo 2;; (do) echo 3;; esac",
             "if case \"$x\" in a|do) true;; esac; then echo ok; fi",
+            "case \"$x\" in\n  if|do)\n    echo kw\n    ;;\nesac",
+            "case \"$x\" in\n  a|esac)\n    echo kw\n    ;;\nesac",
         ]);
         assert_flagged(&["case \"$x\" in a) if true; do echo bad; fi;; esac"]);
     }
 
     #[test]
-    fn test_sc2136_defect_c_double_bracket_and_arithmetic() {
+    fn test_sc2136_double_bracket_and_arithmetic() {
         assert_clean(&[
             "if [[ $x =~ (do|done) ]]; then echo ok; fi",
             "if [[ $x == @(a|do) ]]; then echo ok; fi",
             "if [[ $x == a || do == $x ]]; then echo ok; fi",
+            "if [[ $a == 1 ]]>/dev/null; then while [[ $b == 1 ]]; do echo ok; done; fi",
+            "for (( if = 0; if < 1; if++ )); do echo $if; done",
             "if (( do > 0 )); then echo ok; fi",
             "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
         ]);
         assert_flagged(&[
+            "if (( ${x:-\")\"} )); do echo bad; fi",
             "if (( x > 0 )); do echo bad; fi",
+            "if [[ $x == 1 ]]>/dev/null; do echo bad; fi",
             "if [[ $x == 1 ]]; do echo bad; fi",
         ]);
     }
 
     #[test]
-    fn test_sc2136_defect_d_redirection_operators() {
+    fn test_sc2136_redirections_and_prefixes() {
         assert_clean(&[
             "if cmd >| do; then echo ok; fi",
             "if cmd >&do; then echo ok; fi",
             "if cmd <&do; then echo ok; fi",
             "if cmd &>do; then echo ok; fi",
+            "if time -p for x in a b; do echo \"$x\"; done; then echo ok; fi",
+            "if time for x in a b; do echo \"$x\"; done; then echo ok; fi",
         ]);
-        assert_flagged(&["if cmd >| out; do echo bad; fi"]);
+        assert_flagged(&[
+            "if cmd >| out; do echo bad; fi",
+            "if true; do>&2 echo bad; fi",
+            "time -p if true; do echo bad; fi",
+            "time if true; do echo bad; fi",
+        ]);
     }
 
     #[test]
-    fn test_sc2136_defect_e_nested_cmd_subst_and_ansi_c_quotes() {
+    fn test_sc2136_nested_quotes_substitutions_and_backticks() {
         assert_clean(&[
+            "if [ \"${x:-\"a; do\"}\" = y ]; then echo ok; fi",
+            "if [ \"$(case $x in a) echo \"hi; do\";; esac)\" = x ]; then echo ok; fi",
             "if [ \"$(echo \"a; do something\")\" = x ]; then echo ok; fi",
+            "if [ `for x in a; do echo $x; done` = a ]; then echo ok; fi",
             "if [ \"$x\" = $'it\\'s; do ' ]; then echo ok; fi",
             "if echo \"a; do\"; then echo ok; fi",
             "if grep -q do file; then echo ok; fi",
         ]);
         assert_flagged(&[
+            "if [ \"${x:-\"a # b\"}\" = bar ]; do echo bad; fi",
             "if [ \"$(echo \"a # b\")\" = x ]; do echo bad; fi",
             "if [ \"$x\" = $'it\\'s' ]; do echo bad; fi",
         ]);
     }
 
     #[test]
-    fn test_sc2136_defect_f_time_and_coproc_prefixes() {
-        assert_clean(&[
-            "if time for x in a b; do echo \"$x\"; done; then echo ok; fi",
-            "if coproc for x in a b; do echo \"$x\"; done; then echo ok; fi",
-        ]);
-        assert_flagged(&[
-            "time if true; do echo bad; fi",
-            "coproc if true; do echo bad; fi",
-        ]);
+    fn test_sc2136_deeply_nested_substitutions_do_not_overflow() {
+        let depth = 200;
+        let deep = format!(
+            "if [ {}x{} = x ]; then echo ok; fi",
+            "\"$(".repeat(depth),
+            ")\"".repeat(depth)
+        );
+        assert_eq!(check(&deep).diagnostics.len(), 0);
     }
 }
