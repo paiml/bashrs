@@ -17,8 +17,35 @@ fn expansion_ranges(w: &ShellWord) -> Vec<(usize, usize)> {
 
 fn skip_end(skip: &[(usize, usize)], i: usize) -> Option<usize> {
     skip.iter()
-        .find(|&&(s, _)| s == i)
-        .map(|&(_, e)| e.max(i + 1))
+        .filter(|&&(s, e)| s <= i && i < e)
+        .map(|&(_, e)| e)
+        .max()
+}
+
+fn step_raw_lit(bytes: &[u8], i: usize, quote: &mut u8) -> (usize, usize) {
+    match bytes[i] {
+        b @ (b'\'' | b'"') if *quote == 0 => {
+            *quote = b;
+            (i + 1, 0)
+        }
+        b if *quote != 0 && b == *quote => {
+            *quote = 0;
+            (i + 1, 0)
+        }
+        b'\\' if *quote != b'\'' => ((i + 2).min(bytes.len()), 1),
+        _ => (i + 1, 1),
+    }
+}
+
+fn raw_offset_after_literal(raw: &str, mut need: usize) -> usize {
+    let bytes = raw.as_bytes();
+    let (mut i, mut quote) = (0usize, 0u8);
+    while i < bytes.len() && need > 0 {
+        let (next, consumed) = step_raw_lit(bytes, i, &mut quote);
+        i = next;
+        need -= consumed;
+    }
+    i
 }
 
 fn part_has_unquoted_glob(bytes: &[u8], from: usize, to: usize, skip: &[(usize, usize)]) -> bool {
@@ -70,13 +97,18 @@ impl GrepScan {
     }
 
     fn step_arg(&mut self, arg: &ShellWord) -> Option<bool> {
-        let text = arg.raw.as_str();
+        let dynamic = !arg.expansions.is_empty() || !arg.substitutions.is_empty();
+        if dynamic {
+            return (!arg.raw.starts_with('-') && !self.saw_e_or_f)
+                .then(|| has_unquoted_glob(arg, 0));
+        }
+        let text = arg.literal.as_str();
         if text.starts_with("--") {
             self.step_long_flag(arg, text)
         } else if text.starts_with('-') && text.len() > 1 {
             self.step_short_flags(arg, &text.as_bytes()[1..])
         } else {
-            Some(!self.saw_e_or_f && has_unquoted_glob(arg, 0))
+            (!self.saw_e_or_f).then(|| has_unquoted_glob(arg, 0))
         }
     }
 
@@ -90,7 +122,7 @@ impl GrepScan {
             }
             "--max-count" | "--label" | "--include" | "--exclude" | "--exclude-dir"
             | "--directories" | "--devices" | "--binary-files" | "--exclude-from"
-            | "--after-context" | "--before-context" | "--context" => {
+            | "--after-context" | "--before-context" | "--context" | "--group-separator" => {
                 self.skip_next = true;
             }
             _ => return self.step_long_inline(arg, text),
@@ -101,7 +133,8 @@ impl GrepScan {
     fn step_long_inline(&mut self, arg: &ShellWord, text: &str) -> Option<bool> {
         if text.starts_with("--regexp=") {
             self.saw_e_or_f = true;
-            return has_unquoted_glob(arg, "--regexp=".len()).then_some(true);
+            let from = arg.raw.find('=').map_or(0, |p| p + 1);
+            return has_unquoted_glob(arg, from).then_some(true);
         }
         if text.starts_with("--file=") {
             self.saw_e_or_f = true;
@@ -130,7 +163,8 @@ impl GrepScan {
             b'e' => {
                 self.saw_e_or_f = true;
                 self.expect_pattern = at_end;
-                let flagged = !at_end && has_unquoted_glob(arg, idx + 2);
+                let from = raw_offset_after_literal(&arg.raw, idx + 2);
+                let flagged = !at_end && has_unquoted_glob(arg, from);
                 Some(flagged.then_some(true))
             }
             b'f' => {
@@ -162,8 +196,8 @@ fn command_span(script: &Script<'_>, cmd: &ScriptCommand, arg: &ShellWord) -> Sp
         .words()
         .iter()
         .find(|w| w.role == WordRole::CommandName)
-        .map_or(cmd.start(), |w| w.col - 1);
-    let end_off = arg.col - 1 + arg.raw.len();
+        .map_or(cmd.start(), |w| w.col.saturating_sub(1));
+    let end_off = arg.col.saturating_sub(1) + arg.raw.len();
     let (start_line, start_col) = script.position(start_off);
     let (end_line, end_col) = script.position(end_off);
     Span::new(start_line, start_col, end_line, end_col)

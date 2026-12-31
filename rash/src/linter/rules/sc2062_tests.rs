@@ -134,6 +134,14 @@ fn test_issue_1512_quoted_patterns_with_flags_ok() {
         "x=\"`grep 'foo*' file`\"",
         r#"x="$(grep "foo*" file)""#,
         r#"echo $((grep * 2))"#,
+        r#"grep -${extra#*} file"#,
+        r#"grep --regexp="foo*" *.log"#,
+        r#"grep --file patterns.txt *.log"#,
+        r#"grep --file=patterns.txt *.log"#,
+        r#"grep -e -- *.log"#,
+        r#"grep -f -- *.log"#,
+        r#"grep \* file"#,
+        r#"grep \[x\] file"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -180,6 +188,15 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
         "x=\"$(echo 'a)' && grep foo* file)\"",
         r#"grep --context 2 foo* file"#,
         r#"grep --after-context 2 foo* file"#,
+        r#"grep --group-separator '---' foo* file"#,
+        r#"grep --regexp foo* file"#,
+        r#"grep --regexp=foo* file"#,
+        r#"grep -$flags foo* file"#,
+        r#"grep "-E" foo* file"#,
+        r#"grep -'e' foo* file"#,
+        r#"grep -e "ok*" file.txt -e bad*"#,
+        r#"grep -f patterns.txt file.txt --regexp=bad*"#,
+        r#"grep \\* file"#,
         r#"grep foo$(echo bar)* file"#,
     ] {
         let result = check(code);
@@ -195,4 +212,19 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
 fn test_issue_1512_utf8_unclosed_subst_no_panic() {
     let _ = check("out=\"$(grep foo* bar # café\n)\"");
     let _ = check("x=\"$(é");
+}
+
+#[test]
+fn test_issue_1512_exact_diagnostic_spans() {
+    let single = check("grep -E foo* file");
+    assert_eq!(single.diagnostics.len(), 1);
+    assert_eq!(single.diagnostics[0].span, Span::new(1, 1, 1, 13));
+
+    let multi = check("#!/bin/sh\necho ok\ngrep [a-z] file\n");
+    assert_eq!(multi.diagnostics.len(), 1);
+    assert_eq!(multi.diagnostics[0].span, Span::new(3, 1, 3, 11));
+
+    let subst = check("x=\"$(grep -i foo* file)\"");
+    assert_eq!(subst.diagnostics.len(), 1);
+    assert_eq!(subst.diagnostics[0].span, Span::new(1, 6, 1, 18));
 }
