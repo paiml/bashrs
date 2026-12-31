@@ -24,36 +24,121 @@ struct ScopeState {
     arith_blocks: HashSet<u32>,
 }
 
+fn ws_semi_step(bytes: &[u8], k: usize) -> usize {
+    if k >= 3 && &bytes[k - 3..k] == b"\\\r\n" {
+        return 3;
+    }
+    if k >= 2 && &bytes[k - 2..k] == b"\\\n" {
+        return 2;
+    }
+    usize::from(matches!(bytes[k - 1], b' ' | b'\t' | b'\r' | b'\n' | b';'))
+}
+
 fn trim_ws_semi(bytes: &[u8], mut k: usize) -> usize {
-    while k > 0 && matches!(bytes[k - 1], b' ' | b'\t' | b'\r' | b'\n' | b';') {
-        k -= 1;
+    while k > 0 {
+        let step = ws_semi_step(bytes, k);
+        if step == 0 {
+            break;
+        }
+        k -= step;
     }
     k
 }
 
-fn find_arith_extra_parens(bytes: &[u8]) -> Option<usize> {
-    let mut k = trim_ws_semi(bytes, bytes.len());
+fn skip_escaped_quote(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_quoted_bytes(bytes: &[u8], i: usize) -> Option<usize> {
+    match bytes[i] {
+        b'\\' => Some((i + 2).min(bytes.len())),
+        b'\'' => Some(
+            bytes[i + 1..]
+                .iter()
+                .position(|&b| b == b'\'')
+                .map_or(bytes.len(), |off| i + 2 + off),
+        ),
+        b'"' => Some(skip_escaped_quote(bytes, i + 1, b'"')),
+        b'$' if bytes.get(i + 1) == Some(&b'\'') => Some(skip_escaped_quote(bytes, i + 2, b'\'')),
+        _ => None,
+    }
+}
+
+fn closes_as_double_paren(bytes: &[u8], open: usize) -> bool {
+    let mut i = open + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_quoted_bytes(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return bytes.get(i + 1) == Some(&b')');
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_dollar_prefix(source: &[u8], pos: usize) -> bool {
+    pos > 0 && source[pos - 1] == b'$'
+}
+
+fn match_arith_run(
+    source: &[u8],
+    run_start: usize,
+    k: usize,
+    total_parens: usize,
+) -> Option<usize> {
+    if k - run_start < 2 {
+        return None;
+    }
+    let first = run_start + usize::from(has_dollar_prefix(source, run_start));
+    (first..=k - 2)
+        .find(|&off| closes_as_double_paren(source, off))
+        .map(|off| total_parens + (k - 2 - off))
+}
+
+fn find_arith_extra_parens(source: &[u8], cmd_start: usize) -> Option<usize> {
+    let mut k = trim_ws_semi(source, cmd_start);
     let mut total_parens = 0usize;
     let mut found = None;
-    while k > 0 && bytes[k - 1] == b'(' {
-        let run_start = bytes[..k]
+    while k > 0 && source[k - 1] == b'(' {
+        let run_start = source[..k]
             .iter()
             .rposition(|&b| b != b'(')
             .map_or(0, |p| p + 1);
-        let run_len = k - run_start;
-        if run_len >= 2 {
-            let preceded_by_dollar = run_start > 0 && bytes[run_start - 1] == b'$';
-            found = (!preceded_by_dollar).then_some(total_parens + (run_len - 2));
+        found = match_arith_run(source, run_start, k, total_parens).or(found);
+        if k - run_start >= 2 && has_dollar_prefix(source, run_start) {
+            break;
         }
-        total_parens += run_len;
-        k = trim_ws_semi(bytes, run_start);
+        total_parens += k - run_start;
+        k = trim_ws_semi(source, run_start);
     }
     found
 }
 
 fn arith_block_id(source: &str, cmd: &ScriptCommand) -> Option<u32> {
-    let bytes = source.get(..cmd.start())?.as_bytes();
-    let extra_parens = find_arith_extra_parens(bytes)?;
+    let cmd_start = cmd.start().min(source.len());
+    let extra_parens = find_arith_extra_parens(source.as_bytes(), cmd_start)?;
     let min_depth = 2usize.checked_add(extra_parens)?;
     if cmd.blocks.len() < min_depth {
         return None;
@@ -328,12 +413,17 @@ mod tests {
             "if (( ((a + b) * c) && do )); then echo ok; fi",
             "for (( ((i = 0)); if < 10; if++ )); do echo \"$if\"; done",
             "for (( ; ((if < 10)); if++ )); do echo \"$if\"; done",
+            "x=$(( (( if = 0 && do )); true ); echo x)",
+            "if (( \\\n    do > 0\n)); then echo ok; fi",
+            "for (( \\\n    if = 0; if < 1; if++\n)); do echo \"$if\"; done",
             "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
         ]);
         assert_flagged(&[
             "if (( ${x:-\")\"} )); do echo bad; fi",
             "if (( x > 0 )); do echo bad; fi",
             "if ( (( a > 0 )); if true; do echo bad; fi ); then echo ok; fi",
+            "((echo hi); if true; do echo bad; fi)",
+            "((( a > 0 )); if true; do echo bad; fi )",
             "if [[ $x == 1 ]]>/dev/null; do echo bad; fi",
             "if [[ $x == 1 ]]; do echo bad; fi",
         ]);
