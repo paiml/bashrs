@@ -20,7 +20,7 @@ enum Frame {
     Paren(usize),
     Brace { in_double: bool },
     CmdSubst(usize),
-    ProcSubst(usize),
+    ProcSubst { start: usize, in_arith: bool },
     Backtick { start: usize, in_double: bool },
     DoubleQuote,
 }
@@ -32,6 +32,7 @@ struct StackFrame {
     in_double_backtick: bool,
     is_fn_cand: bool,
     opened_at_word_start: bool,
+    saved_no_close_bracket_until: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,10 +123,21 @@ impl<'a> ParenScanner<'a> {
     }
 
     pub(super) fn push_frame(&mut self, frame: Frame) {
+        let saved_no_close_bracket_until = self.no_close_bracket_until;
+        if matches!(
+            frame,
+            Frame::CmdSubst(_)
+                | Frame::ProcSubst { .. }
+                | Frame::Backtick { .. }
+                | Frame::Brace { .. }
+                | Frame::DoubleQuote
+        ) {
+            self.no_close_bracket_until = 0;
+        }
         let in_arith = match frame {
             Frame::Paren(i) => self.paren_opens_arith(i),
             Frame::Brace { .. } | Frame::DoubleQuote => self.in_arith(),
-            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick { .. } => {
+            Frame::CmdSubst(_) | Frame::ProcSubst { .. } | Frame::Backtick { .. } => {
                 self.scope_db.push((None, RegexState::default()));
                 false
             }
@@ -150,6 +162,7 @@ impl<'a> ParenScanner<'a> {
             in_double_backtick,
             is_fn_cand,
             opened_at_word_start,
+            saved_no_close_bracket_until,
         });
     }
 
@@ -157,7 +170,17 @@ impl<'a> ParenScanner<'a> {
         let popped = self.frames.pop()?;
         if matches!(
             popped.frame,
-            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick { .. }
+            Frame::CmdSubst(_)
+                | Frame::ProcSubst { .. }
+                | Frame::Backtick { .. }
+                | Frame::Brace { .. }
+                | Frame::DoubleQuote
+        ) {
+            self.no_close_bracket_until = popped.saved_no_close_bracket_until;
+        }
+        if matches!(
+            popped.frame,
+            Frame::CmdSubst(_) | Frame::ProcSubst { .. } | Frame::Backtick { .. }
         ) && self.scope_db.len() > 1
         {
             if let Some((Some((_, db_start)), _)) = self.scope_db.pop() {
@@ -282,9 +305,11 @@ impl<'a> ParenScanner<'a> {
                 self.regions.push((start, i + 1, false));
                 self.mark_word_token();
             }
-            Some(Frame::ProcSubst(start)) => {
+            Some(Frame::ProcSubst { start, in_arith }) => {
                 self.pop_frame(i);
-                self.regions.push((start, i + 1, false));
+                if !in_arith {
+                    self.regions.push((start, i + 1, false));
+                }
                 self.proc_substs.push((start, i + 1));
                 self.mark_word_token();
             }

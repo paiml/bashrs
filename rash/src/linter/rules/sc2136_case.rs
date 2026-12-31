@@ -98,7 +98,7 @@ impl<'a> ParenScanner<'a> {
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
         match self.bytes[i] {
             b'\\' if self.in_double_backtick() => {
-                if let Some(next) = self.step_backtick_bs(i, false) {
+                if let Some((next, _)) = self.step_backtick_bs(i, false) {
                     self.mark_bracket_inside();
                     return next;
                 }
@@ -183,7 +183,7 @@ impl<'a> ParenScanner<'a> {
             }
             b'\\' => {
                 if self.in_double_backtick() {
-                    if let Some(next) = self.step_backtick_bs(i, false) {
+                    if let Some((next, _)) = self.step_backtick_bs(i, false) {
                         return Some(next);
                     }
                 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::super::word_at;
+use super::super::{is_prefix_keyword, word_at};
 use super::{CaseFrame, CasePhase, ParenScanner};
 
 const TAG_SINGLE: u8 = 0;
@@ -22,6 +22,18 @@ pub(super) enum BracketState {
     Inside,
 }
 
+fn skip_line_conts(bytes: &[u8], mut j: usize) -> usize {
+    loop {
+        if bytes.get(j..j + 2) == Some(b"\\\n") {
+            j += 2;
+        } else if bytes.get(j..j + 3) == Some(b"\\\r\n") {
+            j += 3;
+        } else {
+            return j;
+        }
+    }
+}
+
 fn step_escape(bytes: &[u8], i: usize) -> usize {
     if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
         return i + 3;
@@ -30,22 +42,31 @@ fn step_escape(bytes: &[u8], i: usize) -> usize {
 }
 
 fn step_bt_double_bs(bytes: &[u8], i: usize) -> usize {
+    let j = skip_line_conts(bytes, i + 2);
     if matches!(
-        bytes.get(i + 2..i + 4),
-        Some(b"\\\\" | b"\\\"" | b"\\$" | b"\\`")
+        bytes.get(j..j + 2),
+        Some(b"\\\\" | b"\\\"" | b"\\$" | b"\\`" | b"\r\n")
     ) {
-        return i + 4;
+        return j + 2;
     }
-    if bytes.get(i + 2) == Some(&b'`') {
-        return i + 2;
+    if bytes.get(j) == Some(&b'`') {
+        return j;
     }
-    if bytes.get(i + 2) == Some(&b'\n') {
-        return i + 3;
+    (j + 1).min(bytes.len())
+}
+
+fn step_ansi_bt_bs(bytes: &[u8], i: usize) -> usize {
+    if bytes.get(i..i + 2) != Some(b"\\\\") {
+        return step_escape(bytes, i);
     }
-    if bytes.get(i + 2..i + 4) == Some(b"\r\n") {
-        return i + 4;
+    let j = skip_line_conts(bytes, i + 2);
+    if matches!(bytes.get(j..j + 2), Some(b"\\\\" | b"\r\n")) {
+        return j + 2;
     }
-    (i + 3).min(bytes.len())
+    if bytes.get(j) == Some(&b'`') {
+        return j;
+    }
+    (j + 1).min(bytes.len())
 }
 
 pub(super) fn match_posix_class(bytes: &[u8], i: usize) -> Option<usize> {
@@ -123,16 +144,34 @@ struct BracketScanCtx<'a> {
     atom_end: &'a mut HashMap<(usize, u8), usize>,
 }
 
+#[derive(Clone, Copy)]
+struct MiniCase {
+    depth: usize,
+    phase: u8,
+    pat_parens: usize,
+    at_pat_start: bool,
+}
+
 impl<'a> BracketScanCtx<'a> {
+    fn memo_tag(&self, tag: u8) -> u8 {
+        if self.in_double_backtick {
+            tag | 0x80
+        } else {
+            tag
+        }
+    }
+
     fn skip_single(&mut self, start: usize, ansi: bool) -> usize {
-        let tag = if ansi { TAG_ANSI } else { TAG_SINGLE };
+        let tag = self.memo_tag(if ansi { TAG_ANSI } else { TAG_SINGLE });
         if let Some(&end) = self.atom_end.get(&(start, tag)) {
             return end;
         }
         let mut i = start + 1;
         while i < self.bytes.len() {
             match self.bytes[i] {
+                b'\\' if ansi && self.in_double_backtick => i = step_ansi_bt_bs(self.bytes, i),
                 b'\\' if ansi => i = step_escape(self.bytes, i),
+                b'`' if self.in_double_backtick => break,
                 b'\'' => {
                     i += 1;
                     break;
@@ -163,7 +202,8 @@ impl<'a> BracketScanCtx<'a> {
     }
 
     fn skip_double(&mut self, start: usize, body_start: usize) -> usize {
-        if let Some(&end) = self.atom_end.get(&(start, TAG_DOUBLE)) {
+        let tag = self.memo_tag(TAG_DOUBLE);
+        if let Some(&end) = self.atom_end.get(&(start, tag)) {
             return end;
         }
         let mut i = body_start;
@@ -176,12 +216,13 @@ impl<'a> BracketScanCtx<'a> {
                 }
             }
         }
-        self.atom_end.insert((start, TAG_DOUBLE), i);
+        self.atom_end.insert((start, tag), i);
         i
     }
 
     fn skip_backtick(&mut self, start: usize) -> usize {
-        if let Some(&end) = self.atom_end.get(&(start, TAG_BACKTICK)) {
+        let tag = self.memo_tag(TAG_BACKTICK);
+        if let Some(&end) = self.atom_end.get(&(start, tag)) {
             return end;
         }
         let mut i = start + 1;
@@ -195,7 +236,7 @@ impl<'a> BracketScanCtx<'a> {
                 _ => i += 1,
             }
         }
-        self.atom_end.insert((start, TAG_BACKTICK), i);
+        self.atom_end.insert((start, tag), i);
         i
     }
 
@@ -221,11 +262,11 @@ impl<'a> BracketScanCtx<'a> {
     }
 
     fn skip_brace(&mut self, start: usize, in_double: bool) -> usize {
-        let tag = if in_double {
+        let tag = self.memo_tag(if in_double {
             TAG_BRACE_DOUBLE
         } else {
             TAG_BRACE_PLAIN
-        };
+        });
         if let Some(&end) = self.atom_end.get(&(start, tag)) {
             return end;
         }
@@ -239,6 +280,7 @@ impl<'a> BracketScanCtx<'a> {
                 }
                 b'"' if i < self.quote_limit => i = self.skip_double(i, i + 1),
                 b'\'' if !in_double && i < self.quote_limit => i = self.skip_single(i, false),
+                b'`' if self.in_double_backtick => break,
                 b'`' => i = self.skip_backtick(i),
                 b'$' => i = self.step_dollar_atom(i, !in_double, in_double),
                 _ => i += 1,
@@ -248,127 +290,248 @@ impl<'a> BracketScanCtx<'a> {
         i
     }
 
-    fn step_cmdsub_word(&self, i: usize, depth: usize, case_stack: &mut Vec<(usize, u8)>) -> usize {
+    fn advance_mini_case_word(
+        word: &[u8],
+        depth: usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut Vec<MiniCase>,
+    ) -> bool {
+        let Some(top) = case_stack.last_mut().filter(|c| c.depth == depth) else {
+            return false;
+        };
+        match top.phase {
+            0 => top.phase = 1,
+            1 if word == b"in" => {
+                top.phase = 2;
+                top.pat_parens = 0;
+                top.at_pat_start = true;
+            }
+            1 => {
+                case_stack.pop();
+            }
+            2 if word == b"esac" && top.at_pat_start && top.pat_parens == 0 => {
+                case_stack.pop();
+            }
+            2 => top.at_pat_start = false,
+            3 if *cmd_pos && word == b"esac" => {
+                case_stack.pop();
+            }
+            _ => return false,
+        }
+        *cmd_pos = false;
+        true
+    }
+
+    fn step_cmdsub_word(
+        &self,
+        i: usize,
+        depth: usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut Vec<MiniCase>,
+    ) -> usize {
         let Some((word, end)) = word_at(self.bytes, i) else {
             return i + 1;
         };
-        let phase = case_stack
-            .last()
-            .filter(|&&(d, _)| d == depth)
-            .map(|&(_, p)| p);
-        match phase {
-            Some(0) => {
-                if let Some(top) = case_stack.last_mut() {
-                    top.1 = 1;
-                }
-            }
-            Some(1) if word == b"in" => {
-                if let Some(top) = case_stack.last_mut() {
-                    top.1 = 2;
-                }
-            }
-            Some(1) => {
-                case_stack.pop();
-            }
-            Some(2 | 3) if word == b"esac" => {
-                case_stack.pop();
-            }
-            _ if word == b"case" => case_stack.push((depth, 0)),
-            _ => {}
+        if Self::advance_mini_case_word(word, depth, cmd_pos, case_stack) {
+            return end;
+        }
+        if *cmd_pos && word == b"case" {
+            case_stack.push(MiniCase {
+                depth,
+                phase: 0,
+                pat_parens: 0,
+                at_pat_start: false,
+            });
+            *cmd_pos = false;
+        } else {
+            *cmd_pos = *cmd_pos && is_prefix_keyword(word);
         }
         end
     }
 
     fn skip_cmdsub_comment(&self, mut i: usize) -> usize {
         while i < self.bytes.len() && self.bytes[i] != b'\n' {
+            if self.in_double_backtick && self.bytes[i] == b'`' {
+                break;
+            }
             i += 1;
         }
         i
     }
 
-    fn step_cmdsub_close_paren(&self, depth: &mut usize, case_stack: &mut Vec<(usize, u8)>) {
-        if let Some((d, phase)) = case_stack.last_mut() {
-            if *d == *depth && *phase == 2 {
-                *phase = 3;
+    fn step_cmdsub_open_paren(
+        &self,
+        depth: &mut usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut [MiniCase],
+    ) {
+        if let Some(m) = case_stack.last_mut() {
+            if m.depth == *depth && m.phase == 2 {
+                if m.at_pat_start {
+                    m.at_pat_start = false;
+                } else {
+                    m.pat_parens += 1;
+                }
                 return;
             }
         }
-        while case_stack.last().is_some_and(|&(d, _)| d >= *depth) {
+        *depth += 1;
+        *cmd_pos = true;
+    }
+
+    fn step_cmdsub_close_paren(
+        &self,
+        depth: &mut usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut Vec<MiniCase>,
+    ) {
+        if let Some(m) = case_stack.last_mut() {
+            if m.depth == *depth && m.phase == 2 {
+                if m.pat_parens > 0 {
+                    m.pat_parens -= 1;
+                } else {
+                    m.phase = 3;
+                    *cmd_pos = true;
+                }
+                return;
+            }
+        }
+        while case_stack.last().is_some_and(|c| c.depth >= *depth) {
             case_stack.pop();
         }
         *depth -= 1;
+        *cmd_pos = false;
     }
 
-    fn step_cmdsub_semi(&self, i: usize, depth: usize, case_stack: &mut [(usize, u8)]) -> usize {
-        if let Some((d, phase)) = case_stack.last_mut() {
-            if *d == depth && *phase == 3 && matches!(self.bytes.get(i..i + 2), Some(b";;" | b";&"))
-            {
-                *phase = 2;
-                return if self.bytes.get(i..i + 3) == Some(b";;&") {
-                    i + 3
-                } else {
-                    i + 2
-                };
+    fn try_step_case_semi(
+        &self,
+        i: usize,
+        depth: usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut [MiniCase],
+    ) -> Option<usize> {
+        let m = case_stack
+            .last_mut()
+            .filter(|c| c.depth == depth && c.phase == 3)?;
+        if !matches!(self.bytes.get(i..i + 2), Some(b";;" | b";&")) {
+            return None;
+        }
+        m.phase = 2;
+        m.pat_parens = 0;
+        m.at_pat_start = true;
+        *cmd_pos = true;
+        Some(if self.bytes.get(i..i + 3) == Some(b";;&") {
+            i + 3
+        } else {
+            i + 2
+        })
+    }
+
+    fn abort_or_pipe_mini_case(b: u8, depth: usize, case_stack: &mut Vec<MiniCase>) -> bool {
+        let Some(c) = case_stack.last_mut().filter(|c| c.depth == depth) else {
+            return false;
+        };
+        if c.phase == 0 || (c.phase == 1 && b != b'\n') {
+            case_stack.pop();
+            return false;
+        }
+        if b == b'|' && c.phase == 2 {
+            c.at_pat_start = false;
+            return true;
+        }
+        false
+    }
+
+    fn step_cmdsub_sep(
+        &self,
+        i: usize,
+        b: u8,
+        depth: usize,
+        cmd_pos: &mut bool,
+        case_stack: &mut Vec<MiniCase>,
+    ) -> usize {
+        if b == b';' {
+            if let Some(next) = self.try_step_case_semi(i, depth, cmd_pos, case_stack) {
+                return next;
             }
+        }
+        if Self::abort_or_pipe_mini_case(b, depth, case_stack) {
+            return i + 1;
+        }
+        let in_pat = case_stack
+            .last()
+            .is_some_and(|c| c.depth == depth && c.phase == 2);
+        if !in_pat {
+            *cmd_pos = true;
         }
         i + 1
     }
 
-    fn step_cmdsub_atom(
-        &mut self,
-        i: usize,
-        depth: usize,
-        case_stack: &mut [(usize, u8)],
-    ) -> usize {
-        if let Some((d, phase)) = case_stack.last_mut() {
-            if *d == depth && *phase == 0 {
-                *phase = 1;
+    fn step_cmdsub_atom(&mut self, i: usize, depth: usize, case_stack: &mut [MiniCase]) -> usize {
+        if let Some(m) = case_stack.last_mut() {
+            if m.depth == depth {
+                if m.phase == 0 {
+                    m.phase = 1;
+                } else if m.phase == 2 {
+                    m.at_pat_start = false;
+                }
             }
         }
         self.advance_bracket_atom(i)
     }
 
     fn skip_cmdsub(&mut self, start: usize) -> usize {
-        if let Some(&end) = self.atom_end.get(&(start, TAG_CMDSUB)) {
+        let tag = self.memo_tag(TAG_CMDSUB);
+        if let Some(&end) = self.atom_end.get(&(start, tag)) {
             return end;
         }
         let mut i = start + 2;
         let mut depth = 1usize;
+        let mut cmd_pos = true;
         let mut at_word_start = true;
-        let mut case_stack: Vec<(usize, u8)> = Vec::new();
+        let mut case_stack: Vec<MiniCase> = Vec::new();
         while i < self.bytes.len() && depth > 0 {
-            match self.bytes[i] {
-                b'#' if at_word_start => i = self.skip_cmdsub_comment(i),
+            let b = self.bytes[i];
+            match b {
+                b'`' if self.in_double_backtick => break,
+                b'#' if at_word_start
+                    && !case_stack
+                        .last()
+                        .is_some_and(|c| c.depth == depth && c.phase == 2 && c.pat_parens > 0) =>
+                {
+                    i = self.skip_cmdsub_comment(i);
+                }
                 b'\\' | b'\'' | b'"' | b'`' | b'$' => {
                     i = self.step_cmdsub_atom(i, depth, &mut case_stack);
+                    cmd_pos = false;
                     at_word_start = false;
                 }
                 b'(' => {
-                    depth += usize::from(case_stack.last() != Some(&(depth, 2)));
+                    self.step_cmdsub_open_paren(&mut depth, &mut cmd_pos, &mut case_stack);
                     at_word_start = true;
                     i += 1;
                 }
                 b')' => {
-                    self.step_cmdsub_close_paren(&mut depth, &mut case_stack);
+                    self.step_cmdsub_close_paren(&mut depth, &mut cmd_pos, &mut case_stack);
                     at_word_start = true;
                     i += 1;
                 }
-                b';' => {
-                    i = self.step_cmdsub_semi(i, depth, &mut case_stack);
+                b';' | b'|' | b'&' | b'\n' => {
+                    i = self.step_cmdsub_sep(i, b, depth, &mut cmd_pos, &mut case_stack);
                     at_word_start = true;
                 }
-                b' ' | b'\t' | b'\r' | b'\n' | b'|' | b'&' => {
+                b' ' | b'\t' | b'\r' => {
                     at_word_start = true;
                     i += 1;
                 }
                 _ if at_word_start => {
-                    i = self.step_cmdsub_word(i, depth, &mut case_stack);
+                    i = self.step_cmdsub_word(i, depth, &mut cmd_pos, &mut case_stack);
                     at_word_start = false;
                 }
                 _ => i += 1,
             }
         }
-        self.atom_end.insert((start, TAG_CMDSUB), i);
+        self.atom_end.insert((start, tag), i);
         i
     }
 
@@ -385,14 +548,17 @@ impl<'a> BracketScanCtx<'a> {
     }
 
     fn scan_closing_bracket(&mut self, start: usize) -> Result<(), usize> {
-        let mut i = start;
+        let mut i = skip_line_conts(self.bytes, start);
         if matches!(self.bytes.get(i), Some(b'^' | b'!')) {
-            i += 1;
+            i = skip_line_conts(self.bytes, i + 1);
         }
         if self.bytes.get(i) == Some(&b']') {
             i += 1;
         }
         while i < self.bytes.len() {
+            if self.in_double_backtick && self.bytes[i] == b'`' {
+                return Err(i);
+            }
             if is_scan_delim_at(self.bytes, i) {
                 return Err(i);
             }
@@ -514,7 +680,7 @@ impl<'a> ParenScanner<'a> {
         }
         self.at_word_start = false;
         if b == b'\\' && self.in_double_backtick() {
-            if let Some(next) = self.step_backtick_bs(i, false) {
+            if let Some((next, _)) = self.step_backtick_bs(i, false) {
                 self.set_case_bracket_inside();
                 return Some(next);
             }

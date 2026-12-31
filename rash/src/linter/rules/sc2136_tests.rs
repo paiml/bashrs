@@ -258,6 +258,15 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $( ((echo 1; foo() case $x in a) echo 2;; esac; foo); echo 3) ) && do )); then echo ok; fi",
     "if (( $( ((echo 1; time -p case $x in a) echo 2;; esac); echo 3) ) && do )); then echo ok; fi",
     "x=\"`if (( $(if [[ $x =~ [\\\"a]\\\")] ]]; then echo 1; fi) && do )); then echo ok; fi`\"",
+    "if (( $(if [[ $x == [$(if [[ $y == !([)]) ]]; then echo 1; fi) ]]; then echo 2; fi) && do )); then echo ok; fi",
+    "if (( $(if [[ $x == [$(if [[ $y == [[:a)] ]]; then echo 1; fi) ]]; then echo 2; fi) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(case $y in [)] ) echo 1;; esac) ) echo 2;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(case $y in @(a)) echo \" \";; esac))] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(case $y in a*(b)) echo \" \";; esac))] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in [$(echo case foo in)] ) echo 1;; esac) && do )); then echo ok; fi",
+    "if ((cat <(for x in 1; do echo 1; done) ); true); then echo ok; fi",
+    "if (( $( ((echo 1; >if case foo in); echo 3) ) && do )); then echo ok; fi",
+    "if (( $(case $x in [\\\n]) echo 1;; esac) && do )); then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -319,6 +328,13 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "x=\"`echo \\\\\"hi`\"; echo \"; [[ \"\nif true; do echo bad; fi",
     "x=\"`echo \"a\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
     "x=\"`echo \\\"a\" ; echo '$('`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`\\\\a[[ ; if true; do echo bad; fi`\"",
+    "x=\"`if [[ -n \\\\a# ]]; then echo 1; fi; if true; do echo bad; fi`\"",
+    "x=\"`echo $'a\\\\' ; [[ '`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`echo $'a\\\\\\'' ; echo '; [[ '`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "if [[ ($x == [\\\n]) ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "x=\"`echo \\\"a\\\\\\\n\\\" ; [[ a\\\" ; if true; do echo bad; fi`\"",
+    "if ((cat <(if true; do echo bad; fi) ); true); then echo ok; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[
