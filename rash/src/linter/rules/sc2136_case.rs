@@ -1,4 +1,4 @@
-//! `case` / `[[ ... =~ ... ]]` / `coproc` state transitions for the SC2136 arithmetic scanner.
+//! `case` / `[[ ... ]]` pattern RHS / `coproc` state transitions for the SC2136 scanner.
 
 use super::{CaseFrame, CasePhase, Frame, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
@@ -72,10 +72,6 @@ impl RegexState {
                 self.bracket = BracketState::AfterCaret;
                 i + 1
             }
-            b'!' if self.is_glob && self.bracket == BracketState::First => {
-                self.bracket = BracketState::AfterCaret;
-                i + 1
-            }
             b']' => {
                 self.bracket =
                     if matches!(self.bracket, BracketState::First | BracketState::AfterCaret) {
@@ -135,7 +131,7 @@ impl<'a> ParenScanner<'a> {
         if regex.bracket != BracketState::Outside {
             return Some(self.step_regex_bracket_byte(i));
         }
-        self.step_regex_in_pattern(i, regex.group_base)
+        self.step_regex_in_pattern(i, regex)
     }
 
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
@@ -177,7 +173,7 @@ impl<'a> ParenScanner<'a> {
         }
         if self.frames.len() > group_base {
             self.clear_word_prefixes();
-            self.pop_frame();
+            self.pop_frame(i);
             self.at_word_start = false;
             return Some(i + 1);
         }
@@ -185,7 +181,7 @@ impl<'a> ParenScanner<'a> {
         None
     }
 
-    fn step_regex_in_pattern(&mut self, i: usize, group_base: usize) -> Option<usize> {
+    fn step_regex_in_pattern(&mut self, i: usize, regex: RegexState) -> Option<usize> {
         let b = self.bytes[i];
         if matches!(b, b'$' | b'`')
             || (matches!(b, b'<' | b'>')
@@ -195,11 +191,11 @@ impl<'a> ParenScanner<'a> {
             return None;
         }
         if matches!(b, b'(' | b')') {
-            return self.step_regex_paren(i, b, group_base);
+            return self.step_regex_paren(i, b, regex.group_base);
         }
         self.at_word_start = false;
         match b {
-            b'[' => {
+            b'[' if !regex.is_glob => {
                 if let Some((_, regex)) = self.scope_db.last_mut() {
                     regex.bracket = BracketState::First;
                 }
@@ -223,9 +219,9 @@ impl<'a> ParenScanner<'a> {
         )
     }
 
-    pub(super) fn handle_case_word(&mut self, word: &[u8]) {
+    pub(super) fn handle_case_word(&mut self, word: &[u8], start: usize, end: usize) {
         self.at_word_start = false;
-        if self.consume_special_word(word) {
+        if self.consume_special_word(word, end) {
             return;
         }
         if self.advance_case_word(word) {
@@ -233,18 +229,18 @@ impl<'a> ParenScanner<'a> {
             return;
         }
         if self.cmd_pos {
-            self.handle_cmd_keyword(word);
+            self.handle_cmd_keyword(word, start);
         } else {
             self.after_fn_name = false;
         }
     }
 
-    fn consume_double_bracket_word(&mut self, word: &[u8]) -> bool {
+    fn consume_double_bracket_word(&mut self, word: &[u8], end: usize) -> bool {
         let depth = self.frames.len();
         let Some((open, regex)) = self.scope_db.last_mut() else {
             return false;
         };
-        let Some(open_depth) = *open else {
+        let Some((open_depth, db_start)) = *open else {
             return false;
         };
         if matches!(word, b"=~" | b"==" | b"=" | b"!=") {
@@ -254,6 +250,7 @@ impl<'a> ParenScanner<'a> {
         } else if word == b"]]" && depth == open_depth {
             *open = None;
             regex.reset();
+            self.regions.push((db_start, end, true));
             self.cmd_pos = false;
         }
         true
@@ -275,8 +272,8 @@ impl<'a> ParenScanner<'a> {
         None
     }
 
-    fn consume_special_word(&mut self, word: &[u8]) -> bool {
-        if self.consume_double_bracket_word(word) || self.in_arith() {
+    fn consume_special_word(&mut self, word: &[u8], end: usize) -> bool {
+        if self.consume_double_bracket_word(word, end) || self.in_arith() {
             return true;
         }
         if let Some(consumed) = self.consume_coproc_word(word) {
@@ -295,12 +292,12 @@ impl<'a> ParenScanner<'a> {
         false
     }
 
-    fn handle_cmd_keyword(&mut self, word: &[u8]) {
+    fn handle_cmd_keyword(&mut self, word: &[u8], start: usize) {
         self.after_fn_name = false;
         match word {
             b"[[" if !self.in_double_bracket() => {
                 if let Some((open, _)) = self.scope_db.last_mut() {
-                    *open = Some(self.frames.len());
+                    *open = Some((self.frames.len(), start));
                 }
                 self.cmd_pos = false;
                 self.after_time = false;

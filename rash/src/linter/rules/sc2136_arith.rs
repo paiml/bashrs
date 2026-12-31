@@ -54,7 +54,7 @@ struct ParenScanner<'a> {
     after_fn_name: bool,
     after_coproc: bool,
     after_coproc_name: bool,
-    scope_db: Vec<(Option<usize>, RegexState)>,
+    scope_db: Vec<(Option<(usize, usize)>, RegexState)>,
     backtick_depth: usize,
 }
 
@@ -139,14 +139,16 @@ impl<'a> ParenScanner<'a> {
             || matches!(top.frame, Frame::CmdSubst(s) if s + 2 == i)
     }
 
-    pub(super) fn pop_frame(&mut self) -> Option<Frame> {
+    pub(super) fn pop_frame(&mut self, close_pos: usize) -> Option<Frame> {
         let popped = self.frames.pop()?;
         if matches!(
             popped.frame,
             Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick(_)
         ) && self.scope_db.len() > 1
         {
-            self.scope_db.pop();
+            if let Some((Some((_, db_start)), _)) = self.scope_db.pop() {
+                self.regions.push((db_start, close_pos, true));
+            }
         }
         if matches!(popped.frame, Frame::Backtick(_)) {
             self.backtick_depth = self.backtick_depth.saturating_sub(1);
@@ -155,11 +157,16 @@ impl<'a> ParenScanner<'a> {
         while self.cases.last().is_some_and(|c| c.frame_depth > depth) {
             self.cases.pop();
         }
-        if let Some((open, regex)) = self.scope_db.last_mut() {
-            if open.is_some_and(|d| d > depth) {
+        let unwound = self.scope_db.last_mut().and_then(|(open, regex)| {
+            let (d, db_start) = (*open)?;
+            (d > depth).then(|| {
                 *open = None;
                 regex.reset();
-            }
+                db_start
+            })
+        });
+        if let Some(db_start) = unwound {
+            self.regions.push((db_start, close_pos, true));
         }
         Some(popped.frame)
     }
@@ -181,7 +188,7 @@ impl<'a> ParenScanner<'a> {
 
     pub(super) fn toggle_backtick(&mut self, i: usize) {
         if let Some(Frame::Backtick(start)) = self.top_frame() {
-            self.pop_frame();
+            self.pop_frame(i);
             self.regions.push((start, i + 1, false));
             self.mark_word_token();
         } else {
@@ -217,7 +224,7 @@ impl<'a> ParenScanner<'a> {
         match self.bytes[i] {
             b'\\' => (i + 2).min(self.bytes.len()),
             b'}' => {
-                self.pop_frame();
+                self.pop_frame(i);
                 self.mark_word_token();
                 i + 1
             }
@@ -280,7 +287,7 @@ impl<'a> ParenScanner<'a> {
                     self.frames.last().map_or((false, false, false), |f| {
                         (f.in_arith, f.is_fn_cand, f.opened_at_word_start)
                     });
-                self.pop_frame();
+                self.pop_frame(i);
                 if popped_in_arith
                     && open > 0
                     && self.top_frame() == Some(Frame::Paren(open - 1))
@@ -296,12 +303,12 @@ impl<'a> ParenScanner<'a> {
                 self.at_word_start = empty_fn_parens || opened_at_word_start;
             }
             Some(Frame::CmdSubst(start)) => {
-                self.pop_frame();
+                self.pop_frame(i);
                 self.regions.push((start, i + 1, false));
                 self.mark_word_token();
             }
             Some(Frame::ProcSubst(start)) => {
-                self.pop_frame();
+                self.pop_frame(i);
                 self.regions.push((start, i + 1, false));
                 self.proc_substs.push((start, i + 1));
                 self.mark_word_token();
@@ -408,7 +415,7 @@ impl<'a> ParenScanner<'a> {
             if is_mid_word_glue(self.bytes, end) {
                 self.mark_word_token();
             } else {
-                self.handle_case_word(word);
+                self.handle_case_word(word, i, end);
             }
             return end;
         }
@@ -417,11 +424,11 @@ impl<'a> ParenScanner<'a> {
 }
 
 pub(super) struct ScanRegions {
-    pub(super) arith_regions: Vec<(usize, usize, bool)>,
+    pub(super) skip_regions: Vec<(usize, usize, bool)>,
     pub(super) proc_substs: Vec<(usize, usize)>,
 }
 
-pub(super) fn collect_arith_regions(bytes: &[u8]) -> ScanRegions {
+pub(super) fn collect_skip_regions(bytes: &[u8]) -> ScanRegions {
     let mut scanner = ParenScanner {
         bytes,
         frames: Vec::new(),
@@ -446,8 +453,13 @@ pub(super) fn collect_arith_regions(bytes: &[u8]) -> ScanRegions {
             scanner.step_code(i)
         };
     }
+    for (open, _) in scanner.scope_db {
+        if let Some((_, db_start)) = open {
+            scanner.regions.push((db_start, bytes.len(), true));
+        }
+    }
     ScanRegions {
-        arith_regions: scanner.regions,
+        skip_regions: scanner.regions,
         proc_substs: scanner.proc_substs,
     }
 }

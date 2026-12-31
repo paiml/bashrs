@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::linter::quoting::{heredoc_body_lines, mask_literals};
-use crate::linter::shell_words::{Script, ScriptCommand, ShellWord, WordRole};
+use crate::linter::shell_words::{Script, ScriptCommand, WordRole};
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 
 #[path = "sc2136_arith.rs"]
@@ -75,7 +75,6 @@ enum Clause {
 #[derive(Default)]
 struct ScopeState {
     clauses: Vec<Clause>,
-    double_bracket_depth: Option<usize>,
 }
 
 fn masked_bytes(source: &str) -> Vec<u8> {
@@ -117,22 +116,22 @@ fn flush_intervals(
     *cursor = (*cursor).max(target);
 }
 
-fn build_arith_intervals(mut regions: Vec<(usize, usize, bool)>) -> Vec<(usize, usize)> {
+fn build_skip_intervals(mut regions: Vec<(usize, usize, bool)>) -> Vec<(usize, usize)> {
     regions.sort_by_key(|&(start, end, _)| (start, Reverse(end)));
     let mut active: Vec<(usize, bool)> = Vec::new();
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    for (start, end, is_arith) in regions {
+    for (start, end, is_skip) in regions {
         flush_intervals(start, &mut cursor, &mut active, &mut out);
-        active.push((end, is_arith));
+        active.push((end, is_skip));
     }
     flush_intervals(usize::MAX, &mut cursor, &mut active, &mut out);
     out
 }
 
-fn in_arith_span(cmd_start: usize, intervals: &[(usize, usize)]) -> bool {
-    let idx = intervals.partition_point(|&(open, _)| open <= cmd_start);
-    idx > 0 && cmd_start < intervals[idx - 1].1
+fn in_skip_span(offset: usize, intervals: &[(usize, usize)]) -> bool {
+    let idx = intervals.partition_point(|&(open, _)| open <= offset);
+    idx > 0 && offset < intervals[idx - 1].1
 }
 
 fn emit_wrong_do(
@@ -192,15 +191,11 @@ fn handle_do(
 fn handle_reserved(
     raw: &str,
     offset: usize,
-    block_depth: usize,
     state: &mut ScopeState,
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
     match raw {
-        "[[" if state.double_bracket_depth.is_none() => {
-            state.double_bracket_depth = Some(block_depth);
-        }
         "if" => state.clauses.push(Clause::IfCond(offset)),
         "elif" => handle_elif(offset, state),
         "for" | "while" | "until" | "select" => state.clauses.push(Clause::LoopCond),
@@ -231,45 +226,20 @@ fn handle_reserved(
     }
 }
 
-fn process_word(
-    word: &ShellWord,
-    depth: usize,
-    state: &mut ScopeState,
-    script: &Script<'_>,
-    result: &mut LintResult,
-) {
-    if let Some(open_depth) = state.double_bracket_depth {
-        if depth < open_depth {
-            state.double_bracket_depth = None;
-        } else {
-            if word.raw == "]]" && depth == open_depth {
-                state.double_bracket_depth = None;
-            }
-            return;
-        }
-    }
-    if word.role == WordRole::Reserved {
-        let offset = word.col.saturating_sub(1);
-        handle_reserved(&word.raw, offset, depth, state, script, result);
-    }
-}
-
 fn process_command(
     cmd: &ScriptCommand,
     state: &mut ScopeState,
-    arith_intervals: &[(usize, usize)],
+    skip_intervals: &[(usize, usize)],
     script: &Script<'_>,
     result: &mut LintResult,
 ) {
-    let depth = cmd.blocks.len();
-    if state.double_bracket_depth.is_some_and(|open| depth < open) {
-        state.double_bracket_depth = None;
-    }
-    if state.double_bracket_depth.is_none() && in_arith_span(cmd.start(), arith_intervals) {
-        return;
-    }
     for word in cmd.words() {
-        process_word(word, depth, state, script, result);
+        if word.role == WordRole::Reserved {
+            let offset = word.col.saturating_sub(1);
+            if !in_skip_span(offset, skip_intervals) {
+                handle_reserved(&word.raw, offset, state, script, result);
+            }
+        }
     }
 }
 
@@ -323,8 +293,8 @@ fn proc_subst_scope(cmd_start: usize, segments: &[(usize, usize, usize)]) -> Opt
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
     let masked = masked_bytes(source);
-    let scanned = arith::collect_arith_regions(&masked);
-    let arith_intervals = build_arith_intervals(scanned.arith_regions);
+    let scanned = arith::collect_skip_regions(&masked);
+    let skip_intervals = build_skip_intervals(scanned.skip_regions);
     let proc_segments = build_proc_segments(&scanned.proc_substs);
     let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();
     let mut result = LintResult::new();
@@ -332,7 +302,7 @@ pub fn check(source: &str) -> LintResult {
     for cmd in script.code() {
         let key = (cmd.parent, proc_subst_scope(cmd.start(), &proc_segments));
         let state = scopes.entry(key).or_default();
-        process_command(cmd, state, &arith_intervals, &script, &mut result);
+        process_command(cmd, state, &skip_intervals, &script, &mut result);
     }
 
     result
