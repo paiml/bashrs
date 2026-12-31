@@ -149,6 +149,8 @@ pub struct QuotedRegions {
     heredoc_body: std::collections::HashSet<usize>,
     /// A quote opened and never closed. See [`unterminated_quote`].
     unterminated: Option<UnterminatedQuote>,
+    /// True if any quote, construct (`((`, `$(`, `${`, `` ` ``), or heredoc remained open at EOF.
+    unterminated_construct: bool,
     /// Indexed by `line - 1`.
     layout: Vec<LineLayout>,
 }
@@ -203,6 +205,11 @@ impl QuotedRegions {
                 .for_each(|l| *l = LineLayout::default());
         }
 
+        let unterminated_construct = !scanner.stack.is_empty()
+            || scanner.body.is_some()
+            || !scanner.pending.is_empty()
+            || scanner.quote_open_at.is_some();
+
         Self {
             layout,
             per_line,
@@ -217,6 +224,7 @@ impl QuotedRegions {
                 .quote_open_at
                 .zip(scanner.quote_open_kind)
                 .map(|((line, col), kind)| UnterminatedQuote { kind, line, col }),
+            unterminated_construct,
         }
     }
 
@@ -242,6 +250,10 @@ impl QuotedRegions {
 
     pub(crate) fn layout(&self) -> &[LineLayout] {
         &self.layout
+    }
+
+    pub(crate) fn has_unterminated(&self) -> bool {
+        self.unterminated_construct
     }
 
     /// The literal ranges on a 1-indexed line, in ascending order.
@@ -425,6 +437,10 @@ pub const QUOTE_SENSITIVE_RULES: &[&str] = &[
     "SC2036", // Quotes in backticks (BRS0002)
     "SC2053", // Quote the right side of = in [ ]
     "SC2062", // Quote the grep pattern
+    // bashrs#1511. Quoted `(name=value)` inside strings, heredocs, or trailing
+    // comments is literal text, not a subshell assignment; `$(...)`, `${...}`,
+    // and unquoted subshells remain visible in `mask_literals`.
+    "SC2030", // Variable modified in subshell
 ];
 
 /// Should a diagnostic from `code` be dropped when it lands inside a literal?
@@ -1554,6 +1570,8 @@ mod tests {
             ("SC2112", sc2112::check),
             // bashrs#431
             ("SC2096", sc2096::check),
+            // bashrs#1511
+            ("SC2030", sc2030::check),
         ]
     }
 
@@ -2045,5 +2063,13 @@ mod heredoc_opener_tests {
         assert_eq!(body("cat <<EOF\nb $A\nEOF\nls $F\n"), [2]);
         assert_eq!(body("cat <<\\EOF\nb $A\nEOF\nls $F\n"), [2]);
         assert_eq!(body("x=$(cat <<EOF\nb\nEOF\n)\nls $F\n"), [2]);
+    }
+
+    #[test]
+    fn hash_after_command_substitution_is_not_a_comment() {
+        let r1 = QuotedRegions::analyze("echo $(true)#anchor; echo \"$x\"\n");
+        assert_eq!(r1.layout()[0].comment, None);
+        let r2 = QuotedRegions::analyze("echo `true`#anchor; echo \"$x\"\n");
+        assert_eq!(r2.layout()[0].comment, None);
     }
 }

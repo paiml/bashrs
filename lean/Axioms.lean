@@ -4,28 +4,39 @@
 -- 11 pinned; 0 bound outside the root's import cone (ORPHANED-ROOT, pinned once EV-5c imports them).
 import ProvableContracts
 
-open Lean Elab Command in
-/-- `n` exists and every axiom it depends on is in `pinned`. -/
-def pvlAxiomsSubset (n : Name) (pinned : List Name) : CommandElabM Unit := do
-  unless (← getEnv).contains n do
-    throwError "MISSING-ROOT {n}"
-  let axs ← collectAxioms n
-  let extra := axs.toList.filter (fun a => !pinned.contains a)
-  unless extra.isEmpty do
-    throwError "AXIOMS {n}: {extra} outside the pinned set"
-
 open Lean in
 /-- formalization.yaml `status.axioms`, plus every axiom escape-allowlist.yaml exempts. -/
 def pvlPinned : List Name := [`propext, `Classical.choice, `Quot.sound]
 
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.a_model_that_loads_answers pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.classify_answers_only_when_trained pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.confidence_is_a_share pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.keyword_confidence_bounds pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.leading_class_answers pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.leading_class_leads pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.missing_file_iff pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Oracle.no_constant_confidence pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Purify.purify_deterministic pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Purify.purify_deterministic_and_idempotent pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Purify.purify_idempotent pvlPinned
+open Lean Elab Command in
+/-- Each name exists and every axiom it depends on is in `pvlPinned`; each offender is an error on its own line.
+One walk of the library serves every theorem: `clean` holds what earlier theorems reached, and is skipped. A walk
+joins `clean` only when its theorem PASSED. Everything such a walk reached rests on pinned axioms only, so
+skipping it cannot hide an axiom; what a failing theorem reached is walked again for the next one. -/
+elab "pvl_axioms_subset " roots:ident* : command => do
+  let env ← getEnv
+  let mut clean : NameSet := {}
+  for root in roots do
+    let n := root.getId
+    unless env.contains n do
+      logErrorAt root m!"MISSING-ROOT {n}"
+      continue
+    let (_, s) := ((CollectAxioms.collect n).run env).run { visited := clean }
+    let extra := s.axioms.toList.filter (fun a => !pvlPinned.contains a)
+    if extra.isEmpty then
+      clean := s.visited
+    else
+      logErrorAt root m!"AXIOMS {n}: {extra} outside the pinned set"
+
+pvl_axioms_subset
+  ProvableContracts.Oracle.a_model_that_loads_answers
+  ProvableContracts.Oracle.classify_answers_only_when_trained
+  ProvableContracts.Oracle.confidence_is_a_share
+  ProvableContracts.Oracle.keyword_confidence_bounds
+  ProvableContracts.Oracle.leading_class_answers
+  ProvableContracts.Oracle.leading_class_leads
+  ProvableContracts.Oracle.missing_file_iff
+  ProvableContracts.Oracle.no_constant_confidence
+  ProvableContracts.Purify.purify_deterministic
+  ProvableContracts.Purify.purify_deterministic_and_idempotent
+  ProvableContracts.Purify.purify_idempotent
