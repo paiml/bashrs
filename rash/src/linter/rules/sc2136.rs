@@ -38,6 +38,32 @@ pub(super) fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
     (end > i).then_some((&bytes[i..end], end))
 }
 
+pub(super) fn is_compound_opener(word: &[u8]) -> bool {
+    matches!(
+        word,
+        b"{" | b"if" | b"while" | b"until" | b"for" | b"select" | b"case" | b"[["
+    )
+}
+
+pub(super) fn skip_glob_bracket(bytes: &[u8], start: usize) -> usize {
+    let mut j = start + 1;
+    if matches!(bytes.get(j), Some(b'!' | b'^')) {
+        j += 1;
+    }
+    if bytes.get(j) == Some(&b']') {
+        j += 1;
+    }
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j = (j + 2).min(bytes.len()),
+            b']' => return j + 1,
+            b'\n' => return start + 1,
+            _ => j += 1,
+        }
+    }
+    start + 1
+}
+
 pub(super) fn skip_comment(bytes: &[u8], start: usize, in_backtick: bool) -> usize {
     if !in_backtick {
         return bytes[start..]
@@ -232,10 +258,14 @@ fn process_word(
     result: &mut LintResult,
 ) {
     if let Some(open_depth) = state.double_bracket_depth {
-        if word.raw == "]]" && depth == open_depth {
+        if depth < open_depth {
             state.double_bracket_depth = None;
+        } else {
+            if word.raw == "]]" && depth == open_depth {
+                state.double_bracket_depth = None;
+            }
+            return;
         }
-        return;
     }
     if word.role == WordRole::Reserved {
         let offset = word.col.saturating_sub(1);

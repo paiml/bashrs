@@ -1,7 +1,7 @@
 //! `case` / `in` / `esac` state transitions for the SC2136 arithmetic scanner.
 
 use super::{CaseFrame, CasePhase, ParenScanner};
-use crate::linter::rules::sc2136::is_prefix_keyword;
+use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
 impl<'a> ParenScanner<'a> {
     pub(super) fn in_active_pattern(&self) -> bool {
@@ -28,16 +28,41 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn consume_special_word(&mut self, word: &[u8]) -> bool {
-        if self.in_double_bracket() {
-            if word == b"]]" {
-                self.double_bracket_depth = None;
-                self.cmd_pos = false;
+    fn consume_double_bracket_word(&mut self, word: &[u8]) -> bool {
+        let Some(open_depth) = self.scope_db.last().copied().flatten() else {
+            return false;
+        };
+        if word == b"]]" && self.frames.len() == open_depth {
+            if let Some(top) = self.scope_db.last_mut() {
+                *top = None;
             }
+            self.cmd_pos = false;
+        }
+        true
+    }
+
+    fn consume_coproc_word(&mut self, word: &[u8]) -> Option<bool> {
+        let opener = is_compound_opener(word);
+        if self.after_coproc {
+            self.after_coproc = false;
+            self.after_coproc_name = !opener;
+            self.cmd_pos = opener;
+            return Some(!opener);
+        }
+        if self.after_coproc_name {
+            self.after_coproc_name = false;
+            self.cmd_pos = opener;
+            return Some(!opener);
+        }
+        None
+    }
+
+    fn consume_special_word(&mut self, word: &[u8]) -> bool {
+        if self.consume_double_bracket_word(word) || self.in_arith() {
             return true;
         }
-        if self.in_arith() {
-            return true;
+        if let Some(consumed) = self.consume_coproc_word(word) {
+            return consumed;
         }
         if self.after_time && matches!(word, b"-p" | b"--") {
             self.after_time = word == b"-p";
@@ -53,8 +78,10 @@ impl<'a> ParenScanner<'a> {
 
     fn handle_cmd_keyword(&mut self, word: &[u8]) {
         match word {
-            b"[[" if self.double_bracket_depth.is_none() => {
-                self.double_bracket_depth = Some(self.frames.len());
+            b"[[" if !self.in_double_bracket() => {
+                if let Some(top) = self.scope_db.last_mut() {
+                    *top = Some(self.frames.len());
+                }
                 self.cmd_pos = false;
                 self.after_time = false;
             }
@@ -66,9 +93,14 @@ impl<'a> ParenScanner<'a> {
                 self.cmd_pos = false;
                 self.after_time = false;
             }
-            b"function" | b"coproc" => {
+            b"function" => {
                 self.expect_func_name = true;
                 self.cmd_pos = false;
+                self.after_time = false;
+            }
+            b"coproc" => {
+                self.after_coproc = true;
+                self.cmd_pos = true;
                 self.after_time = false;
             }
             _ => {
@@ -162,8 +194,7 @@ impl<'a> ParenScanner<'a> {
         });
         self.cmd_pos = true;
         self.at_word_start = true;
-        self.after_time = false;
-        self.expect_func_name = false;
+        self.clear_word_prefixes();
         Some(i + adv)
     }
 

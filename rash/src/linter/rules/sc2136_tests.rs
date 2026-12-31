@@ -149,6 +149,13 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $(foo() { case $x in a) echo 1;; esac; }; foo) && do )); then echo ok; fi",
     "if (( $(function foo { case $x in a) echo 1;; esac; }; foo) && do )); then echo ok; fi",
     "if (( $(coproc bg { case $x in a) echo 1;; esac; }) && do )); then echo ok; fi",
+    "if [[ ( case == in ) && case == in ]]; then echo ok; fi\nif (( do > 0 )); then echo ok; fi",
+    "if [[ $(if [[ $a == 1 && case == in ]]; then echo 1; fi; if (( do > 0 )); then echo ok; fi) == 1 ]]; then echo ok; fi",
+    "if (( a<(case + in) && do )); then echo ok; fi",
+    "if (( 1<<(case + in) && do )); then echo ok; fi",
+    "if (( $(coproc case $x in a) echo 1;; esac; wait) && do )); then echo ok; fi",
+    "if (( $(case \"$x\" in [)]) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $( (case $x in a) echo 1;; esac); echo 1) && do )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
 
