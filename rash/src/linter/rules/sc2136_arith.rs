@@ -12,7 +12,7 @@ enum Frame {
     Paren(usize),
     Brace,
     CmdSubst(usize),
-    ProcSubst,
+    ProcSubst(usize),
     Backtick(usize),
 }
 
@@ -46,6 +46,7 @@ struct ParenScanner<'a> {
     frames: Vec<StackFrame>,
     cases: Vec<CaseFrame>,
     regions: Vec<(usize, usize, bool)>,
+    proc_substs: Vec<(usize, usize)>,
     cmd_pos: bool,
     at_word_start: bool,
     after_time: bool,
@@ -102,7 +103,7 @@ impl<'a> ParenScanner<'a> {
         let in_arith = match frame {
             Frame::Paren(i) => self.paren_opens_arith(i),
             Frame::Brace => self.in_arith(),
-            Frame::CmdSubst(_) | Frame::ProcSubst | Frame::Backtick(_) => {
+            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick(_) => {
                 self.scope_db.push((None, RegexState::default()));
                 false
             }
@@ -142,7 +143,7 @@ impl<'a> ParenScanner<'a> {
         let popped = self.frames.pop()?;
         if matches!(
             popped.frame,
-            Frame::CmdSubst(_) | Frame::ProcSubst | Frame::Backtick(_)
+            Frame::CmdSubst(_) | Frame::ProcSubst(_) | Frame::Backtick(_)
         ) && self.scope_db.len() > 1
         {
             self.scope_db.pop();
@@ -275,12 +276,13 @@ impl<'a> ParenScanner<'a> {
     fn pop_paren_or_subst(&mut self, i: usize) {
         match self.top_frame() {
             Some(Frame::Paren(open)) => {
-                let (is_fn_cand, opened_at_word_start) = self
-                    .frames
-                    .last()
-                    .map_or((false, false), |f| (f.is_fn_cand, f.opened_at_word_start));
+                let (popped_in_arith, is_fn_cand, opened_at_word_start) =
+                    self.frames.last().map_or((false, false, false), |f| {
+                        (f.in_arith, f.is_fn_cand, f.opened_at_word_start)
+                    });
                 self.pop_frame();
-                if open > 0
+                if popped_in_arith
+                    && open > 0
                     && self.top_frame() == Some(Frame::Paren(open - 1))
                     && self.bytes.get(i + 1) == Some(&b')')
                 {
@@ -298,8 +300,10 @@ impl<'a> ParenScanner<'a> {
                 self.regions.push((start, i + 1, false));
                 self.mark_word_token();
             }
-            Some(Frame::ProcSubst) => {
+            Some(Frame::ProcSubst(start)) => {
                 self.pop_frame();
+                self.regions.push((start, i + 1, false));
+                self.proc_substs.push((start, i + 1));
                 self.mark_word_token();
             }
             _ => {}
@@ -341,7 +345,7 @@ impl<'a> ParenScanner<'a> {
         }
         if self.bytes.get(i + 1) == Some(&b'(') {
             self.mark_word_token();
-            self.push_frame(Frame::ProcSubst);
+            self.push_frame(Frame::ProcSubst(i));
             self.cmd_pos = true;
             self.at_word_start = true;
             return i + 2;
@@ -412,12 +416,18 @@ impl<'a> ParenScanner<'a> {
     }
 }
 
-pub(super) fn collect_arith_regions(bytes: &[u8]) -> Vec<(usize, usize, bool)> {
+pub(super) struct ScanRegions {
+    pub(super) arith_regions: Vec<(usize, usize, bool)>,
+    pub(super) proc_substs: Vec<(usize, usize)>,
+}
+
+pub(super) fn collect_arith_regions(bytes: &[u8]) -> ScanRegions {
     let mut scanner = ParenScanner {
         bytes,
         frames: Vec::new(),
         cases: Vec::new(),
         regions: Vec::new(),
+        proc_substs: Vec::new(),
         cmd_pos: true,
         at_word_start: true,
         after_time: false,
@@ -436,5 +446,8 @@ pub(super) fn collect_arith_regions(bytes: &[u8]) -> Vec<(usize, usize, bool)> {
             scanner.step_code(i)
         };
     }
-    scanner.regions
+    ScanRegions {
+        arith_regions: scanner.regions,
+        proc_substs: scanner.proc_substs,
+    }
 }

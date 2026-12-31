@@ -273,15 +273,29 @@ fn process_command(
     }
 }
 
+fn proc_subst_scope(cmd_start: usize, proc_substs: &[(usize, usize)]) -> Option<usize> {
+    proc_substs
+        .iter()
+        .enumerate()
+        .filter(|&(_, &(s, e))| cmd_start > s && cmd_start < e)
+        .min_by_key(|&(_, &(s, e))| e - s)
+        .map(|(idx, _)| idx)
+}
+
 pub fn check(source: &str) -> LintResult {
     let script = Script::new(source);
     let masked = masked_bytes(source);
-    let arith_intervals = build_arith_intervals(arith::collect_arith_regions(&masked));
-    let mut scopes: HashMap<Option<usize>, ScopeState> = HashMap::new();
+    let scanned = arith::collect_arith_regions(&masked);
+    let arith_intervals = build_arith_intervals(scanned.arith_regions);
+    let mut scopes: HashMap<(Option<usize>, Option<usize>), ScopeState> = HashMap::new();
     let mut result = LintResult::new();
 
     for cmd in script.code() {
-        let state = scopes.entry(cmd.parent).or_default();
+        let key = (
+            cmd.parent,
+            proc_subst_scope(cmd.start(), &scanned.proc_substs),
+        );
+        let state = scopes.entry(key).or_default();
         process_command(cmd, state, &arith_intervals, &script, &mut result);
     }
 

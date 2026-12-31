@@ -78,9 +78,8 @@ impl<'a> ParenScanner<'a> {
         if regex.rhs == RegexRhs::Off {
             return None;
         }
-        let b = self.bytes[i];
         if regex.rhs == RegexRhs::AwaitingPattern {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            if matches!(self.bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
                 return None;
             }
             regex.rhs = RegexRhs::InPattern;
@@ -88,25 +87,41 @@ impl<'a> ParenScanner<'a> {
         if regex.bracket != BracketState::Outside {
             return Some(regex.step_bracket(self.bytes, i));
         }
+        self.step_regex_in_pattern(i)
+    }
+
+    fn is_regex_term(&self, i: usize) -> bool {
+        let b = self.bytes[i];
+        matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b';')
+            || (matches!(b, b'&' | b'|') && self.bytes.get(i + 1) == Some(&b))
+            || (self.at_word_start && self.bytes.get(i..i + 2) == Some(b"]]"))
+    }
+
+    fn step_regex_in_pattern(&mut self, i: usize) -> Option<usize> {
+        if self.is_regex_term(i) {
+            if let Some((_, regex)) = self.scope_db.last_mut() {
+                regex.reset();
+            }
+            return None;
+        }
+        let b = self.bytes[i];
+        if matches!(b, b'$' | b'`' | b'(' | b')' | b'<' | b'>') {
+            return None;
+        }
+        self.at_word_start = false;
         match b {
-            b'\\' => Some((i + 2).min(self.bytes.len())),
             b'[' => {
-                regex.bracket = BracketState::First;
+                if let Some((_, regex)) = self.scope_db.last_mut() {
+                    regex.bracket = BracketState::First;
+                }
                 Some(i + 1)
             }
-            b' ' | b'\t' | b'\r' | b'\n' | b';' => {
-                regex.reset();
-                None
-            }
-            b'&' if self.bytes.get(i + 1) == Some(&b'&') => {
-                regex.reset();
-                None
-            }
-            b'|' if self.bytes.get(i + 1) == Some(&b'|') => {
-                regex.reset();
-                None
-            }
-            _ => None,
+            b'\\' => Some(if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+                i + 3
+            } else {
+                (i + 2).min(self.bytes.len())
+            }),
+            _ => Some(i + 1),
         }
     }
     pub(super) fn in_active_pattern(&self) -> bool {
