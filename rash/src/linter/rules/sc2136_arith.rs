@@ -1,6 +1,6 @@
 //! Single-pass arithmetic `(( ... ))` region collector for SC2136.
 
-use super::{skip_comment, word_at};
+use super::{is_shell_delim, skip_comment, word_at};
 
 #[path = "sc2136_case.rs"]
 mod case_state;
@@ -21,6 +21,7 @@ struct StackFrame {
     frame: Frame,
     in_arith: bool,
     is_fn_cand: bool,
+    opened_at_word_start: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,17 +53,26 @@ struct ParenScanner<'a> {
     after_fn_name: bool,
     after_coproc: bool,
     after_coproc_name: bool,
-    scope_db: Vec<Option<usize>>,
-    regex: RegexState,
+    scope_db: Vec<(Option<usize>, RegexState)>,
     backtick_depth: usize,
 }
 
-fn is_mid_word_glue(bytes: &[u8], end: usize) -> bool {
+fn is_mid_word_glue(bytes: &[u8], mut end: usize) -> bool {
+    let mut saw_cont = false;
+    while bytes.get(end) == Some(&b'\\') {
+        if bytes.get(end + 1) == Some(&b'\n') {
+            end += 2;
+            saw_cont = true;
+        } else if bytes.get(end + 1..end + 3) == Some(b"\r\n") {
+            end += 3;
+            saw_cont = true;
+        } else {
+            return true;
+        }
+    }
     match bytes.get(end) {
         Some(b'$' | b'`') => true,
-        Some(b'\\') => {
-            bytes.get(end + 1) != Some(&b'\n') && bytes.get(end + 1..end + 3) != Some(b"\r\n")
-        }
+        Some(&b) if saw_cont => !is_shell_delim(b) && !matches!(b, b'<' | b'>'),
         _ => false,
     }
 }
@@ -73,7 +83,7 @@ impl<'a> ParenScanner<'a> {
     }
 
     fn in_double_bracket(&self) -> bool {
-        self.scope_db.last().copied().flatten().is_some()
+        self.scope_db.last().is_some_and(|(d, _)| d.is_some())
     }
 
     fn clear_word_prefixes(&mut self) {
@@ -93,8 +103,7 @@ impl<'a> ParenScanner<'a> {
             Frame::Paren(i) => self.paren_opens_arith(i),
             Frame::Brace => self.in_arith(),
             Frame::CmdSubst(_) | Frame::ProcSubst | Frame::Backtick(_) => {
-                self.scope_db.push(None);
-                self.regex.reset();
+                self.scope_db.push((None, RegexState::default()));
                 false
             }
         };
@@ -102,6 +111,7 @@ impl<'a> ParenScanner<'a> {
             && self.after_fn_name
             && !in_arith
             && !self.in_double_bracket();
+        let opened_at_word_start = self.at_word_start;
         self.after_fn_name = false;
         if matches!(frame, Frame::Backtick(_)) {
             self.backtick_depth += 1;
@@ -110,12 +120,16 @@ impl<'a> ParenScanner<'a> {
             frame,
             in_arith,
             is_fn_cand,
+            opened_at_word_start,
         });
     }
 
     /// Follows Bash's arithmetic-first parsing for unspaced `((` / `$((`
     /// (spaced `$( (` is handled as a subshell, not arithmetic).
     fn paren_opens_arith(&self, i: usize) -> bool {
+        if self.in_double_bracket() {
+            return false;
+        }
         let Some(top) = self.frames.last() else {
             return false;
         };
@@ -132,7 +146,6 @@ impl<'a> ParenScanner<'a> {
         ) && self.scope_db.len() > 1
         {
             self.scope_db.pop();
-            self.regex.reset();
         }
         if matches!(popped.frame, Frame::Backtick(_)) {
             self.backtick_depth = self.backtick_depth.saturating_sub(1);
@@ -141,17 +154,11 @@ impl<'a> ParenScanner<'a> {
         while self.cases.last().is_some_and(|c| c.frame_depth > depth) {
             self.cases.pop();
         }
-        if self
-            .scope_db
-            .last()
-            .copied()
-            .flatten()
-            .is_some_and(|d| d > depth)
-        {
-            if let Some(top) = self.scope_db.last_mut() {
-                *top = None;
+        if let Some((open, regex)) = self.scope_db.last_mut() {
+            if open.is_some_and(|d| d > depth) {
+                *open = None;
+                regex.reset();
             }
-            self.regex.reset();
         }
         Some(popped.frame)
     }
@@ -268,7 +275,10 @@ impl<'a> ParenScanner<'a> {
     fn pop_paren_or_subst(&mut self, i: usize) {
         match self.top_frame() {
             Some(Frame::Paren(open)) => {
-                let is_fn_cand = self.frames.last().is_some_and(|f| f.is_fn_cand);
+                let (is_fn_cand, opened_at_word_start) = self
+                    .frames
+                    .last()
+                    .map_or((false, false), |f| (f.is_fn_cand, f.opened_at_word_start));
                 self.pop_frame();
                 if open > 0
                     && self.top_frame() == Some(Frame::Paren(open - 1))
@@ -281,7 +291,7 @@ impl<'a> ParenScanner<'a> {
                         .iter()
                         .all(|b| matches!(b, b' ' | b'\t'));
                 self.cmd_pos = empty_fn_parens;
-                self.at_word_start = empty_fn_parens;
+                self.at_word_start = empty_fn_parens || opened_at_word_start;
             }
             Some(Frame::CmdSubst(start)) => {
                 self.pop_frame();
@@ -339,7 +349,15 @@ impl<'a> ParenScanner<'a> {
         self.cmd_pos = false;
         self.at_word_start = true;
         self.clear_word_prefixes();
-        i + 1
+        let adv = if matches!(
+            self.bytes.get(i..i + 2),
+            Some(b">|" | b">&" | b"<&" | b"<>")
+        ) {
+            2
+        } else {
+            1
+        };
+        i + adv
     }
 
     fn step_code(&mut self, i: usize) -> usize {
@@ -407,8 +425,7 @@ pub(super) fn collect_arith_regions(bytes: &[u8]) -> Vec<(usize, usize, bool)> {
         after_fn_name: false,
         after_coproc: false,
         after_coproc_name: false,
-        scope_db: vec![None],
-        regex: RegexState::default(),
+        scope_db: vec![(None, RegexState::default())],
         backtick_depth: 0,
     };
     let mut i = 0;

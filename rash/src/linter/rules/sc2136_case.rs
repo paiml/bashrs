@@ -1,19 +1,35 @@
-//! `case` / `in` / `esac` state transitions for the SC2136 arithmetic scanner.
+//! `case` / `[[ ... =~ ... ]]` / `coproc` state transitions for the SC2136 arithmetic scanner.
 
 use super::{CaseFrame, CasePhase, ParenScanner};
 use crate::linter::rules::sc2136::{is_compound_opener, is_prefix_keyword};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RegexRhs {
+    #[default]
+    Off,
+    AwaitingPattern,
+    InPattern,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum BracketState {
+    #[default]
+    Outside,
+    First,
+    Inside,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct RegexState {
-    pub(super) rhs: u8,
-    pub(super) bracket: u8,
+    pub(super) rhs: RegexRhs,
+    pub(super) bracket: BracketState,
     pub(super) posix: u8,
 }
 
 impl RegexState {
     pub(super) fn reset(&mut self) {
-        self.rhs = 0;
-        self.bracket = 0;
+        self.rhs = RegexRhs::Off;
+        self.bracket = BracketState::Outside;
         self.posix = 0;
     }
 
@@ -30,19 +46,26 @@ impl RegexState {
             return self.step_posix(bytes, i);
         }
         match bytes[i] {
-            b'\\' => (i + 2).min(bytes.len()),
+            b'\\' => {
+                self.bracket = BracketState::Inside;
+                (i + 2).min(bytes.len())
+            }
             b'[' if matches!(bytes.get(i + 1), Some(b':' | b'.' | b'=')) => {
                 self.posix = bytes[i + 1];
-                self.bracket = 2;
+                self.bracket = BracketState::Inside;
                 i + 2
             }
-            b'^' if self.bracket == 1 && i > 0 && bytes[i - 1] == b'[' => i + 1,
+            b'^' if self.bracket == BracketState::First && i > 0 && bytes[i - 1] == b'[' => i + 1,
             b']' => {
-                self.bracket = if self.bracket == 1 { 2 } else { 0 };
+                self.bracket = if self.bracket == BracketState::First {
+                    BracketState::Inside
+                } else {
+                    BracketState::Outside
+                };
                 i + 1
             }
             _ => {
-                self.bracket = 2;
+                self.bracket = BracketState::Inside;
                 i + 1
             }
         }
@@ -51,27 +74,36 @@ impl RegexState {
 
 impl<'a> ParenScanner<'a> {
     pub(super) fn step_regex_rhs(&mut self, i: usize) -> Option<usize> {
-        if self.regex.rhs == 0 {
+        let (_, regex) = self.scope_db.last_mut()?;
+        if regex.rhs == RegexRhs::Off {
             return None;
         }
         let b = self.bytes[i];
-        if self.regex.rhs == 1 {
-            if matches!(b, b' ' | b'\t' | b'\r') {
+        if regex.rhs == RegexRhs::AwaitingPattern {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 return None;
             }
-            self.regex.rhs = 2;
+            regex.rhs = RegexRhs::InPattern;
         }
-        if self.regex.bracket > 0 {
-            return Some(self.regex.step_bracket(self.bytes, i));
+        if regex.bracket != BracketState::Outside {
+            return Some(regex.step_bracket(self.bytes, i));
         }
         match b {
             b'\\' => Some((i + 2).min(self.bytes.len())),
             b'[' => {
-                self.regex.bracket = 1;
+                regex.bracket = BracketState::First;
                 Some(i + 1)
             }
-            b' ' | b'\t' | b'\r' | b'\n' | b'&' | b'|' | b';' => {
-                self.regex.reset();
+            b' ' | b'\t' | b'\r' | b'\n' | b';' => {
+                regex.reset();
+                None
+            }
+            b'&' if self.bytes.get(i + 1) == Some(&b'&') => {
+                regex.reset();
+                None
+            }
+            b'|' if self.bytes.get(i + 1) == Some(&b'|') => {
+                regex.reset();
                 None
             }
             _ => None,
@@ -104,16 +136,18 @@ impl<'a> ParenScanner<'a> {
     }
 
     fn consume_double_bracket_word(&mut self, word: &[u8]) -> bool {
-        let Some(open_depth) = self.scope_db.last().copied().flatten() else {
+        let depth = self.frames.len();
+        let Some((open, regex)) = self.scope_db.last_mut() else {
+            return false;
+        };
+        let Some(open_depth) = *open else {
             return false;
         };
         if word == b"=~" {
-            self.regex.rhs = 1;
-        } else if word == b"]]" && self.frames.len() == open_depth {
-            if let Some(top) = self.scope_db.last_mut() {
-                *top = None;
-            }
-            self.regex.reset();
+            regex.rhs = RegexRhs::AwaitingPattern;
+        } else if word == b"]]" && depth == open_depth {
+            *open = None;
+            regex.reset();
             self.cmd_pos = false;
         }
         true
@@ -123,7 +157,7 @@ impl<'a> ParenScanner<'a> {
         let opener = is_compound_opener(word);
         if self.after_coproc {
             self.after_coproc = false;
-            self.after_coproc_name = !opener;
+            self.after_coproc_name = !opener && !word.contains(&b'=');
             self.cmd_pos = opener;
             return Some(!opener);
         }
@@ -159,8 +193,8 @@ impl<'a> ParenScanner<'a> {
         self.after_fn_name = false;
         match word {
             b"[[" if !self.in_double_bracket() => {
-                if let Some(top) = self.scope_db.last_mut() {
-                    *top = Some(self.frames.len());
+                if let Some((open, _)) = self.scope_db.last_mut() {
+                    *open = Some(self.frames.len());
                 }
                 self.cmd_pos = false;
                 self.after_time = false;

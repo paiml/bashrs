@@ -13,7 +13,7 @@ use crate::linter::{Diagnostic, LintResult, Severity, Span};
 #[path = "sc2136_arith.rs"]
 mod arith;
 
-fn is_shell_delim(b: u8) -> bool {
+pub(super) fn is_shell_delim(b: u8) -> bool {
     matches!(
         b,
         b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'(' | b')'
