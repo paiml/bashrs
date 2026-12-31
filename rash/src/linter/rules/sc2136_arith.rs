@@ -9,11 +9,13 @@ enum Frame {
     Paren(usize),
     Brace,
     CmdSubst(usize),
+    ProcSubst,
     Backtick(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CasePhase {
+    ExpectWord,
     ExpectIn,
     InPattern {
         pat_parens: usize,
@@ -125,14 +127,13 @@ impl<'a> ParenScanner<'a> {
     fn mark_word_token(&mut self) {
         self.cmd_pos = false;
         let depth = self.frames.len();
-        if let Some(CaseFrame {
-            frame_depth,
-            phase: CasePhase::InPattern { at_pat_start, .. },
-        }) = self.cases.last_mut()
-        {
-            if *frame_depth == depth {
-                *at_pat_start = false;
-            }
+        let Some(top) = self.cases.last_mut().filter(|c| c.frame_depth == depth) else {
+            return;
+        };
+        match &mut top.phase {
+            CasePhase::ExpectWord => top.phase = CasePhase::ExpectIn,
+            CasePhase::InPattern { at_pat_start, .. } => *at_pat_start = false,
+            _ => {}
         }
     }
 
@@ -191,7 +192,7 @@ impl<'a> ParenScanner<'a> {
         if self.cmd_pos && word == b"case" {
             self.cases.push(CaseFrame {
                 frame_depth: depth,
-                phase: CasePhase::ExpectIn,
+                phase: CasePhase::ExpectWord,
             });
             self.cmd_pos = false;
             return;
@@ -206,6 +207,11 @@ impl<'a> ParenScanner<'a> {
             return false;
         };
         match phase {
+            CasePhase::ExpectWord => {
+                self.set_case_phase(CasePhase::ExpectIn);
+                self.cmd_pos = false;
+                true
+            }
             CasePhase::ExpectIn if word == b"in" => {
                 self.set_case_phase(CasePhase::InPattern {
                     pat_parens: 0,
@@ -305,6 +311,10 @@ impl<'a> ParenScanner<'a> {
                 self.regions.push((start, i + 1, false));
                 self.mark_word_token();
             }
+            Some(Frame::ProcSubst) => {
+                self.pop_frame();
+                self.mark_word_token();
+            }
             _ => {}
         }
     }
@@ -368,11 +378,13 @@ impl<'a> ParenScanner<'a> {
         }
         match self.bytes[i] {
             b'\\' => self.step_backslash(i),
-            b'#' if i == 0 || is_shell_delim(self.bytes[i - 1]) => skip_comment(self.bytes, i),
+            b'#' if i == 0 || is_shell_delim(self.bytes[i - 1]) || self.bytes[i - 1] == b'`' => {
+                skip_comment(self.bytes, i)
+            }
             b'$' => self.step_dollar(i),
             b'<' | b'>' if self.bytes.get(i + 1) == Some(&b'(') => {
                 self.mark_word_token();
-                self.frames.push(Frame::CmdSubst(i));
+                self.frames.push(Frame::ProcSubst);
                 self.cmd_pos = true;
                 i + 2
             }
@@ -399,7 +411,11 @@ impl<'a> ParenScanner<'a> {
 
     fn step_word(&mut self, i: usize) -> usize {
         if let Some((word, end)) = word_at(self.bytes, i) {
-            self.handle_case_word(word);
+            if end < self.bytes.len() && matches!(self.bytes[end], b'$' | b'\\' | b'`') {
+                self.mark_word_token();
+            } else {
+                self.handle_case_word(word);
+            }
             return end;
         }
         i + 1

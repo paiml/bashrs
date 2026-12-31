@@ -120,6 +120,13 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $(case $x in a) $cmd esac ;; b) echo 1;; esac) && do )); then echo ok; fi",
     "if (( $(case $x in a) echo 1;; esac>/dev/null) && do )); then echo ok; fi",
     "if (( $(case $x in $p@(a|b)) echo 1;; esac) && do )); then echo ok; fi",
+    "case$x foo in\nif (( do > 0 )); then echo ok; fi",
+    "if (( $(case $x in esac$y) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in a) esac$y ;; esac) && do )); then echo ok; fi",
+    "if (( a<(if && do) )); then echo ok; fi",
+    "if (( 1<<(if && do) )); then echo ok; fi",
+    "if (( $(case in in (a) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case \"\" in (a) echo 1;; esac) && do )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
 
@@ -129,6 +136,7 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "if (( $(if true; do echo bad; fi) > 0 )); then echo ok; fi",
     "if (( `if true; do echo bad; fi` > 0 )); then echo ok; fi",
     "if (( 1+$(if true; do echo bad; fi) )); then echo ok; fi",
+    "if (($(case $x in esac$y) if true; do echo bad; fi;; esac))); then echo ok; fi",
     "cat <((if true; do echo bad; fi))",
     "if ( (( a > 0 )); if true; do echo bad; fi ); then echo ok; fi",
     "((echo hi); if true; do echo bad; fi)",
