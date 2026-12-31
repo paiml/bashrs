@@ -16,6 +16,7 @@ pub(super) enum BracketState {
     #[default]
     Outside,
     First,
+    AfterCaret,
     Inside,
 }
 
@@ -43,27 +44,39 @@ impl RegexState {
         i + 1
     }
 
+    fn step_bracket_escape(&mut self, bytes: &[u8], i: usize) -> usize {
+        if bytes.get(i + 1) == Some(&b'\n') {
+            return i + 2;
+        }
+        if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+            return i + 3;
+        }
+        self.bracket = BracketState::Inside;
+        (i + 2).min(bytes.len())
+    }
+
     fn step_bracket(&mut self, bytes: &[u8], i: usize) -> usize {
         if self.posix != 0 {
             return self.step_posix(bytes, i);
         }
         match bytes[i] {
-            b'\\' => {
-                self.bracket = BracketState::Inside;
-                (i + 2).min(bytes.len())
-            }
+            b'\\' => self.step_bracket_escape(bytes, i),
             b'[' if matches!(bytes.get(i + 1), Some(b':' | b'.' | b'=')) => {
                 self.posix = bytes[i + 1];
                 self.bracket = BracketState::Inside;
                 i + 2
             }
-            b'^' if self.bracket == BracketState::First && i > 0 && bytes[i - 1] == b'[' => i + 1,
+            b'^' if self.bracket == BracketState::First => {
+                self.bracket = BracketState::AfterCaret;
+                i + 1
+            }
             b']' => {
-                self.bracket = if self.bracket == BracketState::First {
-                    BracketState::Inside
-                } else {
-                    BracketState::Outside
-                };
+                self.bracket =
+                    if matches!(self.bracket, BracketState::First | BracketState::AfterCaret) {
+                        BracketState::Inside
+                    } else {
+                        BracketState::Outside
+                    };
                 i + 1
             }
             _ => {
@@ -121,8 +134,16 @@ impl<'a> ParenScanner<'a> {
 
     fn step_regex_bracket_byte(&mut self, i: usize) -> usize {
         match self.bytes[i] {
-            b'$' => self.step_dollar(i),
+            b'$' => {
+                if let Some((_, regex)) = self.scope_db.last_mut() {
+                    regex.bracket = BracketState::Inside;
+                }
+                self.step_dollar(i)
+            }
             b'`' => {
+                if let Some((_, regex)) = self.scope_db.last_mut() {
+                    regex.bracket = BracketState::Inside;
+                }
                 self.toggle_backtick(i);
                 i + 1
             }
