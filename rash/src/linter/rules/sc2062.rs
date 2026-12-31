@@ -22,17 +22,34 @@ fn skip_end(skip: &[(usize, usize)], i: usize) -> Option<usize> {
         .max()
 }
 
+fn step_raw_backslash(bytes: &[u8], i: usize, quote: u8) -> (usize, usize) {
+    let next = (i + 2).min(bytes.len());
+    if quote == b'"' {
+        match bytes.get(i + 1) {
+            Some(b'\n') => (next, 0),
+            Some(b'$' | b'`' | b'"' | b'\\') => (next, 1),
+            _ => (i + 1, 1),
+        }
+    } else {
+        (next, 1)
+    }
+}
+
 fn step_raw_lit(bytes: &[u8], i: usize, quote: &mut u8) -> (usize, usize) {
-    match bytes[i] {
-        b @ (b'\'' | b'"') if *quote == 0 => {
+    match (*quote, bytes[i]) {
+        (0, b'$') if bytes.get(i + 1) == Some(&b'\'') => {
+            *quote = b'$';
+            (i + 2, 0)
+        }
+        (0, b @ (b'\'' | b'"')) => {
             *quote = b;
             (i + 1, 0)
         }
-        b if *quote != 0 && b == *quote => {
+        (b'\'', b'\'') | (b'"', b'"') | (b'$', b'\'') => {
             *quote = 0;
             (i + 1, 0)
         }
-        b'\\' if *quote != b'\'' => ((i + 2).min(bytes.len()), 1),
+        (q, b'\\') if q != b'\'' => step_raw_backslash(bytes, i, q),
         _ => (i + 1, 1),
     }
 }
@@ -97,10 +114,8 @@ impl GrepScan {
     }
 
     fn step_arg(&mut self, arg: &ShellWord) -> Option<bool> {
-        let dynamic = !arg.expansions.is_empty() || !arg.substitutions.is_empty();
-        if dynamic {
-            return (!arg.raw.starts_with('-') && !self.saw_e_or_f)
-                .then(|| has_unquoted_glob(arg, 0));
+        if !arg.expansions.is_empty() || !arg.substitutions.is_empty() {
+            return self.step_dynamic_arg(arg);
         }
         let text = arg.literal.as_str();
         if text.starts_with("--") {
@@ -110,6 +125,54 @@ impl GrepScan {
         } else {
             (!self.saw_e_or_f).then(|| has_unquoted_glob(arg, 0))
         }
+    }
+
+    fn step_dynamic_arg(&mut self, arg: &ShellWord) -> Option<bool> {
+        if arg.raw.starts_with('-') || arg.literal.starts_with('-') {
+            self.step_dynamic_flag(arg)
+        } else {
+            (!self.saw_e_or_f).then(|| has_unquoted_glob(arg, 0))
+        }
+    }
+
+    fn step_dynamic_flag(&mut self, arg: &ShellWord) -> Option<bool> {
+        let first_exp = expansion_ranges(arg)
+            .into_iter()
+            .map(|(s, _)| s)
+            .min()
+            .unwrap_or(arg.raw.len());
+        let prefix = &arg.raw.as_bytes()[..first_exp];
+        if prefix.starts_with(b"--file=") {
+            self.saw_e_or_f = true;
+            return None;
+        }
+        if prefix.starts_with(b"--regexp=") {
+            self.saw_e_or_f = true;
+            return has_unquoted_glob(arg, b"--regexp=".len()).then_some(true);
+        }
+        if prefix.starts_with(b"-") && !prefix.starts_with(b"--") {
+            return self.step_dynamic_short(arg, &prefix[1..]);
+        }
+        None
+    }
+
+    fn step_dynamic_short(&mut self, arg: &ShellWord, flags: &[u8]) -> Option<bool> {
+        for (idx, &b) in flags.iter().enumerate() {
+            match b {
+                b'"' | b'\'' | b'\\' => return None,
+                b'e' => {
+                    self.saw_e_or_f = true;
+                    return has_unquoted_glob(arg, idx + 2).then_some(true);
+                }
+                b'f' => {
+                    self.saw_e_or_f = true;
+                    return None;
+                }
+                b'm' | b'A' | b'B' | b'C' | b'd' | b'D' => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     fn step_long_flag(&mut self, arg: &ShellWord, text: &str) -> Option<bool> {

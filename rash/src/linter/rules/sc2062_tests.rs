@@ -142,6 +142,12 @@ fn test_issue_1512_quoted_patterns_with_flags_ok() {
         r#"grep -f -- *.log"#,
         r#"grep \* file"#,
         r#"grep \[x\] file"#,
+        r#"grep --file="$patterns" *.log"#,
+        r#"grep --file=$(mktemp) *.log"#,
+        r#"grep --regexp="$pat" *.log"#,
+        r#"grep -e"$pat" *.log"#,
+        r#"grep -f"$patterns" *.log"#,
+        r#"grep "--" -e *.log"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -198,6 +204,14 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
         r#"grep -f patterns.txt file.txt --regexp=bad*"#,
         r#"grep \\* file"#,
         r#"grep foo$(echo bar)* file"#,
+        r#"grep --regexp=$pat* file"#,
+        r#"grep --regexp="$pat"* file"#,
+        r#"grep -e$pat* file"#,
+        r#"grep -ie$pat* file"#,
+        r#"grep "-$flags" foo* file"#,
+        r#"grep "--" [a-z]* file"#,
+        r#"grep -"\a"e* file"#,
+        r#"grep -"\e"* file"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -227,4 +241,8 @@ fn test_issue_1512_exact_diagnostic_spans() {
     let subst = check("x=\"$(grep -i foo* file)\"");
     assert_eq!(subst.diagnostics.len(), 1);
     assert_eq!(subst.diagnostics[0].span, Span::new(1, 6, 1, 18));
+
+    let utf8 = check("echo café; grep [a-z]* file");
+    assert_eq!(utf8.diagnostics.len(), 1);
+    assert_eq!(utf8.diagnostics[0].span, Span::new(1, 13, 1, 24));
 }
