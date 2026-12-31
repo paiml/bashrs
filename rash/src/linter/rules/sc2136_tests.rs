@@ -99,16 +99,26 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( \"${x:-'}\" && do )); then echo ok; fi",
     "if (( \"${x:-$'}\" && do )); then echo ok; fi",
     "if (( $(case $x in a) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case \"$x\" in a|esac) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case \"$x\" in @(a|b)) echo 1;; esac) && do )); then echo ok; fi",
     "x=\"$(case $x in a) echo '\"';; esac)\"\nif (( do > 0 )); then echo ok; fi",
     "case $x in\n  a)\n    if (( do > 0 )); then echo ok; fi\n    ;;\nesac",
     "echo `if (( do > 0 )); then echo ok; fi`",
     "if (( \\\r\n    do > 0\r\n)); then echo ok; fi",
+    "grep --ignore-case foo bar\nfor x in a b; do echo \"$x\"; done\nif (( do > 0 )); then echo ok; fi",
+    "case=1\nfor x in a b; do\n  if (( do > 0 )); then echo ok; fi\ndone",
+    "json=${json#{}\nif (( do > 0 )); then echo ok; fi",
+    "if (( $(if (( do > 0 )); then echo ok; fi) > 0 )); then echo ok; fi",
+    "# (unclosed ${x\n# case in\nif (( do > 0 )); then echo ok; fi",
+    "echo \"é\"; if (( do > 0 )); then echo ok; fi",
     "if [ $(( do + 1 )) -gt 0 ]; then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "if (( ${x:-\")\"} )); do echo bad; fi",
     "if (( x > 0 )); do echo bad; fi",
+    "if (( $(if true; do echo bad; fi) > 0 )); then echo ok; fi",
+    "if (( `if true; do echo bad; fi` > 0 )); then echo ok; fi",
     "if ( (( a > 0 )); if true; do echo bad; fi ); then echo ok; fi",
     "((echo hi); if true; do echo bad; fi)",
     "((( a > 0 )); if true; do echo bad; fi )",
@@ -207,6 +217,12 @@ fn test_sc2136_nested_quotes_substitutions_and_depth() {
 
     let unclosed = format!("{}x", "(".repeat(2000));
     assert_eq!(check(&unclosed).diagnostics.len(), 0);
+
+    let seq = format!(
+        "{}if (( do > 0 )); then echo ok; fi",
+        "(( i++ ))\n".repeat(2000)
+    );
+    assert_eq!(check(&seq).diagnostics.len(), 0);
 }
 
 #[test]
