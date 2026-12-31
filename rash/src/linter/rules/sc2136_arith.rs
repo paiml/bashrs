@@ -5,12 +5,15 @@ use std::collections::HashSet;
 use super::{is_shell_delim, word_at};
 use crate::linter::quoting::heredoc_body_lines;
 
+#[path = "sc2136_bracket.rs"]
+mod bracket_state;
 #[path = "sc2136_case.rs"]
 mod case_state;
 #[path = "sc2136_mask.rs"]
 mod mask_state;
 
-use case_state::{BracketState, RegexState};
+use bracket_state::BracketState;
+use case_state::RegexState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frame {
@@ -71,6 +74,8 @@ struct ParenScanner<'a> {
     after_coproc_name: bool,
     scope_db: Vec<(Option<(usize, usize)>, RegexState)>,
     backtick_depth: usize,
+    no_close_bracket_until: usize,
+    redir_keeps_cmd_pos: bool,
 }
 
 fn is_mid_word_glue(bytes: &[u8], mut end: usize) -> bool {
@@ -104,6 +109,14 @@ impl<'a> ParenScanner<'a> {
 
     pub(super) fn in_double_bracket(&self) -> bool {
         self.scope_db.last().is_some_and(|(d, _)| d.is_some())
+    }
+
+    pub(super) fn in_dollar_arith(&self) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .find(|f| !f.in_arith)
+            .is_some_and(|f| matches!(f.frame, Frame::CmdSubst(_)))
     }
 
     pub(super) fn clear_word_prefixes(&mut self) {
@@ -299,6 +312,7 @@ impl<'a> ParenScanner<'a> {
 
     fn step_sep(&mut self, b: u8) {
         self.at_word_start = true;
+        self.redir_keeps_cmd_pos = false;
         self.clear_word_prefixes();
         self.abort_pending_case_on_sep(b);
         if b == b'|' {
@@ -315,29 +329,12 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    fn step_redir(&mut self, i: usize) -> usize {
-        if self.in_arith() {
-            return i + 1;
-        }
-        if self.bytes.get(i + 1) == Some(&b'(') {
-            self.mark_word_token();
-            self.push_frame(Frame::ProcSubst(i));
+    fn step_ws(&mut self) {
+        if self.redir_keeps_cmd_pos && !self.at_word_start {
             self.cmd_pos = true;
-            self.at_word_start = true;
-            return i + 2;
+            self.redir_keeps_cmd_pos = false;
         }
-        self.cmd_pos = false;
         self.at_word_start = true;
-        self.clear_word_prefixes();
-        let adv = if matches!(
-            self.bytes.get(i..i + 2),
-            Some(b">|" | b">&" | b"<&" | b"<>")
-        ) {
-            2
-        } else {
-            1
-        };
-        i + adv
     }
 
     fn step_code(&mut self, i: usize) -> usize {
@@ -352,7 +349,7 @@ impl<'a> ParenScanner<'a> {
         }
         match self.bytes[i] {
             b'\\' => self.step_backslash(i),
-            b'#' if self.at_word_start => self.step_comment(i),
+            b'#' if self.at_word_start && !self.in_case_extglob() => self.step_comment(i),
             b @ (b'"' | b'\'') => self.open_quote(i, b),
             b'$' => self.step_dollar(i),
             b'<' | b'>' => self.step_redir(i),
@@ -378,7 +375,7 @@ impl<'a> ParenScanner<'a> {
                 i + 1
             }
             b' ' | b'\t' | b'\r' => {
-                self.at_word_start = true;
+                self.step_ws();
                 i + 1
             }
             _ => self.step_word(i),
@@ -389,15 +386,18 @@ impl<'a> ParenScanner<'a> {
         if !self.at_word_start {
             return i + 1;
         }
-        if let Some((word, end)) = word_at(self.bytes, i) {
-            if is_mid_word_glue(self.bytes, end) {
-                self.mark_word_token();
-            } else {
-                self.handle_case_word(word, i, end);
-            }
-            return end;
+        let Some((word, end)) = word_at(self.bytes, i) else {
+            return i + 1;
+        };
+        if let Some(next) = self.split_pattern_bracket(word, i) {
+            return next;
         }
-        i + 1
+        if is_mid_word_glue(self.bytes, end) {
+            self.mark_word_token();
+        } else {
+            self.handle_case_word(word, i, end);
+        }
+        end
     }
 }
 
@@ -431,6 +431,8 @@ fn run_scan(
         after_coproc_name: false,
         scope_db: vec![(None, RegexState::default())],
         backtick_depth: 0,
+        no_close_bracket_until: 0,
+        redir_keeps_cmd_pos: false,
     };
     let mut i = 0;
     while i < scanner.bytes.len() {

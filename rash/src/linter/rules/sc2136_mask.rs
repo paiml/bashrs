@@ -1,8 +1,22 @@
 //! Quote, heredoc, comment, and parameter-expansion stepping for the unified SC2136 scanner.
 
-use super::case_state::BracketState;
 use super::{Frame, ParenScanner};
 use crate::linter::rules::sc2136::{skip_comment, word_at};
+
+fn skip_ws_and_cont(bytes: &[u8], mut pos: usize) -> usize {
+    loop {
+        while matches!(bytes.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            pos += 1;
+        }
+        if bytes.get(pos..pos + 2) == Some(b"\\\n") {
+            pos += 2;
+        } else if bytes.get(pos..pos + 3) == Some(b"\\\r\n") {
+            pos += 3;
+        } else {
+            return pos;
+        }
+    }
+}
 
 pub(super) fn is_arith_continuation(bytes: &[u8], pos: usize) -> bool {
     matches!(
@@ -25,81 +39,6 @@ pub(super) fn is_arith_continuation(bytes: &[u8], pos: usize) -> bool {
                 | b';'
         )
     ) || bytes.get(pos..pos + 2) == Some(b"!=")
-}
-
-fn step_bracket_escape(bracket: &mut BracketState, bytes: &[u8], i: usize) -> usize {
-    if bytes.get(i + 1) == Some(&b'\n') {
-        return i + 2;
-    }
-    if bytes.get(i + 1..i + 3) == Some(b"\r\n") {
-        return i + 3;
-    }
-    *bracket = BracketState::Inside;
-    (i + 2).min(bytes.len())
-}
-
-pub(super) fn step_bracket_fields(
-    bracket: &mut BracketState,
-    posix: &mut u8,
-    bytes: &[u8],
-    i: usize,
-) -> usize {
-    if *posix != 0 {
-        let hit = bytes[i] == *posix && bytes.get(i + 1) == Some(&b']');
-        if hit {
-            *posix = 0;
-        }
-        return if hit { i + 2 } else { i + 1 };
-    }
-    match bytes[i] {
-        b'\\' => step_bracket_escape(bracket, bytes, i),
-        b'[' if matches!(bytes.get(i + 1), Some(b':' | b'.' | b'=')) => {
-            *posix = bytes[i + 1];
-            *bracket = BracketState::Inside;
-            i + 2
-        }
-        b'^' | b'!' if *bracket == BracketState::First => {
-            *bracket = BracketState::AfterCaret;
-            i + 1
-        }
-        b']' => {
-            let literal = matches!(*bracket, BracketState::First | BracketState::AfterCaret);
-            *bracket = if literal {
-                BracketState::Inside
-            } else {
-                BracketState::Outside
-            };
-            i + 1
-        }
-        _ => {
-            *bracket = BracketState::Inside;
-            i + 1
-        }
-    }
-}
-
-pub(super) fn has_closing_bracket(bytes: &[u8], start: usize) -> bool {
-    let mut i = start;
-    let mut first = true;
-    let mut after_neg = false;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i = (i + 2).min(bytes.len()),
-            b' ' | b'\t' | b'\r' | b'\n' | b';' => return false,
-            b'^' | b'!' if first => {
-                first = false;
-                after_neg = true;
-                i += 1;
-            }
-            b']' if !first && !after_neg => return true,
-            _ => {
-                first = false;
-                after_neg = false;
-                i += 1;
-            }
-        }
-    }
-    false
 }
 
 impl<'a> ParenScanner<'a> {
@@ -205,17 +144,36 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
-    pub(super) fn step_backtick_double_quote(&mut self, i: usize) -> usize {
-        if self.bytes.get(i..i + 4) == Some(b"\\\\\\\"") {
-            return i + 4;
+    pub(super) fn step_backtick_bs(&mut self, i: usize, close_on_quote: bool) -> Option<usize> {
+        if self.bytes.get(i..i + 4) == Some(b"\\\\\\\\")
+            || self.bytes.get(i..i + 4) == Some(b"\\\\\\\"")
+        {
+            return Some(i + 4);
         }
-        match self.bytes[i] {
-            b'\\' if self.bytes.get(i + 1) == Some(&b'"') => {
+        if self.bytes.get(i..i + 2) == Some(b"\\\"") {
+            if close_on_quote {
                 self.pop_frame(i);
                 self.mark_word_token();
-                i + 2
+                return Some(i + 2);
             }
-            b'\\' => self.step_quoted_escape(i),
+            if i < self.quote_limit {
+                self.mark_word_token();
+                self.note_open_quote(i);
+                self.push_frame(Frame::BacktickDoubleQuote);
+                return Some(i + 2);
+            }
+        }
+        None
+    }
+
+    pub(super) fn step_backtick_double_quote(&mut self, i: usize) -> usize {
+        if self.bytes[i] == b'\\' {
+            if let Some(next) = self.step_backtick_bs(i, true) {
+                return next;
+            }
+            return self.step_quoted_escape(i);
+        }
+        match self.bytes[i] {
             b'`' => {
                 self.pop_frame(i);
                 i
@@ -243,16 +201,12 @@ impl<'a> ParenScanner<'a> {
     pub(super) fn step_brace(&mut self, i: usize, in_double: bool) -> usize {
         match self.bytes[i] {
             b'\\' => {
-                if self.in_double_backtick()
-                    && self.bytes.get(i + 1) == Some(&b'"')
-                    && i < self.quote_limit
-                {
-                    self.note_open_quote(i);
-                    self.push_frame(Frame::BacktickDoubleQuote);
-                    i + 2
-                } else {
-                    self.step_quoted_escape(i)
+                if self.in_double_backtick() {
+                    if let Some(next) = self.step_backtick_bs(i, false) {
+                        return next;
+                    }
                 }
+                self.step_quoted_escape(i)
             }
             b'\n' => {
                 self.line_num += 1;
@@ -344,39 +298,59 @@ impl<'a> ParenScanner<'a> {
             self.line_num += 1;
             return i + 3;
         }
-        if self.in_double_backtick() && self.bytes.get(i + 1) == Some(&b'"') && i < self.quote_limit
-        {
-            self.mark_word_token();
-            self.note_open_quote(i);
-            self.push_frame(Frame::BacktickDoubleQuote);
-            return i + 2;
+        if self.in_double_backtick() {
+            if let Some(next) = self.step_backtick_bs(i, false) {
+                return next;
+            }
         }
         self.mark_word_token();
         (i + 2).min(self.bytes.len())
     }
 
     pub(super) fn is_case_keyword_ahead(&self, end: usize) -> bool {
-        if !matches!(self.bytes.get(end), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            return false;
-        }
-        let mut arg = end;
-        while matches!(self.bytes.get(arg), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            arg += 1;
-        }
-        !is_arith_continuation(self.bytes, arg)
+        let arg = skip_ws_and_cont(self.bytes, end);
+        arg > end && !is_arith_continuation(self.bytes, arg)
     }
 
-    fn starts_with_compound_keyword(&self, mut pos: usize) -> bool {
-        while matches!(self.bytes.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            pos += 1;
-        }
+    fn starts_with_compound_keyword(&self, pos: usize) -> bool {
+        let pos = skip_ws_and_cont(self.bytes, pos);
         let Some((word, end)) = word_at(self.bytes, pos) else {
             return false;
         };
+        if word == b"[[" {
+            return skip_ws_and_cont(self.bytes, end) > end;
+        }
         matches!(
             word,
             b"case" | b"if" | b"for" | b"while" | b"until" | b"select"
         ) && self.is_case_keyword_ahead(end)
+    }
+
+    pub(super) fn step_redir(&mut self, i: usize) -> usize {
+        if self.in_arith() {
+            return i + 1;
+        }
+        if self.bytes.get(i + 1) == Some(&b'(') {
+            self.mark_word_token();
+            self.push_frame(Frame::ProcSubst(i));
+            self.cmd_pos = true;
+            self.at_word_start = true;
+            self.redir_keeps_cmd_pos = false;
+            return i + 2;
+        }
+        self.redir_keeps_cmd_pos = self.cmd_pos;
+        self.cmd_pos = false;
+        self.at_word_start = true;
+        self.clear_word_prefixes();
+        let adv = if matches!(
+            self.bytes.get(i..i + 2),
+            Some(b">|" | b">&" | b"<&" | b"<>")
+        ) {
+            2
+        } else {
+            1
+        };
+        i + adv
     }
 
     /// Follows Bash's arithmetic-first parsing for unspaced `((` / `$((`

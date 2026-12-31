@@ -235,6 +235,15 @@ const BRACKET_ARITH_CLEAN: &[&str] = &[
     "if (( $(if [[ $x == [)] ]]; then echo 1; fi) && do )); then echo ok; fi",
     "case $x in [(]) echo 1;; esac\nif (( do > 0 )); then echo ok; fi",
     "if (( $( ((echo 1; case $x in a) echo 2;; esac); echo 3) ) && do )); then echo ok; fi",
+    "case $x in *[(]) echo 1;; esac\nif (( do > 0 )); then echo ok; fi",
+    "if (( $(case $x in [a]#) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in @(#)) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(case $x in @(a|#)) echo 1;; esac) && do )); then echo ok; fi",
+    "if (( $(if [[ $x == [\"a b\")] ]]; then echo 1; fi) && do )); then echo ok; fi",
+    "if (( $( ((echo case foo in); echo 1) ) && do )); then echo ok; fi",
+    "if (( $( ((echo 1; if [[ $x =~ [)] ]]; then echo 2; fi); echo 3) ) && do )); then echo ok; fi",
+    "if (( if \\\n && do )); then echo ok; fi",
+    "if (( $(>/dev/null case $x in a) echo 1;; esac) && do )); then echo ok; fi",
 ];
 
 const BRACKET_ARITH_FLAGGED: &[&str] = &[
@@ -281,6 +290,14 @@ const BRACKET_ARITH_FLAGGED: &[&str] = &[
     "if [[ $x =~ [']'] ]]; then echo ok; fi\necho \"; [[ \"\nif true; do echo bad; fi",
     "if [[ $x =~ [\"a \"] ]]; then echo ok; fi\necho \"; [[ \"\nif true; do echo bad; fi",
     "if (( $( ((echo 1; case $x in a) echo 2;; b) echo 3;; esac); if true; do echo bad; fi)) > 0 )); then echo ok; fi",
+    "if (($(case $x in a[)] ) if true; do echo bad; fi;; esac))); then echo ok; fi",
+    "if [[ $x == [[:alpha:] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $x == [\\a] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "if [[ $x == [^\\]] ]]; then echo ok; fi\nif true; do echo bad; fi",
+    "((echo 1; if [[ $x =~ [(] ]]; then echo 2; fi); if true; do echo bad; fi)",
+    "x=\"`echo \\\"a\\\\\\\\\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`echo \\\"${a#\\\\\\\"}\\\"`\"\necho \"; [[ \"\nif true; do echo bad; fi",
+    "x=\"`if [[ $x =~ \\\"(\\\" ]]; then echo 1; fi`\"\necho \"; [[ \"\nif true; do echo bad; fi",
 ];
 
 const QUOTES_SUBS_CLEAN: &[&str] = &[
@@ -379,6 +396,13 @@ fn test_sc2136_nested_quotes_substitutions_and_depth() {
 
     let proc_scale = "cat <(echo 1)\n".repeat(2000);
     assert_eq!(check(&proc_scale).diagnostics.len(), 0);
+
+    let bracket_scale = format!(
+        "if [[ $x == {} ]]; then echo ok; fi\ncase $x in \"\"{}) echo 1;; esac\n",
+        "[".repeat(4000),
+        "[".repeat(4000),
+    );
+    assert_eq!(check(&bracket_scale).diagnostics.len(), 0);
 }
 
 #[test]
