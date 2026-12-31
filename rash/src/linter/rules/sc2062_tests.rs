@@ -130,6 +130,10 @@ fn test_issue_1512_quoted_patterns_with_flags_ok() {
         r#"grep <*.log "pat""#,
         r#"grep 2> /dev/null "pat" *.log"#,
         r#"echo "$(grep 'foo*' file)""#,
+        r#"x="$(ssh host "df -h | grep [0-9]+ file")""#,
+        "x=\"`grep 'foo*' file`\"",
+        r#"x="$(grep "foo*" file)""#,
+        r#"echo $((grep * 2))"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -158,10 +162,25 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
         r#"if grep [a-z]* file; then echo ok; fi"#,
         r#"LC_ALL=C grep [a-z]* file"#,
         r#"sudo grep [a-z]* file"#,
+        r#"command -p grep [a-z]* file"#,
         r#"<in.txt grep [a-z]*"#,
         r#"grep $'it\'s' file; grep [a-z]* file2"#,
         r#"grep 2>/dev/null foo* file"#,
         r#"grep &>/dev/null foo* file"#,
+        r#"grep 2>&1 foo* file"#,
+        r#"grep >&2 foo* file"#,
+        r#"grep <&3 foo* file"#,
+        r#"grep >|/dev/null foo* file"#,
+        r#"2>&1 grep [a-z]* file"#,
+        "grep << EOF foo*\nhello\nEOF\n",
+        "grep <<- EOF foo*\n\thello\nEOF\n",
+        "<< EOF grep foo*\nhello\nEOF\n",
+        "<<< input grep foo*\n",
+        "x=\"$(grep -e \"ok*\" -e bad* file)\"",
+        "x=\"$(echo 'a)' && grep foo* file)\"",
+        r#"grep --context 2 foo* file"#,
+        r#"grep --after-context 2 foo* file"#,
+        r#"grep foo$(echo bar)* file"#,
     ] {
         let result = check(code);
         assert_eq!(
@@ -170,4 +189,10 @@ fn test_issue_1512_unquoted_patterns_still_flagged() {
             "Unquoted pattern should trigger SC2062: {code}"
         );
     }
+}
+
+#[test]
+fn test_issue_1512_utf8_unclosed_subst_no_panic() {
+    let _ = check("out=\"$(grep foo* bar # café\n)\"");
+    let _ = check("x=\"$(é");
 }
