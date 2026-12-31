@@ -77,12 +77,16 @@ fn is_prefix_keyword(word: &[u8]) -> bool {
     )
 }
 
+fn is_word_stop(b: u8) -> bool {
+    is_shell_delim(b) || matches!(b, b'$' | b'\\' | b'`' | b'<' | b'>')
+}
+
 fn word_at(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
     if i > 0 && !is_shell_delim(bytes[i - 1]) {
         return None;
     }
     let mut end = i;
-    while end < bytes.len() && !is_shell_delim(bytes[end]) && bytes[end] != b'`' {
+    while end < bytes.len() && !is_word_stop(bytes[end]) {
         end += 1;
     }
     (end > i).then_some((&bytes[i..end], end))
@@ -106,10 +110,37 @@ impl<'a> ParenScanner<'a> {
         )
     }
 
+    fn pop_frame(&mut self) -> Option<Frame> {
+        let popped = self.frames.pop();
+        while self
+            .cases
+            .last()
+            .is_some_and(|c| c.frame_depth > self.frames.len())
+        {
+            self.cases.pop();
+        }
+        popped
+    }
+
+    fn mark_word_token(&mut self) {
+        self.cmd_pos = false;
+        let depth = self.frames.len();
+        if let Some(CaseFrame {
+            frame_depth,
+            phase: CasePhase::InPattern { at_pat_start, .. },
+        }) = self.cases.last_mut()
+        {
+            if *frame_depth == depth {
+                *at_pat_start = false;
+            }
+        }
+    }
+
     fn toggle_backtick(&mut self, i: usize) {
         if let Some(Frame::Backtick(start)) = self.frames.last().copied() {
-            self.frames.pop();
+            self.pop_frame();
             self.regions.push((start, i + 1, false));
+            self.mark_word_token();
         } else {
             self.frames.push(Frame::Backtick(i));
             self.cmd_pos = true;
@@ -127,7 +158,10 @@ impl<'a> ParenScanner<'a> {
                 self.cmd_pos = true;
                 i + 2
             }
-            _ => i + 1,
+            _ => {
+                self.mark_word_token();
+                i + 1
+            }
         }
     }
 
@@ -135,7 +169,8 @@ impl<'a> ParenScanner<'a> {
         match self.bytes[i] {
             b'\\' => (i + 2).min(self.bytes.len()),
             b'}' => {
-                self.frames.pop();
+                self.pop_frame();
+                self.mark_word_token();
                 i + 1
             }
             b'$' => self.step_dollar(i),
@@ -256,19 +291,19 @@ impl<'a> ParenScanner<'a> {
     fn pop_paren_or_subst(&mut self, i: usize) {
         match self.frames.last().copied() {
             Some(Frame::Paren(open)) => {
-                self.frames.pop();
+                self.pop_frame();
                 if open > 0
                     && self.frames.last() == Some(&Frame::Paren(open - 1))
                     && self.bytes.get(i + 1) == Some(&b')')
                 {
                     self.regions.push((open + 1, i + 2, true));
                 }
-                self.cmd_pos = true;
+                self.cmd_pos = false;
             }
             Some(Frame::CmdSubst(start)) => {
-                self.frames.pop();
+                self.pop_frame();
                 self.regions.push((start, i + 1, false));
-                self.cmd_pos = true;
+                self.mark_word_token();
             }
             _ => {}
         }
@@ -316,14 +351,31 @@ impl<'a> ParenScanner<'a> {
         }
     }
 
+    fn step_backslash(&mut self, i: usize) -> usize {
+        if self.bytes.get(i + 1) == Some(&b'\n') {
+            return i + 2;
+        }
+        if self.bytes.get(i + 1..i + 3) == Some(b"\r\n") {
+            return i + 3;
+        }
+        self.mark_word_token();
+        (i + 2).min(self.bytes.len())
+    }
+
     fn step_code(&mut self, i: usize) -> usize {
         if let Some(next) = self.step_case_semi(i) {
             return next;
         }
         match self.bytes[i] {
-            b'\\' => (i + 2).min(self.bytes.len()),
+            b'\\' => self.step_backslash(i),
             b'#' if i == 0 || is_shell_delim(self.bytes[i - 1]) => skip_comment(self.bytes, i),
             b'$' => self.step_dollar(i),
+            b'<' | b'>' if self.bytes.get(i + 1) == Some(&b'(') => {
+                self.mark_word_token();
+                self.frames.push(Frame::CmdSubst(i));
+                self.cmd_pos = true;
+                i + 2
+            }
             b'`' => {
                 self.toggle_backtick(i);
                 i + 1
