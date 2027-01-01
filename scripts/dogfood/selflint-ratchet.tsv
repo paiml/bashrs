@@ -12,7 +12,7 @@
 4	examples/deployment/test.sh
 1	examples/docker-entrypoint/original.sh
 1	examples/factorial.sh
-4	examples/shellcheck-phase2-demo.sh
+3	examples/shellcheck-phase2-demo.sh
 5	rash/benches/fixtures/small_simple.sh
 9	rash/examples/repl/02_security_audit.sh
 3	rash/examples/repl/03_purification_workflow.sh

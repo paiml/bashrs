@@ -68,7 +68,7 @@ pub fn lint_dockerfile_with_profile(source: &str, profile: LintProfile) -> LintR
         }
     }
 
-    result
+    result.in_source_order()
 }
 
 /// Lint a Makefile and return all diagnostics
@@ -111,7 +111,7 @@ pub fn lint_makefile(source: &str) -> LintResult {
     // For DET002, we want to allow timestamps in Makefiles
     // (they're used for build tracking), so we don't run it
 
-    result
+    result.in_source_order()
 }
 
 #[cfg(test)]

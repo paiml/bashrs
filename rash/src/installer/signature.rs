@@ -341,60 +341,32 @@ pub fn verify_sha256(content: &[u8], expected: &Sha256Hash) -> bool {
 
 /// Compute SHA256 hash of content
 pub fn compute_sha256(content: &[u8]) -> Sha256Hash {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    // Simple hash for now - in production use sha2 crate
-    let mut result = [0u8; 32];
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    let hash = hasher.finish();
-
-    // Fill first 8 bytes with hash, rest with content-derived data
-    result[..8].copy_from_slice(&hash.to_le_bytes());
-    for (i, chunk) in content.chunks(8).take(3).enumerate() {
-        let start = 8 + i * 8;
-        let len = chunk.len().min(32 - start);
-        if let (Some(dest), Some(src)) = (result.get_mut(start..start + len), chunk.get(..len)) {
-            dest.copy_from_slice(src);
-        }
-    }
-
-    result
+    use sha2::Digest;
+    sha2::Sha256::digest(content).into()
 }
 
-/// Verify an Ed25519 signature (simplified - use ed25519-dalek in production)
+/// The SHA-256 of `content`, as `sha256sum` prints it.
+pub(crate) fn sha256_hex(content: &[u8]) -> String {
+    hex_encode(&compute_sha256(content))
+}
+
+/// Verify an Ed25519 signature (RFC 8032) over the 32 bytes of a content hash.
+///
+/// A weak public key is refused, because one signature can fit more than one content there.
 pub fn verify_signature(
     content_hash: &Sha256Hash,
     signature: &Signature,
     public_key: &PublicKey,
 ) -> bool {
-    // Simplified verification for now
-    // In production, use ed25519-dalek crate
-    // The signature should be computed over the content hash
-
-    // Basic check: signature should reference the content somehow
-    // Real implementation would use ed25519_dalek::VerifyingKey::verify()
-
-    // For testing purposes, we consider a signature valid if:
-    // 1. It's not all zeros
-    // 2. First 8 bytes match XOR of content hash and public key first 8 bytes
-    if signature.iter().all(|&b| b == 0) {
-        return false;
-    }
-
-    let mut expected = [0u8; 8];
-    for (e, (c, p)) in expected
-        .iter_mut()
-        .zip(content_hash.iter().zip(public_key.iter()))
-    {
-        *e = c ^ p;
-    }
-
-    signature.get(..8) == Some(&expected[..])
+    let signature = ed25519_dalek::Signature::from_bytes(signature);
+    ed25519_dalek::VerifyingKey::from_bytes(public_key)
+        .is_ok_and(|key| key.verify_strict(content_hash, &signature).is_ok())
 }
 
-/// Create a test signature (for testing purposes)
+/// Create 64 bytes that depend on the content and the public key.
+///
+/// This is no signature: it needs no secret, and [`verify_signature`] refuses it.
+#[deprecated(since = "8.4.0", note = "sign with the secret key instead")]
 pub fn create_test_signature(content_hash: &Sha256Hash, public_key: &PublicKey) -> Signature {
     let mut signature = [0u8; 64];
 

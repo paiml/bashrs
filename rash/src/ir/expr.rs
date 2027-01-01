@@ -6,7 +6,6 @@
 //! Call-related converters are in `expr_calls.rs`:
 //! `convert_fn_call_to_value`, `convert_env_call_to_value`, `convert_method_call_to_value`.
 
-use super::optimizations::is_string_value;
 use super::shell_ir;
 use super::{Effect, EffectSet, IrConverter, ShellIR, ShellValue};
 use crate::models::Result;
@@ -40,8 +39,20 @@ impl IrConverter {
         })
     }
 
+    fn convert_command(&self, name: &str, args: &[crate::ast::Expr]) -> Result<ShellIR> {
+        Ok(ShellIR::Exec {
+            cmd: shell_ir::Command {
+                program: self.command_name(name),
+                args: self.convert_args(args)?,
+            },
+            effects: self.analyze_command_effects(name),
+        })
+    }
+
     fn convert_expr_fn_call(&self, name: &str, args: &[crate::ast::Expr]) -> Result<ShellIR> {
         match name {
+            // The program's own function comes before a builtin with the same name.
+            _ if self.kinds.borrow().is_function(name) => self.convert_command(name, args),
             "__format_concat" => {
                 let _value = self.convert_expr_to_value(&crate::ast::Expr::FunctionCall {
                     name: name.to_string(),
@@ -91,20 +102,7 @@ impl IrConverter {
                 _ => Ok(ShellIR::Noop),
             },
             // Regular and stdlib function calls
-            _ => {
-                let program = if crate::stdlib::is_stdlib_function(name) {
-                    crate::stdlib::get_shell_function_name(name)
-                } else {
-                    name.to_string()
-                };
-                Ok(ShellIR::Exec {
-                    cmd: shell_ir::Command {
-                        program,
-                        args: self.convert_args(args)?,
-                    },
-                    effects: self.analyze_command_effects(name),
-                })
-            }
+            _ => self.convert_command(name, args),
         }
     }
 
@@ -112,6 +110,9 @@ impl IrConverter {
         use crate::ast::Expr;
 
         match expr {
+            Expr::FunctionCall { name, args } if name == "__set_element" => {
+                self.convert_set_element(args)
+            }
             Expr::FunctionCall { name, args } => self.convert_expr_fn_call(name, args),
             _ => {
                 // For other expressions, convert to values and wrap in a noop
@@ -133,6 +134,12 @@ impl IrConverter {
                 Literal::I32(n) => Ok(ShellValue::String(n.to_string())),
                 Literal::Str(s) => Ok(ShellValue::String(s.clone())),
             },
+            Expr::Variable(name) if self.arrays.borrow().contains_key(name) => {
+                Err(crate::models::Error::IrGeneration(format!(
+                    "Unsupported use of the whole array `{name}` as a value: a shell variable holds \
+                     one text. Pass each element by itself"
+                )))
+            }
             Expr::Variable(name) => Ok(ShellValue::Variable(name.clone())),
             Expr::FunctionCall { name, args } => self.convert_fn_call_to_value(name, args),
             Expr::Unary { op, operand } => self.convert_unary_to_value(op, operand),
@@ -144,13 +151,11 @@ impl IrConverter {
             } => self.convert_method_call_to_value(receiver, method, args),
             Expr::PositionalArgs => Ok(ShellValue::Arg { position: None }),
             Expr::Index { object, index } => self.convert_index_to_value(object, index),
-            Expr::Array(elems) => {
-                if let Some(first) = elems.first() {
-                    self.convert_expr_to_value(first)
-                } else {
-                    Ok(ShellValue::String("".to_string()))
-                }
-            }
+            Expr::Array(_) => Err(crate::models::Error::IrGeneration(
+                "Unsupported array or tuple as a value: a shell variable holds one text. Pass or \
+                 return each element by itself"
+                    .to_string(),
+            )),
             Expr::Try { .. } => Err(crate::models::Error::IrGeneration(
                 "Unsupported `?` try expression in value position".to_string(),
             )),
@@ -252,6 +257,13 @@ impl IrConverter {
     /// Wraps known-bool variables and `-> bool` function calls as `[ "$x" = true ]`
     /// so `"false"` is not treated as truthy by `test -n` or invalid inside `$((...))`.
     pub(super) fn convert_bool_condition(&self, expr: &crate::ast::Expr) -> Result<ShellValue> {
+        if let crate::ast::Expr::FunctionCall { name, args } = expr {
+            if self.is_plain_command(name) {
+                if let ShellIR::Exec { cmd, .. } = self.convert_expr_fn_call(name, args)? {
+                    return Ok(ShellValue::CommandStatus(cmd));
+                }
+            }
+        }
         let val = self.convert_expr_to_value(expr)?;
         if matches!(
             val,
@@ -278,6 +290,12 @@ impl IrConverter {
         use crate::ast::restricted::UnaryOp;
 
         match op {
+            UnaryOp::Not if self.kinds.borrow().of(operand) == super::kinds::Kind::Num => {
+                Err(crate::models::Error::IrGeneration(
+                    "Unsupported `!` on a number: its value depends on the width of the Rust type"
+                        .to_string(),
+                ))
+            }
             UnaryOp::Not => Ok(ShellValue::LogicalNot {
                 operand: Box::new(self.convert_bool_condition(operand)?),
             }),
@@ -311,36 +329,21 @@ impl IrConverter {
                 }
             });
         }
+        self.check_text_operands(op, left, right)?;
         let left_val = self.convert_expr_to_value(left)?;
         let right_val = self.convert_expr_to_value(right)?;
 
         match op {
-            BinaryOp::Eq => {
-                let is_string = is_string_value(&left_val)
-                    || is_string_value(&right_val)
-                    || self.is_bool_expr(left)
-                    || self.is_bool_expr(right);
+            BinaryOp::Eq | BinaryOp::Ne => {
+                let is_equal = matches!(op, BinaryOp::Eq);
+                let op = match (is_equal, self.compares_text(left, right)) {
+                    (true, true) => shell_ir::ComparisonOp::StrEq,
+                    (true, false) => shell_ir::ComparisonOp::NumEq,
+                    (false, true) => shell_ir::ComparisonOp::StrNe,
+                    (false, false) => shell_ir::ComparisonOp::NumNe,
+                };
                 Ok(ShellValue::Comparison {
-                    op: if is_string {
-                        shell_ir::ComparisonOp::StrEq
-                    } else {
-                        shell_ir::ComparisonOp::NumEq
-                    },
-                    left: Box::new(left_val),
-                    right: Box::new(right_val),
-                })
-            }
-            BinaryOp::Ne => {
-                let is_string = is_string_value(&left_val)
-                    || is_string_value(&right_val)
-                    || self.is_bool_expr(left)
-                    || self.is_bool_expr(right);
-                Ok(ShellValue::Comparison {
-                    op: if is_string {
-                        shell_ir::ComparisonOp::StrNe
-                    } else {
-                        shell_ir::ComparisonOp::NumNe
-                    },
+                    op,
                     left: Box::new(left_val),
                     right: Box::new(right_val),
                 })
@@ -365,6 +368,9 @@ impl IrConverter {
                 left: Box::new(left_val),
                 right: Box::new(right_val),
             }),
+            BinaryOp::Add if self.is_text(left) || self.is_text(right) => {
+                Ok(ShellValue::Concat(vec![left_val, right_val]))
+            }
             BinaryOp::Add => Ok(ShellValue::Arithmetic {
                 op: shell_ir::ArithmeticOp::Add,
                 left: Box::new(left_val),
@@ -429,6 +435,11 @@ impl IrConverter {
         use crate::ast::Expr;
 
         if let Expr::Variable(name) = object {
+            if !self.arrays.borrow().contains_key(name) {
+                return Err(crate::models::Error::IrGeneration(format!(
+                    "Unsupported index expression of `{name}`: it is not an array of this function"
+                )));
+            }
             let idx_val = self.convert_expr_to_value(index)?;
             match idx_val {
                 ShellValue::String(s) => Ok(ShellValue::Variable(format!("{}_{}", name, s))),
@@ -438,7 +449,9 @@ impl IrConverter {
                         index: Box::new(idx_val),
                     })
                 }
-                _ => Ok(ShellValue::Variable(format!("{}_0", name))),
+                _ => Err(crate::models::Error::IrGeneration(format!(
+                    "Unsupported index expression of `{name}`: give the index a `let` of its own"
+                ))),
             }
         } else if matches!(object, Expr::Index { .. }) {
             Err(crate::models::Error::IrGeneration(

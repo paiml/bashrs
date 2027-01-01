@@ -153,16 +153,16 @@ pub const RETIRED: &[(&str, &str)] = &[(
 /// park a code to quiet the guard.
 pub const PARITY: &[&str] = &[
     "SC1003", "SC2001", "SC2021", "SC2024", "SC2043", "SC2050", "SC2054", "SC2094", "SC2103",
-    "SC2119", "SC2120", "SC2124", "SC2209", "SC1007", "SC1014", "SC1020", "SC1028", "SC1078",
-    "SC1079", "SC1083", "SC1087", "SC1090", "SC1091", "SC2002", "SC2003", "SC2004", "SC2005",
-    "SC2006", "SC2007", "SC2015", "SC2016", "SC2018", "SC2019", "SC2025", "SC2028", "SC2029",
-    "SC2030", "SC2031", "SC2034", "SC2035", "SC2037", "SC2038", "SC2044", "SC2046", "SC2048",
-    "SC2053", "SC2059", "SC2060", "SC2062", "SC2063", "SC2068", "SC2076", "SC2086", "SC2088",
-    "SC2089", "SC2090", "SC2091", "SC2097", "SC2098", "SC2102", "SC2105", "SC2112", "SC2113",
-    "SC2115", "SC2116", "SC2122", "SC2125", "SC2126", "SC2128", "SC2129", "SC2140", "SC2143",
-    "SC2145", "SC2148", "SC2153", "SC2154", "SC2155", "SC2157", "SC2162", "SC2164", "SC2166",
-    "SC2168", "SC2178", "SC2181", "SC2182", "SC2188", "SC2198", "SC2204", "SC2206", "SC2207",
-    "SC2230", "SC2236", "SC2244", "SC2249", "SC2295", "SC2310",
+    "SC2119", "SC2120", "SC2124", "SC2209", "SC1007", "SC1014", "SC1020", "SC1028", "SC1073",
+    "SC1078", "SC1079", "SC1083", "SC1087", "SC1090", "SC1091", "SC2002", "SC2003", "SC2004",
+    "SC2005", "SC2006", "SC2007", "SC2015", "SC2016", "SC2018", "SC2019", "SC2025", "SC2028",
+    "SC2029", "SC2030", "SC2031", "SC2034", "SC2035", "SC2037", "SC2038", "SC2044", "SC2046",
+    "SC2048", "SC2053", "SC2059", "SC2060", "SC2062", "SC2063", "SC2068", "SC2076", "SC2086",
+    "SC2088", "SC2089", "SC2090", "SC2091", "SC2097", "SC2098", "SC2102", "SC2105", "SC2112",
+    "SC2113", "SC2115", "SC2116", "SC2122", "SC2125", "SC2126", "SC2128", "SC2129", "SC2140",
+    "SC2143", "SC2145", "SC2148", "SC2153", "SC2154", "SC2155", "SC2157", "SC2162", "SC2164",
+    "SC2166", "SC2168", "SC2178", "SC2181", "SC2182", "SC2188", "SC2198", "SC2204", "SC2206",
+    "SC2207", "SC2230", "SC2236", "SC2244", "SC2249", "SC2295", "SC2310",
     // Divergent in SCOPE rather than in subject, and being reworked by the
     // false-positive lanes that own them; renaming them here would collide with
     // that work. Recorded in docs/SC-CODE-COLLISIONS.md, not resolved.

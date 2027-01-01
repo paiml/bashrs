@@ -7,7 +7,7 @@
 //! (TOCTOU) and symlink attacks. An attacker can create a symlink at the predicted path
 //! to overwrite arbitrary files.
 //!
-//! **Auto-fix**: Replace with mktemp
+//! **Auto-fix**: None. It suggests `mktemp` (#1504)
 //!
 //! ## Examples
 //!
@@ -63,7 +63,7 @@ fn check_line(line: &str, line_num: usize) -> Option<Diagnostic> {
         "Insecure temporary file: hardcoded {folder} path is vulnerable to symlink attacks - use mktemp instead"
     );
     let diag = Diagnostic::new("SEC013", Severity::Warning, message, span);
-    Some(diag.with_fix(Fix::new("$(mktemp)")))
+    Some(diag.with_fix(Fix::for_a_path_in_tmp()))
 }
 
 /// Check for insecure temporary file creation
@@ -136,7 +136,7 @@ mod tests {
         assert!(result.diagnostics[0]
             .fix
             .as_ref()
-            .is_some_and(|f| f.replacement.contains("mktemp")));
+            .is_some_and(|f| f.is_unsafe() && f.suggested_alternatives[0].contains("mktemp")));
     }
 
     #[test]

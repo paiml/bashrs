@@ -105,7 +105,7 @@ impl CorpusRunner {
                 let schema_valid = self.check_schema(&output, entry.format);
                 let output_contains = output.contains(&entry.expected_output);
                 let output_exact = check_exact_match(&output, &entry.expected_output);
-                let output_behavioral = self.check_behavioral(&output, entry.format);
+                let output_behavioral = self.behaves(entry, &output);
                 let coverage_ratio = detect_coverage_ratio(entry.format, &entry.id);
                 let has_test = coverage_ratio > 0.0 || detect_test_exists(&entry.id);
                 let lint_clean = self.check_lint(&output, entry.format);
@@ -192,8 +192,8 @@ impl CorpusRunner {
                 // B_L2: Exact match -- check if expected appears as exact trimmed lines
                 let output_exact = check_exact_match(&output, &entry.expected_output);
 
-                // B_L3: Behavioral equivalence -- execute transpiled shell and verify exit 0
-                let output_behavioral = self.check_behavioral(&output, entry.format);
+                // B_L3: Behavioral equivalence -- the script does what the program does (#1388)
+                let output_behavioral = self.behaves(entry, &output);
 
                 // C: Coverage ratio (V2-8) -- real LLVM coverage or test name fallback
                 let coverage_ratio = detect_coverage_ratio(entry.format, &entry.id);

@@ -69,9 +69,9 @@ The `exec()` function still validates against:
 
 These protections remain active even when shell operators are allowed.
 
-#### Not as a condition
+#### As a condition
 
-Do not write `if exec("cmd") { ... }`. The script would test whether `cmd` prints something, not whether it works ([#1387](https://github.com/paiml/bashrs/issues/1387)). To test for a file, use `if fs_exists("file")`.
+`if exec("cmd") { ... }` asks whether `cmd` works, that is, whether its exit status is 0. What it prints goes to the output of the script. The same holds for `while exec("cmd")`, for `!exec("cmd")`, and for any other command, such as `if grep("-q", "root", "/etc/passwd")`. Up to 8.3.1 the script asked whether `cmd` prints something ([#1387](https://github.com/paiml/bashrs/issues/1387)). To compare what a command prints, use `capture("cmd") == "text"`.
 
 ## Example: Complete Script
 

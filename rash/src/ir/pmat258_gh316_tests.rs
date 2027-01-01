@@ -19,6 +19,14 @@ fn transpile_ok(src: &str) -> String {
     transpile(src, &Config::default()).unwrap_or_else(|e| panic!("transpile failed: {e}"))
 }
 
+/// `transpile` refuses a name that the program does not declare (#1503). The conversion after that
+/// check does not, which is how these tests reach a variable that is not set.
+fn transpile_undeclared_ok(src: &str) -> String {
+    let ast = crate::services::parser::parse(src).unwrap();
+    let ir = super::optimize(super::from_ast(&ast).unwrap(), &Config::default()).unwrap();
+    crate::emitter::emit(&ir).unwrap()
+}
+
 fn transpile_err(src: &str) -> crate::models::Error {
     transpile(src, &Config::default()).expect_err("transpile should have failed")
 }
@@ -238,7 +246,7 @@ fn test_PMAT258_gh316_unwrap_or_else_on_arbitrary_receiver_is_an_error() {
     let src = r#"
         fn main() {
             let s = "hello";
-            let r = s.unwrap_or_else(fallback);
+            let r = s.unwrap_or_else(|| other("x"));
             println!("{}", r);
         }
     "#;
@@ -271,7 +279,7 @@ fn test_PMAT258_unwrap_or_on_unset_variable_yields_default() {
             println!("{}", y);
         }
     "#;
-    let script = transpile_ok(src);
+    let script = transpile_undeclared_ok(src);
     assert!(
         !script.contains("unknown"),
         "unwrap_or must not fall back to \"unknown\":\n{script}"
@@ -325,7 +333,7 @@ fn test_PMAT258_unwrap_or_else_with_simple_closure_body_lowers() {
             println!("{}", y);
         }
     "#;
-    let script = transpile_ok(src);
+    let script = transpile_undeclared_ok(src);
     assert!(
         !script.contains("unknown"),
         "unwrap_or_else with a simple closure body must not fall back to \"unknown\":\n{script}"

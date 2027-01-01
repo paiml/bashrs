@@ -1,0 +1,12 @@
+{
+  "ticket": "1507",
+  "contract": "A function named after SHA-256 or Ed25519 does that",
+  "claim": "compute_sha256 is FIPS 180-4, verify_signature is RFC 8032, and every hash that the installer writes is a SHA-256.",
+  "obligations": [
+    "HASH-001: compute_sha256 gives the values of FIPS 180-4 for `` and `abc`, and what `sha256sum` prints for random content",
+    "HASH-002: verify_signature accepts the signature of the key, and refuses another key, another content, one changed bit, and what create_test_signature makes",
+    "HASH-003: the content hash of a lockfile has 64 hex digits, and a change in any artifact field changes it",
+    "HASH-004: a lockfile of an older bashrs is refused with the way to renew it"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1507_hashes_and_signatures"
+}

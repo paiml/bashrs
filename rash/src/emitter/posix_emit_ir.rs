@@ -72,8 +72,7 @@ impl super::posix::PosixEmitter {
             ShellIR::Return { value } => {
                 let indent_str = get_indent(indent + 1);
                 if let Some(val) = value {
-                    let value_str = self.emit_shell_value(val)?;
-                    writeln!(output, "{indent_str}echo {value_str}")?;
+                    writeln!(output, "{indent_str}{}", self.returned_value(val)?)?;
                 }
                 writeln!(output, "{indent_str}return")?;
                 Ok(())
@@ -247,6 +246,32 @@ impl super::posix::PosixEmitter {
         writeln!(output, "{indent_str}:")?;
         Ok(())
     }
+    /// The command that writes the value of a function. `echo` reads `-n` as an option and, in dash,
+    /// `\\t` as a tab, so it is only for values that cannot hold these (#1503).
+    fn returned_value(&self, value: &ShellValue) -> Result<String> {
+        let is_plain = match value {
+            // `echo` has no option that is a number.
+            ShellValue::String(text) => {
+                text.parse::<i64>().is_ok() || !text.contains('\\') && !text.starts_with('-')
+            }
+            ShellValue::Bool(_)
+            | ShellValue::Arithmetic { .. }
+            | ShellValue::Comparison { .. }
+            | ShellValue::LogicalAnd { .. }
+            | ShellValue::LogicalOr { .. }
+            | ShellValue::LogicalNot { .. }
+            | ShellValue::ArgCount
+            | ShellValue::ExitCode => true,
+            _ => false,
+        };
+        let text = self.emit_shell_value(value)?;
+        Ok(if is_plain {
+            format!("echo {text}")
+        } else {
+            format!("printf '%s\\n' {text}")
+        })
+    }
+
     pub(crate) fn emit_echo_statement(
         &self,
         output: &mut String,
@@ -254,9 +279,7 @@ impl super::posix::PosixEmitter {
         indent: usize,
     ) -> Result<()> {
         let indent_str = get_indent(indent + 1);
-        let value_str = self.emit_shell_value(value)?;
-        // Use echo to return value from function
-        writeln!(output, "{indent_str}echo {value_str}")?;
+        writeln!(output, "{indent_str}{}", self.returned_value(value)?)?;
         Ok(())
     }
     pub(crate) fn emit_for_statement(

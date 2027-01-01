@@ -307,7 +307,7 @@ mkdir /tmp/build    # IDEM001: Non-idempotent
 
 - **396 rules classified** in the rule registry
 - **Shell compatibility** specified for every rule (Universal, NotSh, ShOnly, BashOnly)
-- **60 SC1xxx rules** for source code issues (syntax, encoding, shebang)
+- **61 SC1xxx rules** for source code issues (syntax, encoding, shebang)
 - **325 SC2xxx rules** for shell best practices
 - **Filtering active** in `lint_shell_with_path()`
 

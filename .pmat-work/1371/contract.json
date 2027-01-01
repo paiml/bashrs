@@ -1,0 +1,11 @@
+{
+  "ticket": "1371",
+  "contract": "findings come in the order of the source, the same in every run",
+  "claim": "The findings of a script, a Makefile, a Dockerfile and a devcontainer.json are ordered by line, then column, then code. The set of findings is the one from before.",
+  "obligations": [
+    "ORDER-001: line, column and code never go down from one finding to the next",
+    "ORDER-002: two runs on one text give the same list",
+    "ORDER-003: `lint --fix` writes the same file as before"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1371_order_of_findings"
+}

@@ -1,4 +1,5 @@
 // SC2268: Avoid unnecessary subshells
+use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
 use regex::Regex;
 
@@ -7,13 +8,15 @@ static UNNECESSARY_SUBSHELL: std::sync::LazyLock<Regex> =
 
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
-    for (line_num, line) in source.lines().enumerate() {
+    // #1511: `(a=1` in a text is no subshell. The patterns look at this copy.
+    let masked = mask_text(source);
+    for ((line_num, line), code) in source.lines().enumerate().zip(masked.lines()) {
         let line_num = line_num + 1;
         if line.trim_start().starts_with('#') {
             continue;
         }
 
-        if UNNECESSARY_SUBSHELL.is_match(line) {
+        if UNNECESSARY_SUBSHELL.is_match(code) {
             let diagnostic = Diagnostic::new(
                 "SC2268",
                 Severity::Info,

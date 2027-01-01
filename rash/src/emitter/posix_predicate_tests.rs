@@ -100,3 +100,20 @@ fn test_PREDICATE_004_predicate_with_args_is_not_wrapped() {
         );
     }
 }
+
+#[test]
+fn test_1387_the_trace_names_the_kind_of_a_value() {
+    let status = Command {
+        program: "true".to_string(),
+        args: vec![],
+    };
+    for (value, choice) in [
+        (ShellValue::Bool(true), "bool"),
+        (ShellValue::CommandStatus(status), "cmd_status"),
+    ] {
+        let emitter = PosixEmitter::new_with_tracing();
+        emitter.emit_shell_value(&value).unwrap();
+        let trace = emitter.take_trace();
+        assert!(trace.iter().any(|d| d.choice == choice), "{trace:?}");
+    }
+}

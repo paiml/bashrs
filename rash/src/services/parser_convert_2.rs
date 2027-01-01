@@ -1,47 +1,110 @@
-/// Convert a multi-arg println!/eprintln!/print! into a format_concat expression.
-/// `parsed_args` must have len > 1.
-fn convert_print_format_args(
-    parsed_args: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
-    macro_name: &str,
-) -> Result<Expr> {
-    let first_arg = &parsed_args[0];
-
-    let fmt_value = if let SynExpr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(lit_str),
-        ..
-    }) = first_arg
-    {
-        lit_str.value()
-    } else {
-        return Ok(Expr::FunctionCall {
-            name: print_macro_func_name(macro_name).to_string(),
-            args: vec![convert_expr(first_arg)?],
-        });
+/// The arguments of `println!`, `eprintln!`, `print!` or `format!` as one text value (#1464).
+fn convert_format_args(tokens: proc_macro2::TokenStream, macro_name: &str) -> Result<Expr> {
+    let args = syn::punctuated::Punctuated::<SynExpr, syn::Token![,]>::parse_terminated
+        .parse2(tokens)
+        .map_err(|_| Error::Validation(format!("Invalid {macro_name}! arguments")))?;
+    let mut args = args.iter();
+    let Some(first) = args.next() else {
+        return Ok(Expr::Literal(Literal::Str(String::new())));
     };
-
-    let mut expr_args = Vec::new();
-    for arg_expr in parsed_args.iter().skip(1) {
-        expr_args.push(convert_expr(arg_expr)?);
+    let SynExpr::Lit(syn::ExprLit {
+        lit: Lit::Str(format),
+        ..
+    }) = first
+    else {
+        if args.next().is_some() {
+            return Err(Error::Validation(format!(
+                "The first argument of {macro_name}! must be a string literal"
+            )));
+        }
+        return convert_expr(first);
+    };
+    let values = FormatValues::read(args)?;
+    let mut parts = Vec::new();
+    let mut next = 0;
+    for piece in placeholder::read(&format.value()).map_err(Error::Validation)? {
+        let (arg, layout) = match piece {
+            Piece::Text(text) => {
+                parts.push(Expr::Literal(Literal::Str(text)));
+                continue;
+            }
+            Piece::Value { arg, layout } => (arg, layout),
+        };
+        let index = match arg {
+            Arg::Name(name) => {
+                parts.push(with_layout(values.named(&name), layout));
+                continue;
+            }
+            Arg::Index(index) => index,
+            Arg::Next => {
+                next += 1;
+                next - 1
+            }
+        };
+        let value = values.positional.get(index).ok_or_else(|| {
+            Error::Validation(format!(
+                "{macro_name}! has no argument for a placeholder of `{}`",
+                format.value()
+            ))
+        })?;
+        parts.push(with_layout(value.clone(), layout));
     }
-
-    let segments = parse_format_string(&fmt_value);
-    Ok(build_format_concat(&segments, &expr_args))
+    Ok(match parts.len() {
+        1 => parts.remove(0),
+        _ => Expr::FunctionCall {
+            name: "__format_concat".to_string(),
+            args: parts,
+        },
+    })
 }
 
-/// The only argument of `println!` or `format!`. In a format string without a
-/// placeholder, `{{` and `}}` stand for one brace (#1463).
-fn convert_lone_format_arg(arg: &SynExpr) -> Result<Expr> {
-    if let SynExpr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(text),
-        ..
-    }) = arg
-    {
-        let segments = parse_format_string(&text.value());
-        if let [FormatSegment::Literal(text)] = segments.as_slice() {
-            return Ok(Expr::Literal(Literal::Str(text.clone())));
+/// The arguments after the format string. A named argument also has a position, as in Rust.
+struct FormatValues {
+    positional: Vec<Expr>,
+    names: Vec<(String, usize)>,
+}
+
+impl FormatValues {
+    fn read<'a>(args: impl Iterator<Item = &'a SynExpr>) -> Result<Self> {
+        let mut values = Self {
+            positional: Vec::new(),
+            names: Vec::new(),
+        };
+        for arg in args {
+            let value = match arg {
+                SynExpr::Assign(named) => {
+                    if let SynExpr::Path(name) = &*named.left {
+                        values
+                            .names
+                            .push((path_to_suffix(name), values.positional.len()));
+                    }
+                    &*named.right
+                }
+                value => value,
+            };
+            values.positional.push(convert_expr(value)?);
         }
+        Ok(values)
     }
-    convert_expr(arg)
+
+    /// `{name}` is the argument of this name, else the variable.
+    fn named(&self, name: &str) -> Expr {
+        self.names
+            .iter()
+            .find(|(known, _)| known == name)
+            .and_then(|(_, index)| self.positional.get(*index).cloned())
+            .unwrap_or_else(|| Expr::Variable(name.to_string()))
+    }
+}
+
+fn with_layout(value: Expr, layout: Layout) -> Expr {
+    if layout == Layout::Plain {
+        return value;
+    }
+    Expr::FunctionCall {
+        name: "__format_layout".to_string(),
+        args: vec![Expr::Literal(Literal::Str(layout.spec())), value],
+    }
 }
 
 fn convert_macro_stmt(macro_stmt: &syn::StmtMacro) -> Result<Stmt> {
@@ -59,20 +122,7 @@ fn convert_macro_stmt(macro_stmt: &syn::StmtMacro) -> Result<Stmt> {
         )));
     }
 
-    let tokens = macro_stmt.mac.tokens.clone();
-    let parsed_args: syn::punctuated::Punctuated<syn::Expr, syn::Token![,]> =
-        syn::punctuated::Punctuated::parse_terminated
-            .parse2(tokens.clone())
-            .map_err(|_| Error::Validation(format!("Invalid {macro_name}! arguments")))?;
-
-    let arg = if parsed_args.len() <= 1 {
-        let parsed: syn::Expr = syn::parse2(tokens)
-            .map_err(|_| Error::Validation(format!("Invalid {macro_name}! arguments")))?;
-        convert_lone_format_arg(&parsed)?
-    } else {
-        convert_print_format_args(&parsed_args, &macro_name)?
-    };
-
+    let arg = convert_format_args(macro_stmt.mac.tokens.clone(), &macro_name)?;
     let func_name = print_macro_func_name(&macro_name);
     Ok(Stmt::Expr(Expr::FunctionCall {
         name: func_name.to_string(),
@@ -196,16 +246,20 @@ fn convert_nested_else(
 }
 
 fn convert_repeat_expr(expr_repeat: &syn::ExprRepeat) -> Result<Expr> {
-    let value = convert_expr(&expr_repeat.expr)?;
-    let count = if let SynExpr::Lit(lit) = &*expr_repeat.len {
-        if let syn::Lit::Int(lit_int) = &lit.lit {
-            lit_int.base10_digits().parse::<usize>().unwrap_or(1)
-        } else {
-            1
-        }
-    } else {
-        1
+    let count = match &*expr_repeat.len {
+        SynExpr::Lit(syn::ExprLit {
+            lit: Lit::Int(count),
+            ..
+        }) => count.base10_parse::<usize>().ok(),
+        _ => None,
     };
+    let count = count.ok_or_else(|| {
+        Error::Validation(format!(
+            "Unsupported array length at line {}: it must be a number literal",
+            line_of(&expr_repeat.len)
+        ))
+    })?;
+    let value = convert_expr(&expr_repeat.expr)?;
     Ok(Expr::Array(vec![value; count]))
 }
 
@@ -231,16 +285,49 @@ fn convert_let_expr(expr_let: &syn::ExprLet) -> Result<Expr> {
                 right: Box::new(lhs),
             })
         }
-        _ => Ok(rhs),
+        pattern => Err(Error::Validation(format!(
+            "Unsupported `let` pattern in a condition at line {}: the shell has no `Option` or \
+             `Result`",
+            syn::spanned::Spanned::span(pattern).start().line
+        ))),
     }
 }
 
-fn convert_struct_expr(expr_struct: &syn::ExprStruct) -> Result<Expr> {
-    let mut values = Vec::new();
-    for field in &expr_struct.fields {
-        values.push(convert_expr(&field.expr)?);
+fn line_of(expr: &SynExpr) -> usize {
+    syn::spanned::Spanned::span(expr).start().line
+}
+
+/// `t.1` is element 1 of the tuple `t`. A named field has no such place in the shell (#1503).
+fn convert_field_expr(expr_field: &syn::ExprField) -> Result<Expr> {
+    let syn::Member::Unnamed(position) = &expr_field.member else {
+        return Err(named_field_error(expr_field));
+    };
+    Ok(Expr::Index {
+        object: Box::new(convert_expr(&expr_field.base)?),
+        index: Box::new(Expr::Literal(Literal::U32(position.index))),
+    })
+}
+
+fn named_field_error(expr_field: &syn::ExprField) -> Error {
+    let name = match &expr_field.member {
+        syn::Member::Named(name) => name.to_string(),
+        syn::Member::Unnamed(position) => position.index.to_string(),
+    };
+    let line = syn::spanned::Spanned::span(expr_field).start().line;
+    Error::Validation(format!(
+        "Unsupported field `.{name}` at line {line}: the shell has no structs. Use one variable for \
+         each field"
+    ))
+}
+
+fn cast_type(ty: &SynType) -> String {
+    match ty {
+        SynType::Path(path) => path
+            .path
+            .get_ident()
+            .map_or_else(|| "?".to_string(), ToString::to_string),
+        _ => "?".to_string(),
     }
-    Ok(Expr::Array(values))
 }
 
 fn convert_tuple_expr(expr_tuple: &syn::ExprTuple) -> Result<Expr> {
@@ -259,7 +346,10 @@ fn convert_expr(expr: &SynExpr) -> Result<Expr> {
         SynExpr::Binary(expr_binary) => convert_binary_expr(expr_binary),
         SynExpr::Unary(expr_unary) => convert_unary_expr(expr_unary),
         SynExpr::MethodCall(method_call) => convert_method_call_expr(method_call),
-        SynExpr::Return(ret_expr) => convert_return_expr(ret_expr),
+        SynExpr::Return(_) => Err(Error::Validation(format!(
+            "Unsupported `return` inside an expression at line {}: write it as a statement",
+            line_of(expr)
+        ))),
         SynExpr::Paren(expr_paren) => convert_expr(&expr_paren.expr),
         SynExpr::Array(expr_array) => convert_array_expr(expr_array),
         SynExpr::Reference(expr_ref) => convert_reference_expr(expr_ref),
@@ -276,22 +366,26 @@ fn convert_expr(expr: &SynExpr) -> Result<Expr> {
         }
         SynExpr::Repeat(expr_repeat) => convert_repeat_expr(expr_repeat),
         SynExpr::Block(expr_block) => convert_block_expr(expr_block),
-        SynExpr::Cast(expr_cast) => convert_expr(&expr_cast.expr),
+        SynExpr::Cast(expr_cast) => Ok(Expr::FunctionCall {
+            name: "__cast".to_string(),
+            args: vec![
+                Expr::Literal(Literal::Str(cast_type(&expr_cast.ty))),
+                convert_expr(&expr_cast.expr)?,
+            ],
+        }),
         SynExpr::Match(expr_match) => {
             let match_stmt = convert_match_stmt(expr_match)?;
             Ok(Expr::Block(vec![match_stmt]))
         }
         SynExpr::Tuple(expr_tuple) => convert_tuple_expr(expr_tuple),
-        SynExpr::Closure(expr_closure) => convert_expr(&expr_closure.body),
+        SynExpr::Closure(closure) => Err(closure_error(closure, None)),
         SynExpr::Let(expr_let) => convert_let_expr(expr_let),
-        SynExpr::Struct(expr_struct) => convert_struct_expr(expr_struct),
-        SynExpr::Field(expr_field) => {
-            let object = convert_expr(&expr_field.base)?;
-            Ok(Expr::Index {
-                object: Box::new(object),
-                index: Box::new(Expr::Literal(Literal::I32(0))),
-            })
-        }
+        SynExpr::Struct(_) => Err(Error::Validation(format!(
+            "Unsupported struct value at line {}: the shell has no structs. Use one variable for \
+             each field",
+            line_of(expr)
+        ))),
+        SynExpr::Field(expr_field) => convert_field_expr(expr_field),
         other => Err(unsupported_expr_error(other)),
     }
 }
@@ -317,50 +411,6 @@ fn print_macro_func_name(macro_name: &str) -> &'static str {
         "print" => "rash_print",
         _ => "rash_println",
     }
-}
-
-/// Parse format-string macro args (format!, println!, etc.) into a format_concat expression.
-/// `parts` must have len > 1 (format string + at least one arg).
-fn parse_format_macro_args(parts: &[String], macro_name: &str) -> Result<Expr> {
-    let fmt_str = &parts[0];
-    let parsed = syn::parse_str::<syn::Expr>(fmt_str)
-        .map_err(|_| Error::Validation(format!("Could not parse {macro_name}! format string")))?;
-
-    let fmt_value = if let SynExpr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(lit_str),
-        ..
-    }) = &parsed
-    {
-        lit_str.value()
-    } else {
-        return convert_expr(&parsed);
-    };
-
-    let mut expr_args = Vec::new();
-    for part in &parts[1..] {
-        let arg = syn::parse_str::<syn::Expr>(part)
-            .map_err(|_| Error::Validation(format!("Invalid {macro_name}! argument: {part}")))?;
-        expr_args.push(convert_expr(&arg)?);
-    }
-
-    let segments = parse_format_string(&fmt_value);
-    Ok(build_format_concat(&segments, &expr_args))
-}
-
-fn convert_macro_expr_format(tokens: proc_macro2::TokenStream) -> Result<Expr> {
-    let token_str = tokens.to_string();
-    let parts = split_macro_args(&token_str);
-
-    if parts.len() <= 1 {
-        if let Ok(parsed) = syn::parse_str::<syn::Expr>(&token_str) {
-            return convert_lone_format_arg(&parsed);
-        }
-        return Err(Error::Validation(
-            "Could not parse format! arguments".to_string(),
-        ));
-    }
-
-    parse_format_macro_args(&parts, "format")
 }
 
 fn convert_macro_expr_vec(tokens: proc_macro2::TokenStream) -> Result<Expr> {

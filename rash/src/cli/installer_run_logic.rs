@@ -1,3 +1,4 @@
+use crate::installer::{artifacts, settings};
 use crate::models::{Error, Result};
 use std::path::Path;
 
@@ -50,6 +51,20 @@ pub(crate) fn installer_run_command(
         return Ok(());
     }
 
+    // The run stops here, before it changes anything, if this is the wrong system (#1419).
+    settings::Host::current().check(&spec)?;
+    let from_outside = |name: &str| std::env::var(name).ok();
+    let environment = settings::variables(&spec.installer.environment, &from_outside)?;
+    for step in &spec.step {
+        let known = |name: &str| {
+            environment
+                .get(name)
+                .cloned()
+                .or_else(|| from_outside(name))
+        };
+        settings::variables(&step.environment, &known)?;
+    }
+
     // Phase 3: Set up checkpoint store
     let checkpoint_path =
         checkpoint_dir.map_or_else(|| path.join(".checkpoint"), |p| p.to_path_buf());
@@ -99,7 +114,7 @@ pub(crate) fn installer_run_command(
     let executor_config = ExecutorConfig {
         dry_run,
         use_sudo: false,
-        environment: std::collections::HashMap::new(),
+        environment: environment.into_iter().collect(),
         working_dir: Some(path.display().to_string()),
         timeout_secs: 0,
     };
@@ -109,6 +124,7 @@ pub(crate) fn installer_run_command(
     let failed = installer_execute_steps(
         &spec,
         &executor,
+        &checkpoint_path.join("artifacts"),
         &mut progress,
         &mut store,
         &mut tracing_ctx,
@@ -174,12 +190,15 @@ fn installer_setup_tracing(
 fn installer_execute_steps(
     spec: &crate::installer::InstallerSpec,
     executor: &crate::installer::StepExecutor,
+    artifact_dir: &Path,
     progress: &mut crate::installer::InstallerProgress,
     store: &mut crate::installer::CheckpointStore,
     tracing_ctx: &mut Option<crate::installer::TracingContext>,
     renderer: &crate::installer::TerminalRenderer,
 ) -> Result<Option<String>> {
     let total_steps = spec.step.len();
+    // The steps that failed with `on_failure.action = "continue"`
+    let mut passed_over: Vec<&str> = Vec::new();
 
     for step in &spec.step {
         if let Some(ref mut ctx) = tracing_ctx {
@@ -188,7 +207,22 @@ fn installer_execute_steps(
 
         progress.start_step(&step.id, "Executing...");
         store.start_step(&step.id)?;
-        let error = match executor.execute_step(step) {
+        let missing = step
+            .depends_on
+            .iter()
+            .find(|id| passed_over.contains(&id.as_str()));
+        let run = match missing {
+            Some(id) => failed_before(&format!("it needs step `{id}`, which failed")),
+            None => match artifacts::fetch(spec, step, artifact_dir) {
+                Ok(files) => executor.run_step(step, &files),
+                Err(e) => failed_before(&e.to_string()),
+            },
+        };
+        if run.attempts > 1 {
+            println!("  Step '{}' ran {} times", step.id, run.attempts);
+        }
+        let undone = run.undone;
+        let error = match run.result {
             Ok(result) if result.success => {
                 installer_handle_step_success(step, &result, progress, tracing_ctx);
                 None
@@ -212,12 +246,33 @@ fn installer_execute_steps(
             store.complete_step(&step.id, None)?;
         }
         installer_render_step_progress(progress, renderer, &step.id, total_steps);
-        if error.is_some() {
+        if error.is_none() {
+            continue;
+        }
+        undone.iter().for_each(|line| println!("     {line}"));
+        let on_failure = step.on_failure.as_ref();
+        if let Some(message) = on_failure.and_then(|on_failure| on_failure.message.as_ref()) {
+            println!("     {message}");
+        }
+        if on_failure.is_none_or(|on_failure| on_failure.action != "continue") {
             return Ok(Some(step.id.clone()));
         }
+        println!("     The run goes on: `on_failure.action` is `continue`");
+        passed_over.push(&step.id);
     }
     store.complete_run()?;
     Ok(None)
+}
+
+/// A step that did not start.
+fn failed_before(reason: &str) -> crate::installer::StepRun {
+    crate::installer::StepRun {
+        result: Err(Error::CommandFailed {
+            message: reason.to_string(),
+        }),
+        attempts: 0,
+        undone: Vec::new(),
+    }
 }
 
 /// The condition that does not hold, the last line of what the step said, or its exit status.
@@ -302,7 +357,7 @@ fn installer_finalize_run(
     trace_file: Option<&Path>,
     failed: Option<String>,
 ) -> Result<()> {
-    use crate::installer::{generate_summary, ProgressRenderer};
+    use crate::installer::{generate_summary, ProgressRenderer, StepInfo, StepState};
 
     if let Some(ref mut ctx) = tracing_ctx {
         match &failed {
@@ -336,6 +391,14 @@ fn installer_finalize_run(
         let message = format!("installation failed at step `{step}`");
         return Err(Error::CommandFailed { message });
     }
-    println!("\n\u{2705} Installation completed successfully!");
+    let is_failed = |step: &&StepInfo| matches!(step.state, StepState::Failed { .. });
+    let passed_over = progress.steps().iter().filter(is_failed);
+    let passed_over: Vec<_> = passed_over.map(|step| format!("`{}`", step.id)).collect();
+    if passed_over.is_empty() {
+        println!("\n\u{2705} Installation completed successfully!");
+    } else {
+        let steps = passed_over.join(", ");
+        println!("\nInstallation completed, except for {steps}");
+    }
     Ok(())
 }

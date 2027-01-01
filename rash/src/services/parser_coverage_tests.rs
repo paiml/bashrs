@@ -99,36 +99,23 @@ fn test_assign_array_literal_index() {
 
 #[test]
 fn test_assign_array_variable_index() {
+    // `arr_i` was a variable that nothing reads (#1503).
     let ast = parse(r#"fn main() { let arr = [1]; let i = 0; arr[i] = 5; }"#).unwrap();
-    match &ast.functions[0].body[2] {
-        Stmt::Let {
-            name, declaration, ..
-        } => {
-            assert_eq!(name, "arr_i");
-            assert!(!declaration);
-        }
-        _ => panic!("Expected arr_i"),
-    }
+    assert!(matches!(
+        &ast.functions[0].body[2],
+        Stmt::Expr(Expr::FunctionCall { name, args })
+            if name == "__set_element" && matches!(&args[1], Expr::Variable(i) if i == "i")
+    ));
 }
 
 #[test]
-fn test_assign_field_named_from_impl() {
-    let src = r#"
-        struct Foo { v: u32 }
-        impl Foo { fn set(&mut self) { self.v = 1; } }
-        fn main() { let x = 0; }
-    "#;
-    let ast = parse(src).unwrap();
-    let set_fn = ast.functions.iter().find(|f| f.name == "set").unwrap();
-    match &set_fn.body[0] {
-        Stmt::Let {
-            name, declaration, ..
-        } => {
-            assert_eq!(name, "v");
-            assert!(!declaration);
-        }
-        _ => panic!("Expected field assignment"),
-    }
+fn test_assign_named_field_is_refused() {
+    // The value went into a variable that nothing reads (#1503).
+    let error =
+        parse(r#"struct S { v: u32 } impl S { fn f(&mut self) { self.v = 1; } } fn main() {}"#)
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("the shell has no structs"), "{error}");
 }
 
 #[test]

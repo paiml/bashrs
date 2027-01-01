@@ -61,27 +61,27 @@ impl Lockfile {
 
     /// Compute hash of lockfile content
     fn compute_hash(&self) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = DefaultHasher::new();
-
-        // Hash all artifact data
+        let mut text = String::new();
+        let mut add = |field: &str| text.push_str(&format!("{}:{field}\n", field.len()));
         for artifact in &self.artifacts {
-            artifact.id.hash(&mut hasher);
-            artifact.version.hash(&mut hasher);
-            artifact.sha256.hash(&mut hasher);
-            artifact.url.hash(&mut hasher);
+            add(&artifact.id);
+            add(&artifact.version);
+            add(&artifact.sha256);
+            add(&artifact.url);
         }
-
-        // Hash environment
-        self.environment.source_date_epoch.hash(&mut hasher);
-
-        format!("sha256:{:016x}", hasher.finish())
+        add(&self.environment.source_date_epoch.to_string());
+        format!("sha256:{}", super::signature::sha256_hex(text.as_bytes()))
     }
 
     /// Verify lockfile integrity
     pub fn verify(&self) -> Result<()> {
+        // Up to 8.3.1 the hash had 16 digits and was no SHA-256 (#1507).
+        if self.content_hash.len() == "sha256:".len() + 16 {
+            return Err(Error::Validation(
+                "the lockfile is from an older bashrs: delete it and run `bashrs installer lock`"
+                    .to_string(),
+            ));
+        }
         let computed = self.compute_hash();
         if computed != self.content_hash {
             return Err(Error::Validation(format!(

@@ -29,7 +29,7 @@ mod before;
 #[path = "sc2135_scan.rs"]
 mod scan;
 
-use crate::bash_parser::shell_parse::is_script;
+use crate::bash_parser::shell_parse::{is_script, syntax_error};
 use crate::linter::quoting::{heredoc_body_lines, QuotedRegions};
 use crate::linter::shell_words::mask_text;
 use crate::linter::{Diagnostic, LintResult, Severity, Span};
@@ -345,23 +345,28 @@ pub fn check(source: &str) -> LintResult {
     let mut before = before::Before::default();
     // #1482: `# wait while it loads, then go on` is no loop. The patterns look at this copy.
     let masked = mask_text(source);
-    // #1496: in a script that the shell can read, each `then` has its `if`, except in a string
-    // or a here-document. The regular expression is much faster, so it goes first.
-    let has_loop_then = WHILE_THEN.is_match(&masked) || FOR_THEN.is_match(&masked);
-    let is_readable = has_loop_then && is_script(source);
     let strings = QuotedRegions::analyze(source);
     let heredoc_lines = heredoc_body_lines(source);
+    // #1496: in a script that the shell can read, each `then` outside a string has its `if`.
+    // The regular expression is much faster, so it goes first.
+    let has_loop_then = WHILE_THEN.is_match(&masked) || FOR_THEN.is_match(&masked);
+    let is_readable = has_loop_then && is_script(source);
 
     for ((line_num, raw), code) in source.split('\n').enumerate().zip(masked.split('\n')) {
         let line_num = line_num + 1;
         let line = code.strip_suffix('\r').unwrap_or(code);
-        // The columns of the strings, where a readable script can still hold a faulty loop.
-        // The body of a here-document has no strings, and its line is judged by itself.
+        // The body of a here-document is no string.
         let is_body = heredoc_lines.contains(&line_num);
-        let readable = if is_body {
-            (has_loop_then && is_script(raw)).then_some(&[][..])
+        let quoted = if is_body {
+            &[]
         } else {
-            is_readable.then(|| strings.ranges_for(line_num))
+            strings.ranges_for(line_num)
+        };
+        // A line in a here-document is judged by itself: the script around it says nothing.
+        let is_readable = if is_body {
+            has_loop_then && is_script(raw)
+        } else {
+            is_readable
         };
         // The loop on this line is judged against the lines before it. This
         // line's own status only affects the lines after it.
@@ -395,7 +400,8 @@ pub fn check(source: &str) -> LintResult {
         loop_then(
             &mut result,
             (line_num, raw, line),
-            (allow_loops, readable),
+            quoted,
+            (allow_loops, is_readable),
             ("while", &WHILE_THEN),
             "'while' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -404,7 +410,8 @@ pub fn check(source: &str) -> LintResult {
         loop_then(
             &mut result,
             (line_num, raw, line),
-            (allow_loops, readable),
+            quoted,
+            (allow_loops, is_readable),
             ("for", &FOR_THEN),
             "'for' loops use 'do', not 'then'. Change 'then' to 'do'",
         );
@@ -413,13 +420,27 @@ pub fn check(source: &str) -> LintResult {
     result
 }
 
+/// The string around the byte at `at`.
+fn string_at(at: usize, strings: &[(usize, usize)]) -> Option<&(usize, usize)> {
+    let mut strings = strings.iter();
+    strings.find(|(from, to)| (*from..=*to).contains(&(at + 1)))
+}
+
+/// Is the byte at `at` in a string that the shell can read as a script? In
+/// `sh -c 'for f in *; do if a; then b; fi; done'` the loop is correct (#1506).
+fn is_in_a_script(line: &str, at: usize, strings: &[(usize, usize)]) -> bool {
+    let text = string_at(at, strings).and_then(|&(from, to)| line.get(from.saturating_sub(1)..to));
+    text.is_some_and(|text| syntax_error(text.trim_matches(['\'', '"'])).is_none())
+}
+
 /// Adds the `kw ... then` finding for `raw` (line `line_num`), unless the earlier lines allow
 /// suppression and the whole line parses as one loop. The loop word must stand in `code`, the
 /// line without text; its `then` may be text, because such a loop is broken as well.
 fn loop_then(
     result: &mut LintResult,
     (line_num, raw, code): (usize, &str, &str),
-    (allow_loops, readable): (bool, Option<&[(usize, usize)]>),
+    strings: &[(usize, usize)],
+    (allow_loops, is_readable): (bool, bool),
     (kw, pattern): (&str, &Regex),
     message: &str,
 ) {
@@ -427,13 +448,10 @@ fn loop_then(
     if !pattern.is_match(line) || (allow_loops && !reported(raw, kw)) {
         return;
     }
-    let is_string = |at: usize, strings: &[(usize, usize)]| {
-        let mut strings = strings.iter();
-        strings.any(|(from, to)| (*from..=*to).contains(&(at + 1)))
-    };
     let is_code = |at: usize| {
         code.get(at..).is_some_and(|rest| rest.starts_with(kw))
-            && readable.is_none_or(|strings| is_string(at, strings))
+            && !is_in_a_script(line, at, strings)
+            && !(is_readable && string_at(at, strings).is_none())
     };
     let mut starts = line.match_indices(kw).filter(|(at, _)| is_code(*at));
     let found = starts.find_map(|(at, _)| pattern.find_at(line, at).filter(|m| m.start() == at));

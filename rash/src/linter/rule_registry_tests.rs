@@ -2,6 +2,12 @@ use super::*;
 use crate::linter::shell_type::ShellType;
 
 #[test]
+fn test_1455_sc1073_is_registered() {
+    let compat = get_rule_compatibility("SC1073");
+    assert_eq!(compat, Some(ShellCompatibility::Universal));
+}
+
+#[test]
 fn test_sec_rules_are_universal() {
     for i in 1..=8 {
         let rule_id = format!("SEC{:03}", i);
@@ -75,9 +81,8 @@ fn test_registry_has_373_rules() {
     // Batch 18: 0 NotSh + 7 Universal = 7 rules (SC2008-SC2014 file/command best practices)
     // Batch 19: 0 NotSh + 20 Universal = 20 rules (MAKE001-MAKE020 Makefile linter rules)
     // Batch 20: 5 PERF + 5 PORT (ShOnly) + 5 REL = 15 rules (performance, portability, reliability)
-    // SC1xxx: 60 rules (shebang, quoting, spacing, syntax, here-doc, unicode, portability, source)
-    // Total: 396 rules
-    assert_eq!(RULE_REGISTRY.len(), 395);
+    // SC1xxx: 61 rules (shebang, quoting, spacing, syntax, here-doc, unicode, portability, source)
+    assert_eq!(RULE_REGISTRY.len(), 396);
 }
 
 #[test]

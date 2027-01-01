@@ -5,7 +5,7 @@
 //! Production code MUST NOT use unwrap() (Cloudflare-class defect prevention).
 //!
 //! ## Module structure
-//! - `convert`: Core AST-to-IR entry point, shadow/loop helpers
+//! - `convert`: Core AST-to-IR entry point, the scope of what is known about a variable
 //! - `convert_stmt`: Top-level statement conversion (`convert_stmt`, `convert_stmts`)
 //! - `convert_fn`: Function-context statement conversion (`convert_stmt_in_function`)
 //! - `expr`: Expression-to-ShellValue conversion (operators, literals, index)
@@ -17,14 +17,26 @@ pub mod dockerfile_ir;
 pub mod effects;
 pub mod shell_ir;
 
-mod bool_output;
 mod convert;
 mod convert_fn;
 mod convert_stmt;
 mod expr;
 mod expr_calls;
+mod format_layout;
+mod kinds;
+mod lower;
 mod optimizations;
 mod pattern;
+mod typed_ops;
+mod value_output;
+
+pub(crate) use lower::commands::unusual_commands;
+
+/// Does the program have a function like `fn helm(args: &str) {}`, which stands for a command?
+#[cfg(test)]
+pub(crate) fn declares_commands(ast: &RestrictedAst) -> bool {
+    kinds::Kinds::of_functions(ast).declares_commands()
+}
 
 #[cfg(test)]
 mod tests;
@@ -85,6 +97,13 @@ pub fn from_ast(ast: &RestrictedAst) -> Result<ShellIR> {
     converter.convert(ast)
 }
 
+/// Convert the AST of a source text to Shell IR. Unlike [`from_ast`], it refuses a name that the
+/// program does not declare.
+pub(crate) fn from_source_ast(ast: &RestrictedAst) -> Result<ShellIR> {
+    lower::names::check(ast)?;
+    from_ast(ast)
+}
+
 /// Optimize Shell IR based on configuration
 pub fn optimize(ir: ShellIR, config: &Config) -> Result<ShellIR> {
     if !config.optimize {
@@ -106,9 +125,7 @@ struct IrConverter {
     /// Track array variables: name → element count
     /// Used to expand `for x in arr` into `for x in "$arr_0" "$arr_1" ...`
     arrays: std::cell::RefCell<std::collections::HashMap<String, usize>>,
-    /// Track declared variables for shadow detection in loop bodies.
-    /// When a `let x = ...` (declaration=true) appears inside a loop body
-    /// and `x` is already in this set, it's a shadow that needs renaming.
+    /// The variables that the current function has declared so far.
     declared_vars: std::cell::RefCell<std::collections::HashSet<String>>,
     /// User-defined functions whose Rust return type is `bool`.
     bool_functions: std::cell::RefCell<std::collections::HashSet<String>>,
@@ -116,6 +133,8 @@ struct IrConverter {
     bool_vars: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Local array variables known to hold `bool` elements.
     bool_arrays: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// What the variables of the current function hold.
+    kinds: std::cell::RefCell<kinds::Kinds>,
 }
 
 #[cfg(test)]

@@ -149,15 +149,15 @@ fn test_SPCOV_009_assign_array_index() {
 }
 
 #[test]
-fn test_SPCOV_010_assign_field() {
+fn test_SPCOV_010_assign_field_is_refused() {
     let code = r#"
         fn main() {
             let s = "hello";
             self.value = 42;
         }
     "#;
-    // self.value assignment strips receiver
-    parse_ok(code);
+    // It has no form in the shell (#1464, #1503).
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 #[test]
@@ -305,14 +305,14 @@ fn test_SPCOV_022_compound_assign_array_index() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_SPCOV_023_compound_assign_field() {
+fn test_SPCOV_023_compound_assign_field_is_refused() {
     let code = r#"
         fn main() {
             let s = "x";
             self.count += 1;
         }
     "#;
-    parse_ok(code);
+    assert!(crate::services::parser::parse(code).is_err());
 }
 
 // ---------------------------------------------------------------------------

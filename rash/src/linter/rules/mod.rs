@@ -26,6 +26,7 @@ pub mod sc1065;
 pub mod sc1066;
 pub mod sc1068;
 pub mod sc1069;
+pub mod sc1073;
 pub mod sc1075;
 pub mod sc1076;
 pub mod sc1078;

@@ -37,6 +37,26 @@ fn extract_delimiter<'a>(caps: &'a regex::Captures<'a>) -> Option<&'a str> {
         .map(|m| m.as_str())
 }
 
+/// Is `((` still open after `before`? Then `<<` is a shift (#1506).
+fn in_arithmetic(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let mut depth = 0_usize;
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'(' if depth > 0 || bytes.get(i + 1) == Some(&b'(') => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+/// Is `delimiter` a word of `rest`? `> EOF.txt` names another one (#1506).
+fn has_word(rest: &str, delimiter: &str) -> bool {
+    let mut words = rest.split(|c: char| c.is_whitespace() || ";&|()".contains(c));
+    words.any(|word| word.trim_matches(['"', '\'', '\\']) == delimiter)
+}
+
 /// Check for heredoc delimiter appearing on the same line as content
 pub fn check(source: &str) -> LintResult {
     let mut result = LintResult::new();
@@ -48,13 +68,18 @@ pub fn check(source: &str) -> LintResult {
             continue;
         }
 
-        if let Some(caps) = HEREDOC_START.captures(line) {
+        let mut starts = HEREDOC_START.captures_iter(line);
+        let is_heredoc = |caps: &regex::Captures<'_>| {
+            let start = caps.get(0).map_or(0, |m| m.start());
+            !in_arithmetic(&line[..start])
+        };
+        if let Some(caps) = starts.find(is_heredoc) {
             if let Some(delimiter) = extract_delimiter(&caps) {
                 let full_match = caps.get(0).unwrap();
                 let after_heredoc = &line[full_match.end()..];
 
                 // Check if the delimiter appears again in the remainder of the line
-                if after_heredoc.contains(delimiter) {
+                if has_word(after_heredoc, delimiter) {
                     let col = full_match.start() + 1;
                     let span = Span::new(line_num, col, line_num, col + full_match.len());
                     let diag = Diagnostic::new(
@@ -78,6 +103,19 @@ pub fn check(source: &str) -> LintResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_1506_which_parens_are_arithmetic() {
+        for (before, expected) in [
+            ("(cat ", false),
+            ("$((1 ", true),
+            ("$((a) ", true),
+            ("$((1 + (a) ", true),
+            ("$((1 + (a))) ", false),
+        ] {
+            assert_eq!(in_arithmetic(before), expected, "{before}");
+        }
+    }
 
     #[test]
     fn test_sc1041_detects_delimiter_on_same_line() {

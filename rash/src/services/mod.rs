@@ -2,6 +2,7 @@
 pub mod parser;
 
 mod nesting;
+pub(crate) mod placeholder;
 
 #[cfg(test)]
 mod tests;

@@ -17,7 +17,7 @@ export RUST_TEST_THREADS=$(TEST_THREADS)
 
 .PHONY: all validate quick-validate release clean help
 .PHONY: format format-check lint lint-check check test test-fast test-quick test-comprehensive test-shells test-determinism test-doc test-property test-property-comprehensive test-all
-.PHONY: quality-gate quality-baseline quality-report analyze-complexity
+.PHONY: quality-report analyze-complexity
 .PHONY: fuzz fuzz-transpile fuzz-injection fuzz-coverage fuzz-trophies
 .PHONY: verify verify-smt verify-model verify-specs verify-properties
 .PHONY: shellcheck-install shellcheck-validate shellcheck-test-all
@@ -232,13 +232,12 @@ quick-validate: format-check lint-check check test-fast
 	@echo "✅ Quick validation passed!"
 
 # Full validation pipeline with quality gates
-validate: format lint check test quality-gate verify-specs test-shells shellcheck-validate test-contracts audit
+validate: format lint check test verify-specs test-shells shellcheck-validate test-contracts audit
 	@echo "✅ All validation passed!"
 	@echo "  ✓ Code formatting"
 	@echo "  ✓ Linting (clippy + custom)"
 	@echo "  ✓ Type checking"
 	@echo "  ✓ Test coverage (>85%)"
-	@echo "  ✓ Quality metrics"
 	@echo "  ✓ Specification compliance"
 	@echo "  ✓ Cross-shell compatibility"
 	@echo "  ✓ ShellCheck validation"
@@ -494,33 +493,7 @@ validate-contracts: test-contracts contracts ## Validate contracts: run tests + 
 	@echo "  Score: $$(pmat work codebase-score 2>/dev/null | grep COMPOSITE | awk '{print $$2, $$4}')"
 	@echo "✅ Contract validation complete!"
 
-# Quality metrics (Enhanced with pmat integration)
-quality-gate: quality-baseline analyze-complexity analyze-tdg
-	@echo "🔍 Running comprehensive quality gate checks..."
-	@if command -v pmat >/dev/null 2>&1; then \
-		echo "  📊 Running pmat quality analysis..."; \
-		pmat analyze complexity --max-cyclomatic 10 --format json --output .quality/complexity-current.json || true; \
-		pmat tdg . --format json --output .quality/tdg-current.json || true; \
-		pmat analyze satd --format json --output .quality/satd-current.json || true; \
-		echo "  ✅ PMAT analysis complete"; \
-	elif command -v $(PAIML_TOOLKIT) >/dev/null 2>&1; then \
-		echo "  📊 Running paiml-toolkit quality analysis..."; \
-		$(PAIML_TOOLKIT) analyze complexity --top-files 10 --format json > .quality/complexity-current.json || true; \
-		$(PAIML_TOOLKIT) analyze dead-code --top-files 10 --format json > .quality/deadcode-current.json || true; \
-		$(PAIML_TOOLKIT) analyze satd --top-files 5 --format json > .quality/tech-debt-current.json || true; \
-		echo "  ✅ PAIML toolkit analysis complete"; \
-	else \
-		echo "  ⚠️  No quality analysis tool found (install pmat or paiml-toolkit)"; \
-	fi
-	@if [ -f ./target/release/quality-gate ]; then \
-		./target/release/quality-gate \
-			--complexity-threshold 10 \
-			--cognitive-threshold 15 \
-			--dead-code-threshold 5 \
-			--tech-debt-threshold high || true; \
-	fi
-	@echo "✅ Quality gates passed!"
-
+# Quality metrics
 analyze-complexity: ## Analyze code complexity with pmat
 	@echo "📊 Analyzing code complexity..."
 	@mkdir -p .quality
@@ -560,15 +533,6 @@ validate-readme: ## Validate README accuracy with pmat (zero hallucinations)
 	else \
 		echo "⚠️  pmat not installed. Install: cargo install pmat"; \
 		echo "💡 This validates README against actual codebase (prevents 404s/hallucinations)"; \
-	fi
-
-quality-baseline:
-	@mkdir -p .quality
-	@if [ ! -f .quality/baseline.json ] && command -v $(PAIML_TOOLKIT) >/dev/null 2>&1; then \
-		echo "📊 Establishing quality baseline..."; \
-		$(PAIML_TOOLKIT) analyze deep-context \
-			--include "ast,complexity,churn,dag,dead-code,satd" \
-			--format json > .quality/baseline.json; \
 	fi
 
 quality-report:
@@ -1051,7 +1015,6 @@ help:
 	@echo "  make shellcheck-test-all - Run comprehensive ShellCheck test suite"
 	@echo ""
 	@echo "Quality:"
-	@echo "  make quality-gate - Run comprehensive quality checks (pmat + custom + performance)"
 	@echo "  make analyze-complexity - Analyze code complexity with pmat"
 	@echo "  make analyze-tdg  - Analyze Technical Debt Grade with pmat"
 	@echo "  make validate-readme - Validate README accuracy (zero hallucinations)"

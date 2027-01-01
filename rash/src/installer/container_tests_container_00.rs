@@ -98,11 +98,19 @@ fn test_CONTAINER_011_matrix_simulate() {
     let config = MatrixConfig::from_platform_string("ubuntu:22.04,debian:12");
     let mut matrix = ContainerTestMatrix::new(&installer_path, config);
 
-    let summary = matrix.simulate();
+    for platform in matrix.config().platforms.clone() {
+        let result = if platform.image.contains("debian") {
+            PlatformResult::failed(platform, std::time::Duration::from_secs(1), "step `b`")
+        } else {
+            PlatformResult::passed(platform, std::time::Duration::from_secs(1), 2)
+        };
+        matrix.add_result(result);
+    }
+    let summary = matrix.generate_summary(std::time::Duration::from_secs(2));
 
     assert_eq!(summary.total, 2);
-    assert_eq!(summary.passed, 2);
-    assert_eq!(summary.failed, 0);
+    assert_eq!(summary.passed, 1);
+    assert_eq!(summary.failed, 1);
 }
 
 #[test]
@@ -113,7 +121,9 @@ fn test_CONTAINER_012_matrix_format_results() {
 
     let config = MatrixConfig::from_platform_string("ubuntu:22.04");
     let mut matrix = ContainerTestMatrix::new(&installer_path, config);
-    matrix.simulate();
+    let platform = matrix.config().platforms[0].clone();
+    let second = std::time::Duration::from_secs(1);
+    matrix.add_result(PlatformResult::passed(platform, second, 2));
 
     let output = matrix.format_results();
 
@@ -130,7 +140,9 @@ fn test_CONTAINER_013_matrix_to_json() {
 
     let config = MatrixConfig::from_platform_string("ubuntu:22.04");
     let mut matrix = ContainerTestMatrix::new(&installer_path, config);
-    matrix.simulate();
+    let platform = matrix.config().platforms[0].clone();
+    let second = std::time::Duration::from_secs(1);
+    matrix.add_result(PlatformResult::passed(platform, second, 2));
 
     let json = matrix.to_json();
 
@@ -304,4 +316,13 @@ fn test_CONTAINER_018_escape_json() {
     assert_eq!(escape_json("hello"), "hello");
     assert_eq!(escape_json("line1\nline2"), "line1\\nline2");
     assert_eq!(escape_json("say \"hi\""), "say \\\"hi\\\"");
+}
+
+/// #1419: it reported 7 passed steps for a platform that never ran
+#[test]
+#[allow(deprecated)]
+fn test_1419_simulate_invents_no_result() {
+    let config = MatrixConfig::from_platform_string("ubuntu:22.04,debian:12");
+    let summary = ContainerTestMatrix::new("installer", config).simulate();
+    assert_eq!((summary.total, summary.passed, summary.skipped), (2, 0, 2));
 }

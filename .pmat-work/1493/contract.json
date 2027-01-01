@@ -1,0 +1,12 @@
+{
+  "ticket": "1493",
+  "contract": "SEC008 and SEC015 know the shell behind a path, `sudo`, `env` and the like",
+  "claim": "A download piped into a shell is an error, however the shell is written. A pipe into another command, and `||`, is none.",
+  "obligations": [
+    "PIPE-001: `/bin/sh`, `sudo -E bash`, `sudo -u a bash`, `/usr/bin/env bash`, `env X=1 sh`, `|& sh` and `exec sh` are reported by both rules",
+    "PIPE-002: `sha256sum`, `shasum`, `shuf`, `sudo tee /bin/sh` and `env FOO=sh cat` are not",
+    "PIPE-003: `curl … || sh other.sh` is not: `||` is no pipe",
+    "PIPE-004: every form that 8.3.1 reports is still reported"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1493_pipe_into_a_shell"
+}

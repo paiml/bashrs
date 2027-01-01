@@ -13,6 +13,8 @@ use std::rc::Rc;
 mod cond;
 #[cfg(test)]
 mod cond_tests;
+#[cfg(test)]
+mod limits_tests;
 mod operand;
 mod pattern;
 mod split_token;
@@ -70,8 +72,6 @@ pub struct Parser {
     sh: bool,
     /// Read `@(a|b)` as a word, and not as an error
     patterns: bool,
-    /// Refuse the wrong forms that `purify` reads: `a > 2>x`, `a | ! b` and `for x in a; ;; do`
-    strict: bool,
     /// In a word of `[[ ]]`, where a pattern is read as several words, as
     /// `purify` expects
     in_test: bool,
@@ -112,7 +112,6 @@ impl Parser {
             in_string: false,
             sh: false,
             patterns: false,
-            strict: false,
             in_test: false,
             nesting: 0,
             height: 0,
@@ -182,6 +181,15 @@ impl Parser {
         Err(Unparsed {
             line: self.line,
             reason: reason.into(),
+            is_limit: false,
+        })
+    }
+
+    /// What this parser does not model, though a shell may.
+    fn limit<T>(&self, reason: impl Into<String>) -> R<T> {
+        self.err(reason).map_err(|error| Unparsed {
+            is_limit: true,
+            ..error
         })
     }
 
@@ -190,6 +198,8 @@ impl Parser {
         Err(Unparsed {
             line,
             reason: format!("unterminated {what}"),
+            // bash ends it at the end of the text, with a warning.
+            is_limit: what.starts_with("here-document"),
         })
     }
 
@@ -318,6 +328,18 @@ impl Parser {
         }
     }
 
+    /// The word `w` that belongs to the `opener` of line `line`.
+    fn expect_part(&mut self, w: &str, opener: &str, line: usize) -> R<()> {
+        self.expect_word(w).map_err(|error| Unparsed {
+            reason: error.reason.replacen(
+                "`,",
+                &format!("` for the `{opener}` of line {line},"),
+                1,
+            ),
+            ..error
+        })
+    }
+
     fn describe_word(&self) -> String {
         match self.peek_word_text() {
             Some(w) => format!("`{w}`"),
@@ -334,7 +356,7 @@ impl Parser {
             return self.err(format!("unexpected {}", self.describe_word()));
         }
         if !self.pending.is_empty() {
-            return self.err("here-document has no body");
+            return self.limit("here-document has no body");
         }
         self.place_here_strings(0, true);
         Ok(body)
@@ -435,7 +457,7 @@ impl Parser {
             let right = self.parse_pipeline()?;
             self.height += 1;
             if self.height > MAX_HEIGHT {
-                return self.err(format!("a chain of more than {MAX_HEIGHT} commands"));
+                return self.limit(format!("a chain of more than {MAX_HEIGHT} commands"));
             }
             let (line, start) = (left.line, left.span.start - self.base);
             left = Node {
@@ -510,7 +532,7 @@ impl Parser {
         let mut both = Vec::new();
         while self.pipe_operator(&mut both) {
             self.skip_blanks_and_newlines()?;
-            if self.strict && self.peek_word_text().as_deref() == Some("!") {
+            if self.peek_word_text().as_deref() == Some("!") {
                 return self.err("a `!` after a `|`");
             }
             stages.push(self.parse_command()?);
@@ -539,7 +561,7 @@ impl Parser {
     /// each level needs stack space.
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if self.nesting == MAX_NESTING {
-            return self.err(format!("nested more than {MAX_NESTING} levels deep"));
+            return self.limit(format!("nested more than {MAX_NESTING} levels deep"));
         }
         self.nesting += 1;
         let beside = std::mem::take(&mut self.height);
@@ -574,20 +596,21 @@ impl Parser {
         } else if self.peek() == Some('{')
             && matches!(self.at(1), None | Some(' ') | Some('\t') | Some('\n'))
         {
+            let line = self.line;
             self.bump();
             let body = self.parse_body()?;
-            self.expect_word("}")?;
+            self.expect_part("}", "{", line)?;
             Kind::Group { body }
         } else {
             match self.peek_word_text().as_deref() {
                 Some("if") => self.parse_if()?,
                 Some(w @ ("while" | "until")) => {
-                    let until = w == "until";
+                    let (until, line) = (w == "until", self.line);
                     self.adv(w.len());
                     let cond = self.parse_body()?;
-                    self.expect_word("do")?;
+                    self.expect_part("do", w, line)?;
                     let body = self.parse_body()?;
-                    self.expect_word("done")?;
+                    self.expect_part("done", w, line)?;
                     Kind::Loop { until, cond, body }
                 }
                 Some("for") => self.parse_for(false)?,
@@ -654,9 +677,10 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> R<Kind> {
+        let line = self.line;
         self.adv(2);
         let cond = self.parse_body()?;
-        self.expect_word("then")?;
+        self.expect_part("then", "if", line)?;
         let then_body = self.parse_body()?;
         let mut elifs = Vec::new();
         let mut else_body = None;
@@ -666,7 +690,7 @@ impl Parser {
                 Some("elif") => {
                     self.adv(4);
                     let cond = self.parse_body()?;
-                    self.expect_word("then")?;
+                    self.expect_part("then", "if", line)?;
                     let body = self.parse_body()?;
                     elifs.push(Elif { cond, body });
                 }
@@ -677,30 +701,13 @@ impl Parser {
                 _ => break,
             }
         }
-        self.expect_word("fi")?;
+        self.expect_part("fi", "if", line)?;
         Ok(Kind::If {
             cond,
             then_body,
             elifs,
             else_body,
         })
-    }
-
-    /// Skips `;` and newlines (reading any pending here-documents).
-    fn skip_separators(&mut self) -> R<()> {
-        loop {
-            self.skip_blanks();
-            match self.peek() {
-                Some(';') => {
-                    self.bump();
-                }
-                Some('\n') => {
-                    self.bump();
-                    self.read_heredocs()?;
-                }
-                _ => return Ok(()),
-            }
-        }
     }
 
     /// One `;` or newline can end the header of `for`, and more newlines can follow.
@@ -710,18 +717,18 @@ impl Parser {
             self.bump();
         }
         self.skip_blanks_and_newlines()?;
-        if self.strict && self.peek() == Some(';') {
+        if self.peek() == Some(';') {
             return self.err("unexpected `;` before `do`");
         }
-        self.skip_separators()
+        Ok(())
     }
 
     /// `do LIST done`, after the loop header.
-    fn parse_do_done(&mut self) -> R<Vec<Node>> {
+    fn parse_do_done(&mut self, opener: &str, line: usize) -> R<Vec<Node>> {
         self.end_loop_header()?;
-        self.expect_word("do")?;
+        self.expect_part("do", opener, line)?;
         let body = self.parse_body()?;
-        self.expect_word("done")?;
+        self.expect_part("done", opener, line)?;
         Ok(body)
     }
 
@@ -755,8 +762,9 @@ impl Parser {
     }
 
     fn parse_for(&mut self, select: bool) -> R<Kind> {
-        let start = self.i;
-        self.adv(if select { 6 } else { 3 });
+        let (start, line) = (self.i, self.line);
+        let opener = if select { "select" } else { "for" };
+        self.adv(opener.len());
         self.skip_blanks();
         if self.looking_at("((") && !select {
             let inner = match self.scan_arith(2) {
@@ -764,7 +772,7 @@ impl Parser {
                 None => return self.err("malformed `for ((` loop header"),
             };
             let header = self.span(start);
-            let body = self.parse_do_done()?;
+            let body = self.parse_do_done(opener, line)?;
             return Ok(Kind::ArithFor {
                 inner,
                 body,
@@ -778,7 +786,7 @@ impl Parser {
             self.adv(2);
             items = Some(self.read_item_words()?);
         }
-        let body = self.parse_do_done()?;
+        let body = self.parse_do_done(opener, line)?;
         Ok(if select {
             Kind::Select { var, items, body }
         } else {
@@ -1056,7 +1064,7 @@ impl Parser {
         let name = match w.value() {
             Some(n) if !n.is_empty() => n,
             None if self.in_string => w.text.clone(),
-            _ => return self.err("function name must be a plain word"),
+            _ => return self.limit("function name must be a plain word"),
         };
         self.skip_blanks();
         self.bump();
@@ -1077,7 +1085,7 @@ impl Parser {
             && w.text.ends_with('}')
             && is_name(&w.text[1..w.text.len() - 1])
         {
-            return self.err("named file-descriptor redirect `{fd}>` is not modelled");
+            return self.limit("named file-descriptor redirect `{fd}>` is not modelled");
         }
         Ok(())
     }
@@ -1238,11 +1246,11 @@ impl Parser {
         };
         let sub: String = self.s[j..end].iter().collect();
         if sub.contains("$(") || sub.contains('`') {
-            return self.err("assignment subscript with a command substitution is not modelled");
+            return self.limit("assignment subscript with a command substitution is not modelled");
         }
         let assigns = matches!(self.s.get(end), Some('=' | '+'));
         if !assigns && sub.contains(char::is_whitespace) {
-            return self.err("a command name with a blank in its `[...]`");
+            return self.limit("a command name with a blank in its `[...]`");
         }
         Ok(end)
     }
@@ -1404,7 +1412,7 @@ impl Parser {
         }
         // In `> 2>x` the 2 belongs to the second redirection.
         let is_number = word.text.bytes().all(|b| b.is_ascii_digit()) && !op.ends_with('&');
-        if self.strict && is_number && matches!(self.peek(), Some('<' | '>')) {
+        if is_number && matches!(self.peek(), Some('<' | '>')) {
             return self.err(format!("redirection `{op}` has no target"));
         }
         let fd = if fd.is_empty() { None } else { Some(fd) };
@@ -1470,7 +1478,6 @@ impl Parser {
                 sub.heredoc = true;
                 sub.sh = self.sh;
                 sub.patterns = self.patterns;
-                sub.strict = self.strict;
                 sub.nesting = self.nesting;
                 let parts = sub.read_dq(Text::HereDocument)?;
                 self.height = self.height.max(sub.height);
@@ -1579,6 +1586,7 @@ impl Parser {
             return Err(Unparsed {
                 line: 1,
                 reason: "input contains a NUL byte".to_string(),
+                is_limit: true,
             });
         }
         self.parse_program()
@@ -1859,7 +1867,6 @@ impl Parser {
         let mut sub = Parser::new(&buf, first_line);
         sub.sh = self.sh;
         sub.patterns = self.patterns;
-        sub.strict = self.strict;
         sub.nesting = self.nesting;
         let body = sub.parse_program()?;
         self.height = self.height.max(sub.height);
@@ -1970,6 +1977,15 @@ pub(crate) fn parse_for_purify(src: &str, sh: bool) -> R<(Vec<Node>, Vec<BashOnl
     Ok((program, parser.bash_only))
 }
 
+/// Why no shell can read `src`. `None` also stands for what this parser does not model.
+pub(crate) fn syntax_error(src: &str) -> Option<Unparsed> {
+    let mut parser = Parser::new(src, 1);
+    // `shopt -s extglob` decides whether bash reads these.
+    parser.patterns = true;
+    let error = parser.parse_whole(src).err()?;
+    (!error.is_limit).then_some(error)
+}
+
 /// Can a shell read the whole of `src`? In doubt the answer is no.
 pub(crate) fn is_script(src: &str) -> bool {
     // The parser takes the arithmetic of `$[1 + 2]` for text.
@@ -1977,9 +1993,7 @@ pub(crate) fn is_script(src: &str) -> bool {
         return false;
     }
     let mut parser = Parser::new(src, 1);
-    // `shopt -s extglob` decides whether bash reads these.
     parser.patterns = true;
-    parser.strict = true;
     parser.parse_whole(src).is_ok()
 }
 

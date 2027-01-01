@@ -1,0 +1,186 @@
+## same: named
+fn main() {
+let x = 1; println!("{x} and {x}");
+}
+
+## same: mixed
+fn main() {
+let x = 1; println!("{} {x}", 5);
+}
+
+## same: index
+fn main() {
+let x = 1; let y = 2; println!("{1} {0}", x, y);
+}
+
+## same: index same
+fn main() {
+let x = 1; println!("{0} {0}", x);
+}
+
+## same: width
+fn main() {
+let x = 1; println!("{:>4}|", x);
+}
+
+## same: left
+fn main() {
+let x = 1; println!("{:<4}|", x);
+}
+
+## same: bare width num
+fn main() {
+let x = 1; println!("{:4}|", x);
+}
+
+## same: bare width str
+fn main() {
+let x = "a"; println!("{:4}|", x);
+}
+
+## same: zero
+fn main() {
+let x = 7; println!("{:03}", x);
+}
+
+## refused: center | Unsupported placeholder `{:^6}`
+fn main() {
+let x = "ab"; println!("{:^6}|", x);
+}
+
+## refused: fill | Unsupported placeholder `{:*>6}`
+fn main() {
+let x = "ab"; println!("{:*>6}|", x);
+}
+
+## refused: hex | Unsupported placeholder `{:x}`
+fn main() {
+let x = 255; println!("{:x} {:#x} {:X} {:o} {:b}", x, x, x, x, x);
+}
+
+## refused: precision str | Unsupported placeholder `{:.3}`
+fn main() {
+let x = "abcdef"; println!("{:.3}", x);
+}
+
+## same: debug num
+fn main() {
+let x = 5; println!("{:?}", x);
+}
+
+## refused: debug str | Unsupported placeholder `{:?}`
+fn main() {
+let x = "a"; println!("{:?}", x);
+}
+
+## same: named arg
+fn main() {
+println!("{a} {b}", a = 1, b = "z");
+}
+
+## refused: width arg | Unsupported placeholder `{:>1$}`
+fn main() {
+let x = 5; println!("{:>1$}|", x, 6);
+}
+
+## refused: width name | Unsupported placeholder `{:>w$}`
+fn main() {
+let x = 5; let w = 6; println!("{:>w$}|", x);
+}
+
+## same: lone brace debug
+fn main() {
+let x = 5; println!("{x:?}");
+}
+
+## refused: plus | Unsupported placeholder `{:+}`
+fn main() {
+let x = 5; println!("{:+}", x);
+}
+
+## same: escapes
+fn main() {
+let x = 5; println!("{{}} {{x}} {x}");
+}
+
+## same: format named
+fn main() {
+let x = 5; let s = format!("v{x}"); println!("{}", s);
+}
+
+## same: format as arg expr
+fn main() {
+let x = 5; println!("{}", format!("v{x}"));
+}
+
+## same: eprintln
+fn main() {
+let x = 5; eprintln!("{x}"); println!("k");
+}
+
+## same: print
+fn main() {
+let x = 5; print!("{x}"); println!();
+}
+
+## same: ifexpr in print
+fn main() {
+let x = 5; println!("{}", if x > 6 { "a" } else { "b" });
+}
+
+## same: tuple
+fn main() {
+let t = (1, 2); println!("{}", t.1);
+}
+
+## same: cmp
+fn main() {
+let x = 5; println!("{:>6}|", x > 3);
+}
+
+## same: neg zero
+fn main() {
+let x = -5; println!("{:03}", x);
+}
+
+## refused: printfn u32 | Function `big` returns a value and also prints to stdout
+fn big(n: u32) -> u32 { println!("hi"); n + 1 }
+fn main() { let x = big(1); println!("{}", x); }
+
+## refused: printfn str | Function `big` returns a value and also prints to stdout
+fn big(n: u32) -> String { println!("hi"); format!("a{}", n) }
+fn main() { let x = big(1); println!("{}", x); }
+
+## same: printfn dropped
+fn big(n: u32) -> u32 { println!("hi"); n + 1 }
+fn main() { big(1); println!("x"); }
+
+## refused: closure | Unsupported closure in the variable `f`
+fn main() {
+let k = 2; let f = |x: u32| x + k; println!("{}", f(1));
+}
+
+## refused: closure zero | Unsupported closure in the variable `f`
+fn main() {
+let f = || 5; println!("{}", f());
+}
+
+## refused: closure block | Unsupported closure in the variable `f`
+fn main() {
+let f = |x: u32| { let y = x + 1; y * 2 }; println!("{}", f(1));
+}
+
+## refused: closure mut capture | Unsupported closure in the variable `f`
+fn main() {
+let mut n = 0; let mut f = |x: u32| n += x; f(1); f(2); println!("{}", n);
+}
+
+## same: tuple print
+fn main() {
+let (a, b) = (1, 2); println!("{} {}", a, b);
+}
+
+## refused: panic! arg | Unsupported macro: assert!
+fn main() {
+let x = 3; assert!(x == 3); println!("{}", x);
+}

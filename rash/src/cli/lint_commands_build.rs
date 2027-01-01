@@ -100,7 +100,7 @@ pub(crate) fn handle_lint_fixes(
 ) -> Result<()> {
     use crate::linter::autofix::{apply_fixes_to_file, FixOptions};
     use crate::linter::output::write_results;
-    use crate::linter::rules::{lint_makefile, lint_shell};
+    use crate::linter::rules::{lint_makefile, lint_shell_file};
 
     let options = FixOptions {
         create_backup: true,
@@ -126,7 +126,7 @@ pub(crate) fn handle_lint_fixes(
             let result_after_raw = if file_is_makefile {
                 lint_makefile(&source_after)
             } else {
-                lint_shell(&source_after)
+                lint_shell_file(input, &source_after)
             };
             let result_after = filter_diagnostics(result_after_raw);
 
@@ -144,7 +144,7 @@ pub(crate) fn handle_lint_fixes(
                 output_format,
                 file_path,
             )
-            .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+            .map_err(Error::Io)?;
 
             Ok(())
         }
@@ -172,7 +172,7 @@ pub(crate) fn output_lint_results_no_exit(
     let output_format = super::convert_lint_format(format);
     let file_path = input.to_str().unwrap_or("unknown");
     write_results(&mut std::io::stdout(), result, output_format, file_path)
-        .map_err(|e| Error::Internal(format!("Failed to write lint results: {e}")))?;
+        .map_err(Error::Io)?;
 
     Ok(())
 }

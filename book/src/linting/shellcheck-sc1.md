@@ -1,6 +1,6 @@
 # ShellCheck SC1xxx Rules (Source Code Issues)
 
-bashrs implements 60 SC1xxx rules covering source-level shell script issues: shebang problems, quoting mistakes, spacing errors, syntax style, here-document issues, unicode encoding problems, portability concerns, and source/include warnings.
+bashrs implements 61 SC1xxx rules covering source-level shell script issues: shebang problems, quoting mistakes, spacing errors, syntax style, here-document issues, unicode encoding problems, portability concerns, and source/include warnings.
 
 These rules detect issues that occur **before** the shell even begins interpreting the script -- encoding problems, syntax mistakes, and common typos that prevent correct parsing.
 
@@ -11,7 +11,7 @@ These rules detect issues that occur **before** the shell even begins interpreti
 | Shebang | SC1008, SC1084, SC1104, SC1113-SC1115, SC1127-SC1128 | 8 | Shebang line issues |
 | Quoting & Escaping | SC1003-SC1004, SC1012, SC1078-SC1079, SC1098, SC1110-SC1111, SC1117, SC1135 | 10 | Quote and escape problems |
 | Spacing & Formatting | SC1007, SC1009, SC1020, SC1035, SC1068-SC1069, SC1095, SC1099, SC1101, SC1129 | 10 | Whitespace issues |
-| Syntax Style | SC1014, SC1026, SC1028, SC1036, SC1045, SC1065-SC1066, SC1075, SC1086, SC1097 | 10 | Common syntax mistakes |
+| Syntax Style | SC1014, SC1026, SC1028, SC1036, SC1045, SC1065-SC1066, SC1073, SC1075, SC1086, SC1097 | 11 | Common syntax mistakes |
 | Here-documents | SC1038, SC1040-SC1041, SC1044, SC1120 | 5 | Heredoc issues |
 | Unicode & Encoding | SC1017-SC1018, SC1082, SC1100, SC1109 | 5 | Character encoding issues |
 | Bash-in-sh Portability | SC1037, SC1076, SC1087, SC1105-SC1106, SC1131, SC1139-SC1140 | 8 | POSIX portability |
@@ -255,6 +255,25 @@ $VAR=value
 # Good:
 VAR=value
 ```
+
+### SC1073: No shell can read this script
+
+**Severity:** Error
+
+The script has an `if` without `fi`, a `for` without `done`, an open brace, or a word in a place where no shell expects it. bash and sh stop with a syntax error. The finding names the missing word and the line of what it would close.
+
+```bash
+# Bad:
+if true; then
+  echo a
+
+# Good:
+if true; then
+  echo a
+fi
+```
+
+Three cases have no such finding: an open quote is SC1078, a here-document without an end is SC1044, and the parser of bashrs leaves out a few forms of bash, such as `exec {fd}>file`. A script for zsh, ksh or fish is not judged, because its grammar is another one. The rule is new in 8.4.0 ([#1455](https://github.com/paiml/bashrs/issues/1455)).
 
 ### SC1075: Use `elif` not `else if`
 

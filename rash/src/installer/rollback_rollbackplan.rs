@@ -94,12 +94,7 @@ fn current_timestamp() -> u64 {
 
 /// Compute SHA256 hash of content
 fn compute_hash(content: &[u8]) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    super::signature::sha256_hex(content)
 }
 
 #[cfg(test)]

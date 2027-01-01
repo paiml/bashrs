@@ -6,7 +6,7 @@
 //! Predictable temp file names enable symlink attacks and race conditions.
 //! Attackers can predict the filename and create malicious symlinks.
 //!
-//! **Auto-fix**: Safe (suggest mktemp)
+//! **Auto-fix**: None. It suggests `mktemp` (#1504)
 //!
 //! ## Examples
 //!
@@ -44,7 +44,7 @@ fn check_tmp_assignment(line: &str, line_num: usize, result: &mut LintResult) {
             "Unsafe temp file - use mktemp for secure random names",
             span,
         )
-        .with_fix(Fix::new("$(mktemp)"));
+        .with_fix(Fix::for_a_path_in_tmp());
         result.add(diag);
     }
 }
@@ -105,7 +105,7 @@ mod tests {
 
         assert!(result.diagnostics[0].fix.is_some());
         let fix = result.diagnostics[0].fix.as_ref().unwrap();
-        assert_eq!(fix.replacement, "$(mktemp)");
+        assert!(fix.is_unsafe() && fix.suggested_alternatives[0].contains("mktemp"));
     }
 
     // ===== Mutation Coverage Tests - Following SEC001 pattern (100% kill rate) =====

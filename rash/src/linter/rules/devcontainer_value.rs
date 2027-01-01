@@ -109,7 +109,7 @@ pub fn lint_devcontainer(json: &Value) -> LintResult {
     result.merge(check_devcontainer010(json));
     result.merge(check_devcontainer011(json));
 
-    result
+    result.in_source_order()
 }
 
 /// Validate devcontainer.json content (JSONC string)

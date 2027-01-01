@@ -22,11 +22,12 @@
 //! shared read-only across the runner's worker threads. Each thread that runs a script
 //! takes a running [`SandboxShell`] and gives it back afterwards.
 
-use super::sandbox_shell::{check_argument, SandboxShell};
+use super::behavior::Outcome;
+use super::sandbox_shell::{check_argument, Output, SandboxShell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Interpreters whose directories make up the sandboxed `PATH`.
@@ -39,7 +40,12 @@ const FALLBACK_PATH: &str = "/usr/bin:/bin";
 /// child's working directory and `$HOME`, a minimal `PATH`, and (when
 /// available) a bubblewrap wrapper.
 pub(crate) struct Sandbox {
+    /// Has `dir` and `outputs` in it
+    root: PathBuf,
     dir: PathBuf,
+    /// What the scripts print. They do not know of this folder.
+    outputs: PathBuf,
+    runs: AtomicUsize,
     path_env: String,
     bwrap: Option<PathBuf>,
     timeout_bin: PathBuf,
@@ -50,6 +56,9 @@ pub(crate) struct Sandbox {
     starts: AtomicU32,
 }
 
+/// Runs `$0 -c "$1"`. No script can fill the disk: a file may have 1 MiB.
+const LIMITED: &str = r#"ulimit -f 2048; exec "$0" -c "$1""#;
+
 /// A script that a signal ended counts as 128
 fn code_of(status: ExitStatus) -> i32 {
     status.code().unwrap_or(128)
@@ -57,7 +66,7 @@ fn code_of(status: ExitStatus) -> i32 {
 
 impl Sandbox {
     /// Build a sandbox, auto-detecting bubblewrap and `timeout` on `PATH`.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::assemble(which("bwrap"))
     }
 
@@ -73,12 +82,25 @@ impl Sandbox {
     /// without relying on (or mutating) this machine's real `PATH`.
     #[cfg(test)]
     pub(crate) fn with_parts_for_test(path_env: String, bwrap: Option<PathBuf>) -> Self {
-        Self::with_parts(Self::fresh_tempdir(), path_env, bwrap)
+        Self::with_parts(Self::fresh_tempdir(), path_env, |_, _| bwrap)
     }
 
-    fn with_parts(dir: PathBuf, path_env: String, bwrap: Option<PathBuf>) -> Self {
+    /// `bwrap` gets the two folders that it has to show.
+    fn with_parts(
+        root: PathBuf,
+        path_env: String,
+        bwrap: impl FnOnce(&Path, &Path) -> Option<PathBuf>,
+    ) -> Self {
+        let (dir, outputs) = (root.join("home"), root.join("outputs"));
+        for folder in [&dir, &outputs] {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let bwrap = bwrap(&dir, &outputs);
         Self {
+            root,
             dir,
+            outputs,
+            runs: AtomicUsize::new(0),
             path_env,
             bwrap,
             timeout_bin: which("timeout").unwrap_or_else(|| PathBuf::from("timeout")),
@@ -90,7 +112,7 @@ impl Sandbox {
     }
 
     fn assemble(bwrap: Option<PathBuf>) -> Self {
-        let dir = Self::fresh_tempdir();
+        let root = Self::fresh_tempdir();
         // PMAT-258, quorum round 1 lane 3: presence is not usability. A host
         // can ship bwrap and still refuse the namespaces it needs — a
         // container without unprivileged user namespaces is the common case —
@@ -99,18 +121,21 @@ impl Sandbox {
         // unusable bwrap would make every corpus entry pass WITHOUT RUNNING:
         // the vacuous-green class of GH-284. Probe it once, here, and fall
         // back to the scoped run when the probe fails.
-        let bwrap = bwrap.filter(|b| Self::bwrap_works(b, &dir));
-        Self::with_parts(dir, minimal_path(), bwrap)
+        Self::with_parts(root, minimal_path(), |dir, outputs| {
+            bwrap.filter(|b| Self::bwrap_works(b, dir, outputs))
+        })
     }
 
     /// `bwrap` with all of its options, up to the program that runs inside. The programs inside
     /// have their own process numbers, so a script cannot signal anything outside.
-    fn bwrap_command(bwrap: &Path, dir: &Path) -> Command {
+    fn bwrap_command(bwrap: &Path, dir: &Path, outputs: &Path) -> Command {
         let mut command = Command::new(bwrap);
         command
             .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
             .args(["--tmpfs", "/tmp", "--bind"])
             .args([dir, dir])
+            .arg("--bind")
+            .args([outputs, outputs])
             .arg("--chdir")
             .arg(dir)
             .args(["--unshare-net", "--unshare-pid", "--die-with-parent", "--"]);
@@ -119,8 +144,8 @@ impl Sandbox {
 
     /// Can this bwrap actually build the sandbox we ask for? Runs `true`
     /// inside the real argument set and requires a zero exit.
-    fn bwrap_works(bwrap: &Path, dir: &Path) -> bool {
-        Self::bwrap_command(bwrap, dir)
+    fn bwrap_works(bwrap: &Path, dir: &Path, outputs: &Path) -> bool {
+        Self::bwrap_command(bwrap, dir, outputs)
             .arg("/bin/true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -152,44 +177,70 @@ impl Sandbox {
     }
 
     /// The exit code of `timeout <secs> <interpreter> -c <script>` inside the sandbox.
-    /// stdin is null, stdout/stderr are discarded, and 124 means timeout.
+    /// stdin is null, and 124 means timeout.
+    #[cfg(test)]
     pub(crate) fn run(&self, secs: &str, interpreter: &str, script: &str) -> io::Result<i32> {
+        self.outcome(secs, interpreter, script).map(|o| o.code)
+    }
+
+    /// What `timeout <secs> <interpreter> -c <script>` does inside the sandbox.
+    /// stdin is null, and the code 124 means timeout.
+    pub(crate) fn outcome(
+        &self,
+        secs: &str,
+        interpreter: &str,
+        script: &str,
+    ) -> io::Result<Outcome> {
         check_argument(script)?;
         let timeout = self.timeout_bin.to_string_lossy();
-        let program = [&*timeout, secs, interpreter, "-c", script];
+        let program = [&*timeout, secs, "sh", "-c", LIMITED, interpreter, script];
+        let run = self.runs.fetch_add(1, Ordering::Relaxed);
+        let output = Output {
+            stdout: self.outputs.join(format!("{run}.out")),
+            stderr: self.outputs.join(format!("{run}.err")),
+        };
+        let code = self.exit_code(&program, &output)?;
+        Ok(Outcome {
+            code,
+            stdout: take_text(&output.stdout),
+            stderr: take_text(&output.stderr),
+        })
+    }
+
+    fn exit_code(&self, program: &[&str], output: &Output) -> io::Result<i32> {
         let Some(bwrap) = &self.bwrap else {
             self.warn_once();
             let mut command = Command::new(program[0]);
             command.current_dir(&self.dir).args(&program[1..]);
-            return self.run_alone(command);
+            return self.run_alone(command, output);
         };
-        if let Some(code) = self.run_in_idle(bwrap, &program) {
+        if let Some(code) = self.run_in_idle(bwrap, program, output) {
             return Ok(code);
         }
-        let mut command = Self::bwrap_command(bwrap, &self.dir);
+        let mut command = Self::bwrap_command(bwrap, &self.dir, &self.outputs);
         command.args(program);
-        self.run_alone(command)
+        self.run_alone(command, output)
     }
 
     /// Runs the program in a shell that is already there, or in a new one. `None` if the shell
     /// did not survive that, as after `kill -9 -1`.
-    fn run_in_idle(&self, bwrap: &Path, program: &[&str]) -> Option<i32> {
+    fn run_in_idle(&self, bwrap: &Path, program: &[&str], output: &Output) -> Option<i32> {
         let take = || {
             let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
             idle.pop()
         };
         // One that a script before this one has broken is dropped here
         while let Some(mut shell) = take() {
-            if let Ok(code) = shell.exit_code(program) {
+            if let Ok(code) = shell.exit_code(program, output) {
                 return Some(self.put_back(shell, code));
             }
         }
         #[cfg(test)]
         self.starts.fetch_add(1, Ordering::SeqCst);
-        let mut sandbox = Self::bwrap_command(bwrap, &self.dir);
+        let mut sandbox = Self::bwrap_command(bwrap, &self.dir, &self.outputs);
         self.set_env(&mut sandbox);
         let mut shell = SandboxShell::start(sandbox).ok()?;
-        let code = shell.exit_code(program).ok()?;
+        let code = shell.exit_code(program, output).ok()?;
         Some(self.put_back(shell, code))
     }
 
@@ -206,10 +257,12 @@ impl Sandbox {
             .env("PATH", &self.path_env);
     }
 
-    fn run_alone(&self, mut command: Command) -> io::Result<i32> {
+    fn run_alone(&self, mut command: Command, output: &Output) -> io::Result<i32> {
         self.set_env(&mut command);
-        let command = command.stdin(Stdio::null()).stdout(Stdio::null());
-        command.stderr(Stdio::null()).status().map(code_of)
+        let stdout = std::fs::File::create(&output.stdout)?;
+        let stderr = std::fs::File::create(&output.stderr)?;
+        let command = command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+        command.status().map(code_of)
     }
 
     /// Whether `sh` and `dash` are the same file here, as on Debian and Ubuntu.
@@ -246,7 +299,7 @@ impl Drop for Sandbox {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -256,6 +309,13 @@ impl Drop for Sandbox {
 pub(crate) fn shared() -> &'static Sandbox {
     static SANDBOX: OnceLock<Sandbox> = OnceLock::new();
     SANDBOX.get_or_init(Sandbox::new)
+}
+
+/// The text of the file, which is removed.
+fn take_text(file: &Path) -> String {
+    let bytes = std::fs::read(file).unwrap_or_default();
+    let _ = std::fs::remove_file(file);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Resolve one absolute directory per required tool against the host's real
@@ -314,7 +374,7 @@ mod tests {
             "#!/bin/sh\necho 'bwrap: Creating new namespace failed' >&2\nexit 1\n",
         );
         assert!(
-            !Sandbox::bwrap_works(&fake, dir.path()),
+            !Sandbox::bwrap_works(&fake, dir.path(), dir.path()),
             "a bwrap that exits 1 is not usable"
         );
 

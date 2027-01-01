@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+`bashrs build` writes a script that does what the program does, or it refuses the program. Before, it reported success for many programs whose script did something else (#1464, #1503).
+
+**A program that 8.3.1 builds can now be refused.** The error names the form and what to write instead. In the corpus these are 254 more entries. For 137 of them the old script was wrong, and `rustc` does not accept 114. The other 3 worked, one of them only in a shell without the word `select`. One entry builds now that did not.
+
+### Fixed
+
+- **`{x}`, `{1}`, `{name}`, `{:>4}`, `{:<4}` and `{:04}` work in `println!`, `eprintln!`, `print!` and `format!`** (#1464). `{x}` was printed as it stands, `{1} {0}` in the wrong order, and a width was dropped. The form is refused if the shell has no exact one: `{:x}`, `{:.3}`, `{:^6}`, `{:?}` of a string.
+- **A function that returns a value and also prints is refused** (#1464). Its caller got both texts as the value. If no caller reads the value, the function builds and only prints.
+- **A closure in a variable is refused** (#1464). The script called a command that does not exist.
+- **Variables have the scope that Rust gives them** (#1503). A `let` in an inner block changed the outer variable, and a function changed the variables of its caller.
+- **`if`, `match` and blocks give their own value as an argument or an operand** (#1503). `f(if c { 1 } else { 2 })` always passed 1.
+- **`match` obeys guards and bound names** (#1503), and `"a*b"` matches only that text.
+- **`a[i] = v` changes the array** (#1503). It set a variable that nothing reads. `t.1` reads the second element of a tuple, not the first.
+- **`==` and `+` on strings compare and join text** (#1503). `"01" == "1"` was true.
+- **A returned text keeps its backslashes and a leading `-n`** (#1503).
+- **`x as u8` cuts bits off** (#1503).
+- **A command as a condition is judged by its exit status** (#1387). `if exec("true")` and `if grep("-q", …)` tested whether the command printed something, so the first took the `else` branch. The same holds for `while`, `!`, `&&` and `||`.
+- **`let x = fs_exists("f")` is `true` or `false`** (#1387). It was an empty text, and a file that is not there ended the script. The same holds for `fs_is_file`, `fs_is_dir`, `string_contains`, `string_starts_with` and `string_ends_with`.
+- **A function of the program comes before a builtin with the same name** (#1387). A program with its own `string_len` or `array_len` ran the one of bashrs.
+- **The settings of a step in `installer.toml` have their effect** (#1419): `timing` with `timeout` and `retry`, `on_failure`, `checkpoint` with `rollback` and `state_files`, `environment`, `privileges`, `constraints`, `uses_artifacts`, `verification`, and the conditions `file_mode`, `user_in_group` and `env_matches`. So do `[installer.environment]`, the `os`, `arch` and `privileges` of `[installer.requirements]`, and `[[artifact]]` with its SHA-256. Before, a warning said that they do nothing, or `run` refused the file.
+- **`compute_sha256` computes a SHA-256, and `verify_signature` checks an Ed25519 signature** (#1507). Up to 8.3.1 both functions of `bashrs::installer` only looked like it: 8 bytes that anyone can compute made a "valid" signature. `installer run` never used them, but a program with the library could. `create_test_signature` is deprecated. The hash in `installer.lock` is a SHA-256 now too. Delete a lockfile of an older bashrs and run `bashrs installer lock` again.
+- **`ContainerTestMatrix::simulate` invents no results** (#1419). It reported 7 passed steps for a platform that never ran. It reports each platform as skipped now, and is deprecated.
+- **SC2030, SC2098 and BRS0022 skip text** (#1511): `show "python -c 'f(a=1)'"` has no subshell. `sh -c '(a=1)'` still has one.
+- **SC2303 also reports `x=$((2#101))` in a script for `sh`** (#1502): dash stops there. 8.3.1 reports it outside an assignment only.
+- **SEC008 and SEC015 report a download into `/bin/sh`, `sudo -E bash` or `env X=1 sh`** (#1493), as they do for `| sh`. `curl … || sh other.sh` is no longer reported: `||` is no pipe.
+- **`return p(x);` runs `p`** where neither function has a value (#1503). In `main` the script printed a debug text instead.
+- **`bashrs lint` reports a script that no shell can read** (#1455). `if` without `fi`, `for` without `done` and the like had no finding and exit status 0. They are an error now, SC1073, which names the missing word and the line of what it closes. On 625 real scripts it reports each one that `bash -n` rejects, except for an open quote, which stays SC1078, and none that `bash -n` accepts. zsh, ksh and fish scripts are not judged.
+- **`bashrs lint --fix` leaves a path in `/tmp` as it is** (#1504). It put `$(mktemp)` there, so `touch /tmp/a.log` became `touch $(mktemp)g`, and two lines with one path got two files. In 499 real scripts this changed 1,446 lines of 52 files. SEC006, SEC013 and REL005 still report the path and advise `mktemp`.
+- **A SARIF report has no fix that deletes the place of a finding** (#1504). Rules with advice only, such as DET001, gave an empty text to insert. The `lint` tool of `rash-mcp` did the same.
+- **Findings come in the order of the source** (#1371): by line, column and code. The order of SC2034 changed from run to run.
+- **`bashrs … | head -1` ends quietly** with status 141 (#1398). It ended in a panic, or in an internal error.
+- **`bashrs purify` reads a here-document that ends at the backquote** (#1411). It stopped with an internal error.
+- **A function named like a word of the shell is refused** (#1505). With `fn done()` no shell could read the script, and with `fn seq(…)` a `for` loop counted wrong without an error. `echo`, `printf`, `rm` and `seq` are refused if the function has a body.
+- **Four lint rules report no error in correct scripts** (#1506): SC1028 for the parentheses in `$(((a + b) % 3))`, SC1041 for the shift in `$((a << b | b))` and for `cat <<EOF > EOF.txt`, SC2105 for a `break` after `done='1'` or `echo done`, SC2135 for a correct loop in the string of `sh -c`.
+- **These are refused by name** (#1503), because the shell has no form for them: structs, `Option` and `Result`, `const` and enum values, an array as an argument or a result, an assigned `&mut` parameter, `exit` in a function whose value is read, and a recursive function that reads its own variables after the call.
+
+### Added
+
+- **`bashrs build` and `bashrs check` warn of a command that the program does not declare** (#1387), if it is not one that most systems have. `mkdir_p(dir)` gives a warning now. Before, the typo only showed when the script ran.
+
+### Changed
+
+- **`bashrs lint` can fail for a script that passed**, because of SC1073. Such a script does not run. `--ignore SC1073` and `# shellcheck disable=SC1073` turn the rule off. So it can because of SEC008 and SEC015, which find more downloads into a shell, and because of SC2303 in an assignment.
+- **`bashrs installer run` can stop where it went on**: on a system that `[installer.requirements]` does not name, without root, or after a timeout.
+- Four corpus entries (B-701, B-955, B-1257, M-17150) had a single `{` in a format string, which `rustc` does not accept. They have `{{` now.
+- 22 corpus entries expected a line of the old script, 18 of them the line that saved a loop variable. They expect the line that is there now.
+- **The corpus score compares the result of a script with the result of its Rust program** (#1388). Before, a script had to end in time, and what it printed did not count. The outcomes of the programs were recorded once with `rustc` and are part of bashrs, so a run needs no compiler. The score falls from 84.7 to 83.5 for this reason and because more programs are refused.
+- The corpus runner leaves out one lint rule, SEC001. It left out ten, and four of them hid the false errors of #1506.
+- `make quality-gate` is gone (#1416). It printed "Quality gates passed!" whatever it found. `make validate` runs the checks that can fail.
+- The nightly gate fails for a yanked crate (#1422). `serde` 1.0.229 and `pin-project-lite` 0.2.17 were yanked, and 1.0.230 and 0.2.19 take their place.
+- The corpus check MR-6 no longer expects `let b = a + 1;` to build without `a`.
+
 ## [8.3.1] - 2026-12-29
 
 No false error: 18 reports of correct lines that `bashrs lint` rejected (#1492, #1427 and those named below). Bug fixes only. No option, rule or command is new or gone, and no script that passes with 8.3.0 should fail with 8.3.1.

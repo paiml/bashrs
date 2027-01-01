@@ -88,7 +88,7 @@ map=(value1 value2)  # Bad: associative arrays need keys
 # Fix: map=([key1]=value1 [key2]=value2)
 
 # SC2191: Space between = and (
-items= (x y z)  # Bad: space causes literal =
+# items= (x y z)  # Bad: no shell can read this line, so it stays a comment
 # Fix: items=(x y z)
 
 ##############################################################################

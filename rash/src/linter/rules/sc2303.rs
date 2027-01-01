@@ -32,9 +32,7 @@ pub fn check(source: &str) -> LintResult {
         let comment = regions.layout().get(line_num).and_then(|l| l.comment);
         let line_num = line_num + 1;
         let line = comment.map_or(line, |at| line.get(..at).unwrap_or(line));
-        // An assignment has no finding, although dash stops there too: a script that passes
-        // must not fail in a bug fix release. 8.4.0 reports it.
-        if ARITHMETIC_BASE_IN_EXPR.is_match(line) && !line.contains('=') {
+        if ARITHMETIC_BASE_IN_EXPR.is_match(line) {
             let diagnostic = Diagnostic::new(
                 "SC2303",
                 Severity::Error,
@@ -57,7 +55,7 @@ mod tests {
 
     #[test]
     fn test_sc2303_sh_has_no_base_prefix() {
-        for line in ["(( 16#FF ))", "echo $((2#101))", "echo $(( 8#17 + 1 ))"] {
+        for line in ["(( 16#FF ))", "echo $((2#101))", "x=$(( 8#17 + 1 ))"] {
             assert_eq!(count(&format!("#!/bin/sh\n{line}")), 1, "{line}");
             assert_eq!(count(&format!("#!/bin/bash\n{line}")), 0, "{line}");
         }

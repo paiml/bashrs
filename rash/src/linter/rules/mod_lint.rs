@@ -138,6 +138,10 @@ pub fn lint_shell(source: &str) -> LintResult {
     apply!(sc1004);
     apply!(sc1012);
     apply!(sc1078);
+    // An open quote also ends the parse. One finding is enough for it.
+    if !result.diagnostics.iter().any(|d| d.code == "SC1078") {
+        apply!(sc1073);
+    }
     apply!(sc1079);
     apply!(sc1098);
     apply!(sc1110);
@@ -467,7 +471,7 @@ pub fn lint_shell(source: &str) -> LintResult {
     // Plus inline suppression filtering and embedded program exclusion
     apply_extended_lint_rules(source, &mut result);
 
-    result
+    result.in_source_order()
 }
 
 include!("mod_lint_extended.rs");

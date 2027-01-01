@@ -60,8 +60,7 @@ fn test_COV_POSIX_082_return_with_value() {
         value: Some(ShellValue::Variable("result".to_string())),
     };
     let result = emitter().emit(&ir).unwrap();
-    assert!(result.contains("echo"));
-    assert!(result.contains("result"));
+    assert!(result.contains(r#"printf '%s\n' "$result""#));
     assert!(result.contains("return"));
 }
 

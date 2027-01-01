@@ -115,6 +115,8 @@ impl IrConverter {
         // reads as the one-of-N choice it actually is — the `if name == …` chain
         // it replaced scored cognitive 29 against this repo's own limit of 25.
         match name {
+            // The program's own function comes before a builtin with the same name.
+            _ if self.kinds.borrow().is_function(name) => self.convert_regular_fn_call(name, args),
             // PMAT-265: `std::env::var("X")` is the same read as `env("X")`.
             // Before this it fell through to `convert_regular_fn_call` and
             // became `$(std::env::var X)`, a command that does not exist.
@@ -130,7 +132,11 @@ impl IrConverter {
             // in for-in loops.
             "glob" => self.convert_glob_call(args),
             "__format_concat" => self.convert_format_concat(args),
-            "__if_expr" if args.len() == 3 => self.convert_expr_to_value(&args[1]),
+            "__format_layout" => self.convert_format_layout(args),
+            "__cast" => self.convert_cast(args),
+            "__if_expr" => Err(crate::models::Error::IrGeneration(
+                "Unsupported `if` as a value in this place. Give it a `let` of its own".to_string(),
+            )),
             // GH-1294: these have an exact value in the shell. A box is what it holds.
             "String::new" if args.is_empty() => Ok(ShellValue::String(String::new())),
             "String::from" | "Box::new" if args.len() == 1 => self.convert_expr_to_value(&args[0]),
@@ -180,6 +186,14 @@ impl IrConverter {
         Ok(ShellValue::Concat(parts))
     }
 
+    pub(super) fn command_name(&self, name: &str) -> String {
+        if crate::stdlib::is_stdlib_function(name) && !self.kinds.borrow().is_function(name) {
+            crate::stdlib::get_shell_function_name(name)
+        } else {
+            name.to_string()
+        }
+    }
+
     /// Convert a regular (non-stdlib-special) function call → CommandSubst
     fn convert_regular_fn_call(&self, name: &str, args: &[crate::ast::Expr]) -> Result<ShellValue> {
         let mut cmd_args = Vec::new();
@@ -187,16 +201,18 @@ impl IrConverter {
             cmd_args.push(self.convert_expr_to_value(arg)?);
         }
 
-        let program = if crate::stdlib::is_stdlib_function(name) {
-            crate::stdlib::get_shell_function_name(name)
-        } else {
-            name.to_string()
-        };
-
-        Ok(ShellValue::CommandSubst(shell_ir::Command {
-            program,
+        let command = shell_ir::Command {
+            program: self.command_name(name),
             args: cmd_args,
-        }))
+        };
+        // #1387: a predicate prints nothing. Its value is whether it works.
+        let is_predicate =
+            super::kinds::PREDICATES.contains(&name) && !self.kinds.borrow().is_function(name);
+        Ok(if is_predicate {
+            ShellValue::CommandStatus(command)
+        } else {
+            ShellValue::CommandSubst(command)
+        })
     }
 
     /// GH-293: `array_join`/`array_len`'s first argument names an array, but a

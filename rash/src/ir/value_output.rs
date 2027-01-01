@@ -1,7 +1,7 @@
-//! A `bool` function that also prints to stdout has no faithful translation (#1387).
+//! A function that returns a value and also prints has no faithful translation (#1387, #1464).
 //!
-//! A shell function returns its value on stdout, so its caller tests `[ "$(f)" = true ]`. What `f`
-//! prints lands in the same text, and the condition is then never true. Such a function is refused.
+//! A shell function returns its value on stdout, so its caller reads `x="$(f)"`. What `f` prints
+//! lands in the same text, and `x` is then not the value. Such a function is refused.
 
 use crate::ast::restricted::{Function, Type};
 use crate::ast::{Expr, RestrictedAst, Stmt};
@@ -17,18 +17,16 @@ const STDOUT_CALLS: [&str; 6] = [
     "printf",
 ];
 
-/// Refuse every `bool` function (the entry point aside) that prints to stdout.
-pub(super) fn refuse_printing_bool_functions(ast: &RestrictedAst) -> Result<()> {
+/// Refuse every function (the entry point aside) that returns a value and prints to stdout.
+pub(super) fn refuse_printing_value_functions(ast: &RestrictedAst) -> Result<()> {
     let printers = printing_functions(ast);
     let refused = ast.functions.iter().find(|f| {
-        f.name != ast.entry_point
-            && matches!(f.return_type, Type::Bool)
-            && printers.contains(f.name.as_str())
+        f.name != ast.entry_point && returns_value(f) && printers.contains(f.name.as_str())
     });
     match refused {
         None => Ok(()),
         Some(f) => Err(Error::IrGeneration(format!(
-            "Function `{}` returns a bool and also prints to stdout. A shell function returns its \
+            "Function `{}` returns a value and also prints to stdout. A shell function returns its \
              value on stdout, so its caller cannot tell the two apart: print from the caller, or \
              use eprintln!",
             f.name
@@ -78,7 +76,10 @@ fn stmt_prints(stmt: &Stmt, is_value: bool, printing_calls: &HashSet<&str>) -> b
     match stmt {
         Stmt::Expr(Expr::FunctionCall { name, .. }) => {
             let name = name.as_str();
-            STDOUT_CALLS.contains(&name) || (!is_value && printing_calls.contains(name))
+            // `echo("x")` as the value of a function: the value is the text that `echo` writes.
+            let is_text = is_value && matches!(name, "echo" | "printf");
+            (!is_text && STDOUT_CALLS.contains(&name))
+                || (!is_value && printing_calls.contains(name))
         }
         Stmt::If {
             then_block,

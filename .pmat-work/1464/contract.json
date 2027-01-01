@@ -1,0 +1,15 @@
+{
+  "ticket": "1464",
+  "contract": "a format string, a printing function and a closure become the same output as in Rust, or an error that names the form",
+  "claim": "For every program in the supported subset, `bashrs build` either writes a script whose stdout and exit status are those of the rustc binary, or ends with an error that names the form.",
+  "obligations": [
+    "PH-001: `{}`, `{n}`, `{name}` and `name = value` select the argument that Rust selects; `{{` and `}}` are one brace each",
+    "PH-002: `{:N}`, `{:>N}`, `{:<N}` and `{:0N}` pad as Rust does for a value whose kind is known; `{:N}` and `{:0N}` of a value of unknown kind are refused",
+    "PH-003: `{:?}` of a number or a bool is its text; of any other value it is refused",
+    "PH-004: every other format spec is refused, and the error contains the placeholder as written",
+    "PH-005: the reader of a format string is total: any text gives pieces or an error, no panic",
+    "FN-001: a function other than the entry point that returns a value and prints to stdout is refused by name",
+    "CL-001: a closure is accepted only as the argument of a method call; anywhere else it is refused, and a `let` names its variable"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1464_build_faithful"
+}

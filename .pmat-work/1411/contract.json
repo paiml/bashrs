@@ -1,0 +1,10 @@
+{
+  "ticket": "1411",
+  "contract": "`bashrs purify` writes a here-document in backquotes as `$( )` with the end word on a line of its own",
+  "claim": "The result parses, stays as it is when purified again, and prints under dash what the script printed under bash.",
+  "obligations": [
+    "HERE-001: an end word right before the closing backquote gets a line of its own before `)`",
+    "HERE-002: backquotes without a here-document keep their form"
+  ],
+  "done_test": "cargo test -p bashrs --test issue_1411_heredoc_in_backquotes"
+}

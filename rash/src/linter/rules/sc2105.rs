@@ -110,7 +110,9 @@ fn line_events(line: &str) -> Vec<(usize, LineEvent)> {
     for m in LOOP_START.find_iter(line) {
         events.push((m.start(), LineEvent::LoopStart));
     }
-    for m in LOOP_END.find_iter(line) {
+    // `done='1'` and `echo done` end no loop (#1506).
+    let ends = LOOP_END.find_iter(line);
+    for m in ends.filter(|m| !is_not_a_command(line, m.start(), m.end())) {
         events.push((m.start(), LineEvent::LoopEnd));
     }
     for caps in BREAK_CONTINUE.captures_iter(line) {

@@ -187,16 +187,20 @@ fn test_EXPR_VAL_033_array_expr_expands_to_indexed_lets() {
 
 #[test]
 fn test_EXPR_VAL_034_index_expr_becomes_variable() {
-    // arr[0] -> $arr_0
-    let expr = Expr::Index {
-        object: Box::new(Expr::Variable("arr".to_string())),
-        index: Box::new(Expr::Literal(Literal::U32(0))),
+    // let arr = ["x"]; let elem = arr[0]; -> $arr_0
+    let ast =
+        crate::services::parser::parse(r#"fn main() { let arr = ["x"]; let elem = arr[0]; }"#)
+            .expect("parses");
+    let ir = from_ast(&ast).expect("converts");
+    let ShellIR::Sequence(stmts) = ir else {
+        panic!("Expected Sequence");
     };
-    let ir = convert_let_stmt("elem", expr);
-    let val = extract_let_value(&ir);
-    match val {
-        ShellValue::Variable(name) => assert_eq!(name, "arr_0"),
-        other => panic!("Expected Variable(\"arr_0\"), got {:?}", other),
+    match stmts.last() {
+        Some(ShellIR::Let {
+            value: ShellValue::Variable(name),
+            ..
+        }) => assert_eq!(name, "arr_0"),
+        other => panic!("Expected Variable(\"arr_0\"), got {other:?}"),
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "ticket": "1388",
+  "contract": "an entry of the corpus behaves correctly only if its script does what the Rust program does",
+  "claim": "`output_behavioral` is true for a Bash entry if the script ends within two seconds, the shell reports no error, and, where the program compiles as plain Rust, stdout, stderr and exit status are the recorded ones of the program.",
+  "obligations": [
+    "BEHAVE-001: a syntax error, an unknown command, an unset parameter or a bad number is no correct behaviour, whatever the exit status",
+    "BEHAVE-002: the recorded results belong to the programs of today: each has the hash of its program, and a test compares a sample with rustc",
+    "BEHAVE-003: a script that prints something else than its program is no correct behaviour",
+    "BEHAVE-004: the output of a script is limited, and a process that it leaves behind does not hold up the run"
+  ],
+  "done_test": "cargo test -p bashrs --lib corpus::behavior"
+}

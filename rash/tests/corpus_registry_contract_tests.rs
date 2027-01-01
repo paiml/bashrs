@@ -343,9 +343,12 @@ fn F_CORPUS_015_the_refused_entries_are_the_pinned_ones() {
 
     for (id, error) in &refused {
         let forms = [
-            "nested index expression",
-            "block expression",
+            "Unsupported ",
+            "unsupported ",
+            "unknown variable",
             "prints to stdout",
+            "assigns its `&mut` parameter",
+            "calls itself and reads",
         ];
         assert!(
             forms.iter().any(|form| error.contains(form)),

@@ -100,11 +100,11 @@ fn test_only_last_statement_echoed_with_return_type() {
                 return_type: Type::Str,
                 body: vec![
                     Stmt::Expr(Expr::FunctionCall {
-                        name: "echo".to_string(),
+                        name: "true".to_string(),
                         args: vec![Expr::Literal(Literal::Str("first".to_string()))],
                     }),
                     Stmt::Expr(Expr::FunctionCall {
-                        name: "echo".to_string(),
+                        name: "true".to_string(),
                         args: vec![Expr::Literal(Literal::Str("second".to_string()))],
                     }),
                     Stmt::Expr(Expr::FunctionCall {
@@ -117,10 +117,14 @@ fn test_only_last_statement_echoed_with_return_type() {
                 name: "main".to_string(),
                 params: vec![],
                 return_type: Type::Void,
-                body: vec![Stmt::Expr(Expr::FunctionCall {
-                    name: "get_value".to_string(),
-                    args: vec![],
-                })],
+                body: vec![Stmt::Let {
+                    name: "value".to_string(),
+                    value: Expr::FunctionCall {
+                        name: "get_value".to_string(),
+                        args: vec![],
+                    },
+                    declaration: true,
+                }],
             },
         ],
         entry_point: "main".to_string(),

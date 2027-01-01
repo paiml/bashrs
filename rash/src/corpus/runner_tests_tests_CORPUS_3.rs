@@ -81,18 +81,23 @@ fn test_CORPUS_RUN_022_mr7_negation() {
     assert!(runner.check_mr7_negation(&entry));
 }
 
+/// An entry that is not in the corpus, so nothing is recorded for it.
+fn other_entry(format: CorpusFormat) -> CorpusEntry {
+    CorpusEntry::new("no-such-id", "", "", format, CorpusTier::Trivial, "", "")
+}
+
 #[test]
 fn test_CORPUS_RUN_023_behavioral_execution() {
     let runner = CorpusRunner::new(Config::default());
     // Simple variable assignment — should execute without error
-    assert!(runner.check_behavioral("x='42'", CorpusFormat::Bash));
+    assert!(runner.behaves(&other_entry(CorpusFormat::Bash), "x='42'"));
     // Empty script — should succeed
-    assert!(runner.check_behavioral("", CorpusFormat::Bash));
+    assert!(runner.behaves(&other_entry(CorpusFormat::Bash), ""));
     // Dockerfile — always pass (syntax proxy)
-    assert!(runner.check_behavioral("", CorpusFormat::Dockerfile));
+    assert!(runner.behaves(&other_entry(CorpusFormat::Dockerfile), ""));
 }
 
-// BH-MUT-0017: check_behavioral mutation targets
+// BH-MUT-0017: `behaves` mutation targets
 // Kills mutations of timeout detection and format dispatch
 
 #[test]
@@ -100,7 +105,7 @@ fn test_CORPUS_RUN_060_behavioral_nonzero_exit_passes() {
     // Non-zero exit code should PASS (not timeout, just "false")
     let runner = CorpusRunner::new(Config::default());
     assert!(
-        runner.check_behavioral("exit 1", CorpusFormat::Bash),
+        runner.behaves(&other_entry(CorpusFormat::Bash), "exit 1"),
         "Non-zero exit (not timeout) should still pass behavioral check"
     );
 }
@@ -110,7 +115,7 @@ fn test_CORPUS_RUN_061_behavioral_timeout_fails() {
     // Infinite loop should be killed by timeout → exit 124 → FAIL
     let runner = CorpusRunner::new(Config::default());
     assert!(
-        !runner.check_behavioral("while true; do :; done", CorpusFormat::Bash),
+        !runner.behaves(&other_entry(CorpusFormat::Bash), "while true; do :; done"),
         "Infinite loop should fail behavioral check via timeout"
     );
 }
@@ -119,7 +124,7 @@ fn test_CORPUS_RUN_061_behavioral_timeout_fails() {
 fn test_CORPUS_RUN_062_behavioral_makefile_delegates() {
     // Makefile behavioral check delegates to make dry-run
     let runner = CorpusRunner::new(Config::default());
-    assert!(runner.check_behavioral("all:\n\techo ok\n", CorpusFormat::Makefile));
+    assert!(runner.behaves(&other_entry(CorpusFormat::Makefile), "all:\n\techo ok\n"));
 }
 
 #[test]
@@ -138,8 +143,8 @@ fn test_CORPUS_RUN_025_makefile_dry_run() {
     let runner = CorpusRunner::new(Config::default());
     // Valid Makefile should pass make -n
     assert!(runner.check_makefile_dry_run("all:\n\t@echo hello\n"));
-    // Also verify check_behavioral routes Makefile correctly
-    assert!(runner.check_behavioral("all:\n\t@echo hello\n", CorpusFormat::Makefile));
+    // Also verify that `behaves` routes Makefile correctly
+    assert!(runner.behaves(&other_entry(CorpusFormat::Makefile), "all:\n\t@echo hello\n"));
 }
 
 #[test]

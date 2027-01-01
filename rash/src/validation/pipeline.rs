@@ -317,7 +317,7 @@ impl ValidationPipeline {
                     // This is a simplified check - real implementation would check context
                 }
             }
-            ShellValue::CommandSubst(cmd) => {
+            ShellValue::CommandSubst(cmd) | ShellValue::CommandStatus(cmd) => {
                 if cmd.program.contains('`') && self.level >= ValidationLevel::Minimal {
                     return Err(RashError::ValidationError(
                         "Use $(...) instead of backticks (SC2006)".to_string(),

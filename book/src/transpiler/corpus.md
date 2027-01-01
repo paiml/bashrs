@@ -2,7 +2,7 @@
 
 The corpus holds 18,814 entries in three formats: Bash, Makefile and Dockerfile. Each entry has a Rust input and a text that the generated output must contain. `bashrs corpus run` transpiles all of them and prints a score.
 
-**The score is about form, not about results.** It shows how many entries transpile, that the output is the same each time, and that our own linter finds no error in it. It does not compare what a script does with what the Rust program does. See [What the score does not show](#what-the-score-does-not-show).
+Most of the score is about form: how many entries transpile, that the output is the same each time, and that our own linter finds no error in it. Since 8.4.0 one dimension, B3, is about results. It compares what a script does with what the Rust program does. See [What B3 compares](#what-b3-compares).
 
 ## V2 Scoring System
 
@@ -13,12 +13,12 @@ The corpus uses a 100-point V2 scoring system with 9 dimensions:
 | A: Transpilation | 30 | Does the Rust input parse and transpile without error? |
 | B1: Containment | 10 | Does the output contain the expected substring? |
 | B2: Exact Match | 8 | Does a full output line match the expected pattern? |
-| B3: Behavioral | 7 | Does the generated script end within two seconds in `sh`? Its result is not checked. |
+| B3: Behavioral | 7 | Does the script do what the Rust program does? See below. |
 | C: Coverage | 15 | Line coverage from an `lcov.info` in the current folder. Without that file, see below. |
-| D: Lint Clean | 10 | Does `bashrs lint` find no error in it? Eleven rules are left out, and ShellCheck is not run. |
+| D: Lint Clean | 10 | Does `bashrs lint` find no error in it? SEC001 is left out, because it reports the `eval` that reads an array element. ShellCheck is not run. |
 | E: Deterministic | 10 | Does the same input produce byte-identical output? |
 | F: Metamorphic | 5 | Does whitespace-varied input produce equivalent output? |
-| G: Cross-Shell | 5 | Does the script end within two seconds in both `sh` and `dash`? |
+| G: Cross-Shell | 5 | Does the script run without an error of the shell in both `sh` and `dash`? |
 
 ### Grading Scale
 
@@ -30,6 +30,21 @@ The corpus uses a 100-point V2 scoring system with 9 dimensions:
 | C | >= 75.0 |
 | D | >= 65.0 |
 | F | < 65.0 |
+
+### What B3 compares
+
+For a Bash entry, B3 runs the script under `sh`, in an empty folder and without network. It compares
+the output, the error output and the exit code with those of the Rust program. We compiled each program with `rustc`
+once and stored what it did, so a corpus run needs no compiler.
+
+- 16,144 of the 16,970 Bash entries have such a reference. `rustc` does not
+  accept the others, or they only declare a command, such as `fn helm(args: &str) {}`. For them the
+  script only has to run without an error of the shell.
+- An error of the shell fails the entry, also if the rest of the output is right. Up to 8.3.1 a script
+  passed that stopped with a syntax error.
+- A script has 10 seconds.
+
+For a Makefile entry B3 asks only whether `make -n` can read the file. For a Dockerfile it runs nothing.
 
 ## Running the Corpus
 
@@ -66,45 +81,63 @@ CorpusEntry::new(
 - `rust_source`: The Rust code to transpile
 - `expected_contains`: A line that must appear in the generated shell output (used for B1 containment and B2 exact match)
 
-## Score of v8.2.0 to v8.3.1
+## Score
 
-| Dimension | Entries that pass | Points |
-|-----------|-------------------|--------|
-| A: Transpilation | 18,777 of 18,814 | 29.9 of 30 |
-| B1: Containment | 18,755 | 10.0 of 10 |
-| B2: Exact match | 18,754 | 8.0 of 8 |
-| B3: Behavioral | 18,537 | 6.9 of 7 |
-| D: Lint clean | 18,775 | 10.0 of 10 |
-| E: Deterministic | 18,777 | 10.0 of 10 |
-| F: Metamorphic | 18,709 | 5.0 of 5 |
-| G: Cross-shell | 18,721 | 5.0 of 5 |
+| Dimension | 8.4.0: entries | Points | 8.2.0 to 8.3.1: entries | Points |
+|-----------|----------------|--------|-------------------------|--------|
+| A: Transpilation | 18,524 of 18,814 | 29.5 of 30 | 18,777 | 29.9 |
+| B1: Containment | 18,502 | 9.8 of 10 | 18,755 | 10.0 |
+| B2: Exact match | 18,501 | 7.9 of 8 | 18,754 | 8.0 |
+| B3: Behavioral | 18,237 | 6.8 of 7 | 18,537 | 6.9 |
+| D: Lint clean | 18,523 | 9.8 of 10 | 18,775 | 10.0 |
+| E: Deterministic | 18,524 | 9.8 of 10 | 18,777 | 10.0 |
+| F: Metamorphic | 18,487 | 4.9 of 5 | 18,709 | 5.0 |
+| G: Cross-shell | 18,435 | 4.9 of 5 | 18,721 | 5.0 |
+| **Total** | | **83.5 of 85** | | **84.7** |
 
-The three releases have the same score. These are 84.7 of 85 points. The other 15
-are for coverage, and a normal run does not measure it. Without an `lcov.info`, the command looks for a test named
-after each entry. In a checkout of this repository it finds none and gives 0
-points, so it prints 84.7. Outside a checkout it cannot look and gives all 15,
-so it prints 99.6. Both numbers describe the same result.
+The score of 8.4.0 is lower because more programs are refused, and because B3 compares results now.
+Before, B3 counted a script as good if it ended in time.
 
-B3 and G count the scripts that end within 2 seconds. On a busy machine fewer do,
-so the two change a little from run to run.
+The other 15 points are for coverage, and a normal run does not measure it. Without an `lcov.info`,
+the command looks for a test named after each entry. In a checkout of this repository it finds none
+and gives 0 points, so it prints 83.5. Outside a checkout it cannot look and gives all 15, so it
+prints 98.5. Both numbers describe the same result.
+
+The 577 entries that fail B3:
+
+| Entries | Why |
+|---------|-----|
+| 290 | `bashrs build` refuses the program |
+| 206 | A Makefile that `make -n` cannot read |
+| 57 | The program has no reference, and the script stops with an error of the shell |
+| 16 | The program ends in a panic, such as an overflow, and the script goes on. See [Limitations](overview.md#limitations) and [#1509](https://github.com/paiml/bashrs/issues/1509) |
+| 8 | The script needs about 10 seconds or more, mostly for a deep recursion |
+
+On a busy machine a few more scripts run out of time.
 
 ## What the score does not show
 
-- **Whether a script works.** We ran the 16,933 Bash scripts of v8.2.0 under
-  `dash` and looked at the errors. 379 of them (2.2%) print one, such as a syntax
-  error or an unknown command. The score counts them as good.
-  [#1388](https://github.com/paiml/bashrs/issues/1388) is about a real check, and
-  [#1387](https://github.com/paiml/bashrs/issues/1387) about some of the causes.
-- **What ShellCheck says.** ShellCheck 0.9.0 (`-s sh`) finds an error in 6 of the
-  16,933 scripts.
+- **What 826 of the programs should do.** They have no result to compare with. See [What B3 compares](#what-b3-compares).
+- **What ShellCheck says.** ShellCheck 0.9.0 (`-s sh`) finds an error in 2 of the 16,680 scripts:
+  SC2066, for a loop over an array with one element.
 - **Anything about `purify`.** All entries start from Rust or from build files.
 
-## The refused entries (v8.2.0)
+## The refused entries
 
-`bashrs build` refuses 37 of the 16,970 Bash entries: 30 use an index into an index
-(`m[i][j]`), 6 a block as a value, and 1 has a function that returns `bool` and also prints.
-Up to 8.1.0 they transpiled, to scripts that did something else. They stay in the corpus and
-count as failed. A test pins the list, so a new refusal does not pass unseen.
+`bashrs build` refuses 290 of the 16,970 Bash entries. 8.3.1 refused 37. Each error names the form and
+says what to write instead. The largest groups:
+
+| Entries | Form |
+|---------|------|
+| 163 | An index into something that is not an array of the same function, or an index that needs a `let` |
+| 48 | A field of a struct |
+| 17 | A function that returns a value and also prints |
+| 10 | A struct |
+
+254 of the 290 are new in 8.4.0. For 137 of them the script of 8.3.1 did something else than the
+program, and `rustc` does not accept 114. The other 3 worked. One entry builds now that did not. The
+refused entries stay in the corpus and count as failed. A test pins the list, so a new refusal does
+not pass unseen.
 
 ## The corpus must not be empty (v7.0.2)
 

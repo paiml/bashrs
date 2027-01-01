@@ -19,20 +19,60 @@ pub(crate) fn skip(bytes: &[u8], start: usize) -> Option<usize> {
     (i > start).then_some(bytes.len())
 }
 
-/// Does the line pipe into one of `shells`, perhaps by `sudo`? The whole word counts: `sha256sum`,
-/// `shasum` and `shuf` are no shells (#1476, #1427), `bash-5.2` is one.
+/// Does the line pipe into one of `shells`: `| sh`, `| /bin/sh`, `| sudo -E bash`, `| env X=1 sh`
+/// (#1493)? The whole word counts: `sha256sum`, `shasum` and `shuf` are no shells (#1476, #1427),
+/// `bash-5.2` is one. `||` is no pipe.
 pub(crate) fn pipes_into(line: &str, shells: &[&str]) -> bool {
-    line.split('|').skip(1).any(|stage| {
-        let stage = stage.strip_prefix(' ').unwrap_or(stage);
-        let stage = stage.strip_prefix("sudo ").unwrap_or(stage);
-        let is_name = |c: char| c.is_alphanumeric() || "_-./+".contains(c);
-        shells.iter().any(|shell| {
-            stage.strip_prefix(shell).is_some_and(|rest| {
-                let mut tail = rest.chars().take_while(|c| is_name(*c));
-                tail.all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-            })
-        })
+    let mut stages = line.split('|');
+    let mut before = stages.next().map(|_| " ");
+    stages.any(|stage| {
+        // `a || b` has an empty stage in the middle.
+        let is_or = before.replace(stage) == Some("");
+        !is_or && command_of(stage).is_some_and(|name| is_one_of(name, shells))
     })
+}
+
+/// The name of the command that a stage of a pipe runs, without its folder and without the
+/// commands that only start it.
+fn command_of(stage: &str) -> Option<&str> {
+    // `|&` also passes the errors on.
+    let mut words = stage.strip_prefix('&').unwrap_or(stage).split_whitespace();
+    let mut options_with_value = "";
+    while let Some(word) = words.next() {
+        if let Some(option) = word.strip_prefix('-') {
+            // `sudo -u root`, but `-uroot` has its value.
+            if option.len() == 1 && options_with_value.contains(option) {
+                words.next();
+            }
+            continue;
+        }
+        if crate::linter::shell_words::assignment_name(word).is_some() {
+            continue;
+        }
+        let is_name = |c: char| c.is_alphanumeric() || "_-./+".contains(c);
+        let word = &word[..word.find(|c| !is_name(c)).unwrap_or(word.len())];
+        let name = word.rsplit('/').next().unwrap_or(word);
+        options_with_value = match name {
+            "sudo" | "doas" => "ughpCDRTU",
+            "env" => "uC",
+            "nice" => "n",
+            "exec" => "a",
+            "command" | "nohup" => "",
+            _ => return Some(name),
+        };
+    }
+    None
+}
+
+/// `bash-5.2` is `bash`.
+fn is_one_of(name: &str, shells: &[&str]) -> bool {
+    let is_version = |rest: &str| {
+        let mut rest = rest.chars();
+        rest.all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+    };
+    shells
+        .iter()
+        .any(|shell| name.strip_prefix(shell).is_some_and(is_version))
 }
 
 /// Read one byte, or two that belong together, and return their number.

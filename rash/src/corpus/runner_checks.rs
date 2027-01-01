@@ -6,6 +6,7 @@
 use crate::corpus::registry::{CorpusEntry, CorpusFormat};
 use crate::models::Config;
 
+use super::behavior;
 use super::runner::CorpusRunner;
 use super::runner_helpers::DOCKERFILE_INSTRUCTIONS;
 use super::runner_sandbox;
@@ -111,7 +112,9 @@ impl CorpusRunner {
         // Each let should transpile independently inside a main fn
         for let_stmt in &lets {
             let single = format!("fn main() {{ {}; }}", let_stmt.trim());
-            if self.transpile_entry(&single, entry.format).is_err() {
+            // `let b = a + 1;` alone is not a program: it reads a name that it does not declare.
+            let result = self.transpile_entry(&single, entry.format);
+            if result.is_err_and(|error| !error.to_string().contains("unknown variable")) {
                 return false;
             }
         }
@@ -248,25 +251,16 @@ impl CorpusRunner {
         }
     }
 
-    /// Execute shell output in both `sh` and `dash`, verifying both terminate.
-    /// Returns true if both shells execute without timeout. Runs it once where
-    /// they are the same program.
-    /// Gracefully skips dash if not installed.
+    /// Whether `sh` and `dash` run the script to its end, and find nothing wrong with it. Runs it
+    /// once where they are the same program. Skips dash if it is not installed.
     pub(crate) fn check_shell_execution(&self, output: &str) -> bool {
-        // Execute in sh (must pass), sandboxed: private tempdir cwd/$HOME,
-        // minimal PATH (PMAT-256 / #318 -- see runner_sandbox.rs).
-        let sh_ok = runner_sandbox::shared().run("2", "sh", output);
-        sh_ok.is_ok_and(|code| code != 124) && self.check_dash_execution(output)
+        // Sandboxed: private tempdir cwd/$HOME, minimal PATH (PMAT-256 / #318).
+        runs_cleanly("sh", output) == Some(true) && self.check_dash_execution(output)
     }
 
-    /// KAIZEN-074: Execute only in dash (sh already verified by check_behavioral).
-    /// Gracefully skips if dash is not installed, or if it is what `sh` runs.
+    /// KAIZEN-074: Execute only in dash (sh already verified by `behaves`).
     pub(crate) fn check_dash_execution(&self, output: &str) -> bool {
-        if runner_sandbox::shared().sh_is_dash() {
-            return true;
-        }
-        let dash = runner_sandbox::shared().run("2", "dash", output);
-        dash.map_or(true, |code| code != 124)
+        runner_sandbox::shared().sh_is_dash() || runs_cleanly("dash", output) != Some(false)
     }
 
     // -----------------------------------------------------------------------
@@ -348,11 +342,9 @@ impl CorpusRunner {
         }
     }
 
-    /// Rules excluded from corpus D-score because they fire on valid transpiler output.
-    pub(crate) const CORPUS_LINT_EXCLUSIONS: &'static [&'static str] = &[
-        "SEC001", "REL001", "SC1020", "SC1028", "SC1035", "SC1041", "SC1044", "SC1078", "SC1140",
-        "SC2105",
-    ];
+    /// The rule that reports correct output: an array element is read with
+    /// `eval "x=\$arr_${i}"`, where `i` is a number. SEC001 cannot know that.
+    pub(crate) const CORPUS_LINT_EXCLUSIONS: &'static [&'static str] = &["SEC001"];
 
     pub(crate) fn check_lint(&self, output: &str, format: CorpusFormat) -> bool {
         match format {
@@ -374,13 +366,17 @@ impl CorpusRunner {
         }
     }
 
-    /// B_L3: Behavioral equivalence -- execute the transpiled output and verify
-    /// it terminates within 2 seconds.
-    pub(crate) fn check_behavioral(&self, output: &str, format: CorpusFormat) -> bool {
-        match format {
+    /// B_L3: whether the output does what the program of `entry` does (#1388). A script has to end,
+    /// without an error of the shell. If the program is plain Rust, the script has to print the
+    /// same and end with the same status. A Makefile only has to be one that `make -n` reads.
+    pub(crate) fn behaves(&self, entry: &CorpusEntry, output: &str) -> bool {
+        match entry.format {
             CorpusFormat::Bash => runner_sandbox::shared()
-                .run("2", "sh", output)
-                .is_ok_and(|code| code != 124),
+                .outcome(behavior::PATIENCE, "sh", output)
+                .is_ok_and(|outcome| {
+                    let expected = behavior::rust_outcome(entry);
+                    outcome.is_clean() && expected.is_none_or(|rust| rust == outcome)
+                }),
             CorpusFormat::Makefile => self.check_makefile_dry_run(output),
             CorpusFormat::Dockerfile => true,
         }
@@ -456,14 +452,29 @@ impl CorpusRunner {
     }
 }
 
+/// `None` if the shell is not installed.
+fn runs_cleanly(shell: &str, script: &str) -> Option<bool> {
+    let outcome = runner_sandbox::shared().outcome(behavior::PATIENCE, shell, script);
+    let outcome = outcome
+        .ok()
+        .filter(|outcome| outcome.code != 127 || shell == "sh");
+    outcome.map(|outcome| outcome.is_clean())
+}
+
 #[cfg(test)]
 mod pmat258_sandbox_tests {
     #![allow(clippy::unwrap_used)]
 
     use super::CorpusFormat;
     use super::CorpusRunner;
-    use crate::corpus::runner_sandbox;
+    use crate::corpus::{runner_sandbox, CorpusEntry};
     use crate::models::Config;
+
+    /// An entry that is not in the corpus, so nothing is recorded for it.
+    fn other_entry() -> CorpusEntry {
+        let (format, tier) = (CorpusFormat::Bash, crate::corpus::CorpusTier::Trivial);
+        CorpusEntry::new("no-such-id", "", "", format, tier, "", "")
+    }
 
     fn runner() -> CorpusRunner {
         CorpusRunner::new(Config::default())
@@ -478,7 +489,7 @@ mod pmat258_sandbox_tests {
         let marker = "pmat258_write_confined_marker.txt";
         let script = format!("touch {marker}");
 
-        let _ = runner().check_behavioral(&script, CorpusFormat::Bash);
+        let _ = runner().behaves(&other_entry(), &script);
 
         assert_eq!(
             std::env::current_dir().unwrap(),
@@ -502,7 +513,7 @@ mod pmat258_sandbox_tests {
         let marker = "pmat258_home_write_confined_marker.txt";
         let script = format!(r#"touch "$HOME/{marker}""#);
 
-        let _ = runner().check_behavioral(&script, CorpusFormat::Bash);
+        let _ = runner().behaves(&other_entry(), &script);
 
         if let Some(real_home) = std::env::var_os("HOME") {
             assert!(
@@ -521,7 +532,7 @@ mod pmat258_sandbox_tests {
     #[test]
     fn test_PMAT258_sandbox_timeout_still_reported_as_failure() {
         assert!(
-            !runner().check_behavioral("sleep 5", CorpusFormat::Bash),
+            !runner().behaves(&other_entry(), "sleep 30"),
             "a sleeping entry must be reported as a timeout, not a pass"
         );
     }

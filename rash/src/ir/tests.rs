@@ -274,7 +274,8 @@ fn test_return_statement_conversion() {
             match &stmts[0] {
                 ShellIR::Exit { code, message } => {
                     assert_eq!(*code, 0);
-                    assert!(message.is_some());
+                    // The caller of a script gets no value: this was a debug text on stderr.
+                    assert!(message.is_none());
                 }
                 _ => panic!("Expected Exit statement"),
             }
@@ -310,15 +311,16 @@ fn test_binary_expression_conversion() {
             assert_eq!(stmts.len(), 1);
             match &stmts[0] {
                 ShellIR::Let {
-                    value: ShellValue::Arithmetic { op, left, right },
+                    value: ShellValue::Concat(parts),
                     ..
                 } => {
-                    // After TICKET-5006: Addition now generates Arithmetic variant
-                    assert!(matches!(op, crate::ir::shell_ir::ArithmeticOp::Add));
-                    assert!(matches!(**left, ShellValue::String(_)));
-                    assert!(matches!(**right, ShellValue::String(_)));
+                    // `+` on text joins it (#1503). `$((hello + world))` was an error of the shell.
+                    assert!(matches!(
+                        parts.as_slice(),
+                        [ShellValue::String(a), ShellValue::String(b)] if a == "hello" && b == " world"
+                    ));
                 }
-                _ => panic!("Expected Let with Arithmetic value (after TICKET-5006)"),
+                _ => panic!("Expected Let with Concat value"),
             }
         }
         _ => panic!("Expected Sequence"),

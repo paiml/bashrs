@@ -16,6 +16,7 @@
 //! ```
 
 #[allow(clippy::expect_used)] // Audit uses expect() for internal invariants
+pub(crate) mod artifacts;
 mod audit;
 mod checkpoint;
 mod container;
@@ -34,6 +35,7 @@ mod metrics;
 mod plan;
 mod progress;
 mod rollback;
+pub(crate) mod settings;
 mod signature;
 #[allow(clippy::expect_used)] // Spec uses expect() for internal invariants
 mod spec;
@@ -85,7 +87,9 @@ pub use dry_run::{
     DiffPreview, DryRunContext, DryRunSummary, FileChange, FileChangeType, PackageOperation,
     ServiceOperation, SimulationEntry, UserGroupOperation,
 };
-pub use executor::{ExecutorConfig, PostconditionResult, StepExecutionResult, StepExecutor};
+pub use executor::{
+    ExecutorConfig, PostconditionResult, StepExecutionResult, StepExecutor, StepRun,
+};
 pub use falsification::{
     CategorySummary, Evidence, FalsificationConfig, FalsificationGenerator,
     FalsificationHypothesis, FalsificationReport, FalsificationResult, FalsificationTest,
@@ -113,6 +117,7 @@ pub use progress::{
     TerminalRenderer,
 };
 pub use rollback::{RollbackAction, RollbackManager, RollbackPlan, StateFileBackup, StepRollback};
+#[allow(deprecated)] // `create_test_signature`
 pub use signature::{
     compute_sha256, create_test_signature, verify_sha256, verify_signature, ArtifactSpec, Keyring,
     PublicKey, Sha256Hash, Signature, TrustDecision, TrustedKey, VerificationResult,

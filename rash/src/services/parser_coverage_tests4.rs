@@ -223,17 +223,12 @@ fn test_type_fn_pointer_is_error() {
 // === Pattern: TupleStruct with non-standard variant name ===
 
 #[test]
-fn test_match_custom_tuple_struct_pattern() {
-    let ast = parse(r#"fn main() { match v { Custom(x) => { let a = x; } _ => {} } }"#).unwrap();
-    match &ast.functions[0].body[0] {
-        Stmt::Match { arms, .. } => {
-            assert!(matches!(
-                &arms[0].pattern,
-                Pattern::Literal(Literal::Str(s)) if s == "Custom"
-            ));
-        }
-        _ => panic!("Expected Match with custom tuple struct pattern"),
-    }
+fn test_match_custom_tuple_struct_is_refused() {
+    // The arm matched every value, or never (#1503).
+    let error = parse(r#"fn main() { match v { Custom(x) => { let a = x; } _ => {} } }"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the shell has no `Option`"), "{error}");
 }
 
 // === extract_pattern_literal: positive range bounds ===
@@ -261,7 +256,7 @@ fn test_range_pattern_positive_bounds() {
 fn test_impl_method_self_param_skipped() {
     let src = r#"
         struct S { val: u32 }
-        impl S { fn get(&self) -> u32 { let x = self.val; } }
+        impl S { fn get(&self) -> u32 { 1 } }
         fn main() { let x = 0; }
     "#;
     let ast = parse(src).unwrap();
@@ -273,7 +268,7 @@ fn test_impl_method_self_param_skipped() {
 fn test_impl_method_mut_self_plus_param() {
     let src = r#"
         struct S { val: u32 }
-        impl S { fn set(&mut self, v: u32) { self.val = v; } }
+        impl S { fn set(&mut self, v: u32) { let val = v; } }
         fn main() { let x = 0; }
     "#;
     let ast = parse(src).unwrap();

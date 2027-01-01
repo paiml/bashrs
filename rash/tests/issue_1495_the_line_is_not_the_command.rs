@@ -64,6 +64,7 @@ fn test_1496_sc2135_accepts_what_the_shell_reads() {
             "for s in a; do if b | c; then n+=(1); fi; done",
             "for s in a; do ( if a; then b; fi ); done",
             "bash <<E\nfor s in a; do if b; then n+=(1); fi; done\nE",
+            "sh -c 'for s in a; do if b; then c; fi; done'",
         ],
         &[
             "for s in a b; then echo \"$s\"; done",
@@ -198,6 +199,7 @@ fn test_1502_bash_reads_a_base_everywhere() {
         ],
         &[
             "#!/bin/sh\necho \"$((2#101))\"",
+            "#!/bin/sh\na=$((16#FF))",
             "#!/bin/sh -e\necho \"$((2#101))\"",
             "#!/usr/bin/env sh\necho \"$((2#101))\"",
             "# shellcheck shell=sh\necho \"$((2#101))\"",
