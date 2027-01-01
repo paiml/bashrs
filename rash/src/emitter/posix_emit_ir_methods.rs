@@ -142,7 +142,7 @@ impl super::posix::PosixEmitter {
 /// The pattern that matches exactly `text` (#1503).
 fn literal_pattern(text: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+,=".contains(c);
-    if !text.is_empty() && text.chars().all(is_plain) {
+    if !text.is_empty() && text != "esac" && text.chars().all(is_plain) {
         text.to_string()
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))

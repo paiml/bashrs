@@ -242,15 +242,20 @@ fn lock(constraints: &StepConstraints) -> Result<Option<File>> {
 
 /// Runs `command` and stops it, with all programs that it started, after `timeout`.
 pub(super) fn output_within(command: &mut Command, timeout: Duration) -> std::io::Result<Output> {
-    command.stdin(Stdio::null());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
     let deadline = Instant::now().checked_add(timeout);
     let is_late = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
     let status = loop {
         let is_read = stdout.is_finished() && stderr.is_finished();
-        if let Some(status) = child.try_wait()?.filter(|_| is_read) {
-            break status;
+        if is_read {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
         }
         if is_late() {
             stop(&mut child);

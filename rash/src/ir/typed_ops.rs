@@ -17,6 +17,9 @@ impl IrConverter {
     /// A command of the system, or `exec` and the like, whose result is that it works or fails
     /// (#1387). A function of the program and a builtin such as `capture` give a value instead.
     pub(super) fn is_plain_command(&self, name: &str) -> bool {
+        if self.kinds.borrow().is_function(name) {
+            return false;
+        }
         match name {
             "exec" | "sleep" | "mkdir" | "mv" | "chmod" | "fs_write_file" | "fs_copy"
             | "fs_remove" => true,
@@ -24,7 +27,6 @@ impl IrConverter {
                 !crate::stdlib::is_stdlib_function(name)
                     && !name.starts_with("__")
                     && !name.contains("::")
-                    && !self.kinds.borrow().is_function(name)
             }
         }
     }
@@ -96,45 +98,43 @@ impl IrConverter {
         }
     }
 
-    /// `__set_element(array, index, value)`: `a[i] = v` as `_element=v; eval "a_${i}=\$_element"`.
+    /// `__set_element(array, index, value)`: `a[i] = v` as `_element=v; case "$i" in 0) a_0="$_element" ;; ... esac`.
     pub(super) fn convert_set_element(&self, args: &[Expr]) -> Result<ShellIR> {
         let [Expr::Variable(array), index, value] = args else {
             return Err(Error::IrGeneration("malformed assignment".to_string()));
         };
-        if !self.arrays.borrow().contains_key(array) {
+        let Some(len) = self.arrays.borrow().get(array).copied() else {
             return Err(Error::IrGeneration(format!(
                 "Unsupported assignment to an element of `{array}`: it is not an array of this \
                  function"
             )));
-        }
-        // `eval` reads the index as code, so it must be a number.
+        };
         if self.kind_of(index) != Kind::Num {
             return Err(Error::IrGeneration(format!(
                 "Unsupported index of `{array}`: it is not known to be a number"
             )));
         }
-        let index = self.convert_expr_to_value(index)?;
-        let assignment = ShellValue::Concat(vec![
-            ShellValue::String(format!(
-                "{}_",
-                crate::emitter::escape::escape_variable_name(array)
-            )),
-            index,
-            ShellValue::String(format!("=${ELEMENT}")),
-        ]);
+        let prefix = crate::emitter::escape::escape_variable_name(array);
+        let scrutinee = self.convert_expr_to_value(index)?;
+        let value = self.convert_expr_to_value(value)?;
+        let arms = (0..len)
+            .map(|i| shell_ir::CaseArm {
+                pattern: shell_ir::CasePattern::Literal(i.to_string()),
+                guard: None,
+                body: Box::new(ShellIR::Let {
+                    name: format!("{prefix}_{i}"),
+                    value: ShellValue::Variable(ELEMENT.to_string()),
+                    effects: super::EffectSet::pure(),
+                }),
+            })
+            .collect();
         Ok(ShellIR::Sequence(vec![
             ShellIR::Let {
                 name: ELEMENT.to_string(),
-                value: self.convert_expr_to_value(value)?,
+                value,
                 effects: super::EffectSet::pure(),
             },
-            ShellIR::Exec {
-                cmd: shell_ir::Command {
-                    program: "eval".to_string(),
-                    args: vec![assignment],
-                },
-                effects: super::EffectSet::pure(),
-            },
+            ShellIR::Case { scrutinee, arms },
         ]))
     }
 }

@@ -378,6 +378,9 @@ impl Restore<'_> {
             for inner in walk::blocks_mut(&mut stmt) {
                 self.block(inner, &read)?;
             }
+            for inner in walk::value_blocks_mut(&mut stmt) {
+                self.block(inner, &read)?;
+            }
             let returns = matches!(&stmt, Stmt::Expr(Expr::FunctionCall { name, .. })
                 if self.returning.contains(name.as_str()));
             out.push(stmt);

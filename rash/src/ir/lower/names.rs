@@ -49,7 +49,7 @@ fn refused_name(function: &Function) -> Option<&'static str> {
             Some("it is a word of the shell, and not every shell can define it")
         }
         // An empty function only declares a command for the Rust compiler.
-        "echo" | "printf" | "rm" | "seq" if !function.body.is_empty() => {
+        "echo" | "printf" | "rm" | "seq" | "test" if !function.body.is_empty() => {
             Some("the script itself uses this command")
         }
         _ => None,

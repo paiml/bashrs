@@ -83,8 +83,10 @@ impl Hoister<'_> {
     /// `{ … }` as a statement. The parser also writes `let (a, b) = …` like this, and that one binds
     /// its names in the block around it.
     fn block_stmt(&mut self, mut inner: Vec<Stmt>) -> Result<()> {
+        let is_tuple =
+            matches!(inner.first(), Some(Stmt::Let { name, .. }) if name == "__tuple_tmp");
         rewrite(&mut inner, self.next)?;
-        if matches!(inner.first(), Some(Stmt::Let { name, .. }) if name == "__tuple_tmp") {
+        if is_tuple {
             self.out.extend(inner);
         } else {
             self.out.push(Stmt::If {
@@ -137,11 +139,13 @@ impl Hoister<'_> {
             } => {
                 self.operand(left)?;
                 refuse_values(right, "the right side of `&&` or `||`")?;
+                self.called |= walk::any_expr(right, &is_call);
             }
             Expr::MethodCall { receiver, args, .. } => {
                 self.operand(receiver)?;
                 for arg in args {
                     refuse_values(arg, "the argument of a method")?;
+                    self.called |= walk::any_expr(arg, &is_call);
                 }
             }
             _ => {
@@ -209,6 +213,9 @@ fn refuse_return(block: &[Stmt]) -> Result<()> {
             ));
         }
         for inner in walk::blocks(stmt) {
+            refuse_return(inner)?;
+        }
+        for inner in walk::value_blocks(stmt) {
             refuse_return(inner)?;
         }
     }

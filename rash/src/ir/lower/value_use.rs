@@ -85,8 +85,9 @@ fn read_calls<'a>(block: &'a [Stmt], is_value: bool, read: &mut HashSet<&'a str>
                 }
             }
         }
+        let block_is_value = block_receives_value(stmt, is_value);
         for inner in walk::blocks(stmt) {
-            read_calls(inner, is_value, read);
+            read_calls(inner, block_is_value, read);
         }
         for inner in walk::value_blocks(stmt) {
             read_calls(inner, true, read);
@@ -112,6 +113,10 @@ fn drop_returns(block: &mut Vec<Stmt>) {
     *block = out;
 }
 
+fn block_receives_value(stmt: &Stmt, is_value: bool) -> bool {
+    is_value && !matches!(stmt, Stmt::For { .. } | Stmt::While { .. })
+}
+
 fn has_call(expr: &Expr) -> bool {
     walk::any_expr(expr, &|e| {
         matches!(e, Expr::FunctionCall { name, .. } if !name.starts_with("__"))
@@ -124,8 +129,9 @@ fn catch_dropped(block: &mut [Stmt], is_value: bool, with_value: &HashSet<String
     let len = block.len();
     for (i, stmt) in block.iter_mut().enumerate() {
         let is_value = is_value && i + 1 == len;
+        let block_is_value = block_receives_value(stmt, is_value);
         for inner in walk::blocks_mut(stmt) {
-            catch_dropped(inner, is_value, with_value);
+            catch_dropped(inner, block_is_value, with_value);
         }
         for inner in walk::value_blocks_mut(stmt) {
             catch_dropped(inner, true, with_value);
