@@ -28,7 +28,7 @@ autobins = false
 path = "src/lib.rs"
 
 [dependencies]
-bashrs = { path = "rash", version = "8.3.1" }
+bashrs = { path = "rash", version = "8.4.0" }
 
 [dev-dependencies]
 aprender-contracts = "=0.83.2"
@@ -111,7 +111,7 @@ itertools = "0.15"
 # unified nothing.
 
 [workspace.package]
-version = "8.3.1"
+version = "8.4.0"
 edition = "2021"
 rust-version = "1.91"
 authors = ["Pragmatic AI Labs"]

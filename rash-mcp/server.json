@@ -3,7 +3,7 @@
   "name": "io.github.paiml/rash",
   "title": "bashrs",
   "description": "Lint, purify and transpile shell scripts, Makefiles and Dockerfiles. Runs no script.",
-  "version": "8.3.1",
+  "version": "8.4.0",
   "websiteUrl": "https://paiml.github.io/bashrs/reference/mcp-server.html",
   "repository": {
     "url": "https://github.com/paiml/bashrs",
@@ -15,7 +15,7 @@
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "rash-mcp",
-      "version": "8.3.1",
+      "version": "8.4.0",
       "transport": { "type": "stdio" }
     }
   ]
