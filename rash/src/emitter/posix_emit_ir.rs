@@ -9,6 +9,7 @@ impl super::posix::PosixEmitter {
     pub(crate) fn emit_ir(&self, output: &mut String, ir: &ShellIR, indent: usize) -> Result<()> {
         let ir_label = match ir {
             ShellIR::Let { .. } => "Let",
+            ShellIR::CheckedLet { .. } => "CheckedLet",
             ShellIR::Exec { .. } => "Exec",
             ShellIR::If { .. } => "If",
             ShellIR::Exit { .. } => "Exit",
@@ -28,6 +29,9 @@ impl super::posix::PosixEmitter {
         match ir {
             ShellIR::Let { name, value, .. } => {
                 self.emit_let_statement(output, name, value, indent)
+            }
+            ShellIR::CheckedLet { name, value, .. } => {
+                self.emit_checked_let_statement(output, name, value, indent)
             }
             ShellIR::Exec { cmd, .. } => self.emit_exec_statement(output, cmd, indent),
             ShellIR::If {
@@ -100,6 +104,19 @@ impl super::posix::PosixEmitter {
         let var_name = escape_variable_name(name);
         let var_value = self.emit_assignment_value(value)?;
         writeln!(output, "{indent_str}{var_name}={var_value}")?;
+        Ok(())
+    }
+    pub(crate) fn emit_checked_let_statement(
+        &self,
+        output: &mut String,
+        name: &str,
+        value: &ShellValue,
+        indent: usize,
+    ) -> Result<()> {
+        let indent_str = get_indent(indent + 1);
+        let var_name = escape_variable_name(name);
+        let var_value = self.emit_assignment_value(value)?;
+        writeln!(output, "{indent_str}{var_name}={var_value} || exit \"$?\"")?;
         Ok(())
     }
     /// Emit a value for use on the RHS of a variable assignment.

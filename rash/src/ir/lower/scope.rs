@@ -26,7 +26,11 @@ const SHELL_NAMES: [&str; 15] = [
 fn is_reserved(name: &str) -> bool {
     SHELL_NAMES.contains(&name)
         || ["_dropped", "_element"].contains(&name)
-        || ["_match_", "_value_"].iter().any(|own| {
+        || [
+            "_match_", "_value_", "_div_", "_idx_", "_lhs_", "_call_", "_sc_",
+        ]
+        .iter()
+        .any(|own| {
             name.strip_prefix(own)
                 .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
         })

@@ -6,6 +6,7 @@
 mod arrays;
 pub(super) mod commands;
 mod exits;
+mod guards;
 mod hoist;
 mod matches;
 pub(super) mod names;
@@ -30,6 +31,7 @@ pub(super) fn lower(ast: &RestrictedAst) -> Result<RestrictedAst> {
     }
     value_use::drop_unread_values(&mut ast);
     exits::check(&ast)?;
+    guards::rewrite(&mut ast, &mut next);
     scope::separate(&mut ast)?;
     Ok(ast)
 }
