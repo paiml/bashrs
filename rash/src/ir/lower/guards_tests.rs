@@ -1109,3 +1109,28 @@ fn main() {
         assert_eq!(stderr, "");
     }
 }
+
+#[test]
+fn test_1509_hoisted_compound_indices_behave_like_rust() {
+    let runner = CorpusRunner::new(Config::default());
+    let ids = [
+        "B-765", "B-803", "B-938", "B-1396", "B-1440", "B-1461", "B-1468", "B-1565", "B-1694",
+        "B-15218", "B-15223", "B-16548",
+    ];
+    for id in ids {
+        let entry = &corpus_entries()
+            .iter()
+            .find(|s| s.entry.id == id)
+            .unwrap_or_else(|| panic!("missing corpus entry {id}"))
+            .entry;
+        let script = transpile(&entry.input);
+        assert!(
+            runner.behaves(entry, &script),
+            "{id} should pass B3 behavioral check:\n{script}"
+        );
+        assert!(
+            runner.check_lint(&script, entry.format),
+            "{id} should pass bashrs lint:\n{script}"
+        );
+    }
+}
