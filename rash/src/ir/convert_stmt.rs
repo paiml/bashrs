@@ -42,6 +42,47 @@ impl IrConverter {
         }
     }
 
+    fn convert_checked_let(
+        &self,
+        name: &str,
+        inner: &crate::ast::Expr,
+        declaration: bool,
+    ) -> Result<ShellIR> {
+        let inner_is_bool = self.is_bool_expr(inner);
+        let shell_value = self.convert_expr_to_value(inner)?;
+        self.arrays.borrow_mut().remove(name);
+        self.record_bool_binding(name, inner_is_bool, declaration);
+        if declaration {
+            self.declared_vars.borrow_mut().insert(name.to_string());
+        }
+        Ok(ShellIR::CheckedLet {
+            name: name.to_string(),
+            value: shell_value,
+            effects: EffectSet::single(super::Effect::ProcessExec),
+        })
+    }
+
+    fn try_convert_let_call(
+        &self,
+        name: &str,
+        fn_name: &str,
+        args: &[crate::ast::Expr],
+        is_bool: bool,
+        declaration: bool,
+    ) -> Result<Option<ShellIR>> {
+        if fn_name == "__checked_call" && args.len() == 1 {
+            return self
+                .convert_checked_let(name, &args[0], declaration)
+                .map(Some);
+        }
+        if fn_name == "__if_expr" && args.len() == 3 {
+            let ir = self.lower_let_if_expr(name, args)?;
+            self.record_bool_binding(name, is_bool, declaration);
+            return Ok(Some(ir));
+        }
+        Ok(None)
+    }
+
     fn convert_let_stmt(
         &self,
         name: &str,
@@ -50,15 +91,15 @@ impl IrConverter {
     ) -> Result<ShellIR> {
         let is_bool = self.is_bool_expr(value);
 
-        // Handle __if_expr: let x = if cond { a } else { b }
+        // Handle __checked_call and __if_expr
         if let crate::ast::Expr::FunctionCall {
             name: fn_name,
             args,
         } = value
         {
-            if fn_name == "__if_expr" && args.len() == 3 {
-                let ir = self.lower_let_if_expr(name, args)?;
-                self.record_bool_binding(name, is_bool, declaration);
+            if let Some(ir) =
+                self.try_convert_let_call(name, fn_name, args, is_bool, declaration)?
+            {
                 return Ok(ir);
             }
         }

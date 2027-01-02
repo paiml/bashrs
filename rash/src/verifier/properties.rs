@@ -8,7 +8,7 @@ pub fn verify_no_command_injection(ir: &ShellIR) -> Result<()> {
             ShellIR::Exec { cmd, .. } => {
                 check_command_safety(cmd)?;
             }
-            ShellIR::Let { value, .. } => {
+            ShellIR::Let { value, .. } | ShellIR::CheckedLet { value, .. } => {
                 check_value_safety(value)?;
             }
             _ => {}
@@ -29,7 +29,7 @@ pub fn verify_deterministic(ir: &ShellIR) -> Result<()> {
                     )));
                 }
             }
-            ShellIR::Let { value, .. } => {
+            ShellIR::Let { value, .. } | ShellIR::CheckedLet { value, .. } => {
                 check_value_determinism(value)?;
             }
             _ => {}

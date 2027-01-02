@@ -117,7 +117,7 @@ impl IrConverter {
         let prefix = crate::emitter::escape::escape_variable_name(array);
         let scrutinee = self.convert_expr_to_value(index)?;
         let value = self.convert_expr_to_value(value)?;
-        let arms = (0..len)
+        let mut arms: Vec<shell_ir::CaseArm> = (0..len)
             .map(|i| shell_ir::CaseArm {
                 pattern: shell_ir::CasePattern::Literal(i.to_string()),
                 guard: None,
@@ -128,6 +128,14 @@ impl IrConverter {
                 }),
             })
             .collect();
+        arms.push(shell_ir::CaseArm {
+            pattern: shell_ir::CasePattern::Wildcard,
+            guard: None,
+            body: Box::new(ShellIR::Exit {
+                code: 101,
+                message: None,
+            }),
+        });
         Ok(ShellIR::Sequence(vec![
             ShellIR::Let {
                 name: ELEMENT.to_string(),

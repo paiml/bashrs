@@ -23,6 +23,13 @@ pub enum ShellIR {
         effects: EffectSet,
     },
 
+    /// Variable assignment that propagates a nonzero command-substitution exit status (`|| exit "$?"`)
+    CheckedLet {
+        name: String,
+        value: ShellValue,
+        effects: EffectSet,
+    },
+
     /// Command execution
     Exec { cmd: Command, effects: EffectSet },
 
@@ -93,7 +100,9 @@ impl ShellIR {
     /// Get all effects from this IR node and its children
     pub fn effects(&self) -> EffectSet {
         match self {
-            ShellIR::Let { effects, .. } | ShellIR::Exec { effects, .. } => effects.clone(),
+            ShellIR::Let { effects, .. }
+            | ShellIR::CheckedLet { effects, .. }
+            | ShellIR::Exec { effects, .. } => effects.clone(),
             ShellIR::If {
                 then_branch,
                 else_branch,
@@ -141,7 +150,9 @@ impl ShellIR {
                 used.insert(&cmd.program);
                 collect_functions_from_values(&cmd.args, used);
             }
-            ShellIR::Let { value, .. } | ShellIR::Echo { value } => {
+            ShellIR::Let { value, .. }
+            | ShellIR::CheckedLet { value, .. }
+            | ShellIR::Echo { value } => {
                 value.collect_functions(used);
             }
             ShellIR::If {

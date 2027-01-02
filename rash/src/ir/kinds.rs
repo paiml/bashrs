@@ -229,6 +229,7 @@ impl Kinds {
     fn of_call(&self, name: &str, args: &[Expr]) -> Option<Kind> {
         match name {
             _ if self.is_function(name) => self.functions.get(name).copied(),
+            "__checked_call" => args.first().and_then(|inner| self.known(inner)),
             "__if_expr" => {
                 let branches = args.iter().skip(1);
                 branches

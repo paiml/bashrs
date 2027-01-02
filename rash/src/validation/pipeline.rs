@@ -192,7 +192,9 @@ impl ValidationPipeline {
 
     pub(crate) fn validate_ir_recursive(&self, ir: &ShellIR) -> RashResult<()> {
         match ir {
-            ShellIR::Let { value, .. } => self.validate_shell_value(value),
+            ShellIR::Let { value, .. } | ShellIR::CheckedLet { value, .. } => {
+                self.validate_shell_value(value)
+            }
             ShellIR::Exec { cmd, .. } => self.validate_exec_args(&cmd.args),
             ShellIR::If {
                 test,
