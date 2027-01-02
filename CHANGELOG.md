@@ -5,14 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.4.0] - 2027-01-02
 
-`bashrs build` writes a script that does what the program does, or it refuses the program. Before, it reported success for many programs whose script did something else (#1464, #1503).
+`bashrs build` writes a script that does what the program does, or it refuses the program. Before, it reported success for many programs whose script did something else (#1464, #1503, #1510).
 
 **A program that 8.3.1 builds can now be refused.** The error names the form and what to write instead. In the corpus these are 254 more entries. For 137 of them the old script was wrong, and `rustc` does not accept 114. The other 3 worked, one of them only in a shell without the word `select`. One entry builds now that did not.
 
 ### Fixed
 
+- **`bashrs build` emits POSIX-portable `exit 101` runtime panic guards for division/modulo by zero and out-of-range array reads/writes** (#1509, #1536), propagating status 101 out of nested command substitutions via `|| exit "$?"` (`B-15736`, `B-15747`), and hoisting compound array index expressions so 12 previously refused corpus entries now transpile cleanly (`REFUSED_ENTRIES` 290 → 278).
+- **Quality gate coverage checks enforce real `cargo-llvm-cov` measurement** (#1508, #1535) instead of accepting unmeasured defaults.
 - **`{x}`, `{1}`, `{name}`, `{:>4}`, `{:<4}` and `{:04}` work in `println!`, `eprintln!`, `print!` and `format!`** (#1464). `{x}` was printed as it stands, `{1} {0}` in the wrong order, and a width was dropped. The form is refused if the shell has no exact one: `{:x}`, `{:.3}`, `{:^6}`, `{:?}` of a string.
 - **A function that returns a value and also prints is refused** (#1464). Its caller got both texts as the value. If no caller reads the value, the function builds and only prints.
 - **A closure in a variable is refused** (#1464). The script called a command that does not exist.
