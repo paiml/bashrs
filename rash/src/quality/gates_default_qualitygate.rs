@@ -222,6 +222,15 @@ impl QualityGate {
     }
 
     fn run_coverage_gate(&self) -> (bool, String, HashMap<String, f64>, Vec<GateViolation>) {
+        self.run_coverage_gate_with(&coverage_cargo())
+    }
+
+    /// Test seam (#1508): `cargo` names the binary used for `cargo llvm-cov`.
+    /// The product path passes `"cargo"` unchanged.
+    fn run_coverage_gate_with(
+        &self,
+        cargo: &str,
+    ) -> (bool, String, HashMap<String, f64>, Vec<GateViolation>) {
         if !self.config.gates.check_coverage {
             return (
                 true,
@@ -231,19 +240,48 @@ impl QualityGate {
             );
         }
 
-        // This is a placeholder - actual coverage would use cargo-llvm-cov
+        let min = self.config.gates.min_coverage;
         let mut metrics = HashMap::new();
-        metrics.insert("target".to_string(), self.config.gates.min_coverage);
+        metrics.insert("target".to_string(), min);
 
-        (
-            true,
-            format!(
-                "Coverage check (target: {}%) - run `make coverage` for full analysis",
-                self.config.gates.min_coverage
+        match cargo_llvm_cov_outcome(cargo, min) {
+            CoverageOutcome::Pass => (
+                true,
+                format!("Coverage check passed (target: {}%)", min),
+                metrics,
+                vec![],
             ),
-            metrics,
-            vec![],
-        )
+            CoverageOutcome::Fail => (
+                false,
+                format!("Coverage check failed (below target {}%)", min),
+                metrics,
+                vec![GateViolation {
+                    file: None,
+                    line: None,
+                    description: format!(
+                        "Line coverage below {}% target or cargo llvm-cov failed",
+                        min
+                    ),
+                    severity: ViolationSeverity::Error,
+                }],
+            ),
+            CoverageOutcome::Absent => (
+                false,
+                format!(
+                    "Coverage check not measured: cargo-llvm-cov is not installed (target: {}%)",
+                    min
+                ),
+                metrics,
+                vec![GateViolation {
+                    file: None,
+                    line: None,
+                    description:
+                        "cargo-llvm-cov is not installed; coverage gate cannot pass without a measurement"
+                            .to_string(),
+                    severity: ViolationSeverity::Error,
+                }],
+            ),
+        }
     }
 
     fn run_satd_gate(&self) -> (bool, String, HashMap<String, f64>, Vec<GateViolation>) {

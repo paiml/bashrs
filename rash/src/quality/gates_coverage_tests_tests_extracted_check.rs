@@ -260,9 +260,9 @@
         assert_eq!(result.gate_name, "security");
     }
 
-    /// Call run_coverage_gate with coverage enabled (runs the placeholder path).
+    /// Call run_coverage_gate with coverage enabled under hermetic test seam (#1508).
     #[test]
-    fn test_coverage_run_gate_coverage_enabled_placeholder() {
+    fn test_coverage_run_gate_coverage_enabled_fails_without_measurement() {
         let config = GateConfig {
             gates: GatesConfig {
                 check_coverage: true,
@@ -273,9 +273,10 @@
         };
         let gate = QualityGate::new(config);
         let result = gate.run_gate("coverage");
-        // Coverage gate is a placeholder - always passes but provides a message
-        assert!(result.passed);
-        assert!(!result.message.is_empty());
+        // Without cargo-llvm-cov, the coverage gate must not pass unmeasured (#1508).
+        assert!(!result.passed);
+        assert!(result.message.contains("cargo-llvm-cov"));
+        assert!(!result.violations.is_empty());
         assert_eq!(result.gate_name, "coverage");
     }
 

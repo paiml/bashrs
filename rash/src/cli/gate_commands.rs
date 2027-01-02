@@ -243,17 +243,16 @@ fn run_tests_gate(config: &crate::gates::GateConfig) -> Outcome {
 }
 
 fn run_coverage_gate(config: &crate::gates::GateConfig) -> Outcome {
+    use crate::quality::gates::{cargo_llvm_cov_outcome, CoverageOutcome};
+
     if !config.gates.check_coverage {
         return not_checked(SWITCHED_OFF);
     }
-    let version = std::process::Command::new("cargo")
-        .args(["llvm-cov", "--version"])
-        .output();
-    if !version.is_ok_and(|output| output.status.success()) {
-        return not_checked("cargo-llvm-cov is not installed");
+    match cargo_llvm_cov_outcome("cargo", config.gates.min_coverage) {
+        CoverageOutcome::Pass => Outcome::Pass,
+        CoverageOutcome::Fail => Outcome::Fail,
+        CoverageOutcome::Absent => not_checked("cargo-llvm-cov is not installed"),
     }
-    let minimum = config.gates.min_coverage.to_string();
-    run_program("cargo", &["llvm-cov", "--fail-under-lines", &minimum])
 }
 
 fn run_complexity_gate(config: &crate::gates::GateConfig) -> Outcome {
