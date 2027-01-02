@@ -177,10 +177,12 @@
     fn test_run_coverage_gate_enabled() {
         let gate = QualityGate::with_defaults();
         let result = gate.run_gate("coverage");
-        // Coverage gate returns placeholder message
-        assert!(result.passed);
-        assert!(result.message.contains("coverage") || result.message.contains("Coverage"));
+        // Under cfg(test) the hermetic seam uses a nonexistent cargo binary;
+        // an unmeasured coverage gate must fail closed (#1508).
+        assert!(!result.passed);
+        assert!(result.message.contains("cargo-llvm-cov"));
         assert!(result.metrics.contains_key("target"));
+        assert!(!result.violations.is_empty());
     }
 
     #[test]

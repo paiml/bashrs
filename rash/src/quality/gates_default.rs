@@ -166,8 +166,67 @@ fn security_cargo() -> String {
         .unwrap_or_else(|| "/nonexistent/hermetic-cargo-542".to_string())
 }
 
+/// Result of running `cargo llvm-cov --fail-under-lines <min>` (#1508).
+///
+/// Shared by both the CLI (`bashrs gate`) and the library (`QualityGate`)
+/// so a coverage gate that cannot measure never silently passes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CoverageOutcome {
+    /// `cargo-llvm-cov` (or `cargo` itself) is not installed: nothing was measured.
+    Absent,
+    /// `cargo llvm-cov --fail-under-lines <min>` ran and met the threshold.
+    Pass,
+    /// `cargo llvm-cov --fail-under-lines <min>` failed or could not be spawned after probing.
+    Fail,
+}
+
+/// Probe `cargo llvm-cov --version` and, if present, run `cargo llvm-cov --fail-under-lines <min>`.
+pub(crate) fn cargo_llvm_cov_outcome(cargo: &str, min_coverage: f64) -> CoverageOutcome {
+    let probe = Command::new(cargo)
+        .args(["llvm-cov", "--version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if !matches!(probe, Ok(status) if status.success()) {
+        return CoverageOutcome::Absent;
+    }
+    let minimum = min_coverage.to_string();
+    match Command::new(cargo)
+        .args(["llvm-cov", "--fail-under-lines", &minimum])
+        .status()
+    {
+        Ok(status) if status.success() => CoverageOutcome::Pass,
+        Ok(_) | Err(_) => CoverageOutcome::Fail,
+    }
+}
+
+/// Program that runs `cargo llvm-cov`. Release builds always use `cargo`.
+/// Under `cfg(test)` it defaults to a nonexistent path so unit tests never
+/// recursively spawn `cargo llvm-cov` (#1508).
+#[cfg(not(test))]
+fn coverage_cargo() -> String {
+    "cargo".to_string()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_COVERAGE_CARGO: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn coverage_cargo() -> String {
+    TEST_COVERAGE_CARGO
+        .with(|c| c.borrow().clone())
+        .unwrap_or_else(|| "/nonexistent/hermetic-cargo-1508".to_string())
+}
+
 include!("gates_default_qualitygate.rs");
 
 #[cfg(test)]
 #[path = "gates_security_hermetic_tests.rs"]
 mod gates_security_hermetic_tests;
+
+#[cfg(test)]
+#[path = "gates_coverage_hermetic_tests.rs"]
+mod gates_coverage_hermetic_tests;
